@@ -745,6 +745,9 @@ struct FunctionEncoding {
     win64_prolog: Option<Win64PrologDetails>,
     /// Win64 PE pushed callee-saved GPRs (`< 16`) in prologue push order.
     win64_pushed_gprs: Vec<u8>,
+    /// Win64 PE 8-byte alignment pad emitted after odd-count GPR pushes so
+    /// RBP, EstablisherFrame, and XMM saves are always 16-byte aligned.
+    win64_gpr_pad: i32,
     /// Win64 PE saved callee-saved XMMs (`>= 16`) in save order.
     win64_saved_xmms: Vec<u8>,
     /// Win64 PE byte size of the XMM save area (`16 * win64_saved_xmms.len()`).
@@ -988,13 +991,12 @@ impl FunctionEncoding {
             .filter(|&r| r >= 16)
             .collect();
         let win64_xmm_area = (win64_saved_xmms.len() as i32) * 16;
-        let gpr_bytes = (win64_pushed_gprs.len() as i32) * 8;
-        let rem = (gpr_bytes + layout.locals_size) & 15;
-        let win64_locals_padded = if rem == 0 {
-            layout.locals_size
+        let win64_gpr_pad = if win64_pushed_gprs.len() % 2 == 1 {
+            8
         } else {
-            layout.locals_size + (16 - rem)
+            0
         };
+        let win64_locals_padded = (layout.locals_size + 15) & !15;
 
         Self {
             enc: X86_64Encoder::new(),
@@ -1010,6 +1012,7 @@ impl FunctionEncoding {
             callee_saves_done_offset: 4,
             win64_prolog: None,
             win64_pushed_gprs,
+            win64_gpr_pad,
             win64_saved_xmms,
             win64_xmm_area,
             win64_locals_padded,
@@ -1035,6 +1038,11 @@ impl FunctionEncoding {
                 self.enc.push_reg64(gpr);
                 let off = self.enc.len() as u8;
                 ops.push((off, vec![(off as u16) | ((gpr as u16) << 12)]));
+            }
+            if self.win64_gpr_pad > 0 {
+                self.enc.sub_r64_imm32(4, self.win64_gpr_pad);
+                let off = self.enc.len() as u8;
+                push_win64_alloc_unwind(&mut ops, off, self.win64_gpr_pad as u32);
             }
 
             let saved_xmms = self.win64_saved_xmms.clone();
@@ -1119,6 +1127,9 @@ impl FunctionEncoding {
                 self.enc.movups_xmm_mem(xmm - 16, 5, slot, None);
             }
             self.enc.mov_r64_r64(4, 5); // mov rsp, rbp
+            if self.win64_gpr_pad > 0 {
+                self.enc.add_r64_imm32(4, self.win64_gpr_pad);
+            }
             let pushed_gprs = self.win64_pushed_gprs.clone();
             for &gpr in pushed_gprs.iter().rev() {
                 self.enc.pop_reg64(gpr);
@@ -3307,7 +3318,7 @@ impl X86_64Backend {
         let mut ctx =
             FunctionEncoding::new(&func_expanded, conv.as_ref(), self.target.image_format());
         if self.target.image_format() == ObjectFormat::PeCoff {
-            let pushed_gpr_bytes = (ctx.win64_pushed_gprs.len() as i32) * 8;
+            let pushed_gpr_bytes = (ctx.win64_pushed_gprs.len() as i32) * 8 + ctx.win64_gpr_pad;
             rewrite_win64_frame_operands(&mut func_expanded, pushed_gpr_bytes, ctx.win64_xmm_area);
         }
         ctx.emit_prologue();

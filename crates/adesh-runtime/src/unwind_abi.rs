@@ -104,6 +104,7 @@ fn pop_cleanup_depth() {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 unsafe extern "C" fn adesh_exception_cleanup(_reason: c_int, exc: *mut UnwindExceptionHeader) {
     if !exc.is_null() {
         unsafe {
@@ -482,14 +483,18 @@ mod win64_seh {
                         target_ip,
                     },
                 );
+                // `RtlUnwindEx` captures into and overwrites its `OriginalContext`
+                // buffer via `RtlCaptureContext`; pass a dedicated local scratch
+                // buffer instead of mutating the Phase-1 dispatcher's context.
+                let mut unwind_ctx: Win64Context = unsafe { std::mem::zeroed() };
                 unsafe {
                     RtlUnwindEx(
                         establisher_frame as *const c_void,
                         target_ip as *const c_void,
                         exception_record,
                         exc_ptr as *const c_void,
-                        disp.context_record,
-                        disp.history_table,
+                        &mut unwind_ctx,
+                        std::ptr::null_mut(),
                     );
                 }
             }
@@ -576,6 +581,7 @@ unsafe fn lookup_alsd_entry(lsda: *const u8, rel_pc: u64, want_kind: u8) -> Opti
     }
     let table = unsafe { std::slice::from_raw_parts(lsda, total_len) };
 
+    let mut best: Option<(u64, AlsdEntry)> = None;
     for i in 0..count {
         let base = 12 + i * 16;
         let start_offset = u64::from(u32::from_le_bytes(table[base..base + 4].try_into().ok()?));
@@ -588,16 +594,22 @@ unsafe fn lookup_alsd_entry(lsda: *const u8, rel_pc: u64, want_kind: u8) -> Opti
             continue;
         }
         let end_offset = start_offset.saturating_add(length);
-        if rel_pc >= start_offset && rel_pc < end_offset {
-            return Some(AlsdEntry {
-                start_offset: start_offset as u32,
-                length: length as u32,
-                landing_pad_offset,
-                kind,
-            });
+        if rel_pc >= start_offset
+            && rel_pc < end_offset
+            && best.is_none_or(|(best_len, _)| length < best_len)
+        {
+            best = Some((
+                length,
+                AlsdEntry {
+                    start_offset: start_offset as u32,
+                    length: length as u32,
+                    landing_pad_offset,
+                    kind,
+                },
+            ));
         }
     }
-    None
+    best.map(|(_, entry)| entry)
 }
 
 /// DWARF/Itanium personality routine for Adesh ELF x86-64 frames.

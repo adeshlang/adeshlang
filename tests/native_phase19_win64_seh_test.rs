@@ -800,9 +800,32 @@ fn compile_link_and_run_win64(src: &str, test_name: &str) -> Output {
     Linker::link(&[adob_path], config).expect("native Win64 link");
     assert!(exe_path.exists(), "linked PE executable must exist");
 
-    Command::new(&exe_path)
-        .output()
-        .expect("execute linked Win64 PE")
+    let mut child = Command::new(&exe_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn linked Win64 PE");
+
+    let timeout = std::time::Duration::from_secs(30);
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait().expect("poll Win64 PE child") {
+            Some(_) => return child.wait_with_output().expect("collect Win64 PE output"),
+            None if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let out = child
+                    .wait_with_output()
+                    .expect("collect timed-out Win64 PE output");
+                panic!(
+                    "Win64 PE test `{test_name}` timed out after {:?}; stdout={}, stderr={}",
+                    timeout,
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr),
+                );
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -1195,4 +1218,471 @@ fn win64_seh_nested_same_fn_arc_and_xmm_metadata_validates() {
         }
     "#;
     let _ = compile_for_win64(defer_rethrow_src);
+}
+
+fn build_comdat_associative_coff_obj(
+    dir: &Path,
+    name: &str,
+    include_stubs: bool,
+    include_dead_comdat: bool,
+    extra_imports: &[String],
+) -> PathBuf {
+    let path = dir.join(name);
+
+    // Live COMDAT group: `__adesh_win64_personality` (.text + associative .xdata + associative .pdata)
+    // Optional non-COMDAT stubs for runtime entry points
+    // Optional dead COMDAT group: `dead_unused_fn` (.text + associative .xdata + associative .pdata)
+    let pers_code = [
+        0x48, 0x83, 0xEC, 0x28, // sub rsp, 40
+        0x31, 0xC0, // xor eax, eax
+        0x48, 0x83, 0xC4, 0x28, // add rsp, 40
+        0xC3, // ret
+    ];
+    let pers_xdata = WindowsPdataGenerator::build_win64_entry_xdata();
+    let mut pers_pdata = [0u8; 12];
+    pers_pdata[4..8].copy_from_slice(&(pers_code.len() as u32).to_le_bytes());
+
+    let mut stub_syms: Vec<String> = if include_stubs {
+        [
+            "adesh_rt_unwind_throw",
+            "adesh_rt_unwind_resume",
+            "adesh_rt_unwind_catch_begin",
+            "adesh_rt_unwind_catch_end",
+            "adesh_rt_scope_enter",
+            "adesh_rt_scope_exit",
+            "adesh_rt_alloc",
+            "adesh_rt_free",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .chain(extra_imports.iter().cloned())
+        .collect()
+    } else {
+        Vec::new()
+    };
+    stub_syms.sort();
+    stub_syms.dedup();
+    stub_syms.retain(|s| s != "__adesh_win64_personality");
+    let stub_text = vec![0xC3u8; (stub_syms.len().max(1)) * 16];
+
+    let dead_code = [0x48u8, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xC4, 0x28, 0xC3];
+    let dead_xdata = WindowsPdataGenerator::build_win64_entry_xdata();
+    let mut dead_pdata = [0u8; 12];
+    dead_pdata[4..8].copy_from_slice(&(dead_code.len() as u32).to_le_bytes());
+
+    #[derive(Clone)]
+    struct SecSpec {
+        name: [u8; 8],
+        data: Vec<u8>,
+        chars: u32,
+        relocs: Vec<(u32, u32, u16)>,
+    }
+
+    let mut sections = vec![
+        // 1: COMDAT .text for __adesh_win64_personality
+        SecSpec {
+            name: *b".text\0\0\0",
+            data: pers_code.to_vec(),
+            chars: 0x6000_0020 | 0x0050_0000 | 0x0000_1000, // CODE | EXEC | READ | ALIGN_16 | COMDAT
+            relocs: vec![],
+        },
+        // 2: Associative COMDAT .xdata for section 1
+        SecSpec {
+            name: *b".xdata\0\0",
+            data: pers_xdata.clone(),
+            chars: 0x4000_0040 | 0x0030_0000 | 0x0000_1000,
+            relocs: vec![],
+        },
+        // 3: Associative COMDAT .pdata for section 1
+        SecSpec {
+            name: *b".pdata\0\0",
+            data: pers_pdata.to_vec(),
+            chars: 0x4000_0040 | 0x0030_0000 | 0x0000_1000,
+            relocs: vec![], // filled after symbol indices assigned
+        },
+        // 4: Non-COMDAT .text for runtime stub functions (kept empty if !include_stubs)
+        SecSpec {
+            name: *b".text\0\0\0",
+            data: stub_text,
+            chars: 0x6000_0020 | 0x0050_0000,
+            relocs: vec![],
+        },
+    ];
+
+    if include_dead_comdat {
+        // 5: Dead COMDAT .text
+        sections.push(SecSpec {
+            name: *b".text\0\0\0",
+            data: dead_code.to_vec(),
+            chars: 0x6000_0020 | 0x0050_0000 | 0x0000_1000,
+            relocs: vec![],
+        });
+        // 6: Dead associative COMDAT .xdata
+        sections.push(SecSpec {
+            name: *b".xdata\0\0",
+            data: dead_xdata,
+            chars: 0x4000_0040 | 0x0030_0000 | 0x0000_1000,
+            relocs: vec![],
+        });
+        // 7: Dead associative COMDAT .pdata
+        sections.push(SecSpec {
+            name: *b".pdata\0\0",
+            data: dead_pdata.to_vec(),
+            chars: 0x4000_0040 | 0x0030_0000 | 0x0000_1000,
+            relocs: vec![],
+        });
+    }
+
+    // Build COFF symbol table (each symbol record = 18 bytes).
+    enum SymEntry {
+        Normal {
+            name: String,
+            sec: i16,
+            val: u32,
+            ty: u16,
+            storage: u8,
+            num_aux: u8,
+        },
+        AuxComdat {
+            length: u32,
+            num_relocs: u16,
+            selection: u8,
+            assoc_sec_1based: u16,
+        },
+    }
+
+    let mut sym_entries: Vec<SymEntry> = Vec::new();
+    let push_sec_sym = |entries: &mut Vec<SymEntry>,
+                        sec_name: &str,
+                        sec_1based: i16,
+                        length: u32,
+                        num_relocs: u16,
+                        selection: u8,
+                        assoc_sec: u16| {
+        let idx = entries.len() as u32;
+        entries.push(SymEntry::Normal {
+            name: sec_name.to_string(),
+            sec: sec_1based,
+            val: 0,
+            ty: 0,
+            storage: 3, // IMAGE_SYM_CLASS_STATIC
+            num_aux: 1,
+        });
+        entries.push(SymEntry::AuxComdat {
+            length,
+            num_relocs,
+            selection,
+            assoc_sec_1based: assoc_sec,
+        });
+        idx
+    };
+
+    // Sec 1 (.text COMDAT NoDuplicates=2) + leader `__adesh_win64_personality`
+    let _s1_sym = push_sec_sym(
+        &mut sym_entries,
+        ".text",
+        1,
+        pers_code.len() as u32,
+        0,
+        2, // IMAGE_COMDAT_SELECT_NODUPLICATES
+        0,
+    );
+    let pers_fn_sym = sym_entries.len() as u32;
+    sym_entries.push(SymEntry::Normal {
+        name: "__adesh_win64_personality".to_string(),
+        sec: 1,
+        val: 0,
+        ty: 0x20,
+        storage: 2,
+        num_aux: 0,
+    });
+
+    // Sec 2 (.xdata Associative=5 -> Sec 1)
+    let pers_xdata_sym = push_sec_sym(
+        &mut sym_entries,
+        ".xdata",
+        2,
+        pers_xdata.len() as u32,
+        0,
+        5, // IMAGE_COMDAT_SELECT_ASSOCIATIVE
+        1,
+    );
+
+    // Sec 3 (.pdata Associative=5 -> Sec 1)
+    let _s3_sym = push_sec_sym(
+        &mut sym_entries,
+        ".pdata",
+        3,
+        pers_pdata.len() as u32,
+        3,
+        5, // IMAGE_COMDAT_SELECT_ASSOCIATIVE
+        1,
+    );
+    sections[2].relocs = vec![
+        (0, pers_fn_sym, 0x0003),
+        (4, pers_fn_sym, 0x0003),
+        (8, pers_xdata_sym, 0x0003),
+    ];
+
+    // Sec 4 (non-COMDAT stubs)
+    for (i, sname) in stub_syms.iter().enumerate() {
+        sym_entries.push(SymEntry::Normal {
+            name: sname.clone(),
+            sec: 4,
+            val: (i as u32) * 16,
+            ty: 0x20,
+            storage: 2,
+            num_aux: 0,
+        });
+    }
+
+    if include_dead_comdat {
+        let _s5_sym = push_sec_sym(
+            &mut sym_entries,
+            ".text",
+            5,
+            dead_code.len() as u32,
+            0,
+            2,
+            0,
+        );
+        let dead_fn_sym = sym_entries.len() as u32;
+        sym_entries.push(SymEntry::Normal {
+            name: "dead_unused_fn".to_string(),
+            sec: 5,
+            val: 0,
+            ty: 0x20,
+            storage: 2,
+            num_aux: 0,
+        });
+        let dead_xdata_sym = push_sec_sym(
+            &mut sym_entries,
+            ".xdata",
+            6,
+            dead_xdata_len(&sections[5].data),
+            0,
+            5,
+            5,
+        );
+        let _s7_sym = push_sec_sym(
+            &mut sym_entries,
+            ".pdata",
+            7,
+            dead_pdata.len() as u32,
+            3,
+            5,
+            5,
+        );
+        sections[6].relocs = vec![
+            (0, dead_fn_sym, 0x0003),
+            (4, dead_fn_sym, 0x0003),
+            (8, dead_xdata_sym, 0x0003),
+        ];
+    }
+
+    // Compute file layout.
+    let hdr_size = 20 + sections.len() * 40;
+    let mut cursor = hdr_size as u32;
+    let mut data_offs = Vec::with_capacity(sections.len());
+    let mut reloc_offs = Vec::with_capacity(sections.len());
+    for sec in &sections {
+        data_offs.push(cursor);
+        cursor += sec.data.len() as u32;
+        if sec.relocs.is_empty() {
+            reloc_offs.push(0);
+        } else {
+            reloc_offs.push(cursor);
+            cursor += (sec.relocs.len() * 10) as u32;
+        }
+    }
+    let symtab_off = cursor;
+
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&0x8664u16.to_le_bytes());
+    buf.extend_from_slice(&(sections.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&symtab_off.to_le_bytes());
+    buf.extend_from_slice(&(sym_entries.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+
+    for (i, sec) in sections.iter().enumerate() {
+        buf.extend_from_slice(&sec.name);
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&(sec.data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&data_offs[i].to_le_bytes());
+        buf.extend_from_slice(&reloc_offs[i].to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&(sec.relocs.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&sec.chars.to_le_bytes());
+    }
+
+    for sec in &sections {
+        buf.extend_from_slice(&sec.data);
+        for &(va, sym_idx, rtype) in &sec.relocs {
+            buf.extend_from_slice(&va.to_le_bytes());
+            buf.extend_from_slice(&sym_idx.to_le_bytes());
+            buf.extend_from_slice(&rtype.to_le_bytes());
+        }
+    }
+    assert_eq!(buf.len() as u32, symtab_off);
+
+    let mut strtab = vec![0u8; 4];
+    for entry in &sym_entries {
+        match entry {
+            SymEntry::Normal {
+                name,
+                sec,
+                val,
+                ty,
+                storage,
+                num_aux,
+            } => {
+                if name.len() <= 8 {
+                    let mut n = [0u8; 8];
+                    n[..name.len()].copy_from_slice(name.as_bytes());
+                    buf.extend_from_slice(&n);
+                } else {
+                    let off = strtab.len() as u32;
+                    strtab.extend_from_slice(name.as_bytes());
+                    strtab.push(0);
+                    buf.extend_from_slice(&0u32.to_le_bytes());
+                    buf.extend_from_slice(&off.to_le_bytes());
+                }
+                buf.extend_from_slice(&val.to_le_bytes());
+                buf.extend_from_slice(&sec.to_le_bytes());
+                buf.extend_from_slice(&ty.to_le_bytes());
+                buf.push(*storage);
+                buf.push(*num_aux);
+            }
+            SymEntry::AuxComdat {
+                length,
+                num_relocs,
+                selection,
+                assoc_sec_1based,
+            } => {
+                buf.extend_from_slice(&length.to_le_bytes());
+                buf.extend_from_slice(&num_relocs.to_le_bytes());
+                buf.extend_from_slice(&0u16.to_le_bytes()); // NumberOfLinenumbers
+                buf.extend_from_slice(&0u32.to_le_bytes()); // CheckSum
+                buf.extend_from_slice(&assoc_sec_1based.to_le_bytes());
+                buf.push(*selection);
+                buf.extend_from_slice(&[0u8; 3]);
+            }
+        }
+    }
+    let strtab_len = strtab.len() as u32;
+    strtab[0..4].copy_from_slice(&strtab_len.to_le_bytes());
+    buf.extend_from_slice(&strtab);
+
+    std::fs::write(&path, buf).expect("write COMDAT COFF obj");
+    path
+}
+
+fn dead_xdata_len(data: &[u8]) -> u32 {
+    data.len() as u32
+}
+
+#[test]
+fn win64_comdat_associative_pdata_xdata_and_dead_pdata_do_not_hijack_adob_rvas() {
+    let src = r#"
+        fn throwing_leaf(x: int): int {
+            if x < 0 {
+                throw x;
+            }
+            return x + 1;
+        }
+
+        fn main(): int {
+            try {
+                return throwing_leaf(-3);
+            } catch (e) {
+                return e + 3;
+            }
+        }
+    "#;
+
+    let obj = compile_for_win64(src);
+    let extra_imports: Vec<String> = obj
+        .symbols
+        .iter()
+        .filter(|s| !s.is_defined && !s.name.is_empty())
+        .map(|s| s.name.clone())
+        .collect();
+
+    let tmp_dir = tempfile::tempdir().expect("tempdir");
+    let adob_path = tmp_dir.path().join("prog.adob");
+    std::fs::write(&adob_path, AdobWriter::write(&obj).expect("write adob")).expect("write");
+
+    // Two COFF objects with duplicate live COMDAT group `__adesh_win64_personality`
+    // (`.text` + associative `.xdata` + associative `.pdata`) plus an unreferenced
+    // dead COMDAT group `dead_unused_fn`.
+    let coff1 = build_comdat_associative_coff_obj(
+        tmp_dir.path(),
+        "rt_comdat_1.obj",
+        true,
+        true,
+        &extra_imports,
+    );
+    let coff2 =
+        build_comdat_associative_coff_obj(tmp_dir.path(), "rt_comdat_2.obj", false, false, &[]);
+
+    let exe_path = tmp_dir.path().join("comdat_test.exe");
+    let target = Target::from_triple("x86_64-pc-windows-msvc").unwrap();
+    let config = LinkConfig::new(exe_path.clone(), target);
+    Linker::link(&[adob_path, coff1, coff2], config).expect("PE link with COMDAT COFFs");
+
+    let pe_bytes = std::fs::read(&exe_path).expect("read linked PE");
+    let pe = ParsedPe::parse(pe_bytes);
+    let pdata_sec = pe.section(".pdata").expect(".pdata present");
+    let pdata_bytes = pe.section_bytes(pdata_sec);
+    assert!(
+        pdata_bytes.len() >= 12 * 4 && pdata_bytes.len().is_multiple_of(12),
+        "expected >= 4 RUNTIME_FUNCTION entries (throwing_leaf, main, __adesh_win64_personality, CRT), got {} bytes",
+        pdata_bytes.len()
+    );
+
+    let mut entries = Vec::new();
+    for off in (0..pdata_bytes.len()).step_by(12) {
+        let begin = read_u32_le(pdata_bytes, off);
+        let end = read_u32_le(pdata_bytes, off + 4);
+        let unwind_rva = read_u32_le(pdata_bytes, off + 8);
+        assert!(end > begin, "invalid pdata span {begin:#x}..{end:#x}");
+        let xdata_slice = pe
+            .rva_to_slice(unwind_rva, 64)
+            .expect("unwind_rva must map into PE");
+        WindowsPdataGenerator::validate_xdata(xdata_slice).expect("valid UNWIND_INFO");
+        entries.push((begin, end, unwind_rva, xdata_slice[0] >> 3));
+    }
+
+    // 1. The first .adob function (`throwing_leaf`, RVA 0x1000) must NOT be hijacked by
+    //    `dead_unused_fn`'s `.pdata` (which had length 9 and Flags=0).
+    let text_sec = pe.section(".text").expect(".text present");
+    let first_adob_rva = text_sec.virtual_address;
+    let first_entry = entries
+        .iter()
+        .find(|(b, _, _, _)| *b == first_adob_rva)
+        .expect("first .adob function must have its own RUNTIME_FUNCTION entry");
+    assert_ne!(
+        first_entry.1 - first_entry.0,
+        9,
+        "first .adob entry must not be hijacked by dead_unused_fn (len 9)"
+    );
+
+    // 2. Both `.adob` EH functions (UNW_FLAG_EHANDLER bit set) AND the COMDAT
+    //    `__adesh_win64_personality` function (Flags=0, len=11) must be present in `.pdata`!
+    let ehandler_count = entries.iter().filter(|e| (e.3 & 1) != 0).count();
+    assert!(
+        ehandler_count >= 2,
+        "expected >= 2 EHANDLER entries (throwing_leaf + main), got {ehandler_count}: {entries:x?}"
+    );
+    let has_personality_entry = entries
+        .iter()
+        .any(|(b, e, _, flags)| *b > first_adob_rva && (*e - *b) == 11 && *flags == 0);
+    assert!(
+        has_personality_entry,
+        "COMDAT associative .pdata/.xdata for __adesh_win64_personality must be preserved: {entries:x?}"
+    );
 }
