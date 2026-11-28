@@ -380,7 +380,12 @@ impl LayoutEngine {
         // their relocations — the resolver already folded their symbol
         // definitions onto the first copy, so every reference to the group
         // leader resolves there.
-        let mut merged_comdat_groups: HashSet<&str> = HashSet::new();
+        // COMDAT groups already claimed by a live section, mapped to the
+        // winning object file index. Associative COMDAT sections (e.g. `.pdata`,
+        // `.xdata`) in the SAME winning object share the group name of their
+        // leader `.text` section and must stay attached to that winner, while
+        // copies of the group in OTHER object files are skipped.
+        let mut merged_comdat_groups: HashMap<&str, usize> = HashMap::new();
 
         for (f_idx, obj) in objects.iter().enumerate() {
             for (s_idx, sec) in obj.sections.iter().enumerate() {
@@ -388,15 +393,15 @@ impl LayoutEngine {
                     continue;
                 }
 
-                // COMDAT dedup. Checked before the ICF aliasing below so that a
-                // folded section also claims its group (a later copy would
-                // otherwise reintroduce the discarded bytes). A garbage
-                // collected first copy never claims anything, leaving the
-                // group to the next live one.
-                if let Some(group) = sec.comdat_group.as_deref()
-                    && !merged_comdat_groups.insert(group)
-                {
-                    continue;
+                // COMDAT dedup keyed by winning object file index.
+                if let Some(group) = sec.comdat_group.as_deref() {
+                    if let Some(&winner_file) = merged_comdat_groups.get(group) {
+                        if winner_file != f_idx {
+                            continue;
+                        }
+                    } else {
+                        merged_comdat_groups.insert(group, f_idx);
+                    }
                 }
 
                 // ICF-folded section: alias to the canonical section's placement
@@ -2118,6 +2123,32 @@ impl LayoutEngine {
                 };
 
                 // 1. Relocate and retain live input COFF `.pdata` entries (e.g. `adesh_runtime.lib`)
+                let resolve_pdata_reloc = |f_idx: usize,
+                                           reloc: &crate::relocation::Relocation|
+                 -> Option<u64> {
+                    if let Some(si) = reloc.symbol_index
+                        && let Some(sym) = objects.get(f_idx).and_then(|o| o.symbols.get(si))
+                    {
+                        if sym.is_defined {
+                            if let Some(ts) = sym.section_index {
+                                // Never fall back to name-based `.text` lookup when the
+                                // referenced COFF section was GC'd or skipped as a duplicate
+                                // COMDAT: doing so would hijack an unrelated live section's RVA.
+                                return sec_va_map.get(&(f_idx, ts)).map(|&base| base + sym.value);
+                            }
+                            if !sym.is_local() {
+                                return symbol_va_map.get(&sym.name).copied();
+                            }
+                            return None;
+                        }
+                        return symbol_va_map.get(&sym.name).copied();
+                    }
+                    file_local_va_map
+                        .get(&(f_idx, reloc.symbol_name.as_str()))
+                        .copied()
+                        .or_else(|| symbol_va_map.get(&reloc.symbol_name).copied())
+                };
+
                 for &(f_idx, s_idx) in &input_pdata_sections {
                     let sec = &objects[f_idx].sections[s_idx];
                     if !sec.is_live {
@@ -2134,6 +2165,7 @@ impl LayoutEngine {
                         let mut unwind_rva = u32::from_le_bytes(
                             sec.data[entry_off + 8..entry_off + 12].try_into().unwrap(),
                         );
+                        let mut entry_valid = true;
                         for reloc in &sec.relocations {
                             let r_off = reloc.offset as usize;
                             if r_off != entry_off
@@ -2142,23 +2174,24 @@ impl LayoutEngine {
                             {
                                 continue;
                             }
-                            let (sym_va_opt, _) =
-                                resolve_sym_va(Some(f_idx), reloc.symbol_index, &reloc.symbol_name);
-                            if let Some(sym_va) = sym_va_opt {
-                                let rva = ((sym_va as i64)
-                                    .wrapping_add(reloc.addend)
-                                    .wrapping_sub(target.image_base as i64))
-                                    as u32;
-                                if r_off == entry_off {
-                                    begin_rva = rva;
-                                } else if r_off == entry_off + 4 {
-                                    end_rva = rva;
-                                } else {
-                                    unwind_rva = rva;
-                                }
+                            let Some(sym_va) = resolve_pdata_reloc(f_idx, reloc) else {
+                                entry_valid = false;
+                                break;
+                            };
+                            let rva = ((sym_va as i64)
+                                .wrapping_add(reloc.addend)
+                                .wrapping_sub(target.image_base as i64))
+                                as u32;
+                            if r_off == entry_off {
+                                begin_rva = rva;
+                            } else if r_off == entry_off + 4 {
+                                end_rva = rva;
+                            } else {
+                                unwind_rva = rva;
                             }
                         }
-                        if begin_rva != 0
+                        if entry_valid
+                            && begin_rva != 0
                             && end_rva > begin_rva
                             && unwind_rva != 0
                             && covered_begin_rvas.insert(begin_rva)

@@ -246,6 +246,53 @@ impl GarbageCollector {
             }
         }
 
+        // Drop `.pdata` / `.pdata$` sections that contain no live RUNTIME_FUNCTION entries
+        // so dead associative COMDAT `.pdata` sections cannot claim COMDAT groups during layout.
+        for (f_idx, obj) in objects.iter().enumerate() {
+            for (s_idx, sec) in obj.sections.iter().enumerate() {
+                if !(sec.name == ".pdata" || sec.name.starts_with(".pdata$"))
+                    || !live_sections.contains(&(f_idx, s_idx))
+                {
+                    continue;
+                }
+                let resolve_target =
+                    |reloc: &crate::relocation::Relocation| -> Option<(usize, usize)> {
+                        if let Some(si) = reloc.symbol_index
+                            && let Some(sym) = obj.symbols.get(si)
+                            && sym.is_defined
+                        {
+                            if sym.is_local() {
+                                return sym.section_index.map(|ts| (f_idx, ts));
+                            } else if let Some(&pair) = global_defs.get(sym.name.as_str()) {
+                                return Some(pair);
+                            }
+                        }
+                        file_local_defs
+                            .get(&(f_idx, reloc.symbol_name.as_str()))
+                            .map(|&ts| (f_idx, ts))
+                            .or_else(|| global_defs.get(reloc.symbol_name.as_str()).copied())
+                    };
+                let mut any_live = false;
+                let mut entry_off = 0usize;
+                while entry_off + 12 <= sec.data.len() {
+                    let begin_live = sec
+                        .relocations
+                        .iter()
+                        .find(|r| r.offset as usize == entry_off)
+                        .and_then(&resolve_target)
+                        .is_some_and(|pair| live_sections.contains(&pair));
+                    if begin_live {
+                        any_live = true;
+                        break;
+                    }
+                    entry_off += 12;
+                }
+                if !any_live {
+                    live_sections.remove(&(f_idx, s_idx));
+                }
+            }
+        }
+
         // 3. Mark unreachable sections as dead
         let mut removed_count = 0;
         for (f_idx, obj) in objects.iter_mut().enumerate() {

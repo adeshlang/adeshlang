@@ -645,10 +645,7 @@ impl PeReader {
                     continue;
                 }
                 if comdat_select.get(i).copied().flatten() == Some(IMAGE_COMDAT_SELECT_ASSOCIATIVE)
-                    && let Some(assoc) = comdat_assoc.get(i).copied().flatten()
-                    && let Some(Some(key)) = group_keys.get(assoc)
                 {
-                    group_keys[i] = Some(key.clone());
                     continue;
                 }
                 let leader = obj.symbols.iter().find(|s| {
@@ -659,6 +656,25 @@ impl PeReader {
                         && matches!(s.binding, SymbolBinding::Global | SymbolBinding::Weak)
                 });
                 group_keys[i] = leader.map(|s| s.name.clone());
+            }
+            for _ in 0..4 {
+                let mut changed = false;
+                for (i, sec) in obj.sections.iter().enumerate() {
+                    if (sec.flags & flags::COMDAT) == 0 || group_keys[i].is_some() {
+                        continue;
+                    }
+                    if comdat_select.get(i).copied().flatten()
+                        == Some(IMAGE_COMDAT_SELECT_ASSOCIATIVE)
+                        && let Some(assoc) = comdat_assoc.get(i).copied().flatten()
+                        && let Some(Some(key)) = group_keys.get(assoc)
+                    {
+                        group_keys[i] = Some(key.clone());
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
             }
 
             for (i, key) in group_keys.into_iter().enumerate() {
