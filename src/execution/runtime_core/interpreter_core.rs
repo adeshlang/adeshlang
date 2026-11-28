@@ -9258,7 +9258,13 @@ impl Interpreter {
                     self.define_at(env, alias.clone(), obj, None);
                     return Ok(Flow::Next);
                 }
-                let full = resolve_path(path, module_id);
+                let effective_module_id =
+                    if module_id == "<module>" && !loader.root.as_os_str().is_empty() {
+                        loader.root.join("<module>").to_string_lossy().into_owned()
+                    } else {
+                        module_id.to_string()
+                    };
+                let full = resolve_path(path, &effective_module_id);
                 // importing: path resolved
                 if let Some(v) = loader.cache.get(&full) {
                     if let Value::Object(m) = v {
@@ -9965,7 +9971,13 @@ impl Interpreter {
                     self.define_at(env, alias.clone(), obj, None);
                     return Ok(Flow::Next);
                 }
-                let full = resolve_path(path, module_id);
+                let effective_module_id =
+                    if module_id == "<module>" && !loader.root.as_os_str().is_empty() {
+                        loader.root.join("<module>").to_string_lossy().into_owned()
+                    } else {
+                        module_id.to_string()
+                    };
+                let full = resolve_path(path, &effective_module_id);
                 let obj = if let Some(v) = loader.cache.get(&full) {
                     v.clone()
                 } else if full.ends_with(".wasm") {
@@ -10520,7 +10532,13 @@ impl Interpreter {
                 {
                     "stdlib:Regex".to_string()
                 } else {
-                    resolve_path(path, module_id)
+                    let effective_module_id =
+                        if module_id == "<module>" && !loader.root.as_os_str().is_empty() {
+                            loader.root.join("<module>").to_string_lossy().into_owned()
+                        } else {
+                            module_id.to_string()
+                        };
+                    resolve_path(path, &effective_module_id)
                 };
                 let obj = if path == "fs" || path == "std:fs" || path == "FS" || path == "std:FS" {
                     let registry = crate::stdlib::create_stdlib();
