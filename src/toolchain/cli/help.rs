@@ -1165,6 +1165,11 @@ CROSS-COMPILATION:
       riscv64gc-unknown-linux-gnu  RISC-V 64 (LP64D)
       wasm32-unknown-wasi          WebAssembly (WASI)
       wasm32-unknown-unknown       WebAssembly (no WASI)
+      i686-unknown-linux-gnu       Linux x86-32 (IA-32)
+      i8086-unknown-dos            DOS 16-bit (.COM / MZ .EXE)
+      avr-unknown-unknown          AVR ATmega328P (avr5, ELF / Intel HEX)
+      atmega2560-unknown-unknown   AVR ATmega2560 (avr6, ELF / Intel HEX)
+      dsp56000-unknown-unknown     Motorola DSP56000 (.LOD)
 
     Cross-compilation requires the matching toolchain:
       Linux targets: cross-gcc (e.g. x86_64-linux-gnu-gcc)

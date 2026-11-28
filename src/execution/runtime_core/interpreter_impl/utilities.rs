@@ -111,17 +111,20 @@ pub fn find_file_recursive(start: &Path, target: &str) -> Option<PathBuf> {
             for e in read.filter_map(|r| r.ok()) {
                 let p = e.path();
                 if p.is_file() {
-                    if let Some(s) = p.to_str() {
-                        if s.ends_with(target) {
-                            return Some(p.clone());
-                        }
+                    if let Some(fname) = p.file_name().and_then(|n| n.to_str())
+                        && fname == target
+                    {
+                        return Some(p);
                     }
-                    if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
-                        if fname == target {
-                            return Some(p.clone());
-                        }
+                    if target.contains(['/', '\\']) && p.ends_with(target) {
+                        return Some(p);
                     }
                 } else if p.is_dir() {
+                    if let Some(dname) = p.file_name().and_then(|n| n.to_str())
+                        && matches!(dname, ".git" | "target" | "node_modules")
+                    {
+                        continue;
+                    }
                     stack.push(p);
                 }
             }
@@ -166,6 +169,19 @@ pub fn resolve_path(path: &str, module_id: &str) -> String {
     }
 
     let p = Path::new(path);
+    if p.extension().is_none() {
+        for ext in ["adesh", "adl", "ind"] {
+            let candidate = base.join(p).with_extension(ext);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    } else {
+        let direct = base.join(p);
+        if direct.is_file() {
+            return direct.to_string_lossy().to_string();
+        }
+    }
     let joined: PathBuf = if p.extension().and_then(|e| e.to_str()) == Some("ind") {
         base.join(p)
     } else {
