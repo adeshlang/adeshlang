@@ -27,6 +27,8 @@ fn execution_verified_targets_are_tier_1() {
         "i686-unknown-linux-gnu",
         "i8086-unknown-dos",
         "avr-unknown-unknown",
+        // `avr_atmega2560_builds_avr6_elf_and_hex_and_executes_in_simavr`.
+        "atmega2560-unknown-unknown",
     ] {
         assert_eq!(
             tier_of(triple),

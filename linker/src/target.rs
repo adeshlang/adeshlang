@@ -907,6 +907,16 @@ pub const ADVERTISED_TARGETS: &[AdvertisedTarget] = &[
          no qemu execution",
     ),
     AdvertisedTarget::new(
+        "aarch64-unknown-linux-musl",
+        "Linux ARM64 (musl): same AAPCS64 codegen and ELF structure as the glibc triple; no \
+         runtime archive, no qemu execution",
+    ),
+    AdvertisedTarget::new(
+        "aarch64-pc-windows-msvc",
+        "Windows ARM64: AAPCS64 codegen and PE structure emitted and parsed back; no Windows \
+         ARM runner",
+    ),
+    AdvertisedTarget::new(
         "aarch64-apple-darwin",
         "macOS Apple Silicon Mach-O: dyld bind/rebase/TLV emitted and parsed back; the AOT \
          suites run an image on this arch but assert no binding at run time",
@@ -952,6 +962,11 @@ pub const ADVERTISED_TARGETS: &[AdvertisedTarget] = &[
         "AVR 8-bit Harvard MCU (ATmega328P avr5): ELF32/HEX firmware executes under simavr in CI",
     ),
     AdvertisedTarget::new(
+        "atmega2560-unknown-unknown",
+        "AVR 8-bit Harvard MCU (ATmega2560 avr6, 256 KiB Flash): ELF32 and Extended Linear \
+         Address Intel HEX firmware executes under simavr in CI",
+    ),
+    AdvertisedTarget::new(
         "dsp56000-unknown-unknown",
         "Motorola DSP56000 (24-bit fixed-point DSP): experimental 24-bit ISA backend & Motorola .LOD emission tested (no simulator on host)",
     ),
@@ -959,6 +974,49 @@ pub const ADVERTISED_TARGETS: &[AdvertisedTarget] = &[
         "i686-pc-windows-gnu",
         "Windows x86-32: IA-32 backend exists, but PE32 emission is explicitly refused \
          (UnsupportedFormat); no Windows/Wine execution",
+    ),
+    AdvertisedTarget::new(
+        "i686-pc-windows-msvc",
+        "Windows x86-32 (MSVC): IA-32 backend exists, but PE32 emission is explicitly refused \
+         (UnsupportedFormat); no Windows/Wine execution",
+    ),
+    AdvertisedTarget::new(
+        "i686-unknown-linux-musl",
+        "Linux x86-32 (musl): format declared, no CI-run link or execution test (only the glibc \
+         triple runs under qemu-i386)",
+    ),
+    AdvertisedTarget::new(
+        "thumbv6m-none-eabi",
+        "ARM Cortex-M0/M0+: return-only (Nop/Return -> bx lr) proof-of-concept shared with \
+         thumbv7em; function bodies are refused, no firmware link or execution",
+    ),
+    AdvertisedTarget::new(
+        "powerpc64-unknown-linux-gnu",
+        "PowerPC 64 BE: format declared, no backend",
+    ),
+    AdvertisedTarget::new(
+        "mips-unknown-linux-gnu",
+        "MIPS 32: format declared, no backend",
+    ),
+    AdvertisedTarget::new(
+        "mips64-unknown-linux-gnuabi64",
+        "MIPS 64: format declared, no backend",
+    ),
+    AdvertisedTarget::new(
+        "loongarch64-unknown-linux-gnu",
+        "LoongArch 64: format declared, no backend",
+    ),
+    AdvertisedTarget::new(
+        "sparc64-unknown-linux-gnu",
+        "SPARC V9 (64-bit): format declared, no backend",
+    ),
+    AdvertisedTarget::new(
+        "wasm64-unknown-unknown",
+        "WebAssembly memory64: format declared, no backend and no CI-run execution test",
+    ),
+    AdvertisedTarget::new(
+        "x86_64-unknown-freebsd",
+        "FreeBSD x86-64: format declared, no CI-run link or execution test",
     ),
     AdvertisedTarget::new(
         "powerpc64le-unknown-linux-gnu",

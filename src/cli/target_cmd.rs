@@ -270,6 +270,31 @@ mod tests {
     }
 
     #[test]
+    fn target_list_shows_every_low_width_target_and_all_variants() {
+        let list = render_target_list();
+        for triple in [
+            "i686-unknown-linux-gnu",
+            "i8086-unknown-dos",
+            "avr-unknown-unknown",
+            "atmega2560-unknown-unknown",
+            "dsp56000-unknown-unknown",
+        ] {
+            assert!(
+                list.contains(triple),
+                "`adesh target list` must show {triple}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_advertised_target_has_info() {
+        for entry in adesh_linker::target::ADVERTISED_TARGETS {
+            render_target_info(entry.triple)
+                .unwrap_or_else(|e| panic!("`adesh target info {}` failed: {e}", entry.triple));
+        }
+    }
+
+    #[test]
     fn target_capabilities_report_supported_and_unsupported_explicitly() {
         let avr_caps = render_target_capabilities("avr-unknown-unknown").expect("avr caps");
         assert!(avr_caps.contains("Bare-Metal Embedded"));
