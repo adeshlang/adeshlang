@@ -6,6 +6,9 @@ authors = ["AdeshLang Contributors"]
 description = "Cross-platform hardware, process discovery, and metrics provider (Windows, Linux, macOS) for Adesh Observatory (ARO)"
 license = "Apache-2.0"
 
+[lints]
+workspace = true
+
 [dependencies]
 adesh-monitor-protocol = { path = "../adesh-monitor-protocol" }
 chrono = { version = "0.4" }

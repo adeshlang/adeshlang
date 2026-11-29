@@ -6,6 +6,9 @@ authors = ["AdeshLang Contributors"]
 description = "Interactive terminal user interface (TUI) for Adesh Observatory (ARO)"
 license = "Apache-2.0"
 
+[lints]
+workspace = true
+
 [lib]
 name = "adesh_monitor_tui"
 path = "src/lib.rs"

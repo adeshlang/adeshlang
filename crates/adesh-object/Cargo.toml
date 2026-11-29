@@ -6,6 +6,9 @@ authors = ["AdeshLang Contributors"]
 description = "Universal ADOB (Adesh Native Object Binary) format specification, reader, writer, and validation library"
 license = "Apache-2.0"
 
+[lints]
+workspace = true
+
 [dependencies]
 serde = { version = "1.0", features = ["derive"], optional = true }
 
