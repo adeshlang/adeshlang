@@ -626,3 +626,46 @@ fn test_phase20_cross_target_aot_adob_emission() {
         }
     }
 }
+
+#[test]
+fn test_uncaught_throw_in_entry_exits_through_runtime_on_cooperative_targets() {
+    use adesh_codegen::machine_ir::{MachineInstruction, MachineOperand};
+
+    let src = r#"
+fn boom(): int {
+    throw "uncaught_escape";
+    return 1;
+}
+println(boom());
+"#;
+    let calls_exit_check = |triple: &str| -> bool {
+        let target = TargetDescriptor::from_triple(triple).expect("valid target triple");
+        let hir = parse_and_verify(src);
+        let module = lower_hir_module(&hir, &target).expect("native lowering");
+        let main = module
+            .functions
+            .iter()
+            .find(|f| f.name == "main")
+            .expect("entry function");
+        main.blocks
+            .iter()
+            .flat_map(|b| b.instructions.iter())
+            .any(|i| {
+                matches!(i, MachineInstruction::Call { target: MachineOperand::Symbol(sym), .. }
+                    if sym == "adesh_rt_exit_if_uncaught")
+            })
+    };
+
+    for triple in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+        assert!(
+            calls_exit_check(triple),
+            "{triple}: entry must fail the process when a cooperative throw is never caught"
+        );
+    }
+    for triple in ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
+        assert!(
+            !calls_exit_check(triple),
+            "{triple}: native unwinding already terminates on an unhandled throw"
+        );
+    }
+}

@@ -757,6 +757,28 @@ fn format_exception_value(val: &RuntimeValue) -> String {
     }
 }
 
+/// Terminate the process non-zero when a cooperative-mode `throw` is still pending.
+///
+/// Targets without native two-phase unwinding record the exception in the
+/// per-thread slot and return normally. Nothing consumes it once the entry
+/// function has no enclosing `try`, so the entry function calls this before it
+/// returns to the C runtime.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_exit_if_uncaught() -> i64 {
+    let pending = crate::with_current_exception(|exc| exc.take());
+    if let Some(val) = pending {
+        let mut stderr = std::io::stderr();
+        let _ = writeln!(
+            stderr,
+            "adesh runtime: unhandled exception: {}",
+            format_exception_value(&val)
+        );
+        let _ = stderr.flush();
+        std::process::exit(101);
+    }
+    0
+}
+
 fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
     if current_cleanup_depth() > 0 {
         let mut stderr = std::io::stderr();

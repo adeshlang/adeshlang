@@ -2863,6 +2863,24 @@ impl<'a> FunctionLoweringContext<'a> {
                 .exceptions
     }
 
+    /// Cooperative-exception AOT targets record a `throw` in a per-thread slot and
+    /// return normally, so an exception that no `try` consumed would let the
+    /// process exit 0. The entry function ends the run non-zero instead.
+    fn emit_uncaught_exception_exit(&mut self) {
+        if self.scope.enable_native_unwind
+            && !self.uses_native_unwind()
+            && self.try_stack.is_empty()
+            && !self.is_lambda_body
+            && self
+                .target
+                .arch_descriptor()
+                .runtime_capabilities
+                .exceptions
+        {
+            self.emit_call_with_args("adesh_rt_exit_if_uncaught", &[]);
+        }
+    }
+
     fn is_non_throwing_runtime_helper(symbol: &str) -> bool {
         matches!(
             symbol,
@@ -2886,6 +2904,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "aot_has_exception"
                 | "aot_get_exception"
                 | "aot_clear_exception"
+                | "adesh_rt_exit_if_uncaught"
                 | "adesh_rt_unwind_catch_enter"
                 | "adesh_rt_unwind_cleanup_enter"
                 | "adesh_rt_unwind_cleanup_exit"
@@ -6716,6 +6735,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     None
                 };
                 self.emit_exit_scopes_down_to_non_destructive(0, ret_var_name);
+                if self.func.name == "main" {
+                    self.emit_uncaught_exception_exit();
+                }
                 if let Some(sret_off) = self.sret_slot {
                     let sret_ptr = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
@@ -13199,6 +13221,9 @@ fn lower_hir_function_inner(
             ctx.run_defers();
             ctx.cleanup_all_local_handles(None);
             ctx.exit_all_tracked_scopes();
+            if ctx.func.name == "main" {
+                ctx.emit_uncaught_exception_exit();
+            }
             if let Some(sret_off) = ctx.sret_slot {
                 let sret_ptr = ctx.func.alloc_vreg();
                 ctx.emit(MachineInstruction::Move {
@@ -14467,7 +14492,10 @@ fn lower_hir_module_internal(
                             ctx.emit_global_store(&sym, vreg, is_tls);
                         }
                     }
-                    _ => ctx.lower_statement(stmt),
+                    _ => {
+                        ctx.lower_statement(stmt);
+                        ctx.emit_uncaught_exception_exit();
+                    }
                 }
             }
             let last_is_ret = ctx
@@ -14481,6 +14509,7 @@ fn lower_hir_module_internal(
                 ctx.run_defers();
                 ctx.cleanup_all_local_handles(None);
                 ctx.exit_all_tracked_scopes();
+                ctx.emit_uncaught_exception_exit();
                 let ret_reg = ctx.return_reg();
                 ctx.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
