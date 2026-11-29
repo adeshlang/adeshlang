@@ -1,7 +1,8 @@
 # Adesh Toolchain Capabilities Matrix
 
 **Generated:** 2026-10-05 (Phase 0 documentation truth-reset revision)
-**Last updated:** 2026-11-28 (Phase 19 final stabilization reconciliation: Linux x86-64 ELF unwinding + native stdlib ADOB verified on target platform; Windows x64 SEH structurally verified and queued for `windows-pe-gate` CI; i8086 32-bit pair-legalized subset verified in `dosbox-x`; WASM `throw` trap + `try/catch` refusal; workspace `fmt` and `clippy -D warnings` enforced in CI).
+**Last updated:** 2026-11-29 (Phase 20 Native Async Runtime & Coroutine State-Machine Compiler: Linux x86-64 Interpreter/NJIT/AOT native async runtime (`epoll`, work-stealing executor, timers, TCP/UDP, channels, sync, TLS, `std:async`/`std:sync`/`std:channel`/`std:net` ADOB archives, `--async-stats`/`--async-trace`) verified on target platform; WASM/WASI pure async/await verified via `wasmtime` with `WASM-ASYNC-E001` capability guards; Windows IOCP and macOS `kqueue` async runtime wired into `windows-pe-gate` and `macho-dyld-gate` CI).
+Earlier: 2026-11-28 (Phase 19 final stabilization reconciliation: Linux x86-64 ELF unwinding + native stdlib ADOB verified on target platform; Windows x64 SEH structurally verified and queued for `windows-pe-gate` CI; i8086 32-bit pair-legalized subset verified in `dosbox-x`; WASM `throw` trap + `try/catch` refusal; workspace `fmt` and `clippy -D warnings` enforced in CI).
 Earlier: 2026-11-27 (reconciled i686 Tier 1 verified subset, x87 `f64`, static single-thread Variant II TLS, 64-bit helper marshalling, explicit PE32/dynamic-ELF32/`i64`/`f32`/aggregate refusals).
 Earlier: 2026-11-02 (Phase 11 tier realignment: the *CI tier* column is
 the tier `linker/src/target.rs` reports, and `adesh target list` /

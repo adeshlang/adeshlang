@@ -1,7 +1,8 @@
 # Adesh Native Production Toolchain — Architecture Gaps Analysis
 
 **Generated:** 2026-10-05 (Phase 0 documentation truth-reset revision)
-**Last updated:** 2026-11-20 (§1.5: `Arch::X86` → `X86Arch` silent-fallback gap
+**Last updated:** 2026-11-29 (Phase 20 closed the native async runtime, coroutine state-machine lowering, native `std:async`/`std:sync`/`std:channel`/`std:net` ADOB stdlib, Linux `epoll`/macOS `kqueue`/Windows `IOCP` async I/O, and ELF `SYS_exit_group` multithreaded exit gaps; see `docs/phase20/PHASE_20_FINAL_CERTIFICATION.md`. Remaining async gaps: optional Linux `io_uring`, native async TLS/HTTP client layers, and target-runner execution on GitHub macOS/Windows CI.)
+Earlier: 2026-11-20 (§1.5: `Arch::X86` → `X86Arch` silent-fallback gap
 marked **closed** in docs to match `linker/src/arch/mod.rs` / `CURRENT_STATE.md`
 §0.14; earlier 2026-11-05: §3.5: the `x86_64-apple-darwin` link blocker is **closed**,
 and it was never the writer's fault — the x86_64 backend materialized a symbol address as
