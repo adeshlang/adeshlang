@@ -418,7 +418,11 @@ mod win64_seh {
     }
 
     pub fn resume_unwind(exc_ptr: u64) -> ! {
-        if let Some(mut state) = RESUME_STATES.lock().remove(&thread_key()) {
+        // Release the map lock before `RtlUnwindEx`, which does not return: a
+        // guard held in an `if let` scrutinee would stay locked and deadlock the
+        // next cleanup or rethrow that touches `RESUME_STATES`.
+        let saved_state = RESUME_STATES.lock().remove(&thread_key());
+        if let Some(mut state) = saved_state {
             let final_exc = if exc_ptr != 0 { exc_ptr } else { state.exc_ptr };
             unsafe {
                 RtlUnwindEx(
