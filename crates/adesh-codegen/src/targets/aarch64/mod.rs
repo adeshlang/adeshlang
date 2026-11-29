@@ -1664,6 +1664,30 @@ impl CodegenBackend for AArch64Backend {
 
         obj.add_section(text_sec);
         super::emit_module_data_sections(&mut obj, module);
+        // Every call/symbol the encoder referenced that this object does not
+        // define must be an explicit undefined symbol so downstream tooling
+        // (stdlib shim selection, linker diagnostics) sees the full import set.
+        let mut undefined: Vec<String> = module.imports.clone();
+        for reloc in &obj.sections[0].relocations {
+            if !undefined.contains(&reloc.symbol_name) {
+                undefined.push(reloc.symbol_name.clone());
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for name in undefined {
+            if name.is_empty()
+                || name.starts_with("__str_")
+                || obj.symbols.iter().any(|s| s.name == name)
+                || !seen.insert(name.clone())
+            {
+                continue;
+            }
+            obj.add_import(name.clone());
+            obj.add_symbol(
+                AdobSymbol::new_undefined(0, name, SymbolKind::Import)
+                    .with_binding(SymbolBinding::Global),
+            );
+        }
         Ok(obj)
     }
 }

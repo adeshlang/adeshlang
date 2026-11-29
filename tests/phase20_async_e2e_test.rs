@@ -610,6 +610,19 @@ fn test_phase20_cross_target_aot_adob_emission() {
             AdobValidator::validate(&std_adob).unwrap_or_else(|e| {
                 panic!("{triple} program {idx} stdlib ADOB validation failed: {e}")
             });
+            assert!(
+                !referenced_std.is_empty(),
+                "{triple} program {idx}: emitted ADOB must list its adesh_std_* imports as undefined symbols"
+            );
+            for name in &referenced_std {
+                assert!(
+                    std_adob
+                        .symbols
+                        .iter()
+                        .any(|s| s.name == *name && s.section_index.is_some()),
+                    "{triple} program {idx}: stdlib ADOB does not define `{name}`"
+                );
+            }
         }
     }
 }
