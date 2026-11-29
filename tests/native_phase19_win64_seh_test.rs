@@ -1099,14 +1099,15 @@ fn win64_seh_repeated_unwind_deadlock_free_and_payload_ownership() {
         }
 
         fn deep_mid(n: int): int {
+            let mid_buf = alloc(32);
             defer {
-                try {
-                    throw 7;
-                } catch (inner) {
-                    let _ok = inner;
-                }
+                let _probe = mid_buf;
             }
-            return deep_leaf(n);
+            try {
+                return deep_leaf(n);
+            } catch (e) {
+                throw e;
+            }
         }
 
         fn main(): int {

@@ -98,6 +98,23 @@ impl HostSymbolResolver for StandardHostSymbolResolver {
                 fn dlsym(handle: *mut std::ffi::c_void, symbol: *const i8)
                 -> *mut std::ffi::c_void;
             }
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            ))]
+            const RTLD_DEFAULT: *mut std::ffi::c_void = (-2isize) as *mut std::ffi::c_void;
+            #[cfg(not(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            )))]
             const RTLD_DEFAULT: *mut std::ffi::c_void = std::ptr::null_mut();
 
             if let Ok(c_name) = CString::new(name) {
@@ -233,6 +250,23 @@ impl JitMemoryBlock {
             const PROT_READ: i32 = 0x1;
             const PROT_WRITE: i32 = 0x2;
             const MAP_PRIVATE: i32 = 0x02;
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            ))]
+            const MAP_ANONYMOUS: i32 = 0x1000;
+            #[cfg(not(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            )))]
             const MAP_ANONYMOUS: i32 = 0x20;
             const MAP_FAILED: *mut std::ffi::c_void = !0 as *mut std::ffi::c_void;
 

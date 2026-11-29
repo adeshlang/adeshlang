@@ -14,6 +14,7 @@ use adesh_codegen::targets::create_backend;
 use adesh_object::TargetDescriptor;
 use adesh_object::validator::AdobValidator;
 use adesh_object::writer::AdobWriter;
+#[cfg(target_arch = "x86_64")]
 use adeshlang::backends::jit::native::execute_hir_with_adesh_native_jit_result;
 use adeshlang::backends::native::lower::lower_hir_module;
 use adeshlang::parsing::hir::HirModule;
@@ -64,7 +65,8 @@ fn compile_and_run_aot(src: &str, test_name: &str) -> (String, i32) {
     }
 
     let mut backend = create_backend(target.clone()).expect("backend creation");
-    let adob = backend.emit_object(&native_mod).expect("ADOB emission");
+    let lowered_mod = backend.lower_module(&native_mod).expect("backend lowering");
+    let adob = backend.emit_object(&lowered_mod).expect("ADOB emission");
     AdobValidator::validate(&adob).expect("emitted ADOB must validate");
 
     let dir = std::env::temp_dir().join("adesh_phase20_aot");
