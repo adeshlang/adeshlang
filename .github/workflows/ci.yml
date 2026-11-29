@@ -99,11 +99,12 @@ jobs:
           cargo test --test native_phase19_memory_lifetime_test -- --nocapture --test-threads=1
           cargo test --test native_phase19_win64_seh_test -- --nocapture --test-threads=1
 
-      # Phase 20: Native async runtime, coroutine lowering, NJIT/AOT/WASM parity & diagnostics.
-      - name: Host smoke (Phase 20 async E2E & parity)
+      # Phase 20: Native async runtime, coroutine lowering, NJIT/AOT/WASM parity & diagnostics, and CLI CFG E0502 regressions.
+      - name: Host smoke (Phase 20 async E2E, parity & CLI exception CFG)
         run: |
           cargo test --test phase20_async_e2e_test -- --nocapture --test-threads=1
           cargo test --test phase20_backend_parity_test -- --nocapture --test-threads=1
+          cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
 
       - name: Display sccache stats
         if: always()
@@ -165,7 +166,7 @@ jobs:
         run: |
           cargo test --no-fail-fast --test native_phase3_linux_e2e_test --test native_phase8_dynamic_elf_test --test native_phase8_tls_ehframe_test -- --test-threads=1
           cargo test --no-fail-fast --test phase19_differential_parity_test --test phase19_security_perf_test --test native_phase19_memory_lifetime_test --test native_phase19_runtime_bounds_test --test native_phase19_stdlib_test --test native_phase19_win64_seh_test --test day1_regressions -- --test-threads=1
-          cargo test --no-fail-fast --test phase20_async_e2e_test --test phase20_backend_parity_test -- --test-threads=1
+          cargo test --no-fail-fast --test phase20_async_e2e_test --test phase20_backend_parity_test --test cli_exception_cfg_regression_test -- --test-threads=1
           timeout 180 cargo test --test phase20_stress_security_test -- --nocapture
           cargo test --no-fail-fast --test wasm_wasmtime_execution_test --test wasm_wasi_compiler_test --test wasm_standalone_source_test --test wasm_syntax_regressions
           cargo test --no-fail-fast -p adesh-codegen --test wasm_standalone_exec
@@ -314,12 +315,15 @@ jobs:
           ADESH_REQUIRE_FOREIGN_EXEC: "1"
         run: cargo test --test native_phase18_source_tls_test -- --nocapture --test-threads=1 phase18_thread_local_exits_42_on_macos_host
 
-      # Phase 20: Native async runtime (kqueue reactor, work-stealing executor, timers, TCP/UDP, sync, stress).
-      - name: Phase 20 native async runtime (macOS kqueue + stress)
+      # Phase 20: Native async runtime (kqueue reactor, work-stealing executor, timers, TCP/UDP, sync, E2E, parity, stress, CLI CFG).
+      - name: Phase 20 native async runtime (macOS kqueue, E2E, parity, stress & CLI CFG)
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p adesh-runtime --lib async_rt -- --nocapture
+          cargo test -p adesh-runtime --test phase20_runtime_tests -- --nocapture --test-threads=1
+          cargo test --test phase20_async_e2e_test -- --nocapture --test-threads=1
+          cargo test --test phase20_backend_parity_test -- --nocapture --test-threads=1
           cargo test --test phase20_stress_security_test -- --nocapture
+          cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
 
       - name: Upload Mach-O failure diagnostics
         if: failure()
@@ -404,13 +408,16 @@ jobs:
           ADESH_REQUIRE_FOREIGN_EXEC: "1"
         run: cargo test --test native_phase19_win64_seh_test -- --nocapture --test-threads=1
 
-      # Phase 20: Native async runtime (IOCP reactor, work-stealing executor, timers, TCP/UDP, stress & parity).
-      - name: Phase 20 native async runtime (Windows IOCP, stress & parity)
+      # Phase 20: Native async runtime (IOCP reactor, WinSock2 TCP/UDP, work-stealing executor, timers, sync, E2E, parity, stress, CLI CFG).
+      - name: Phase 20 native async runtime (Windows IOCP, E2E, parity, stress & CLI CFG)
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          cargo test -p adesh-runtime --lib async_rt -- --nocapture
+          cargo test -p adesh-runtime --test phase20_runtime_tests -- --nocapture --test-threads=1
+          cargo test --test phase20_async_e2e_test -- --nocapture --test-threads=1
+          cargo test --test phase20_backend_parity_test -- --nocapture --test-threads=1
           cargo test --test phase20_stress_security_test -- --nocapture
-          cargo test --test phase20_backend_parity_test -- --nocapture
+          cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
 
       - name: Upload Windows PE/SEH failure diagnostics
         if: failure()

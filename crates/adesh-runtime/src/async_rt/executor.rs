@@ -275,6 +275,10 @@ impl<T> JoinHandle<T> {
         }
     }
 
+    pub(crate) fn abort_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.cancel_fn.clone()
+    }
+
     /// Block the current OS thread until the task finishes (for sync callers).
     pub fn join_blocking(self) -> Result<T, JoinError> {
         self.slot.join_blocking()
@@ -1220,6 +1224,16 @@ impl AsyncRuntime {
                     task.request_cancel();
                 }
             }
+        }
+        let pending_tasks: Vec<Arc<ScheduledTask>> = {
+            if let Ok(mut reg) = self.core.task_registry.lock() {
+                reg.drain().filter_map(|(_, w)| w.upgrade()).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        for task in pending_tasks {
+            task.request_cancel();
         }
 
         self.core.notify_all();

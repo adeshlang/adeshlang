@@ -65,6 +65,11 @@ impl AsyncTcpListener {
     /// Bind a new nonblocking TCP listener to `addr`.
     pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<Self> {
         let reactor = global_io_reactor()?;
+        Self::bind_on(addr, reactor)
+    }
+
+    /// Bind a new nonblocking TCP listener to `addr` registered on a specific reactor.
+    pub fn bind_on<A: ToSocketAddrs>(addr: A, reactor: &'static IoReactor) -> io::Result<Self> {
         let inner = TcpListener::bind(addr)?;
         inner.set_nonblocking(true)?;
         let token = reactor.register(raw_handle_tcp_listener(&inner), Interest::READABLE)?;
@@ -96,13 +101,19 @@ impl AsyncTcpListener {
                     global_metrics()
                         .io_ops
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    match AsyncTcpStream::from_std(stream) {
+                    match AsyncTcpStream::from_std_on(stream, self.reactor) {
                         Ok(async_stream) => return Poll::Ready(Ok((async_stream, addr))),
                         Err(e) => return Poll::Ready(Err(e)),
                     }
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if self.reactor.is_shutdown() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "I/O reactor is shut down",
+                        )));
+                    }
                     self.reactor.register_read_waker(self.token, cx.waker());
                     return Poll::Pending;
                 }
@@ -142,6 +153,11 @@ impl AsyncTcpStream {
     /// Wrap an existing `std::net::TcpStream` into a nonblocking reactor-registered stream.
     pub fn from_std(stream: TcpStream) -> io::Result<Self> {
         let reactor = global_io_reactor()?;
+        Self::from_std_on(stream, reactor)
+    }
+
+    /// Wrap an existing `std::net::TcpStream` registered on a specific reactor.
+    pub fn from_std_on(stream: TcpStream, reactor: &'static IoReactor) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         let token = reactor.register(raw_handle_tcp_stream(&stream), Interest::BOTH)?;
         Ok(Self {
@@ -222,6 +238,12 @@ impl AsyncRead for AsyncTcpStream {
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if self.reactor.is_shutdown() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "I/O reactor is shut down",
+                        )));
+                    }
                     self.reactor.register_read_waker(self.token, cx.waker());
                     return Poll::Pending;
                 }
@@ -253,6 +275,12 @@ impl AsyncWrite for AsyncTcpStream {
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if self.reactor.is_shutdown() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "I/O reactor is shut down",
+                        )));
+                    }
                     self.reactor.register_write_waker(self.token, cx.waker());
                     return Poll::Pending;
                 }
@@ -287,6 +315,10 @@ pub struct AsyncUdpSocket {
 impl AsyncUdpSocket {
     pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<Self> {
         let reactor = global_io_reactor()?;
+        Self::bind_on(addr, reactor)
+    }
+
+    pub fn bind_on<A: ToSocketAddrs>(addr: A, reactor: &'static IoReactor) -> io::Result<Self> {
         let inner = UdpSocket::bind(addr)?;
         inner.set_nonblocking(true)?;
         let token = reactor.register(raw_handle_udp(&inner), Interest::BOTH)?;
@@ -343,6 +375,12 @@ impl Future for UdpSendToFuture<'_> {
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if self.socket.reactor.is_shutdown() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "I/O reactor is shut down",
+                        )));
+                    }
                     self.socket
                         .reactor
                         .register_write_waker(self.socket.token, cx.waker());
@@ -375,6 +413,12 @@ impl Future for UdpRecvFromFuture<'_> {
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if this.socket.reactor.is_shutdown() {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "I/O reactor is shut down",
+                        )));
+                    }
                     this.socket
                         .reactor
                         .register_read_waker(this.socket.token, cx.waker());

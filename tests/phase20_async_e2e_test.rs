@@ -33,16 +33,25 @@ fn parse_and_verify(src: &str) -> HirModule {
     hir
 }
 
+#[cfg(target_arch = "x86_64")]
 fn run_njit(src: &str) -> i64 {
     let hir = parse_and_verify(src);
     execute_hir_with_adesh_native_jit_result(&hir, None).expect("NJIT execution failed")
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn compile_and_run_aot(src: &str, test_name: &str) -> (String, i32) {
     let hir = parse_and_verify(src);
     let triple_str = if cfg!(target_os = "windows") {
         "x86_64-pc-windows-msvc"
+    } else if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-apple-darwin"
+        }
+    } else if cfg!(target_arch = "aarch64") {
+        "aarch64-unknown-linux-gnu"
     } else {
         "x86_64-unknown-linux-gnu"
     };
@@ -145,6 +154,7 @@ fn compile_and_run_aot(src: &str, test_name: &str) -> (String, i32) {
     (stdout, code)
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_basic_and_nested_async() {
     let src = r#"
@@ -164,6 +174,7 @@ fn test_phase20_njit_basic_and_nested_async() {
     assert_eq!(run_njit(src), 28);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_anf_nested_await_and_loops() {
     let src = r#"
@@ -186,6 +197,7 @@ fn test_phase20_njit_anf_nested_await_and_loops() {
     assert_eq!(run_njit(src), 52);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_spawn_and_await_concurrent_tasks() {
     let src = r#"
@@ -205,6 +217,7 @@ fn test_phase20_njit_spawn_and_await_concurrent_tasks() {
     assert_eq!(run_njit(src), 50);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_timer_sleep_and_cancellation() {
     let src = r#"
@@ -225,6 +238,7 @@ fn test_phase20_njit_timer_sleep_and_cancellation() {
     assert_eq!(run_njit(src), 11);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_channels_bounded_and_oneshot() {
     let src = r#"
@@ -253,6 +267,7 @@ fn test_phase20_njit_channels_bounded_and_oneshot() {
     assert_eq!(run_njit(src), 52);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_sync_mutex_semaphore_notify_and_tls() {
     let src = r#"
@@ -282,6 +297,7 @@ fn test_phase20_njit_sync_mutex_semaphore_notify_and_tls() {
     assert_eq!(run_njit(src), 99);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_async_tcp_loopback() {
     let src = r#"
@@ -310,6 +326,7 @@ fn test_phase20_njit_async_tcp_loopback() {
     assert_eq!(run_njit(src), 10);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_async_udp_loopback() {
     let src = r#"
@@ -329,6 +346,7 @@ fn test_phase20_njit_async_udp_loopback() {
     assert_eq!(run_njit(src), 10);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_phase20_njit_defer_in_async() {
     let src = r#"
@@ -350,7 +368,7 @@ fn test_phase20_njit_defer_in_async() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn test_phase20_aot_standalone_async_executable() {
     let src = r#"
         import "std:async" as rt;
@@ -380,7 +398,7 @@ fn test_phase20_aot_standalone_async_executable() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn test_phase20_aot_standalone_async_tcp_loopback() {
     let src = r#"
         import "std:net" as net;

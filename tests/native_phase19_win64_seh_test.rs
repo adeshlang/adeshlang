@@ -1081,6 +1081,64 @@ fn win64_seh_double_exception_in_cleanup_aborts() {
     );
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn win64_seh_repeated_unwind_deadlock_free_and_payload_ownership() {
+    let src = r#"
+        extern "C" fn adesh_rt_tracked_count() -> int;
+
+        fn deep_leaf(n: int): int {
+            let local_buf = alloc(48);
+            defer {
+                let _probe = local_buf;
+            }
+            if n % 2 == 0 {
+                throw n + 100;
+            }
+            return n + 1;
+        }
+
+        fn deep_mid(n: int): int {
+            defer {
+                try {
+                    throw 7;
+                } catch (inner) {
+                    let _ok = inner;
+                }
+            }
+            return deep_leaf(n);
+        }
+
+        fn main(): int {
+            let baseline = adesh_rt_tracked_count();
+            let sum = 0;
+            let i = 0;
+            while i < 20 {
+                try {
+                    sum = sum + deep_mid(i);
+                } catch (e) {
+                    sum = sum + e;
+                }
+                i = i + 1;
+            }
+            // Even i in 0..20 (10 iterations): 100 + 0,2,...,18 -> 1000 + 90 = 1090
+            // Odd i in 0..20 (10 iterations): 2,4,...,20 -> 110
+            // Total = 1200
+            if sum != 1200 { return 1; }
+            if adesh_rt_tracked_count() != baseline { return 2; }
+            return 0;
+        }
+    "#;
+    let out = compile_link_and_run_win64(src, "win64_repeated_unwind_mutex_and_payload");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "win64 repeated unwind / internal cleanup try-catch / payload ownership failed: status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn win64_seh_nested_same_fn_arc_and_xmm_metadata_validates() {
     let src = r#"

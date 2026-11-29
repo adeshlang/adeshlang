@@ -58,7 +58,7 @@ pub type CoroDropFn = unsafe extern "C" fn(frame: *mut u8);
 /// - `0x30` (48): `flags: AtomicU64`
 /// - `0x38` (56): `frame_size: u64`
 /// - `0x40` (64): payload slots (`live_slots * 8` bytes)
-#[repr(C, align(8))]
+#[repr(C, align(16))]
 pub struct CoroFrameHeader {
     pub state: i64,
     pub poll_fn: u64,
@@ -71,8 +71,9 @@ pub struct CoroFrameHeader {
 }
 
 const _: () = assert!(std::mem::size_of::<CoroFrameHeader>() == CORO_HEADER_SIZE);
+const _: () = assert!(std::mem::align_of::<CoroFrameHeader>() == 16);
 
-/// Allocate a zero-initialized coroutine frame with checked bounds.
+/// Allocate a zero-initialized, 16-byte-aligned coroutine frame with checked bounds.
 ///
 /// Returns a null pointer if `total_size < CORO_HEADER_SIZE`, `total_size > MAX_CORO_FRAME_BYTES`,
 /// or allocation fails.
@@ -80,20 +81,23 @@ pub fn alloc_coro_frame(total_size: usize, poll_fn: usize, drop_fn: usize) -> *m
     if !(CORO_HEADER_SIZE..=MAX_CORO_FRAME_BYTES).contains(&total_size) {
         return std::ptr::null_mut();
     }
-    let aligned_size = match total_size.checked_add(7) {
-        Some(v) => v & !7usize,
+    let aligned_size = match total_size.checked_add(15) {
+        Some(v) => v & !15usize,
         None => return std::ptr::null_mut(),
     };
-    let layout = match Layout::from_size_align(aligned_size, 8) {
+    if aligned_size > MAX_CORO_FRAME_BYTES {
+        return std::ptr::null_mut();
+    }
+    let layout = match Layout::from_size_align(aligned_size, 16) {
         Ok(l) => l,
         Err(_) => return std::ptr::null_mut(),
     };
-    // SAFETY: `layout` has non-zero size (>= 64) and valid alignment 8.
+    // SAFETY: `layout` has non-zero size (>= 64) and valid alignment 16.
     let ptr = unsafe { alloc_zeroed(layout) };
     if ptr.is_null() {
         return std::ptr::null_mut();
     }
-    // SAFETY: `ptr` is freshly allocated with at least `CORO_HEADER_SIZE` bytes and 8-byte alignment.
+    // SAFETY: `ptr` is freshly allocated with at least `CORO_HEADER_SIZE` bytes and 16-byte alignment.
     unsafe {
         let hdr = &mut *(ptr as *mut CoroFrameHeader);
         hdr.state = CORO_STATE_INIT;
@@ -146,7 +150,7 @@ pub unsafe fn free_coro_frame(frame: *mut u8) {
         }));
     }
 
-    if let Ok(layout) = Layout::from_size_align(frame_size, 8) {
+    if let Ok(layout) = Layout::from_size_align(frame_size, 16) {
         // SAFETY: `frame` was allocated with `alloc_zeroed(layout)` and `CORO_FLAG_DROPPED` guarantees single free.
         unsafe { dealloc(frame, layout) };
     }

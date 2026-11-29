@@ -584,7 +584,9 @@ impl<T: Clone> Future for BroadcastRecvFuture<'_, T> {
         if st.closed {
             return Poll::Ready(Err(BroadcastRecvError::Closed));
         }
-        st.waiters.push(cx.waker().clone());
+        if !st.waiters.iter().any(|w| w.will_wake(cx.waker())) {
+            st.waiters.push(cx.waker().clone());
+        }
         Poll::Pending
     }
 }

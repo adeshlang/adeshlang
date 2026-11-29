@@ -87,6 +87,8 @@ pub struct IoToken(pub u64);
 struct IoSourceEntry {
     #[allow(dead_code)]
     raw: RawIoHandle,
+    #[cfg(target_os = "macos")]
+    interest: Interest,
     read_wakers: Vec<Waker>,
     write_wakers: Vec<Waker>,
     readable_ready: bool,
@@ -405,6 +407,17 @@ impl IoReactor {
         {
             let _ = h.join();
         }
+        let wakers = {
+            let mut map = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+            let drained: Vec<Waker> = map
+                .drain()
+                .flat_map(|(_, e)| e.read_wakers.into_iter().chain(e.write_wakers))
+                .collect();
+            drained
+        };
+        for w in wakers {
+            w.wake();
+        }
         // SAFETY: Driver thread has exited; closing `wake_fd` and `epoll_fd` exactly once.
         unsafe {
             libc::close(self.wake_fd);
@@ -430,10 +443,7 @@ fn linux_epoll_loop(
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            continue;
+            break;
         }
 
         let mut to_wake: Vec<Waker> = Vec::new();
@@ -567,6 +577,7 @@ impl IoReactor {
                 token,
                 IoSourceEntry {
                     raw,
+                    interest,
                     read_wakers: Vec::new(),
                     write_wakers: Vec::new(),
                     readable_ready: false,
@@ -597,16 +608,17 @@ impl IoReactor {
             });
         }
         // SAFETY: `self.kq_fd` is valid and `changes` holds properly initialized `kevent` structs.
-        if unsafe {
-            libc::kevent(
-                self.kq_fd,
-                changes.as_ptr(),
-                changes.len() as i32,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        } < 0
+        if !changes.is_empty()
+            && unsafe {
+                libc::kevent(
+                    self.kq_fd,
+                    changes.as_ptr(),
+                    changes.len() as i32,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            } < 0
         {
             let err = io::Error::last_os_error();
             if let Ok(mut map) = self.sources.lock() {
@@ -614,42 +626,49 @@ impl IoReactor {
             }
             return Err(err);
         }
+        global_metrics().trace(token, 0, TraceEventKind::IoRegistered);
         Ok(IoToken(token))
     }
 
     pub fn deregister(&self, token: IoToken, raw: RawIoHandle) {
-        let changes = [
-            libc::kevent {
+        let removed = {
+            let mut map = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&token.0)
+        };
+        let interest = removed
+            .as_ref()
+            .map(|e| e.interest)
+            .unwrap_or(Interest::BOTH);
+        // Delete each registered filter individually so ENOENT on one does not
+        // prevent deleting the other.
+        for (enabled, filter) in [
+            (interest.is_readable(), libc::EVFILT_READ),
+            (interest.is_writable(), libc::EVFILT_WRITE),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let change = libc::kevent {
                 ident: raw as usize,
-                filter: libc::EVFILT_READ,
+                filter,
                 flags: libc::EV_DELETE,
                 fflags: 0,
                 data: 0,
                 udata: std::ptr::null_mut(),
-            },
-            libc::kevent {
-                ident: raw as usize,
-                filter: libc::EVFILT_WRITE,
-                flags: libc::EV_DELETE,
-                fflags: 0,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            },
-        ];
-        // SAFETY: Deleting filters on `kq_fd`; errors on already-closed fds are ignored.
-        unsafe {
-            let _ = libc::kevent(
-                self.kq_fd,
-                changes.as_ptr(),
-                changes.len() as i32,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            );
+            };
+            // SAFETY: Deleting registered filter on `kq_fd`; errors on already-closed fds are ignored.
+            unsafe {
+                let _ = libc::kevent(
+                    self.kq_fd,
+                    &change,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                );
+            }
         }
-        if let Ok(mut map) = self.sources.lock()
-            && let Some(entry) = map.remove(&token.0)
-        {
+        if let Some(entry) = removed {
             for w in entry.read_wakers.into_iter().chain(entry.write_wakers) {
                 w.wake();
             }
@@ -672,6 +691,15 @@ impl IoReactor {
             && let Some(h) = drv.take()
         {
             let _ = h.join();
+        }
+        let remaining: Vec<Waker> = {
+            let mut map = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+            map.drain()
+                .flat_map(|(_, e)| e.read_wakers.into_iter().chain(e.write_wakers))
+                .collect()
+        };
+        for w in remaining {
+            w.wake();
         }
         unsafe {
             libc::close(self.wake_write_fd);
@@ -703,6 +731,9 @@ fn macos_kqueue_loop(
         tv_nsec: 250_000_000,
     };
     loop {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
         // SAFETY: `events` buffer has capacity 128; `kq_fd` stays open until this thread exits.
         let n = unsafe {
             libc::kevent(
@@ -715,10 +746,11 @@ fn macos_kqueue_loop(
             )
         };
         if n < 0 {
-            if shutdown.load(Ordering::Acquire) {
-                break;
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
             }
-            continue;
+            break;
         }
         let mut to_wake = Vec::new();
         {
@@ -737,10 +769,12 @@ fn macos_kqueue_loop(
                 }
                 let token = ev.udata as u64;
                 if let Some(entry) = map.get_mut(&token) {
-                    if ev.filter == libc::EVFILT_READ {
+                    let is_err = (ev.flags & libc::EV_ERROR) != 0;
+                    if is_err || ev.filter == libc::EVFILT_READ {
                         entry.readable_ready = true;
                         to_wake.append(&mut entry.read_wakers);
-                    } else if ev.filter == libc::EVFILT_WRITE {
+                    }
+                    if is_err || ev.filter == libc::EVFILT_WRITE {
                         entry.writable_ready = true;
                         to_wake.append(&mut entry.write_wakers);
                     }
@@ -766,8 +800,17 @@ fn macos_kqueue_loop(
 #[cfg(target_os = "windows")]
 impl IoReactor {
     pub fn new() -> io::Result<Self> {
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use std::sync::Once;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Networking::WinSock::{WSADATA, WSAStartup};
         use windows_sys::Win32::System::IO::CreateIoCompletionPort;
+
+        static WINSOCK_INIT: Once = Once::new();
+        WINSOCK_INIT.call_once(|| {
+            // SAFETY: `WSADATA` is zero-initialized and populated by `WSAStartup`.
+            let mut data: WSADATA = unsafe { std::mem::zeroed() };
+            let _ = unsafe { WSAStartup(0x0202, &mut data) };
+        });
 
         // SAFETY: Creating a standalone Windows I/O Completion Port with `INVALID_HANDLE_VALUE`.
         let iocp = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 0) };
@@ -783,7 +826,7 @@ impl IoReactor {
             .name("adesh-io-iocp".to_string())
             .spawn(move || windows_iocp_loop(iocp, src_clone, sd_clone))
             .inspect_err(|_| {
-                unsafe { windows_sys::Win32::Foundation::CloseHandle(iocp) };
+                unsafe { CloseHandle(iocp) };
             })?;
 
         Ok(Self {
@@ -796,7 +839,34 @@ impl IoReactor {
     }
 
     pub fn register(&self, raw: RawIoHandle, _interest: Interest) -> io::Result<IoToken> {
+        use windows_sys::Win32::Networking::WinSock::{
+            INVALID_SOCKET, SO_TYPE, SOL_SOCKET, WSAGetLastError, getsockopt,
+        };
         use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
+
+        if raw == INVALID_SOCKET as RawIoHandle {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Windows socket handle",
+            ));
+        }
+        let mut sock_type: i32 = 0;
+        let mut opt_len: i32 = std::mem::size_of::<i32>() as i32;
+        // SAFETY: `sock_type` and `opt_len` point to valid stack integers.
+        let rc = unsafe {
+            getsockopt(
+                raw as usize,
+                SOL_SOCKET,
+                SO_TYPE,
+                &mut sock_type as *mut i32 as *mut u8,
+                &mut opt_len,
+            )
+        };
+        if rc != 0 {
+            let err = unsafe { WSAGetLastError() };
+            return Err(io::Error::from_raw_os_error(err));
+        }
+
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         {
             let mut map = self.sources.lock().unwrap_or_else(|e| e.into_inner());
@@ -830,6 +900,14 @@ impl IoReactor {
         }
     }
 
+    fn wake_driver_windows(&self) {
+        use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
+        // SAFETY: `self.iocp_handle` remains open until `shutdown()`.
+        unsafe {
+            let _ = PostQueuedCompletionStatus(self.iocp_handle, 0, 0, std::ptr::null());
+        }
+    }
+
     pub fn shutdown(&self) {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
@@ -845,6 +923,15 @@ impl IoReactor {
         {
             let _ = h.join();
         }
+        let remaining: Vec<Waker> = {
+            let mut map = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+            map.drain()
+                .flat_map(|(_, e)| e.read_wakers.into_iter().chain(e.write_wakers))
+                .collect()
+        };
+        for w in remaining {
+            w.wake();
+        }
         unsafe {
             CloseHandle(self.iocp_handle);
         }
@@ -854,6 +941,114 @@ impl IoReactor {
     pub fn raw_iocp_handle(&self) -> isize {
         self.iocp_handle
     }
+
+    /// Post an IOCP overlapped operation whose buffer remains pinned and alive
+    /// until `GetQueuedCompletionStatus` dequeues the `OVERLAPPED` pointer,
+    /// even if the caller cancels the handle early.
+    pub fn post_overlapped_op(&self, buf: Vec<u8>) -> io::Result<Arc<IocpOverlappedOp>> {
+        use windows_sys::Win32::System::IO::PostQueuedCompletionStatus;
+
+        let op = Arc::new(IocpOverlappedOp {
+            overlapped: std::cell::UnsafeCell::new(unsafe { std::mem::zeroed() }),
+            buffer: std::sync::Mutex::new(Some(buf)),
+            completed: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+            waker: Mutex::new(None),
+        });
+        // Retain one strong Arc ref across the OS/IOCP boundary until dequeued.
+        let raw_arc = Arc::into_raw(op.clone());
+        let ov_ptr = unsafe { (*op.overlapped.get()).Internal };
+        let _ = ov_ptr;
+        let overlapped_ptr = op.overlapped.get();
+        // SAFETY: `raw_arc` is transferred into `completion_key = raw_arc as usize`,
+        // and reconstructed by `windows_iocp_loop` on `GetQueuedCompletionStatus`.
+        let ok = unsafe {
+            PostQueuedCompletionStatus(self.iocp_handle, 0, raw_arc as usize, overlapped_ptr)
+        };
+        if ok == 0 {
+            // Reclaim the leaked Arc ref on failure.
+            unsafe { drop(Arc::from_raw(raw_arc)) };
+            return Err(io::Error::last_os_error());
+        }
+        Ok(op)
+    }
+}
+
+/// Heap-owned IOCP overlapped state whose buffer is only released upon IOCP completion.
+#[cfg(target_os = "windows")]
+pub struct IocpOverlappedOp {
+    overlapped: std::cell::UnsafeCell<windows_sys::Win32::System::IO::OVERLAPPED>,
+    buffer: Mutex<Option<Vec<u8>>>,
+    completed: AtomicBool,
+    cancelled: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+#[cfg(target_os = "windows")]
+// SAFETY: `overlapped` is only mutated before submission or exclusively inside the IOCP completion dequeue.
+unsafe impl Send for IocpOverlappedOp {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for IocpOverlappedOp {}
+
+#[cfg(target_os = "windows")]
+impl IocpOverlappedOp {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn is_completed(&self) -> bool {
+        self.completed.load(Ordering::Acquire)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn has_buffer_alive(&self) -> bool {
+        self.buffer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    pub fn set_waker(&self, waker: &Waker) {
+        if self.completed.load(Ordering::Acquire) {
+            waker.wake_by_ref();
+            return;
+        }
+        let mut g = self.waker.lock().unwrap_or_else(|e| e.into_inner());
+        *g = Some(waker.clone());
+        if self.completed.load(Ordering::Acquire)
+            && let Some(w) = g.take()
+        {
+            w.wake();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn dispatch_iocp_completion(
+    key: usize,
+    overlapped: *mut windows_sys::Win32::System::IO::OVERLAPPED,
+) -> bool {
+    if key == usize::MAX {
+        return true;
+    }
+    if key != 0 && !overlapped.is_null() {
+        // SAFETY: `key` was produced by `Arc::into_raw` in `post_overlapped_op`.
+        let op: Arc<IocpOverlappedOp> = unsafe { Arc::from_raw(key as *const IocpOverlappedOp) };
+        if let Ok(mut buf_guard) = op.buffer.lock() {
+            // Release the buffer only now that IOCP has completed/dequeued the op.
+            let _ = buf_guard.take();
+        }
+        op.completed.store(true, Ordering::Release);
+        if let Ok(mut wg) = op.waker.lock()
+            && let Some(w) = wg.take()
+        {
+            w.wake();
+        }
+    }
+    false
 }
 
 #[cfg(target_os = "windows")]
@@ -862,8 +1057,12 @@ fn windows_iocp_loop(
     sources: Arc<Mutex<HashMap<u64, IoSourceEntry>>>,
     shutdown: Arc<AtomicBool>,
 ) {
-    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, POLLWRNORM, WSAPOLLFD, WSAPoll};
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, WSAPOLLFD, WSAPoll,
+    };
     use windows_sys::Win32::System::IO::GetQueuedCompletionStatus;
+
+    let error_mask = (POLLERR | POLLHUP | POLLNVAL) as i16;
 
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -871,9 +1070,9 @@ fn windows_iocp_loop(
         }
 
         // Snapshot registered sockets with active waiters for nonblocking readiness poll.
-        let mut poll_fds: Vec<(u64, WSAPOLLFD)> = Vec::new();
-        {
+        let poll_fds: Vec<(u64, WSAPOLLFD)> = {
             let map = sources.lock().unwrap_or_else(|e| e.into_inner());
+            let mut fds = Vec::new();
             for (&tok, entry) in map.iter() {
                 let mut ev: i16 = 0;
                 if !entry.read_wakers.is_empty() {
@@ -883,7 +1082,7 @@ fn windows_iocp_loop(
                     ev |= POLLWRNORM as i16;
                 }
                 if ev != 0 {
-                    poll_fds.push((
+                    fds.push((
                         tok,
                         WSAPOLLFD {
                             fd: entry.raw as usize,
@@ -893,47 +1092,94 @@ fn windows_iocp_loop(
                     ));
                 }
             }
-        }
+            fds
+        };
 
         if poll_fds.is_empty() {
             let mut bytes = 0u32;
             let mut key = 0usize;
             let mut overlapped = std::ptr::null_mut();
             // SAFETY: Valid IOCP handle; waits up to 25ms or until posted wakeup.
-            unsafe {
-                let _ = GetQueuedCompletionStatus(iocp, &mut bytes, &mut key, &mut overlapped, 25);
+            let ok = unsafe {
+                GetQueuedCompletionStatus(iocp, &mut bytes, &mut key, &mut overlapped, 25)
+            };
+            if ok != 0 && dispatch_iocp_completion(key, overlapped) {
+                break;
             }
             continue;
+        }
+
+        // Drain any queued wakeups non-blockingly so IOCP queue does not accumulate.
+        loop {
+            let mut bytes = 0u32;
+            let mut key = 0usize;
+            let mut overlapped = std::ptr::null_mut();
+            let ok = unsafe {
+                GetQueuedCompletionStatus(iocp, &mut bytes, &mut key, &mut overlapped, 0)
+            };
+            if ok == 0 {
+                break;
+            }
+            if dispatch_iocp_completion(key, overlapped) {
+                return;
+            }
         }
 
         let mut raw_fds: Vec<WSAPOLLFD> = poll_fds.iter().map(|(_, p)| *p).collect();
         // SAFETY: `raw_fds` is a contiguous initialized array of `WSAPOLLFD`.
         let ready = unsafe { WSAPoll(raw_fds.as_mut_ptr(), raw_fds.len() as u32, 10) };
+
+        let mut to_wake = Vec::new();
         if ready > 0 {
-            let mut to_wake = Vec::new();
-            {
-                let mut map = sources.lock().unwrap_or_else(|e| e.into_inner());
-                for (i, pfd) in raw_fds.iter().enumerate() {
-                    if pfd.revents == 0 {
-                        continue;
+            let mut map = sources.lock().unwrap_or_else(|e| e.into_inner());
+            for (i, pfd) in raw_fds.iter().enumerate() {
+                if pfd.revents == 0 {
+                    continue;
+                }
+                let tok = poll_fds[i].0;
+                if let Some(entry) = map.get_mut(&tok) {
+                    let is_err = (pfd.revents & error_mask) != 0;
+                    if (pfd.revents & (POLLRDNORM as i16)) != 0 || is_err {
+                        entry.readable_ready = true;
+                        to_wake.append(&mut entry.read_wakers);
                     }
-                    let tok = poll_fds[i].0;
+                    if (pfd.revents & (POLLWRNORM as i16)) != 0 || is_err {
+                        entry.writable_ready = true;
+                        to_wake.append(&mut entry.write_wakers);
+                    }
+                    global_metrics().trace(tok, 0, TraceEventKind::IoReady);
+                }
+            }
+        } else if ready < 0 {
+            // One stale/closed socket in the batch can cause `WSAPoll` to fail
+            // with `WSAENOTSOCK`. Probe each still-registered socket individually
+            // so healthy sockets are never starved and closed ones wake cleanly.
+            for (tok, mut single) in poll_fds {
+                let still_registered = {
+                    let map = sources.lock().unwrap_or_else(|e| e.into_inner());
+                    map.contains_key(&tok)
+                };
+                if !still_registered {
+                    continue;
+                }
+                let rc = unsafe { WSAPoll(&mut single, 1, 0) };
+                if rc < 0 || single.revents != 0 {
+                    let mut map = sources.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(entry) = map.get_mut(&tok) {
-                        if (pfd.revents & (POLLRDNORM as i16)) != 0 || pfd.revents < 0 {
+                        if rc < 0 || (single.revents & ((POLLRDNORM as i16) | error_mask)) != 0 {
                             entry.readable_ready = true;
                             to_wake.append(&mut entry.read_wakers);
                         }
-                        if (pfd.revents & (POLLWRNORM as i16)) != 0 || pfd.revents < 0 {
+                        if rc < 0 || (single.revents & ((POLLWRNORM as i16) | error_mask)) != 0 {
                             entry.writable_ready = true;
                             to_wake.append(&mut entry.write_wakers);
                         }
-                        global_metrics().trace(tok, 0, TraceEventKind::IoReady);
                     }
                 }
             }
-            for w in to_wake {
-                w.wake();
-            }
+        }
+        for w in to_wake {
+            w.wake();
         }
     }
 }
@@ -966,31 +1212,58 @@ impl IoReactor {
 // Shared Reactor Waker Registration Helpers
 // ---------------------------------------------------------------------------
 impl IoReactor {
+    /// Returns true once `shutdown()` has been initiated on this reactor.
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire)
+    }
+
     /// Register a waker to be notified when `token` becomes readable.
     pub fn register_read_waker(&self, token: IoToken, waker: &Waker) {
+        let mut wake_now = false;
+        let mut notify_driver = false;
         if let Ok(mut map) = self.sources.lock()
             && let Some(entry) = map.get_mut(&token.0)
         {
             if entry.readable_ready {
                 entry.readable_ready = false;
-                waker.wake_by_ref();
+                wake_now = true;
             } else {
-                entry.read_wakers.push(waker.clone());
+                notify_driver = entry.read_wakers.is_empty();
+                if !entry.read_wakers.iter().any(|w| w.will_wake(waker)) {
+                    entry.read_wakers.push(waker.clone());
+                }
             }
+        }
+        if wake_now {
+            waker.wake_by_ref();
+        } else if notify_driver {
+            #[cfg(target_os = "windows")]
+            self.wake_driver_windows();
         }
     }
 
     /// Register a waker to be notified when `token` becomes writable.
     pub fn register_write_waker(&self, token: IoToken, waker: &Waker) {
+        let mut wake_now = false;
+        let mut notify_driver = false;
         if let Ok(mut map) = self.sources.lock()
             && let Some(entry) = map.get_mut(&token.0)
         {
             if entry.writable_ready {
                 entry.writable_ready = false;
-                waker.wake_by_ref();
+                wake_now = true;
             } else {
-                entry.write_wakers.push(waker.clone());
+                notify_driver = entry.write_wakers.is_empty();
+                if !entry.write_wakers.iter().any(|w| w.will_wake(waker)) {
+                    entry.write_wakers.push(waker.clone());
+                }
             }
+        }
+        if wake_now {
+            waker.wake_by_ref();
+        } else if notify_driver {
+            #[cfg(target_os = "windows")]
+            self.wake_driver_windows();
         }
     }
 

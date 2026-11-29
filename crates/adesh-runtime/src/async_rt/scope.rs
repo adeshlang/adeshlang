@@ -119,7 +119,9 @@ impl Future for CancelledFuture {
         }
         {
             let mut waiters = self.inner.waiters.lock().unwrap_or_else(|e| e.into_inner());
-            waiters.push(cx.waker().clone());
+            if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                waiters.push(cx.waker().clone());
+            }
         }
         if self.inner.cancelled.load(Ordering::Acquire) {
             Poll::Ready(())
@@ -134,6 +136,7 @@ pub struct AsyncTaskScope<'rt> {
     runtime: &'rt AsyncRuntime,
     token: AsyncCancellationToken,
     handles: Mutex<Vec<JoinHandle<Result<(), String>>>>,
+    extra_aborts: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     fail_fast: bool,
 }
 
@@ -144,6 +147,7 @@ impl<'rt> AsyncTaskScope<'rt> {
             runtime,
             token: AsyncCancellationToken::new(),
             handles: Mutex::new(Vec::new()),
+            extra_aborts: Mutex::new(Vec::new()),
             fail_fast: false,
         }
     }
@@ -154,6 +158,7 @@ impl<'rt> AsyncTaskScope<'rt> {
             runtime,
             token: AsyncCancellationToken::new(),
             handles: Mutex::new(Vec::new()),
+            extra_aborts: Mutex::new(Vec::new()),
             fail_fast,
         }
     }
@@ -167,6 +172,7 @@ impl<'rt> AsyncTaskScope<'rt> {
             runtime,
             token: parent_token.child_token(),
             handles: Mutex::new(Vec::new()),
+            extra_aborts: Mutex::new(Vec::new()),
             fail_fast: false,
         }
     }
@@ -182,6 +188,11 @@ impl<'rt> AsyncTaskScope<'rt> {
         if let Ok(handles) = self.handles.lock() {
             for h in handles.iter() {
                 h.abort();
+            }
+        }
+        if let Ok(aborts) = self.extra_aborts.lock() {
+            for abort in aborts.iter() {
+                abort();
             }
         }
     }
@@ -233,8 +244,11 @@ impl<'rt> AsyncTaskScope<'rt> {
         let child_token = self.token.child_token();
         let fut = f(child_token);
         let handle = self.runtime.try_spawn(fut)?;
-        let abort_handle = self.token.clone();
-        let _ = abort_handle;
+        if let Some(abort_fn) = handle.abort_handle()
+            && let Ok(mut aborts) = self.extra_aborts.lock()
+        {
+            aborts.push(abort_fn);
+        }
         Ok(handle)
     }
 

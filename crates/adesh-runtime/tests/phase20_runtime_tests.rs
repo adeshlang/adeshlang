@@ -54,6 +54,12 @@ fn test_coro_frame_header_and_abi_lifecycle() {
         test_drop as *const () as usize as i64,
     );
     assert!(!frame.is_null());
+    assert!(
+        (frame as usize).is_multiple_of(16),
+        "coroutine frame must be 16-byte aligned"
+    );
+    assert_eq!(std::mem::size_of::<CoroFrameHeader>(), 64);
+    assert_eq!(std::mem::align_of::<CoroFrameHeader>(), 16);
     let fut_handle = unsafe { adesh_async_future_from_frame(frame) };
     assert!(fut_handle > 0);
 
@@ -695,4 +701,288 @@ fn test_task_local_isolation_and_cross_worker_migration() {
     // Outside a task, task-local context must never leak.
     assert!(current_task_context().is_none());
     rt.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// 11. Platform I/O Reactor Lifecycle, Cancellation, Partial I/O & Error Paths
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_io_reactor_repeated_create_shutdown_and_invalid_descriptor() {
+    #[cfg(target_os = "linux")]
+    assert_eq!(EventMuxKind::current(), EventMuxKind::Epoll);
+    #[cfg(target_os = "macos")]
+    assert_eq!(EventMuxKind::current(), EventMuxKind::Kqueue);
+    #[cfg(target_os = "windows")]
+    assert_eq!(EventMuxKind::current(), EventMuxKind::Iocp);
+
+    // Repeated reactor creation and clean shutdown without leaking OS handles.
+    for _ in 0..16 {
+        let reactor = IoReactor::new().expect("create platform IoReactor");
+        #[cfg(unix)]
+        {
+            let err = reactor.register(-1, Interest::READABLE);
+            assert!(err.is_err(), "invalid Unix fd -1 must be rejected");
+        }
+        #[cfg(windows)]
+        {
+            let err = reactor.register(usize::MAX as RawIoHandle, Interest::READABLE);
+            assert!(err.is_err(), "INVALID_SOCKET must be rejected");
+        }
+        reactor.shutdown();
+        // Idempotent second shutdown.
+        reactor.shutdown();
+    }
+}
+
+#[test]
+fn test_async_io_cancellation_socket_closure_partial_io_and_multi_socket() {
+    let rt = Arc::new(AsyncRuntime::new(RuntimeConfig::multi_thread(2)));
+    let rt_outer = rt.clone();
+
+    rt_outer.block_on(async {
+        let listener = AsyncTcpListener::bind("127.0.0.1:0").expect("bind tcp");
+        let addr = listener.local_addr().unwrap();
+
+        // 1. Cancel a pending read / accept cleanly via timeout without stalling reactor.
+        let timed_accept = timeout(Duration::from_millis(20), listener.accept()).await;
+        assert!(timed_accept.is_err(), "idle accept should time out cleanly");
+
+        // 2. Peer socket closure during pending read delivers EOF (Ok(0)), never hangs.
+        let server_eof = rt.spawn(async move {
+            let (mut srv_sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 64];
+            let first = srv_sock.read(&mut buf).await.unwrap();
+            assert_eq!(first, 5);
+            assert_eq!(&buf[..5], b"hello");
+            let eof = srv_sock.read(&mut buf).await.unwrap();
+            assert_eq!(eof, 0, "closed peer must yield EOF 0");
+        });
+
+        let mut cli = AsyncTcpStream::connect(addr).await.unwrap();
+        cli.write_all(b"hello").await.unwrap();
+        cli.shutdown_both().unwrap();
+        drop(cli);
+        server_eof.await.unwrap();
+
+        // 3. Partial / large multi-chunk I/O across 128 KiB payload and multiple concurrent sockets.
+        let multi_listener = AsyncTcpListener::bind("127.0.0.1:0").unwrap();
+        let multi_addr = multi_listener.local_addr().unwrap();
+        let payload_len = 128 * 1024usize;
+        let rt_srv = rt.clone();
+        let server_multi = rt.spawn(async move {
+            let mut handlers = Vec::new();
+            for _ in 0..8 {
+                let (mut s, _) = multi_listener.accept().await.unwrap();
+                handlers.push(rt_srv.spawn(async move {
+                    let mut total = 0usize;
+                    let mut buf = vec![0u8; 4096];
+                    while total < payload_len {
+                        let n = s.read(&mut buf).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        s.write_all(&buf[..n]).await.unwrap();
+                        total += n;
+                    }
+                    total
+                }));
+            }
+            for h in handlers {
+                assert_eq!(h.await.unwrap(), payload_len);
+            }
+        });
+
+        let mut cli_handles = Vec::new();
+        for c_id in 0..8u8 {
+            cli_handles.push(rt.spawn(async move {
+                let mut stream = AsyncTcpStream::connect(multi_addr).await.unwrap();
+                let data = vec![b'A' + c_id; payload_len];
+                let mut recv_buf = vec![0u8; payload_len];
+
+                // Concurrent write + read to exercise partial writes and reads without deadlock.
+                let mut off = 0usize;
+                let mut recvd = 0usize;
+                let mut tmp = [0u8; 4096];
+                while off < data.len() {
+                    let end = (off + 16_384).min(data.len());
+                    stream.write_all(&data[off..end]).await.unwrap();
+                    off = end;
+                    let n = stream.read(&mut tmp).await.unwrap();
+                    assert!(n > 0);
+                    recv_buf[recvd..recvd + n].copy_from_slice(&tmp[..n]);
+                    recvd += n;
+                }
+                while recvd < payload_len {
+                    let n = stream.read(&mut tmp).await.unwrap();
+                    assert!(n > 0);
+                    recv_buf[recvd..recvd + n].copy_from_slice(&tmp[..n]);
+                    recvd += n;
+                }
+                assert_eq!(recv_buf, data);
+            }));
+        }
+        for c in cli_handles {
+            c.await.unwrap();
+        }
+        server_multi.await.unwrap();
+
+        // 4. Multiple concurrent UDP sockets + cancelled pending recv_from.
+        let udp_idle = AsyncUdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut scratch = [0u8; 32];
+        let udp_to = timeout(Duration::from_millis(15), udp_idle.recv_from(&mut scratch)).await;
+        assert!(udp_to.is_err());
+
+        let mut udp_tasks = Vec::new();
+        for idx in 0..6u8 {
+            udp_tasks.push(rt.spawn(async move {
+                let rx = AsyncUdpSocket::bind("127.0.0.1:0").unwrap();
+                let tx = AsyncUdpSocket::bind("127.0.0.1:0").unwrap();
+                let dst = rx.local_addr().unwrap();
+                let msg = [idx; 128];
+                let sent = tx.send_to(&msg, dst).await.unwrap();
+                assert_eq!(sent, 128);
+                let mut rbuf = [0u8; 256];
+                let (got, _) = rx.recv_from(&mut rbuf).await.unwrap();
+                assert_eq!(got, 128);
+                assert_eq!(&rbuf[..got], &msg[..]);
+            }));
+        }
+        for u in udp_tasks {
+            u.await.unwrap();
+        }
+    });
+
+    rt.shutdown();
+}
+
+#[test]
+fn test_io_reactor_shutdown_wakes_and_terminates_pending_operations() {
+    // Use a dedicated reactor instance so `global_io_reactor()` stays live for other tests.
+    let reactor: &'static IoReactor =
+        Box::leak(Box::new(IoReactor::new().expect("dedicated IoReactor")));
+    let rt = AsyncRuntime::new(RuntimeConfig::multi_thread(2));
+
+    let listener = AsyncTcpListener::bind_on("127.0.0.1:0", reactor).unwrap();
+    let udp = AsyncUdpSocket::bind_on("127.0.0.1:0", reactor).unwrap();
+
+    let pending_accept = rt.spawn(async move { listener.accept().await.map(|_| ()) });
+    let pending_udp = rt.spawn(async move {
+        let mut buf = [0u8; 32];
+        udp.recv_from(&mut buf).await.map(|_| ())
+    });
+
+    // Give tasks a moment to register their wakers on the dedicated reactor.
+    std::thread::sleep(Duration::from_millis(20));
+    reactor.shutdown();
+
+    let res_accept = rt.block_on(timeout(Duration::from_secs(2), pending_accept));
+    let res_udp = rt.block_on(timeout(Duration::from_secs(2), pending_udp));
+
+    assert!(res_accept.is_ok(), "pending accept must wake on shutdown");
+    assert!(res_udp.is_ok(), "pending udp recv must wake on shutdown");
+    assert!(res_accept.unwrap().unwrap().is_err());
+    assert!(res_udp.unwrap().unwrap().is_err());
+
+    rt.shutdown();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_windows_iocp_completion_and_cancel_buffer_lifetime() {
+    let reactor = IoReactor::new().expect("Windows IOCP IoReactor");
+    assert_ne!(reactor.raw_iocp_handle(), 0);
+    assert_ne!(reactor.raw_iocp_handle(), -1);
+
+    // 1. Overlapped completion notification.
+    let op = reactor
+        .post_overlapped_op(vec![0xAB; 4096])
+        .expect("post IOCP op");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !op.is_completed() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(op.is_completed(), "IOCP completion must be dispatched");
+    assert!(
+        !op.has_buffer_alive(),
+        "buffer must be released once completion is dequeued"
+    );
+
+    // 2. Cancelled operation keeps buffer ownership intact until completion dequeue.
+    let cancel_op = reactor
+        .post_overlapped_op(vec![0xCD; 4096])
+        .expect("post cancellable IOCP op");
+    cancel_op.cancel();
+    assert!(cancel_op.is_cancelled());
+    let deadline2 = Instant::now() + Duration::from_secs(2);
+    while !cancel_op.is_completed() && Instant::now() < deadline2 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(cancel_op.is_completed());
+    assert!(!cancel_op.has_buffer_alive());
+
+    reactor.shutdown();
+}
+
+#[test]
+fn test_async_barrier_cancellation_and_scope_spawn_with_result_shutdown() {
+    let rt = AsyncRuntime::new(RuntimeConfig::multi_thread(2));
+
+    // 1. Cancelled barrier waiter must decrement count instead of leaking a phantom party.
+    let barrier = Arc::new(AsyncBarrier::new(2));
+    {
+        let b = barrier.clone();
+        let fut = b.wait();
+        let mut pinned = Box::pin(fut);
+        let parker = ThreadParker::new();
+        let waker = parker.waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(matches!(
+            pinned.as_mut().poll(&mut cx),
+            std::task::Poll::Pending
+        ));
+        // Drop `pinned` without completing — must decrement count back to 0.
+        drop(pinned);
+        parker.invalidate();
+    }
+    // Now 2 real tasks should still need both parties (neither trips alone).
+    let b1 = barrier.clone();
+    let b2 = barrier.clone();
+    let h1 = rt.spawn(async move { b1.wait().await });
+    std::thread::sleep(Duration::from_millis(15));
+    assert!(
+        !h1.is_finished(),
+        "barrier must not trip prematurely with 1 party"
+    );
+    let h2 = rt.spawn(async move { b2.wait().await });
+    let (r1, r2) = rt.block_on(async move { (h1.await.unwrap(), h2.await.unwrap()) });
+    assert_ne!(r1, r2);
+
+    // 2. AsyncTaskScope::spawn_with_result cancels child on scope drop/cancel.
+    let scope = AsyncTaskScope::new(&rt);
+    let child_handle = scope
+        .spawn_with_result(|_tok| async move {
+            sleep(Duration::from_secs(30)).await;
+            42i64
+        })
+        .unwrap();
+    drop(scope);
+    let res = rt.block_on(timeout(Duration::from_secs(2), child_handle));
+    assert!(
+        matches!(res, Ok(Err(JoinError::Cancelled(_)))),
+        "spawn_with_result child must be cancelled on scope drop: {res:?}"
+    );
+
+    // 3. AsyncRuntime::shutdown cancels pending tasks in task_registry so JoinHandle wakes.
+    let pending_task = rt.spawn(async {
+        sleep(Duration::from_secs(30)).await;
+        99i64
+    });
+    std::thread::sleep(Duration::from_millis(15));
+    rt.shutdown();
+    let join_res = pending_task.join_blocking();
+    assert!(
+        matches!(join_res, Err(JoinError::Cancelled(_))),
+        "pending task JoinHandle must resolve on shutdown: {join_res:?}"
+    );
 }

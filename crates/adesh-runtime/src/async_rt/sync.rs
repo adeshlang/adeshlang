@@ -597,6 +597,7 @@ impl AsyncBarrier {
         BarrierWaitFuture {
             barrier: self,
             my_gen: None,
+            completed: false,
         }
     }
 }
@@ -604,6 +605,7 @@ impl AsyncBarrier {
 pub struct BarrierWaitFuture<'a> {
     barrier: &'a AsyncBarrier,
     my_gen: Option<u64>,
+    completed: bool,
 }
 
 impl Future for BarrierWaitFuture<'_> {
@@ -612,23 +614,32 @@ impl Future for BarrierWaitFuture<'_> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<bool> {
         let this = self.get_mut();
+        if this.completed {
+            return Poll::Ready(false);
+        }
         let to_wake = {
             let mut st = this.barrier.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(generation) = this.my_gen {
                 if st.generation > generation {
+                    this.completed = true;
                     return Poll::Ready(false);
                 }
-                st.waiters.push(cx.waker().clone());
+                if !st.waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                    st.waiters.push(cx.waker().clone());
+                }
                 return Poll::Pending;
             }
             st.count += 1;
             if st.count >= this.barrier.parties {
                 st.count = 0;
                 st.generation = st.generation.saturating_add(1);
+                this.completed = true;
                 std::mem::take(&mut st.waiters)
             } else {
                 this.my_gen = Some(st.generation);
-                st.waiters.push(cx.waker().clone());
+                if !st.waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                    st.waiters.push(cx.waker().clone());
+                }
                 return Poll::Pending;
             }
         };
@@ -636,6 +647,19 @@ impl Future for BarrierWaitFuture<'_> {
             w.wake();
         }
         Poll::Ready(true)
+    }
+}
+
+impl Drop for BarrierWaitFuture<'_> {
+    fn drop(&mut self) {
+        if !self.completed
+            && let Some(generation) = self.my_gen
+        {
+            let mut st = self.barrier.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.generation == generation {
+                st.count = st.count.saturating_sub(1);
+            }
+        }
     }
 }
 

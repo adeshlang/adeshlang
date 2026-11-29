@@ -91,6 +91,7 @@ fn run_interpreter(src: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+#[cfg(target_arch = "x86_64")]
 fn run_njit(src: &str) -> String {
     let dir = tempdir().expect("tempdir");
     let file = dir.path().join("prog.adesh");
@@ -113,7 +114,11 @@ fn run_njit(src: &str) -> String {
 fn run_aot(src: &str) -> String {
     let dir = tempdir().expect("tempdir");
     let file = dir.path().join("prog.adesh");
-    let bin = dir.path().join("prog_bin");
+    let bin = if cfg!(windows) {
+        dir.path().join("prog_bin.exe")
+    } else {
+        dir.path().join("prog_bin")
+    };
     fs::write(&file, src).expect("write source");
     let build = Command::new(adesh_bin())
         .args(["build", "--quiet"])
@@ -201,14 +206,18 @@ async fn main() {
 "#;
 
     let interp_out = run_interpreter(src);
-    let njit_out = run_njit(src);
     let wasm_out = run_wasm_wasi(src);
 
     assert_eq!(interp_out, "47", "interpreter mismatch");
-    assert_eq!(njit_out, "47", "njit mismatch");
     assert_eq!(wasm_out, "47", "wasm-wasi mismatch");
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        let njit_out = run_njit(src);
+        assert_eq!(njit_out, "47", "njit mismatch");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         let aot_out = run_aot(src);
         assert_eq!(aot_out, "47", "aot mismatch");
@@ -241,14 +250,18 @@ async fn main() {
 
     // step(0)+step(1)+step(2)+step(3) = 5+6+7+8 = 26
     let interp_out = run_interpreter(src);
-    let njit_out = run_njit(src);
     let wasm_out = run_wasm_wasi(src);
 
     assert_eq!(interp_out, "26");
-    assert_eq!(njit_out, "26");
     assert_eq!(wasm_out, "26");
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        let njit_out = run_njit(src);
+        assert_eq!(njit_out, "26");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         let aot_out = run_aot(src);
         assert_eq!(aot_out, "26");
@@ -285,11 +298,15 @@ async fn main() {
 "#;
 
     let interp_out = run_interpreter(src);
-    let njit_out = run_njit(src);
     assert_eq!(interp_out, "123");
-    assert_eq!(njit_out, "123");
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        let njit_out = run_njit(src);
+        assert_eq!(njit_out, "123");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         let aot_out = run_aot(src);
         assert_eq!(aot_out, "123");
@@ -315,11 +332,15 @@ async fn main() {
 "#;
 
     let interp_out = run_interpreter(src);
-    let njit_out = run_njit(src);
     assert_eq!(interp_out, "11\n11");
-    assert_eq!(njit_out, "11\n11");
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        let njit_out = run_njit(src);
+        assert_eq!(njit_out, "11\n11");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         let aot_out = run_aot(src);
         assert_eq!(aot_out, "11\n11");
@@ -404,8 +425,13 @@ async fn main() {
     let dir = tempdir().expect("tempdir");
     let file = dir.path().join("prog.adesh");
     fs::write(&file, src).expect("write source");
+    let mode_flag = if cfg!(target_arch = "x86_64") {
+        "--njit"
+    } else {
+        "--interpreter"
+    };
     let out = Command::new(adesh_bin())
-        .args(["run", "--njit", "--quiet", "--async-stats"])
+        .args(["run", mode_flag, "--quiet", "--async-stats"])
         .arg(&file)
         .output()
         .expect("spawn adesh --async-stats");
