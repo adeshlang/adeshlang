@@ -138,6 +138,13 @@ pub enum RelocationKind {
     RiscvSetUleb128,
     RiscvSubUleb128,
 
+    /// Adjacent symbol-difference pair (`S_set + A - S_sub`), emitted for Mach-O
+    /// `SUBTRACTOR` + `UNSIGNED` relocation pairs.
+    DiffSet32,
+    DiffSub32,
+    DiffSet64,
+    DiffSub64,
+
     /// RISC-V 32-bit PC-relative call (AUIPC + JALR)
     RiscvCall,
     /// RISC-V 20-bit PC-relative jump (JAL)
@@ -194,11 +201,24 @@ impl RelocationKind {
         matches!(self, Self::RiscvSetUleb128 | Self::RiscvSubUleb128)
     }
 
+    pub fn is_diff_pair(self) -> bool {
+        matches!(
+            self,
+            Self::DiffSet32 | Self::DiffSub32 | Self::DiffSet64 | Self::DiffSub64
+        )
+    }
+
+    pub fn is_diff_set(self) -> bool {
+        matches!(self, Self::DiffSet32 | Self::DiffSet64)
+    }
+
     pub fn size_in_bytes(&self) -> usize {
         match self {
             RelocationKind::Absolute64
             | RelocationKind::PcRelative64
             | RelocationKind::Got64
+            | RelocationKind::DiffSet64
+            | RelocationKind::DiffSub64
             | RelocationKind::RiscvAdd64
             | RelocationKind::RiscvSub64
             | RelocationKind::RiscvCall => 8,
@@ -262,7 +282,9 @@ impl RelocationKind {
             | RelocationKind::TlsGeneralDynamic
             | RelocationKind::TlsInitialExec
             | RelocationKind::TlsLocalExec
-            | RelocationKind::TlsDtpOff32 => 4,
+            | RelocationKind::TlsDtpOff32
+            | RelocationKind::DiffSet32
+            | RelocationKind::DiffSub32 => 4,
             RelocationKind::Absolute16
             | RelocationKind::PcRelative16
             | RelocationKind::I8086Segment16
@@ -341,6 +363,10 @@ impl RelocationKind {
             RelocationKind::RiscvSub6 => "RISCV_SUB6",
             RelocationKind::RiscvSetUleb128 => "RISCV_SET_ULEB128",
             RelocationKind::RiscvSubUleb128 => "RISCV_SUB_ULEB128",
+            RelocationKind::DiffSet32 => "DIFF_SET32",
+            RelocationKind::DiffSub32 => "DIFF_SUB32",
+            RelocationKind::DiffSet64 => "DIFF_SET64",
+            RelocationKind::DiffSub64 => "DIFF_SUB64",
             RelocationKind::RiscvCall => "RISCV_CALL",
             RelocationKind::RiscvJal => "RISCV_JAL",
             RelocationKind::RiscvBranch => "RISCV_BRANCH",
@@ -443,6 +469,21 @@ pub fn validate_riscv_uleb128_pair(set: &Relocation, sub: &Relocation) -> LinkRe
         return Err(LinkError::new(
             ErrorCode::InvalidObject,
             "RISC-V ULEB128 requires adjacent SET/SUB relocations at the same offset",
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_diff_pair(set: &Relocation, sub: &Relocation) -> LinkResult<()> {
+    let kinds_match = matches!(
+        (set.kind, sub.kind),
+        (RelocationKind::DiffSet32, RelocationKind::DiffSub32)
+            | (RelocationKind::DiffSet64, RelocationKind::DiffSub64)
+    );
+    if !kinds_match || set.offset != sub.offset || set.file_index != sub.file_index {
+        return Err(LinkError::new(
+            ErrorCode::InvalidObject,
+            "difference relocations require adjacent SET/SUB entries of matching width at the same offset",
         ));
     }
     Ok(())
@@ -590,6 +631,15 @@ impl RelocationHandler for DefaultRelocationHandler {
                 return Err(LinkError::new(
                     ErrorCode::UnsupportedRelocation,
                     "RISC-V ULEB128 relocations must be applied together",
+                ));
+            }
+            RelocationKind::DiffSet32
+            | RelocationKind::DiffSub32
+            | RelocationKind::DiffSet64
+            | RelocationKind::DiffSub64 => {
+                return Err(LinkError::new(
+                    ErrorCode::UnsupportedRelocation,
+                    "difference-pair relocations must be applied together by layout",
                 ));
             }
             RelocationKind::Absolute64 => {

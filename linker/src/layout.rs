@@ -514,6 +514,20 @@ impl LayoutEngine {
             let off = tls_merged.append_section(sec, f_idx, s_idx);
             sec_placement.insert((f_idx, s_idx), (SectionCat::Tls, off));
         }
+        if target.format == crate::target::ObjectFormat::MachO
+            && tls_merged.size > tls_merged.data.len() as u64
+            && let Some(first_tbss_off) = tls_merged
+                .input_sections
+                .iter()
+                .find(|&&(f_idx, s_idx, _)| {
+                    matches!(objects[f_idx].sections[s_idx].kind, SectionKind::TBss)
+                        || objects[f_idx].sections[s_idx].name == ".tbss"
+                })
+                .map(|&(_, _, off)| off as usize)
+            && first_tbss_off > tls_merged.data.len()
+        {
+            tls_merged.data.resize(first_tbss_off, 0);
+        }
         // ICF aliases can precede their canonical section in object/section
         // order. The first-pass inline aliasing above only succeeds when the
         // canonical placement already exists; resolve remaining aliases now,
@@ -2524,6 +2538,67 @@ impl LayoutEngine {
                             )
                         })?;
                     destination.copy_from_slice(&field);
+                    continue;
+                }
+                if reloc.kind.is_diff_pair() {
+                    let sub = relocs.next().ok_or_else(|| {
+                        LinkError::new(ErrorCode::InvalidObject, "orphan difference relocation")
+                    })?;
+                    crate::relocation::validate_diff_pair(reloc, sub)?;
+                    let resolve = |r: &crate::relocation::Relocation| {
+                        resolve_sym_va(r.file_index, r.symbol_index, &r.symbol_name)
+                            .0
+                            .ok_or_else(|| {
+                                LinkError::undefined_symbol(
+                                    &r.symbol_name,
+                                    &merged.name,
+                                    None,
+                                    Some(r.offset),
+                                )
+                            })
+                    };
+                    let set_va = resolve(reloc)?;
+                    let sub_va = resolve(sub)?;
+                    let val = (set_va as i64)
+                        .wrapping_sub(sub_va as i64)
+                        .wrapping_add(reloc.addend);
+                    let off = usize::try_from(reloc.offset).map_err(|_| {
+                        LinkError::new(
+                            ErrorCode::InvalidObject,
+                            "difference relocation output offset overflow",
+                        )
+                    })?;
+                    let sz = reloc.kind.size_in_bytes();
+                    let dst = off
+                        .checked_add(sz)
+                        .and_then(|end| merged.data.get_mut(off..end))
+                        .ok_or_else(|| {
+                            LinkError::new(
+                                ErrorCode::RelocationOverflow,
+                                format!(
+                                    "{} at {}+0x{:x} exceeds section size",
+                                    reloc.kind.name(),
+                                    merged.name,
+                                    reloc.offset
+                                ),
+                            )
+                        })?;
+                    if reloc.kind == RelocationKind::DiffSet64 {
+                        dst.copy_from_slice(&val.to_le_bytes());
+                    } else {
+                        if val < i32::MIN as i64 || val > i32::MAX as i64 {
+                            return Err(LinkError::relocation_overflow(
+                                reloc.kind.name(),
+                                &reloc.symbol_name,
+                                val,
+                                i32::MIN as i64,
+                                i32::MAX as i64,
+                                Some(&merged.name),
+                                Some(reloc.offset),
+                            ));
+                        }
+                        dst.copy_from_slice(&(val as i32).to_le_bytes());
+                    }
                     continue;
                 }
                 if relaxed_tls_ranges

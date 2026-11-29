@@ -8,7 +8,7 @@ use adesh_linker::object::ObjectFile;
 use adesh_linker::object::writer::ObjectWriter;
 use adesh_linker::relocation::{Relocation, RelocationKind};
 use adesh_linker::resolver::SymbolResolver;
-use adesh_linker::section::Section;
+use adesh_linker::section::{Section, SectionKind, flags as section_flags};
 use adesh_linker::symbol::{Symbol, SymbolBinding, SymbolType};
 use adesh_linker::target::Target;
 use tempfile::tempdir;
@@ -621,4 +621,166 @@ fn test_link_pe_shared_library_dll_full() {
         parsed.symbols.iter().any(|s| s.name == "compute_answer"),
         "Exported symbol compute_answer not found in emitted DLL"
     );
+}
+
+#[test]
+fn test_link_macho_cross_section_diff_and_tls_bss_padding() {
+    let dir = tempdir().unwrap();
+    let target = Target::from_triple("x86_64-macos").unwrap();
+
+    // Object A contributes extra __text padding so Object B's __const <-> __text distance changes
+    let mut obj_a = ObjectFile::new(dir.path().join("a.o"), target.clone(), 0);
+    let sec_a_text = Section::new_code("__text", vec![0x90u8; 32], 16);
+    obj_a.add_section(sec_a_text);
+    obj_a.add_symbol(Symbol::new_defined(
+        "helper_pad",
+        SymbolBinding::Global,
+        SymbolType::Function,
+        0,
+        0,
+        32,
+        0,
+    ));
+    let mut tdata = Section::new_data("__thread_data", vec![0x11, 0x22, 0x33, 0x44], true, 4);
+    tdata.kind = SectionKind::TData;
+    tdata.flags |= section_flags::TLS;
+    obj_a.add_section(tdata);
+    obj_a.add_symbol(Symbol::new_defined(
+        "tls_init",
+        SymbolBinding::Global,
+        SymbolType::Tls,
+        1,
+        0,
+        4,
+        0,
+    ));
+
+    // Object B defines `main` in `__text`, a `DiffSet32`/`DiffSub32` entry in `__const`,
+    // and an 8-byte-aligned `TBss` section (creating a 4-byte gap after `tdata`).
+    let mut obj_b = ObjectFile::new(dir.path().join("b.o"), target.clone(), 1);
+    let mut sec_b_text = Section::new_code(
+        "__text",
+        vec![0x48, 0x8D, 0x05, 0x00, 0x00, 0x00, 0x00, 0xC3],
+        16,
+    );
+    sec_b_text.relocations.push(Relocation::new(
+        3,
+        "helper_pad",
+        RelocationKind::PcRelative32,
+        -4,
+    ));
+    obj_b.add_section(sec_b_text);
+
+    let mut sec_b_const = Section::new_data("__const", vec![0u8; 4], false, 4);
+    sec_b_const
+        .relocations
+        .push(Relocation::new(0, "main", RelocationKind::DiffSet32, 2));
+    sec_b_const.relocations.push(Relocation::new(
+        0,
+        "helper_pad",
+        RelocationKind::DiffSub32,
+        0,
+    ));
+    obj_b.add_section(sec_b_const);
+
+    let mut tbss = Section::new_bss("__thread_bss", 8, 8);
+    tbss.kind = SectionKind::TBss;
+    tbss.flags |= section_flags::TLS;
+    obj_b.add_section(tbss);
+
+    obj_b.add_symbol(Symbol::new_defined(
+        "main",
+        SymbolBinding::Global,
+        SymbolType::Function,
+        0,
+        0,
+        8,
+        0,
+    ));
+    obj_b.add_symbol(Symbol::new_defined(
+        "const_diff",
+        SymbolBinding::Global,
+        SymbolType::Object,
+        1,
+        0,
+        4,
+        0,
+    ));
+    obj_b.add_symbol(Symbol::new_defined(
+        "tls_zero",
+        SymbolBinding::Global,
+        SymbolType::Tls,
+        2,
+        0,
+        8,
+        0,
+    ));
+
+    let out_path = dir.path().join("mac_diff_app");
+    let mut objects = vec![obj_a, obj_b];
+    let mut resolver = SymbolResolver::new();
+    resolver
+        .resolve_with_target(&mut objects, &[], &target)
+        .expect("symbol resolution must succeed");
+    let mut layout = LayoutEngine::new();
+    layout
+        .layout_and_relocate(&objects, &resolver, &target, "main", false, false)
+        .expect("Mach-O cross-section diff + TLS BSS padding layout must succeed");
+
+    // Verify `tls_merged` zero-padded the 4-byte `__thread_data` up to the 8-byte `TBss` alignment.
+    let tls_sec = layout
+        .merged_sections
+        .iter()
+        .find(|s| s.kind == SectionKind::TData)
+        .expect("merged TData section");
+    assert_eq!(tls_sec.data.len(), 8);
+    assert_eq!(tls_sec.size, 16);
+
+    adesh_linker::macho::MachOWriter::write_macho_with_options(
+        &out_path,
+        &target,
+        layout.entry_va,
+        &layout.merged_sections,
+        &layout.resolved_symbols,
+        &adesh_linker::macho::writer::MachoEmitOptions {
+            is_shared: false,
+            libraries: &[],
+            install_name: None,
+            dynamic: None,
+            identifier: "",
+            rpaths: &[],
+        },
+    )
+    .expect("MachOWriter must emit executable");
+
+    let bytes = std::fs::read(&out_path).unwrap();
+    let parsed = MachOReader::read(&bytes, &out_path, 0).expect("output Mach-O must parse");
+    let sym_va = |name: &str| -> u64 {
+        let sym = parsed
+            .symbols
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("missing symbol {name}"));
+        let sec = &parsed.sections[sym.section_index.unwrap()];
+        sec.virtual_address + sym.value
+    };
+    let main_va = sym_va("main");
+    let helper_va = sym_va("helper_pad");
+    let tls_zero_va = sym_va("tls_zero");
+    let diff_sym = parsed
+        .symbols
+        .iter()
+        .find(|s| s.name == "const_diff")
+        .expect("const_diff symbol");
+
+    // Verify `const_diff` was patched to `(main + 2) - helper_pad`.
+    let const_sec = &parsed.sections[diff_sym.section_index.unwrap()];
+    let diff_off = diff_sym.value as usize;
+    let patched_diff =
+        i32::from_le_bytes(const_sec.data[diff_off..diff_off + 4].try_into().unwrap());
+    let expected_diff = (main_va as i64 + 2 - helper_va as i64) as i32;
+    assert_eq!(patched_diff, expected_diff);
+
+    // Verify `tls_zero` is 8-byte aligned.
+    assert_eq!(tls_zero_va % 8, 0);
 }
