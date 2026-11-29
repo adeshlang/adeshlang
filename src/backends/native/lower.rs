@@ -5093,6 +5093,22 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 self.infer_expr_type(inner)
             }
+            HirExpr::Borrow(inner, is_mut) => Some(HirType::Borrow(
+                Box::new(self.infer_expr_type(inner).unwrap_or(HirType::Any)),
+                *is_mut,
+            )),
+            HirExpr::BorrowImmut(inner) => Some(HirType::BorrowImmut(Box::new(
+                self.infer_expr_type(inner).unwrap_or(HirType::Any),
+            ))),
+            HirExpr::BorrowMut(inner) => Some(HirType::BorrowMut(Box::new(
+                self.infer_expr_type(inner).unwrap_or(HirType::Any),
+            ))),
+            HirExpr::Deref(inner) => match self.infer_expr_type(inner) {
+                Some(HirType::Borrow(t, _))
+                | Some(HirType::BorrowImmut(t))
+                | Some(HirType::BorrowMut(t)) => Some(*t),
+                _ => infer_hir_expr_type(expr),
+            },
             other => infer_hir_expr_type(other),
         }
     }
@@ -6530,16 +6546,45 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_call_with_args("aot_set_field_str", &[obj_reg, str_reg, val_handle]);
                 }
                 HirExpr::Index(obj_expr, index_expr) => {
-                    if self.is_raw_pointer_expr(obj_expr) {
+                    let borrowed_inner = match self.infer_expr_type(obj_expr) {
+                        Some(HirType::Borrow(inner, _))
+                        | Some(HirType::BorrowImmut(inner))
+                        | Some(HirType::BorrowMut(inner)) => Some(*inner),
+                        _ => None,
+                    };
+                    let is_raw = self.is_raw_pointer_expr(obj_expr)
+                        || matches!(
+                            borrowed_inner,
+                            Some(HirType::Array(
+                                _,
+                                crate::ir::hir::ArrayKind::Raw
+                                    | crate::ir::hir::ArrayKind::FixedRaw(_)
+                            ))
+                        );
+                    let mut obj_reg = self.lower_expression(obj_expr);
+                    if borrowed_inner.is_some() {
+                        let deref_reg = self.func.alloc_vreg();
+                        let word_bytes = self.scalar_slot_size() as u8;
+                        self.emit(MachineInstruction::Load {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(deref_reg)),
+                            src: MachineOperand::Memory {
+                                base: MachineRegister::Virtual(obj_reg),
+                                offset: 0,
+                                index: None,
+                            },
+                            size: word_bytes,
+                        });
+                        obj_reg = deref_reg;
+                    }
+                    if is_raw {
                         // Raw memory from `alloc()`: `aot_set_index` expects a
                         // runtime *handle* (an index into the runtime value
                         // store), so routing a raw pointer through it writes
                         // through a bogus handle — silent wrong code. Raw
                         // memory is stored to directly, in i64 slots.
-                        let ptr_reg = self.lower_expression(obj_expr);
                         let idx_reg = self.lower_expression(index_expr);
                         let val_reg = self.lower_expression(value);
-                        let addr_reg = self.emit_raw_index_address(ptr_reg, idx_reg);
+                        let addr_reg = self.emit_raw_index_address(obj_reg, idx_reg);
                         let word_bytes = self.scalar_slot_size() as u8;
                         self.emit(MachineInstruction::Store {
                             dst: MachineOperand::Memory {
@@ -6551,7 +6596,6 @@ impl<'a> FunctionLoweringContext<'a> {
                             size: word_bytes,
                         });
                     } else {
-                        let obj_reg = self.lower_expression(obj_expr);
                         let index_handle = self.lower_to_handle(index_expr);
                         let val_handle = self.lower_to_handle(value);
                         self.emit_call_with_args(
@@ -6662,6 +6706,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 // Evaluate the return expression before cleanup, then retain
                 // its value while emitting the deferred statements.
                 let return_value = expr_opt.as_ref().map(|expr| self.lower_expression(expr));
+                if !self.uses_native_unwind() && !self.try_stack.is_empty() && expr_opt.is_some() {
+                    self.emit_try_exception_check();
+                }
                 self.emit_defers_since(0);
                 let ret_var_name = if let Some(HirExpr::LoadVar(name)) = expr_opt.as_ref() {
                     Some(name.as_str())
@@ -8151,12 +8198,40 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::Index(target, index_expr) => {
-                if self.is_raw_pointer_expr(target) {
+                let borrowed_inner = match self.infer_expr_type(target) {
+                    Some(HirType::Borrow(inner, _))
+                    | Some(HirType::BorrowImmut(inner))
+                    | Some(HirType::BorrowMut(inner)) => Some(*inner),
+                    _ => None,
+                };
+                let is_raw = self.is_raw_pointer_expr(target)
+                    || matches!(
+                        borrowed_inner,
+                        Some(HirType::Array(
+                            _,
+                            crate::ir::hir::ArrayKind::Raw | crate::ir::hir::ArrayKind::FixedRaw(_)
+                        ))
+                    );
+                let mut target_reg = self.lower_expression(target);
+                if borrowed_inner.is_some() {
+                    let deref_reg = self.func.alloc_vreg();
+                    let word_bytes = self.scalar_slot_size() as u8;
+                    self.emit(MachineInstruction::Load {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(deref_reg)),
+                        src: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(target_reg),
+                            offset: 0,
+                            index: None,
+                        },
+                        size: word_bytes,
+                    });
+                    target_reg = deref_reg;
+                }
+                if is_raw {
                     // Raw memory from `alloc()`: direct scalar-slot load (see the
                     // matching store path above).
-                    let ptr_reg = self.lower_expression(target);
                     let idx_reg = self.lower_expression(index_expr);
-                    let addr_reg = self.emit_raw_index_address(ptr_reg, idx_reg);
+                    let addr_reg = self.emit_raw_index_address(target_reg, idx_reg);
                     let out_reg = self.func.alloc_vreg();
                     let word_bytes = self.scalar_slot_size() as u8;
                     self.emit(MachineInstruction::Load {
@@ -8170,7 +8245,6 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     out_reg
                 } else {
-                    let target_reg = self.lower_expression(target);
                     let index_handle = self.lower_to_handle(index_expr);
 
                     self.emit_call_with_args("aot_get_index", &[target_reg, index_handle]);
