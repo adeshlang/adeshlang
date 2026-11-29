@@ -515,3 +515,101 @@ fn test_phase20_compile_time_async_diagnostics() {
         );
     }
 }
+
+#[test]
+fn test_phase20_cross_target_aot_adob_emission() {
+    let programs = [
+        r#"
+            import "std:async" as rt;
+            import "std:channel" as ch;
+            async fn worker(c: int, v: int): int {
+                await rt.sleep_ms(5);
+                await ch.send(c, v * 2);
+                return v;
+            }
+            async fn main(): int {
+                let c = ch.bounded(4);
+                let t1 = spawn worker(c, 10);
+                let t2 = spawn worker(c, 11);
+                let r1 = await ch.recv(c);
+                let r2 = await ch.recv(c);
+                let w1 = await t1;
+                let w2 = await t2;
+                ch.drop(c);
+                print(r1 + r2 + w1 + w2);
+                return r1 + r2 + w1 + w2;
+            }
+        "#,
+        r#"
+            import "std:net" as net;
+            async fn echo_server(l: int): int {
+                let c = await net.tcp_accept(l);
+                let data = await net.tcp_read(c, 128);
+                let n = await net.tcp_write(c, data);
+                net.tcp_close(c);
+                return n;
+            }
+            async fn main(): int {
+                let l = net.tcp_listen(0);
+                let port = net.tcp_local_port(l);
+                let srv = spawn echo_server(l);
+                let cli = await net.tcp_connect(port);
+                let w = await net.tcp_write(cli, "adesh-async-tcp");
+                let back = await net.tcp_read(cli, 128);
+                net.tcp_close(cli);
+                let e = await srv;
+                net.tcp_close(l);
+                print(back);
+                return w + e;
+            }
+        "#,
+    ];
+
+    let triples = [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ];
+
+    for triple in triples {
+        let target = TargetDescriptor::from_triple(triple).expect("valid target triple");
+        for (idx, src) in programs.iter().enumerate() {
+            let hir = parse_and_verify(src);
+            let native_mod = lower_hir_module(&hir, &target)
+                .unwrap_or_else(|e| panic!("{triple} program {idx} native lowering failed: {e}"));
+            for f in &native_mod.functions {
+                MachineIRVerifier::verify(f).unwrap_or_else(|e| {
+                    panic!(
+                        "{triple} program {idx} MachineIRVerifier failed on `{}`: {e:?}",
+                        f.name
+                    )
+                });
+            }
+            let mut backend = create_backend(target.clone())
+                .unwrap_or_else(|e| panic!("{triple} backend creation failed: {e}"));
+            let lowered_mod = backend
+                .lower_module(&native_mod)
+                .unwrap_or_else(|e| panic!("{triple} program {idx} backend lowering failed: {e}"));
+            let adob = backend
+                .emit_object(&lowered_mod)
+                .unwrap_or_else(|e| panic!("{triple} program {idx} ADOB emission failed: {e}"));
+            AdobValidator::validate(&adob)
+                .unwrap_or_else(|e| panic!("{triple} program {idx} ADOB validation failed: {e}"));
+            let referenced_std: Vec<&str> = adob
+                .symbols
+                .iter()
+                .filter(|s| s.section_index.is_none() && s.name.starts_with("adesh_std_"))
+                .map(|s| s.name.as_str())
+                .collect();
+            let std_adob = StdlibAdobBuilder::new(target.clone())
+                .emit_adob_for_imports(&referenced_std)
+                .unwrap_or_else(|e| {
+                    panic!("{triple} program {idx} stdlib ADOB emission failed: {e}")
+                });
+            AdobValidator::validate(&std_adob).unwrap_or_else(|e| {
+                panic!("{triple} program {idx} stdlib ADOB validation failed: {e}")
+            });
+        }
+    }
+}

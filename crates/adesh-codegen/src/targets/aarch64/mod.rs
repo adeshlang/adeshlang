@@ -807,6 +807,95 @@ impl CodegenBackend for AArch64Backend {
                                     "the destination slot has no frame-pointer or stack-pointer base",
                                 ));
                             }
+                        } else if let (Some(_), MachineOperand::Immediate(val)) =
+                            (Self::slot_operand(dst), src)
+                        {
+                            let ok = if *val == 0 {
+                                Self::emit_stack_store(&mut code, 31, dst, total_alloc)
+                                    || Self::emit_reg_base_access(&mut code, 31, dst, 8, false)
+                            } else {
+                                let base_is_x16 = matches!(
+                                    dst,
+                                    MachineOperand::Memory {
+                                        base: MachineRegister::Physical(r),
+                                        ..
+                                    } if r.0 == 16
+                                );
+                                let val_reg = if base_is_x16 { 17 } else { 16 };
+                                Self::emit_mov_imm64(&mut code, val_reg, *val as u64);
+                                Self::emit_stack_store(&mut code, val_reg, dst, total_alloc)
+                                    || Self::emit_reg_base_access(&mut code, val_reg, dst, 8, false)
+                            };
+                            if !ok {
+                                return Err(self.unsupported(
+                                    func,
+                                    inst,
+                                    "the destination slot cannot accept an immediate store",
+                                ));
+                            }
+                        } else if let (Some(_), MachineOperand::Symbol(sym)) =
+                            (Self::slot_operand(dst), src)
+                        {
+                            let base_is_x16 = matches!(
+                                dst,
+                                MachineOperand::Memory {
+                                    base: MachineRegister::Physical(r),
+                                    ..
+                                } if r.0 == 16
+                            );
+                            let val_reg = if base_is_x16 { 17 } else { 16 };
+                            relocations.push(AdobRelocation::new(
+                                code.len() as u64,
+                                0,
+                                sym.clone(),
+                                RelocationKind::AArch64_AdrPage21,
+                                0,
+                            ));
+                            code.extend_from_slice(&(0x90000000u32 | val_reg as u32).to_le_bytes());
+                            relocations.push(AdobRelocation::new(
+                                code.len() as u64,
+                                0,
+                                sym.clone(),
+                                RelocationKind::AArch64_AddAbsLo12,
+                                0,
+                            ));
+                            let ins = 0x91000000u32 | ((val_reg as u32) << 5) | (val_reg as u32);
+                            code.extend_from_slice(&ins.to_le_bytes());
+                            let ok = Self::emit_stack_store(&mut code, val_reg, dst, total_alloc)
+                                || Self::emit_reg_base_access(&mut code, val_reg, dst, 8, false);
+                            if !ok {
+                                return Err(self.unsupported(
+                                    func,
+                                    inst,
+                                    "the destination slot cannot accept a symbol store",
+                                ));
+                            }
+                        } else if let (Some(_), Some(_)) =
+                            (Self::slot_operand(dst), Self::slot_operand(src))
+                        {
+                            let base_is_x16 = matches!(
+                                dst,
+                                MachineOperand::Memory {
+                                    base: MachineRegister::Physical(r),
+                                    ..
+                                } if r.0 == 16
+                            );
+                            let val_reg = if base_is_x16 { 17 } else { 16 };
+                            let loaded =
+                                Self::emit_stack_load(&mut code, val_reg, src, total_alloc)
+                                    || Self::emit_reg_base_access(&mut code, val_reg, src, 8, true);
+                            let stored = loaded
+                                && (Self::emit_stack_store(&mut code, val_reg, dst, total_alloc)
+                                    || Self::emit_reg_base_access(
+                                        &mut code, val_reg, dst, 8, false,
+                                    ));
+                            if !stored {
+                                return Err(self.unsupported(
+                                    func,
+                                    inst,
+                                    "slot-to-slot move has an unsupported operand",
+                                ));
+                            }
                         } else {
                             return Err(self.unsupported(
                                 func,
@@ -2253,5 +2342,34 @@ mod tests {
         let code = backend.generate_function(&func).expect("encodes");
         assert_contains_word(&code, 0xAA01_03E0); // MOV X0, X1
         assert_contains_word(&code, 0xF940_07E2); // LDR X2, [SP, #8]
+    }
+
+    #[test]
+    fn aarch64_encodes_immediate_and_slot_moves_into_stack_slots() {
+        let target = TargetDescriptor::from_triple("aarch64-apple-darwin").unwrap();
+        let mut backend = AArch64Backend::new(target);
+
+        let mut func = MachineFunction::new("coro_zero_init");
+        func.stack_size = 48;
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(-40),
+            src: MachineOperand::Immediate(0),
+        });
+        block.push(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(-32),
+            src: MachineOperand::Immediate(0x1234),
+        });
+        block.push(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(-24),
+            src: MachineOperand::StackSlot(-40),
+        });
+        block.push(MachineInstruction::Return);
+
+        let code = backend
+            .generate_function(&func)
+            .expect("stack slot immediate and slot-to-slot moves must encode");
+        // StackSlot(-40) with stack_size=48 -> SP+8 -> STR XZR, [SP, #8] (0xF90007FF)
+        assert_contains_word(&code, 0xF900_07FF);
     }
 }
