@@ -50,7 +50,7 @@ pub fn synthesize_elf_riscv64_entry(
         0xFF010113, // andi sp, sp, -16 (align stack to 16 bytes)
         0x00000097, // auipc ra, 0      (CALL reloc offset 40)
         0x000080E7, // jalr ra, ra, 0
-        0x05D00893, // addi a7, zero, 93 (sys_exit syscall 93)
+        0x05E00893, // addi a7, zero, 94 (sys_exit_group syscall 94)
         0x00000073, // ecall
         0x00100073, // ebreak
     ];

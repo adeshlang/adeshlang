@@ -1,5 +1,6 @@
 //! Self-Contained Native Compiler Backend & Pipeline.
 
+pub mod coroutine;
 pub mod lower;
 pub mod vir_lower;
 

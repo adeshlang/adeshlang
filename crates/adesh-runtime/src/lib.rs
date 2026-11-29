@@ -2094,6 +2094,30 @@ pub unsafe extern "C" fn aot_make_string(string_ptr: *const c_char) -> u64 {
     })
 }
 
+/// Extract UTF-8 bytes from either a runtime string handle or a raw C-string pointer.
+pub(crate) fn runtime_handle_to_bytes(handle: u64) -> Vec<u8> {
+    if handle == 0 {
+        return Vec::new();
+    }
+    if handle >= HANDLE_TAG {
+        let guard = lock_shard(handle);
+        if let Some(val) = guard.get(&handle) {
+            return match val {
+                RuntimeValue::String(s) => s.as_bytes().to_vec(),
+                other => other.as_string().into_bytes(),
+            };
+        }
+    }
+    try_cstr_abi_string(handle)
+        .map(String::into_bytes)
+        .unwrap_or_default()
+}
+
+/// Store a Rust `String` as a tracked Adesh runtime string handle.
+pub(crate) fn runtime_string_to_handle(s: String) -> u64 {
+    aot_store_value(RuntimeValue::String(s))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
     ffi_guard(0, || {

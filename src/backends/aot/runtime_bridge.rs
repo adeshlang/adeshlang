@@ -64,7 +64,10 @@ pub fn aot_get_value(handle: u64) -> Option<RuntimeValue> {
     if !adesh_runtime::is_handle_tagged(handle) {
         return None;
     }
-    AOT_RUNTIME_VALUES.with(|values| values.borrow().get(&handle).cloned())
+    if let Some(v) = AOT_RUNTIME_VALUES.with(|values| values.borrow().get(&handle).cloned()) {
+        return Some(v);
+    }
+    adesh_runtime::aot_value_as_string(handle).map(RuntimeValue::String)
 }
 
 pub(super) fn ast_value_to_runtime_value(v: &Value) -> RuntimeValue {
@@ -941,7 +944,7 @@ pub unsafe extern "C" fn aot_make_string(string_ptr: *const c_char) -> u64 {
     }
 
     let handle = string_ptr as u64;
-    if aot_get_value(handle).is_some() {
+    if aot_get_value(handle).is_some() || adesh_runtime::is_handle_tagged(handle) {
         return handle;
     }
 

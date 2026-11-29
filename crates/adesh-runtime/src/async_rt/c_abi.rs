@@ -709,6 +709,78 @@ pub extern "C" fn adesh_async_tcp_read_str(stream_handle: i64, max_len: i64) -> 
     })
 }
 
+/// Bind a nonblocking loopback TCP listener on `127.0.0.1:<port>`. Returns handle or `0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_tcp_listen_port(port: i64) -> i64 {
+    let p = port.clamp(0, 65535) as u16;
+    let addr = format!("127.0.0.1:{p}");
+    match AsyncTcpListener::bind(&addr) {
+        Ok(l) => tcp_listener_store().insert(Arc::new(l)),
+        Err(_) => 0,
+    }
+}
+
+/// Connect to loopback `127.0.0.1:<port>`, returning a future resolving to a TCP stream handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_tcp_connect_loopback(port: i64) -> i64 {
+    let p = port.clamp(1, 65535) as u16;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], p));
+    register_rust_future(async move {
+        match AsyncTcpStream::connect(addr).await {
+            Ok(s) => tcp_stream_store().insert(Arc::new(AsyncMutex::new(s))),
+            Err(_) => 0,
+        }
+    })
+}
+
+/// Write an Adesh string handle (or raw C-string) to a TCP stream; returns future resolving to bytes written or `-1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_tcp_write_handle(stream_handle: i64, str_handle: u64) -> i64 {
+    let Some(stream) = tcp_stream_store().with_ref(stream_handle, Arc::clone) else {
+        return register_rust_future(ReadyFuture::new(-1i64));
+    };
+    let data = crate::runtime_handle_to_bytes(str_handle);
+    let len = data.len() as i64;
+    register_rust_future(async move {
+        let mut guard = stream.lock().await;
+        match guard.write_all(&data).await {
+            Ok(()) => len,
+            Err(_) => -1,
+        }
+    })
+}
+
+/// Read up to `max_len` bytes from a TCP stream, returning a future resolving to an Adesh string handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_tcp_read_handle(stream_handle: i64, max_len: i64) -> i64 {
+    let Some(stream) = tcp_stream_store().with_ref(stream_handle, Arc::clone) else {
+        return register_rust_future(ReadyFuture::new(
+            crate::runtime_string_to_handle(String::new()) as i64,
+        ));
+    };
+    let cap = max_len.clamp(1, 65_536) as usize;
+    register_rust_future(async move {
+        let mut buf = vec![0u8; cap];
+        let mut guard = stream.lock().await;
+        let text = match guard.read(&mut buf).await {
+            Ok(0) | Err(_) => String::new(),
+            Ok(n) => String::from_utf8_lossy(&buf[..n]).into_owned(),
+        };
+        crate::runtime_string_to_handle(text) as i64
+    })
+}
+
+/// Bind a nonblocking loopback UDP socket on `127.0.0.1:<port>`. Returns handle or `0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_udp_bind_loopback(port: i64) -> i64 {
+    let p = port.clamp(0, 65535) as u16;
+    let addr = format!("127.0.0.1:{p}");
+    match AsyncUdpSocket::bind(&addr) {
+        Ok(sock) => udp_store().insert(Arc::new(sock)),
+        Err(_) => 0,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_tcp_close(handle: i64) -> i64 {
     let removed_stream = tcp_stream_store().remove(handle).is_some();
@@ -739,6 +811,116 @@ pub extern "C" fn adesh_async_udp_local_port(handle: i64) -> i64 {
     udp_store()
         .with_ref(handle, |s| s.local_addr().map(|a| a.port() as i64).unwrap_or(0))
         .unwrap_or(0)
+}
+
+/// Async send a runtime string handle to `127.0.0.1:<port>` over a nonblocking UDP socket.
+/// Returns a future resolving to bytes sent (`>= 0`) or `-1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_udp_send_loopback(
+    sock_handle: i64,
+    port: i64,
+    str_handle: u64,
+) -> i64 {
+    let sock = udp_store().with_ref(sock_handle, Arc::clone);
+    let data = crate::runtime_handle_to_bytes(str_handle);
+    let p = port.clamp(0, 65535) as u16;
+    let target: std::net::SocketAddr = match format!("127.0.0.1:{p}").parse() {
+        Ok(a) => a,
+        Err(_) => return register_rust_future(async { -1 }),
+    };
+    register_rust_future(async move {
+        let Some(s) = sock else {
+            return -1;
+        };
+        match s.send_to(&data, target).await {
+            Ok(n) => n as i64,
+            Err(_) => -1,
+        }
+    })
+}
+
+/// Async receive up to `max_len` bytes from a nonblocking UDP socket.
+/// Returns a future resolving to bytes received (`>= 0`) or `-1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_udp_recv_len(sock_handle: i64, max_len: i64) -> i64 {
+    let sock = udp_store().with_ref(sock_handle, Arc::clone);
+    let cap = max_len.clamp(0, 64 * 1024) as usize;
+    register_rust_future(async move {
+        let Some(s) = sock else {
+            return -1;
+        };
+        let mut buf = vec![0u8; cap];
+        match s.recv_from(&mut buf).await {
+            Ok((n, _)) => n as i64,
+            Err(_) => -1,
+        }
+    })
+}
+
+/// Async write a raw byte slice `(ptr, len)` to a TCP stream.
+/// Returns a future resolving to bytes written (`>= 0`) or `-1`.
+///
+/// # Safety
+/// If `len > 0`, `ptr` must be valid to read `len` bytes during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_async_tcp_write_bytes(
+    stream_handle: i64,
+    ptr: *const u8,
+    len: usize,
+) -> i64 {
+    let stream = tcp_stream_store().with_ref(stream_handle, Arc::clone);
+    let data = if ptr.is_null() || len == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: Caller guarantees `(ptr, len)` is readable for the duration of the call;
+        // we copy into an owned `Vec<u8>` before returning the future.
+        unsafe { std::slice::from_raw_parts(ptr, len.min(16 * 1024 * 1024)) }.to_vec()
+    };
+    register_rust_future(async move {
+        let Some(s) = stream else {
+            return -1;
+        };
+        let mut guard = s.lock().await;
+        match guard.write_all(&data).await {
+            Ok(()) => data.len() as i64,
+            Err(_) => -1,
+        }
+    })
+}
+
+/// Async send a raw byte slice `(ptr, len)` to `127.0.0.1:<port>` over a nonblocking UDP socket.
+///
+/// # Safety
+/// If `len > 0`, `ptr` must be valid to read `len` bytes during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_async_udp_send_bytes(
+    sock_handle: i64,
+    port: i64,
+    ptr: *const u8,
+    len: usize,
+) -> i64 {
+    let sock = udp_store().with_ref(sock_handle, Arc::clone);
+    let data = if ptr.is_null() || len == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: Caller guarantees `(ptr, len)` is readable for the duration of the call;
+        // we copy into an owned `Vec<u8>` before returning the future.
+        unsafe { std::slice::from_raw_parts(ptr, len.min(64 * 1024)) }.to_vec()
+    };
+    let p = port.clamp(0, 65535) as u16;
+    let target: std::net::SocketAddr = match format!("127.0.0.1:{p}").parse() {
+        Ok(a) => a,
+        Err(_) => return register_rust_future(async { -1 }),
+    };
+    register_rust_future(async move {
+        let Some(s) = sock else {
+            return -1;
+        };
+        match s.send_to(&data, target).await {
+            Ok(n) => n as i64,
+            Err(_) => -1,
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

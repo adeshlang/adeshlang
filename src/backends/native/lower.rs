@@ -359,6 +359,19 @@ pub struct FunctionLoweringContext<'a> {
     pub escaping_vars: HashSet<String>,
     /// True only while lowering the top-level initializer of a non-escaping `let`.
     pub current_let_non_escaping: bool,
+    /// Phase 20.3: Stack slot holding `*mut CoroFrameHeader` when lowering a
+    /// coroutine poll state machine (`__coro_poll_<name>`).
+    pub coro_frame_slot: Option<i32>,
+    /// Phase 20.3: Stack slot holding `waker_handle: u64` inside `__coro_poll_<name>`.
+    pub coro_waker_slot: Option<i32>,
+    /// Phase 20.3: Live coroutine locals mapped to `(stack_slot_off, heap_frame_off)`.
+    pub coro_live_slots: HashMap<String, (i32, i32)>,
+    /// Phase 20.3: Deterministic order of live coroutine locals for spill/reload.
+    pub coro_live_ordered: Vec<(String, i32, i32)>,
+    /// Phase 20.3: Next suspension state discriminator (`1..=N`).
+    pub coro_next_state: i64,
+    /// Phase 20.3: Emitted `(state_id, resume_block_label)` dispatch entries.
+    pub coro_resume_targets: Vec<(i64, String)>,
 }
 
 /// Native precompiled standard library modules (`libadesh_std.adob`).
@@ -371,6 +384,10 @@ pub enum NativeStdlibModule {
     Time,
     Fs,
     Path,
+    Async,
+    Sync,
+    Channel,
+    Net,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,6 +405,8 @@ enum StdlibRetKind {
     String,
     Any,
     ArrayString,
+    FutureInt,
+    FutureString,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -418,6 +437,10 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         }
         "fs" if has_std_prefix || path == "fs" || path == "FS" => Some(NativeStdlibModule::Fs),
         "path" if has_std_prefix || path == "Path" => Some(NativeStdlibModule::Path),
+        "async" if has_std_prefix || path == "Async" => Some(NativeStdlibModule::Async),
+        "sync" if has_std_prefix || path == "Sync" => Some(NativeStdlibModule::Sync),
+        "channel" if has_std_prefix || path == "Channel" => Some(NativeStdlibModule::Channel),
+        "net" if has_std_prefix || path == "Net" => Some(NativeStdlibModule::Net),
         _ => None,
     };
     if matched.is_some() {
@@ -426,7 +449,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     if has_std_prefix {
         return Err(format!(
             "standard library module \"{path}\" is not supported in the native stdlib archive \
-             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path)"
+             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net)"
         ));
     }
     Ok(None)
@@ -792,6 +815,338 @@ fn stdlib_call_spec(
             args: &[Handle],
             ret: R::String,
         }),
+        // std::time async helpers
+        (NativeStdlibModule::Time, "sleep_async" | "sleepAsync" | "sleep_ms" | "sleepMs") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_async_sleep_ms",
+                args: &[Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Time, "timeout_ms" | "timeoutMs") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_timeout_ms",
+            args: &[Int, Int],
+            ret: R::FutureInt,
+        }),
+        // Phase 20: std::async
+        (NativeStdlibModule::Async, "sleep_ms" | "sleepMs" | "sleep") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_sleep_ms",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Async, "yield_now" | "yieldNow") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_yield_now",
+            args: &[],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Async, "timeout_ms" | "timeoutMs" | "timeout") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_async_timeout_ms",
+                args: &[Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Async, "spawn") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_spawn",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Async, "block_on" | "blockOn") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_block_on",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "ready") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_ready",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Async, "cancel_token_new" | "cancelTokenNew") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_async_cancel_token_new",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Async, "cancel_token_child" | "cancelTokenChild") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_async_cancel_token_child",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Async, "cancel_token_cancel" | "cancelTokenCancel") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_async_cancel_token_cancel",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Async, "cancel_token_is_cancelled" | "cancelTokenIsCancelled") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_async_cancel_token_is_cancelled",
+                args: &[Int],
+                ret: R::Bool,
+            })
+        }
+        (NativeStdlibModule::Async, "cancel_token_drop" | "cancelTokenDrop") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_async_cancel_token_drop",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Async, "scope_new" | "scopeNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_scope_new",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "scope_spawn" | "scopeSpawn") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_scope_spawn",
+            args: &[Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Async, "scope_cancel" | "scopeCancel") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_scope_cancel",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "scope_join_all" | "scopeJoinAll") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_scope_join_all",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Async, "scope_drop" | "scopeDrop") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_scope_drop",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "task_id" | "taskId") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_task_id",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "task_local_set" | "taskLocalSet") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_task_local_set",
+            args: &[Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "task_local_get" | "taskLocalGet") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_task_local_get",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "stats_spawned" | "statsSpawned") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_stats_spawned",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "stats_completed" | "statsCompleted") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_async_stats_completed",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Async, "stats_polls" | "statsPolls") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_stats_polls",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Async, "stats_print" | "statsPrint") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_stats_print",
+            args: &[],
+            ret: R::Int,
+        }),
+        // Phase 20: std::sync
+        (NativeStdlibModule::Sync, "mutex_new" | "mutexNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_mutex_new",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Sync, "mutex_lock" | "mutexLock") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_mutex_lock",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Sync, "mutex_unlock" | "mutexUnlock") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_mutex_unlock",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Sync, "mutex_drop" | "mutexDrop") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_mutex_drop",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Sync, "semaphore_new" | "semaphoreNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_semaphore_new",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Sync, "semaphore_acquire" | "semaphoreAcquire") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_sync_semaphore_acquire",
+                args: &[Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Sync, "semaphore_release" | "semaphoreRelease") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_sync_semaphore_release",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Sync, "semaphore_drop" | "semaphoreDrop") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_semaphore_drop",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Sync, "notify_new" | "notifyNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_notify_new",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Sync, "notify_one" | "notifyOne") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_notify_one",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Sync, "notify_all" | "notifyAll") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_notify_all",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Sync, "notify_wait" | "notifyWait") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_notify_wait",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Sync, "notify_drop" | "notifyDrop") => Some(StdlibCallSpec {
+            symbol: "adesh_std_sync_notify_drop",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        // Phase 20: std::channel
+        (NativeStdlibModule::Channel, "bounded") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_bounded",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Channel, "send") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_send",
+            args: &[Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Channel, "try_send" | "trySend") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_try_send",
+            args: &[Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Channel, "recv") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_recv",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Channel, "try_recv" | "tryRecv") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_try_recv",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Channel, "close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Channel, "drop") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_drop",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Channel, "oneshot") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_oneshot",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Channel, "oneshot_send" | "oneshotSend") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_oneshot_send",
+            args: &[Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Channel, "oneshot_recv" | "oneshotRecv") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_oneshot_recv",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Channel, "oneshot_drop" | "oneshotDrop") => Some(StdlibCallSpec {
+            symbol: "adesh_std_channel_oneshot_drop",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        // Phase 20: std::net
+        (NativeStdlibModule::Net, "tcp_listen" | "tcpListen") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_listen",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_local_port" | "tcpLocalPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_local_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_accept" | "tcpAccept") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_accept",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "tcp_connect" | "tcpConnect") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_connect",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "tcp_write" | "tcpWrite") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_write",
+            args: &[Int, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "tcp_read" | "tcpRead") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_read",
+            args: &[Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::Net, "tcp_close" | "tcpClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "udp_bind" | "udpBind") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_bind",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "udp_local_port" | "udpLocalPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_local_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "udp_send" | "udpSend" | "udp_send_loopback") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_udp_send",
+                args: &[Int, Int, Handle],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Net, "udp_recv_len" | "udpRecvLen") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_recv_len",
+            args: &[Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "udp_close" | "udpClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
         _ => None,
     }
 }
@@ -807,6 +1162,8 @@ fn stdlib_ret_to_hir_type(ret: StdlibRetKind) -> HirType {
             Box::new(HirType::String),
             crate::ir::hir::ArrayKind::Dynamic,
         ),
+        StdlibRetKind::FutureInt => HirType::Promise(Box::new(HirType::Int)),
+        StdlibRetKind::FutureString => HirType::Promise(Box::new(HirType::String)),
     }
 }
 
@@ -829,6 +1186,8 @@ pub struct ModuleScope {
     pub stdlib_aliases: HashMap<String, NativeStdlibModule>,
     /// Named imports from virtual native stdlib modules (`import { sqrt } from "std:math";`).
     pub stdlib_named_fns: HashMap<String, (NativeStdlibModule, String)>,
+    /// Phase 20: names of `async fn` definitions in this module.
+    pub async_functions: HashSet<String>,
 }
 
 pub fn default_variant_tags() -> HashMap<String, (i64, bool)> {
@@ -1224,6 +1583,12 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             current_let_non_escaping: false,
+            coro_frame_slot: None,
+            coro_waker_slot: None,
+            coro_live_slots: HashMap::new(),
+            coro_live_ordered: Vec::new(),
+            coro_next_state: 1,
+            coro_resume_targets: Vec::new(),
         }
     }
 
@@ -1297,7 +1662,75 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             current_let_non_escaping: false,
+            coro_frame_slot: None,
+            coro_waker_slot: None,
+            coro_live_slots: HashMap::new(),
+            coro_live_ordered: Vec::new(),
+            coro_next_state: 1,
+            coro_resume_targets: Vec::new(),
         }
+    }
+
+    /// Spill all coroutine live locals from their native stack slots into the heap coroutine frame.
+    fn emit_coro_spill_live_locals(&mut self, frame_ptr: VirtualRegister) {
+        let slots = self.coro_live_ordered.clone();
+        for (_, stack_off, frame_off) in slots {
+            let tmp = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(tmp)),
+                src: MachineOperand::StackSlot(stack_off),
+            });
+            self.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(frame_ptr),
+                    offset: frame_off,
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(tmp)),
+                size: 8,
+            });
+        }
+    }
+
+    /// Reload all coroutine live locals from the heap coroutine frame into their native stack slots.
+    fn emit_coro_reload_live_locals(&mut self, frame_ptr: VirtualRegister) {
+        let slots = self.coro_live_ordered.clone();
+        for (_, stack_off, frame_off) in slots {
+            let tmp = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Load {
+                dst: MachineOperand::Register(MachineRegister::Virtual(tmp)),
+                src: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(frame_ptr),
+                    offset: frame_off,
+                    index: None,
+                },
+                size: 8,
+            });
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(stack_off),
+                src: MachineOperand::Register(MachineRegister::Virtual(tmp)),
+            });
+        }
+    }
+
+    /// Returns true if `spawn <inner>` spawns a native async future (not a legacy sync OS thread).
+    fn is_async_spawn_expr(&self, inner: &HirExpr) -> bool {
+        if let HirExpr::Call(callee, _, _) = inner
+            && let HirExpr::LoadVar(name) = &**callee
+        {
+            if self.scope.async_functions.contains(name) {
+                return true;
+            }
+            if let Some((stdlib_mod, method)) = self.scope.stdlib_named_fns.get(name)
+                && let Some(spec) = stdlib_call_spec(*stdlib_mod, method, None)
+            {
+                return matches!(
+                    spec.ret,
+                    StdlibRetKind::FutureInt | StdlibRetKind::FutureString
+                );
+            }
+        }
+        matches!(self.infer_expr_type(inner), Some(HirType::Promise(_)))
     }
 
     /// Names visible to a lambda or nested function defined at this point.
@@ -4608,6 +5041,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 infer_hir_expr_type(expr)
             }
+            HirExpr::Await(inner) => match self.infer_expr_type(inner) {
+                Some(HirType::Promise(inner_ty)) => Some(*inner_ty),
+                other => other,
+            },
+            HirExpr::Spawn(inner) => self.infer_expr_type(inner),
             HirExpr::BinaryOp(lhs, op, rhs) => {
                 if matches!(
                     op,
@@ -5813,8 +6251,12 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.unsupported("64-bit integer locals on 24-bit DSP56000");
                 }
                 let slot_size = self.local_slot_size(inferred_ty.as_ref());
-                let slot = self.alloc_stack_slot(slot_size);
-                let off = -(slot + slot_size);
+                let off = if let Some(&(pre_off, _)) = self.coro_live_slots.get(name) {
+                    pre_off
+                } else {
+                    let slot = self.alloc_stack_slot(slot_size);
+                    -(slot + slot_size)
+                };
                 if self.is_owned_handle_type(inferred_ty.as_ref()) {
                     // Pre-zero owned handle slots so partial-initialization throws
                     // or uninitialized exits never drop stack garbage.
@@ -5887,7 +6329,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         src: MachineOperand::Register(MachineRegister::Virtual(vreg)),
                     });
                 }
-                if let Some(HirExpr::Spawn(_)) = init {
+                if let Some(HirExpr::Spawn(inner)) = init
+                    && !self.is_async_spawn_expr(inner)
+                {
                     self.thread_handles.insert(name.clone());
                 }
                 if *is_atomic {
@@ -6143,6 +6587,63 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.lower_expression(expr);
             }
             HirStmt::Return(expr_opt) => {
+                if let Some(frame_slot) = self.coro_frame_slot {
+                    use crate::backends::native::coroutine::{
+                        CORO_OFF_RESULT, CORO_OFF_STATE, CORO_POLL_READY, CORO_STATE_COMPLETED,
+                    };
+                    let val_reg = if let Some(expr) = expr_opt.as_ref() {
+                        self.lower_expression(expr)
+                    } else {
+                        let z = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                            src: MachineOperand::Immediate(0),
+                        });
+                        z
+                    };
+                    self.emit_defers_since(0);
+                    let ret_var_name = if let Some(HirExpr::LoadVar(name)) = expr_opt.as_ref() {
+                        Some(name.as_str())
+                    } else {
+                        None
+                    };
+                    self.emit_exit_scopes_down_to_non_destructive(0, ret_var_name);
+                    let frame_ptr = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(frame_ptr)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(frame_ptr),
+                            offset: CORO_OFF_RESULT,
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
+                        size: 8,
+                    });
+                    let done_state = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(done_state)),
+                        src: MachineOperand::Immediate(CORO_STATE_COMPLETED),
+                    });
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(frame_ptr),
+                            offset: CORO_OFF_STATE,
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(done_state)),
+                        size: 8,
+                    });
+                    let ret_phys = self.return_reg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
+                        src: MachineOperand::Immediate(CORO_POLL_READY),
+                    });
+                    self.emit(MachineInstruction::Return);
+                    return;
+                }
                 if let Some(expr) = expr_opt.as_ref()
                     && self.try_lower_tail_call(expr)
                 {
@@ -11210,6 +11711,17 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.lower_expression(inner)
             }
             HirExpr::Spawn(inner) => {
+                if self.is_async_spawn_expr(inner) {
+                    let fut_reg = self.lower_expression(inner);
+                    self.emit_call_with_args("adesh_async_spawn", &[fut_reg]);
+                    let out_reg = self.func.alloc_vreg();
+                    let ret_phys = self.return_reg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
+                    });
+                    return out_reg;
+                }
                 let (fn_reg, arg_reg) = if let HirExpr::Call(callee, args, _) = &**inner {
                     let f = match &**callee {
                         HirExpr::LoadVar(name) => {
@@ -11254,18 +11766,267 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Await(inner) => {
                 let is_thread_handle = match inner.as_ref() {
                     HirExpr::LoadVar(name) => self.thread_handles.contains(name),
-                    HirExpr::Spawn(_) => true,
+                    HirExpr::Spawn(sp) => !self.is_async_spawn_expr(sp),
                     _ => false,
                 };
-                if !is_thread_handle {
-                    self.unsupported("`await` (the native backend has no async runtime)");
+                if is_thread_handle {
+                    let handle_reg = self.lower_expression(inner);
+                    self.emit_call_with_args("adesh_thread_join", &[handle_reg]);
+                    let out_reg = self.func.alloc_vreg();
+                    let ret_phys = self.return_reg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
+                    });
+                    return out_reg;
                 }
-                let handle_reg = self.lower_expression(inner);
-                self.emit_call_with_args("adesh_thread_join", &[handle_reg]);
+
+                // Native async future await inside a coroutine poll state machine.
+                if let (Some(frame_slot), Some(waker_slot)) =
+                    (self.coro_frame_slot, self.coro_waker_slot)
+                {
+                    use crate::backends::native::coroutine::{
+                        CORO_OFF_CHILD_FUTURE, CORO_OFF_STATE, CORO_POLL_PENDING, CORO_POLL_READY,
+                        CORO_STATE_CANCELLED,
+                    };
+                    let child_reg = self.lower_expression(inner);
+                    let state_id = self.coro_next_state;
+                    self.coro_next_state += 1;
+
+                    let resume_lbl = format!("coro_resume_{state_id}");
+                    let poll_lbl = format!("coro_poll_{state_id}");
+                    let pending_lbl = format!("coro_pending_{state_id}");
+                    let ready_lbl = format!("coro_ready_{state_id}");
+                    self.coro_resume_targets
+                        .push((state_id, resume_lbl.clone()));
+
+                    let frame_ptr = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(frame_ptr)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(frame_ptr),
+                            offset: CORO_OFF_CHILD_FUTURE,
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(child_reg)),
+                        size: 8,
+                    });
+                    let state_vreg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(state_vreg)),
+                        src: MachineOperand::Immediate(state_id),
+                    });
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(frame_ptr),
+                            offset: CORO_OFF_STATE,
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(state_vreg)),
+                        size: 8,
+                    });
+                    self.emit_coro_spill_live_locals(frame_ptr);
+                    self.emit(MachineInstruction::Branch {
+                        target: poll_lbl.clone(),
+                    });
+
+                    // Resume entry block: reload live locals from heap frame, then poll child.
+                    let resume_id = self.func.create_block(&resume_lbl);
+                    self.current_block_id = resume_id;
+                    let r_frame = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(r_frame)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
+                    self.emit_coro_reload_live_locals(r_frame);
+                    self.emit(MachineInstruction::Branch {
+                        target: poll_lbl.clone(),
+                    });
+
+                    // Poll child future block.
+                    let poll_id = self.func.create_block(&poll_lbl);
+                    self.current_block_id = poll_id;
+                    let p_frame = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(p_frame)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
+                    let p_child = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Load {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(p_child)),
+                        src: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(p_frame),
+                            offset: CORO_OFF_CHILD_FUTURE,
+                            index: None,
+                        },
+                        size: 8,
+                    });
+                    let p_waker = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(p_waker)),
+                        src: MachineOperand::StackSlot(waker_slot),
+                    });
+                    self.emit_call_with_args("adesh_async_future_poll", &[p_child, p_waker]);
+                    let status_reg = self.func.alloc_vreg();
+                    let ret_phys = self.return_reg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(status_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
+                    });
+                    self.emit(MachineInstruction::Compare {
+                        lhs: MachineOperand::Register(MachineRegister::Virtual(status_reg)),
+                        rhs: MachineOperand::Immediate(CORO_POLL_READY),
+                    });
+                    self.emit(MachineInstruction::BranchCc {
+                        cc: ConditionCode::Equal,
+                        target: ready_lbl.clone(),
+                    });
+                    self.emit(MachineInstruction::Compare {
+                        lhs: MachineOperand::Register(MachineRegister::Virtual(status_reg)),
+                        rhs: MachineOperand::Immediate(CORO_POLL_PENDING),
+                    });
+                    self.emit(MachineInstruction::BranchCc {
+                        cc: ConditionCode::Equal,
+                        target: pending_lbl.clone(),
+                    });
+                    // Child was cancelled or panicked: clear child slot, mark cancelled, run defers, propagate status.
+                    let c_frame = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(c_frame)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
+                    let zero_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(c_frame),
+                            offset: CORO_OFF_CHILD_FUTURE,
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
+                        size: 8,
+                    });
+                    let cancel_st = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(cancel_st)),
+                        src: MachineOperand::Immediate(CORO_STATE_CANCELLED),
+                    });
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(c_frame),
+                            offset: CORO_OFF_STATE,
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(cancel_st)),
+                        size: 8,
+                    });
+                    self.emit_defers_since(0);
+                    let ret_phys_c = self.return_reg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Physical(ret_phys_c)),
+                        src: MachineOperand::Register(MachineRegister::Virtual(status_reg)),
+                    });
+                    self.emit(MachineInstruction::Return);
+
+                    // Pending block: return POLL_PENDING (frame state & locals already persisted).
+                    let pending_id = self.func.create_block(&pending_lbl);
+                    self.current_block_id = pending_id;
+                    let ret_phys_p = self.return_reg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Physical(ret_phys_p)),
+                        src: MachineOperand::Immediate(CORO_POLL_PENDING),
+                    });
+                    self.emit(MachineInstruction::Return);
+
+                    // Ready block: take result, drop child future, clear child slot, continue!
+                    let ready_id = self.func.create_block(&ready_lbl);
+                    self.current_block_id = ready_id;
+                    let ok_frame = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(ok_frame)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
+                    let ok_child = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Load {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(ok_child)),
+                        src: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(ok_frame),
+                            offset: CORO_OFF_CHILD_FUTURE,
+                            index: None,
+                        },
+                        size: 8,
+                    });
+                    self.emit_call_with_args("adesh_async_future_take_result", &[ok_child]);
+                    let res_reg = self.func.alloc_vreg();
+                    let ret_phys_r = self.return_reg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(res_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(ret_phys_r)),
+                    });
+                    let res_spill = self.alloc_stack_slot(8);
+                    let res_spill_off = -(res_spill + 8);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::StackSlot(res_spill_off),
+                        src: MachineOperand::Register(MachineRegister::Virtual(res_reg)),
+                    });
+                    // Reload child handle from frame before dropping.
+                    let ok_frame2 = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(ok_frame2)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
+                    let ok_child2 = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Load {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(ok_child2)),
+                        src: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(ok_frame2),
+                            offset: CORO_OFF_CHILD_FUTURE,
+                            index: None,
+                        },
+                        size: 8,
+                    });
+                    self.emit_call_with_args("adesh_async_future_drop", &[ok_child2]);
+                    let ok_frame3 = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(ok_frame3)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
+                    let zero_reg2 = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(zero_reg2)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(ok_frame3),
+                            offset: CORO_OFF_CHILD_FUTURE,
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(zero_reg2)),
+                        size: 8,
+                    });
+                    let final_res = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(final_res)),
+                        src: MachineOperand::StackSlot(res_spill_off),
+                    });
+                    return final_res;
+                }
+
+                // Sync context awaiting a spawned async join-future handle: block_on.
+                let fut_reg = self.lower_expression(inner);
+                self.emit_call_with_args("adesh_async_block_on", &[fut_reg]);
                 let out_reg = self.func.alloc_vreg();
+                let ret_phys = self.return_reg();
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                    src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
                 });
                 out_reg
             }
@@ -11471,6 +12232,632 @@ pub fn lower_hir_function_with_all(
     );
 }
 
+/// Phase 20.3: Lower an `async fn` into:
+/// 1. `__coro_drop_<name>(frame_ptr)` — drops any suspended child future & marks cancelled.
+/// 2. `__coro_poll_<name>(frame_ptr, waker_handle) -> poll_status` — state-machine poll function.
+/// 3. `<ctor_name>(params...) -> future_handle` — allocates frame, stores params, returns lazy Future.
+/// 4. If `name == "main"`, emits exported `main()` calling `adesh_async_block_on(__adesh_async_main_ctor())`.
+#[allow(clippy::too_many_arguments)]
+fn lower_async_hir_function(
+    hir_func: &HirFunction,
+    module: &mut NativeModule,
+    target: &TargetDescriptor,
+    fn_signatures: &HashMap<String, (Vec<HirType>, Option<HirType>)>,
+    variant_tags: &HashMap<String, (i64, bool)>,
+    module_aliases: &HashSet<String>,
+    diagnostics: &Diagnostics,
+    enclosing_locals: HashSet<String>,
+    rest_functions: &HashMap<String, usize>,
+    foreign_param_types: &HashMap<String, Vec<HirType>>,
+    foreign_variadic: &HashSet<String>,
+    pod_layouts: &HashMap<String, PodLayout>,
+    scope: &std::rc::Rc<ModuleScope>,
+    top_level_init_stmts: &[HirStmt],
+) {
+    use crate::backends::native::coroutine::{
+        CORO_OFF_CHILD_FUTURE, CORO_OFF_RESULT, CORO_OFF_STATE, CORO_POLL_CANCELLED,
+        CORO_POLL_PANICKED, CORO_POLL_READY, CORO_STATE_CANCELLED, CORO_STATE_COMPLETED,
+        CORO_STATE_INIT, CORO_STATE_PANICKED, plan_coroutine,
+    };
+
+    if !target.arch_descriptor().runtime_capabilities.allocation
+        || matches!(
+            target.architecture,
+            Architecture::X86
+                | Architecture::I8086
+                | Architecture::Embedded(_)
+                | Architecture::Dsp56000
+        )
+    {
+        diagnostics.borrow_mut().push(format!(
+            "`async fn {}` requires a 64-bit hosted target with native async runtime support (unsupported on `{}`)",
+            hir_func.name,
+            target.triple_string()
+        ));
+        return;
+    }
+
+    let is_async_main = hir_func.name == "main";
+    let ctor_name = if is_async_main {
+        "__adesh_async_main_ctor".to_string()
+    } else {
+        hir_func.name.clone()
+    };
+    if module.functions.iter().any(|f| f.name == ctor_name) {
+        return;
+    }
+
+    let plan = plan_coroutine(hir_func);
+    let poll_name = format!("__coro_poll_{}", hir_func.name);
+    let drop_name = format!("__coro_drop_{}", hir_func.name);
+
+    // -----------------------------------------------------------------------
+    // 1. Emit `__coro_drop_<name>(frame_ptr)`
+    // -----------------------------------------------------------------------
+    {
+        let mut drop_func = MachineFunction::new(&drop_name);
+        drop_func.is_exported = false;
+        {
+            let mut ctx = FunctionLoweringContext::with_signatures(
+                &mut drop_func,
+                module,
+                target,
+                Some(HirType::Int),
+                fn_signatures.clone(),
+                variant_tags.clone(),
+            );
+            ctx.diagnostics = diagnostics.clone();
+            ctx.scope = scope.clone();
+
+            let arg_locs = ctx
+                .call_conv
+                .classify_incoming_abi_args(&[AbiType::Pointer]);
+            let frame_slot = {
+                let s = ctx.alloc_stack_slot(8);
+                -(s + 8)
+            };
+            if let Some(ArgumentLocation::Register(p_reg)) = arg_locs.first() {
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(frame_slot),
+                    src: MachineOperand::Register(MachineRegister::Physical(*p_reg)),
+                });
+            }
+
+            let done_lbl = "coro_drop_done".to_string();
+            let fptr = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(fptr)),
+                src: MachineOperand::StackSlot(frame_slot),
+            });
+            let child = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Load {
+                dst: MachineOperand::Register(MachineRegister::Virtual(child)),
+                src: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(fptr),
+                    offset: CORO_OFF_CHILD_FUTURE,
+                    index: None,
+                },
+                size: 8,
+            });
+            ctx.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(child)),
+                rhs: MachineOperand::Immediate(0),
+            });
+            ctx.emit(MachineInstruction::BranchCc {
+                cc: ConditionCode::Equal,
+                target: done_lbl.clone(),
+            });
+            ctx.emit_call_with_args("adesh_async_future_drop", &[child]);
+            let fptr2 = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(fptr2)),
+                src: MachineOperand::StackSlot(frame_slot),
+            });
+            let zero_v = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(zero_v)),
+                src: MachineOperand::Immediate(0),
+            });
+            ctx.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(fptr2),
+                    offset: CORO_OFF_CHILD_FUTURE,
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(zero_v)),
+                size: 8,
+            });
+            ctx.emit(MachineInstruction::Branch {
+                target: done_lbl.clone(),
+            });
+
+            let done_id = ctx.func.create_block(&done_lbl);
+            ctx.current_block_id = done_id;
+            let fptr3 = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(fptr3)),
+                src: MachineOperand::StackSlot(frame_slot),
+            });
+            let cancel_v = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(cancel_v)),
+                src: MachineOperand::Immediate(CORO_STATE_CANCELLED),
+            });
+            ctx.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(fptr3),
+                    offset: CORO_OFF_STATE,
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(cancel_v)),
+                size: 8,
+            });
+            let ret_reg = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+                src: MachineOperand::Immediate(0),
+            });
+            ctx.emit(MachineInstruction::Return);
+        }
+        module.add_function(drop_func);
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Emit `__coro_poll_<name>(frame_ptr, waker_handle) -> poll_status`
+    // -----------------------------------------------------------------------
+    {
+        let mut poll_func = MachineFunction::new(&poll_name);
+        poll_func.is_exported = false;
+        {
+            let mut ctx = FunctionLoweringContext::with_signatures(
+                &mut poll_func,
+                module,
+                target,
+                Some(HirType::Int),
+                fn_signatures.clone(),
+                variant_tags.clone(),
+            );
+            ctx.module_aliases = module_aliases.clone();
+            ctx.diagnostics = diagnostics.clone();
+            ctx.enclosing_locals = enclosing_locals;
+            ctx.rest_functions = rest_functions.clone();
+            ctx.foreign_param_types = foreign_param_types.clone();
+            ctx.foreign_variadic = foreign_variadic.clone();
+            ctx.pod_layouts = pod_layouts.clone();
+            ctx.scope = scope.clone();
+
+            // Receive incoming C-ABI args: (frame_ptr, waker_handle).
+            let arg_locs = ctx
+                .call_conv
+                .classify_incoming_abi_args(&[AbiType::Pointer, AbiType::i64()]);
+            let frame_slot = {
+                let s = ctx.alloc_stack_slot(8);
+                -(s + 8)
+            };
+            let waker_slot = {
+                let s = ctx.alloc_stack_slot(8);
+                -(s + 8)
+            };
+            if let Some(ArgumentLocation::Register(r0)) = arg_locs.first() {
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(frame_slot),
+                    src: MachineOperand::Register(MachineRegister::Physical(*r0)),
+                });
+            }
+            if let Some(ArgumentLocation::Register(r1)) = arg_locs.get(1) {
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(waker_slot),
+                    src: MachineOperand::Register(MachineRegister::Physical(*r1)),
+                });
+            }
+
+            ctx.coro_frame_slot = Some(frame_slot);
+            ctx.coro_waker_slot = Some(waker_slot);
+            ctx.coro_next_state = 1;
+
+            // Pre-allocate deterministic stack slots for all parameters and live locals.
+            let mut param_types: HashMap<String, Option<HirType>> = HashMap::new();
+            for (p_name, p_ty, _) in &hir_func.params {
+                let bind = p_name.trim_start_matches("...").to_string();
+                param_types.insert(bind, p_ty.clone());
+            }
+
+            for (var_name, frame_off) in &plan.frame_slots {
+                let s = ctx.alloc_stack_slot(8);
+                let stack_off = -(s + 8);
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(stack_off),
+                    src: MachineOperand::Immediate(0),
+                });
+                ctx.coro_live_slots
+                    .insert(var_name.clone(), (stack_off, *frame_off));
+                ctx.coro_live_ordered
+                    .push((var_name.clone(), stack_off, *frame_off));
+                let ty = param_types.get(var_name).cloned().flatten();
+                ctx.declare_local(var_name, stack_off, ty);
+                if param_types.contains_key(var_name) {
+                    ctx.param_names.insert(var_name.clone());
+                }
+            }
+
+            // All frame-persisted locals escape the poll invocation so tracked scopes
+            // never prematurely free heap values held across a suspension point.
+            ctx.escaping_vars = compute_escaping_vars(&plan.prepared_body);
+            for (var_name, _) in &plan.frame_slots {
+                ctx.escaping_vars.insert(var_name.clone());
+            }
+
+            let dispatch_lbl = "coro_dispatch".to_string();
+            let entry0_lbl = "coro_entry_0".to_string();
+            ctx.emit(MachineInstruction::Branch {
+                target: dispatch_lbl.clone(),
+            });
+
+            // Block `coro_entry_0`: initial poll (state == 0). Load parameters from frame.
+            let entry0_id = ctx.func.create_block(&entry0_lbl);
+            ctx.current_block_id = entry0_id;
+            let init_fptr = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(init_fptr)),
+                src: MachineOperand::StackSlot(frame_slot),
+            });
+            for (p_name, _, _) in &hir_func.params {
+                let bind = p_name.trim_start_matches("...");
+                if let Some(&(stack_off, frame_off)) = ctx.coro_live_slots.get(bind) {
+                    let tmp = ctx.func.alloc_vreg();
+                    ctx.emit(MachineInstruction::Load {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(tmp)),
+                        src: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(init_fptr),
+                            offset: frame_off,
+                            index: None,
+                        },
+                        size: 8,
+                    });
+                    ctx.emit(MachineInstruction::Move {
+                        dst: MachineOperand::StackSlot(stack_off),
+                        src: MachineOperand::Register(MachineRegister::Virtual(tmp)),
+                    });
+                }
+            }
+
+            // Lower normalized body statements.
+            for stmt in &plan.prepared_body {
+                ctx.lower_statement(stmt);
+            }
+
+            // Implicit fallthrough completion (if body did not end in Return/Branch).
+            let last_terminated = ctx
+                .func
+                .blocks
+                .iter()
+                .find(|b| b.id == ctx.current_block_id)
+                .and_then(|b| b.instructions.last())
+                .is_some_and(|i| {
+                    matches!(
+                        i,
+                        MachineInstruction::Return | MachineInstruction::Branch { .. }
+                    )
+                });
+            if !last_terminated {
+                ctx.run_defers();
+                let end_fptr = ctx.func.alloc_vreg();
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(end_fptr)),
+                    src: MachineOperand::StackSlot(frame_slot),
+                });
+                let zero_r = ctx.func.alloc_vreg();
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(zero_r)),
+                    src: MachineOperand::Immediate(0),
+                });
+                ctx.emit(MachineInstruction::Store {
+                    dst: MachineOperand::Memory {
+                        base: MachineRegister::Virtual(end_fptr),
+                        offset: CORO_OFF_RESULT,
+                        index: None,
+                    },
+                    src: MachineOperand::Register(MachineRegister::Virtual(zero_r)),
+                    size: 8,
+                });
+                let done_st = ctx.func.alloc_vreg();
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(done_st)),
+                    src: MachineOperand::Immediate(CORO_STATE_COMPLETED),
+                });
+                ctx.emit(MachineInstruction::Store {
+                    dst: MachineOperand::Memory {
+                        base: MachineRegister::Virtual(end_fptr),
+                        offset: CORO_OFF_STATE,
+                        index: None,
+                    },
+                    src: MachineOperand::Register(MachineRegister::Virtual(done_st)),
+                    size: 8,
+                });
+                let ret_reg = ctx.return_reg();
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+                    src: MachineOperand::Immediate(CORO_POLL_READY),
+                });
+                ctx.emit(MachineInstruction::Return);
+            }
+
+            // State-machine dispatch table block.
+            let dispatch_id = ctx.func.create_block(&dispatch_lbl);
+            ctx.current_block_id = dispatch_id;
+            let d_fptr = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d_fptr)),
+                src: MachineOperand::StackSlot(frame_slot),
+            });
+            let d_state = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Load {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d_state)),
+                src: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(d_fptr),
+                    offset: CORO_OFF_STATE,
+                    index: None,
+                },
+                size: 8,
+            });
+            ctx.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(d_state)),
+                rhs: MachineOperand::Immediate(CORO_STATE_INIT),
+            });
+            ctx.emit(MachineInstruction::BranchCc {
+                cc: ConditionCode::Equal,
+                target: entry0_lbl,
+            });
+            let resume_targets = ctx.coro_resume_targets.clone();
+            for (sid, rlabel) in resume_targets {
+                ctx.emit(MachineInstruction::Compare {
+                    lhs: MachineOperand::Register(MachineRegister::Virtual(d_state)),
+                    rhs: MachineOperand::Immediate(sid),
+                });
+                ctx.emit(MachineInstruction::BranchCc {
+                    cc: ConditionCode::Equal,
+                    target: rlabel,
+                });
+            }
+
+            // Terminal states (poll after completion / cancel / panic).
+            let cancel_ret_lbl = "coro_term_cancelled".to_string();
+            let panic_ret_lbl = "coro_term_panicked".to_string();
+            ctx.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(d_state)),
+                rhs: MachineOperand::Immediate(CORO_STATE_CANCELLED),
+            });
+            ctx.emit(MachineInstruction::BranchCc {
+                cc: ConditionCode::Equal,
+                target: cancel_ret_lbl.clone(),
+            });
+            ctx.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(d_state)),
+                rhs: MachineOperand::Immediate(CORO_STATE_PANICKED),
+            });
+            ctx.emit(MachineInstruction::BranchCc {
+                cc: ConditionCode::Equal,
+                target: panic_ret_lbl.clone(),
+            });
+            let ret_ready = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(ret_ready)),
+                src: MachineOperand::Immediate(CORO_POLL_READY),
+            });
+            ctx.emit(MachineInstruction::Return);
+
+            let cancel_id = ctx.func.create_block(&cancel_ret_lbl);
+            ctx.current_block_id = cancel_id;
+            let ret_c = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(ret_c)),
+                src: MachineOperand::Immediate(CORO_POLL_CANCELLED),
+            });
+            ctx.emit(MachineInstruction::Return);
+
+            let panic_id = ctx.func.create_block(&panic_ret_lbl);
+            ctx.current_block_id = panic_id;
+            let ret_p = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(ret_p)),
+                src: MachineOperand::Immediate(CORO_POLL_PANICKED),
+            });
+            ctx.emit(MachineInstruction::Return);
+
+            ctx.strip_unneeded_tracked_scopes();
+            ctx.finalize_eh_landing_pads();
+        }
+        module.add_function(poll_func);
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Emit constructor `<ctor_name>(params...) -> future_handle`
+    // -----------------------------------------------------------------------
+    {
+        let mut ctor_func = MachineFunction::new(&ctor_name);
+        ctor_func.is_exported = !is_async_main;
+        {
+            let mut ctx = FunctionLoweringContext::with_signatures(
+                &mut ctor_func,
+                module,
+                target,
+                Some(HirType::Int),
+                fn_signatures.clone(),
+                variant_tags.clone(),
+            );
+            ctx.diagnostics = diagnostics.clone();
+            ctx.scope = scope.clone();
+
+            let param_abi_types: Vec<AbiType> = hir_func
+                .params
+                .iter()
+                .map(|(_, ty, _)| ctx.abi_type(ty.as_ref()))
+                .collect();
+            let arg_locs = ctx.call_conv.classify_incoming_abi_args(&param_abi_types);
+
+            // Spill incoming parameters into stack slots before calling `adesh_async_frame_alloc`.
+            let mut saved_params: Vec<(i32 /* stack_off */, i32 /* frame_off */)> = Vec::new();
+            for (idx, (p_name, _, _)) in hir_func.params.iter().enumerate() {
+                let bind = p_name.trim_start_matches("...");
+                let s = ctx.alloc_stack_slot(8);
+                let stack_off = -(s + 8);
+                if let Some(loc) = arg_locs.get(idx) {
+                    match loc {
+                        ArgumentLocation::Register(p_reg)
+                        | ArgumentLocation::FloatRegister(p_reg)
+                        | ArgumentLocation::VectorRegister(p_reg)
+                        | ArgumentLocation::IndirectByReference(p_reg) => {
+                            ctx.emit(MachineInstruction::Move {
+                                dst: MachineOperand::StackSlot(stack_off),
+                                src: MachineOperand::Register(MachineRegister::Physical(*p_reg)),
+                            });
+                        }
+                        ArgumentLocation::Stack(stack_arg)
+                        | ArgumentLocation::IndirectStack(stack_arg) => {
+                            ctx.emit(MachineInstruction::Load {
+                                dst: MachineOperand::StackSlot(stack_off),
+                                src: MachineOperand::Memory {
+                                    base: MachineRegister::Physical(ctx.frame_pointer_reg()),
+                                    offset: stack_arg.offset,
+                                    index: None,
+                                },
+                                size: 8,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(&frame_off) = plan.frame_slot_map.get(bind) {
+                    saved_params.push((stack_off, frame_off));
+                }
+            }
+
+            // Allocate coroutine frame on heap.
+            let size_v = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(size_v)),
+                src: MachineOperand::Immediate(plan.frame_size_bytes as i64),
+            });
+            let poll_sym_v = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(poll_sym_v)),
+                src: MachineOperand::Symbol(poll_name),
+            });
+            let drop_sym_v = ctx.func.alloc_vreg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(drop_sym_v)),
+                src: MachineOperand::Symbol(drop_name),
+            });
+            ctx.emit_call_with_args("adesh_async_frame_alloc", &[size_v, poll_sym_v, drop_sym_v]);
+            let frame_ptr = ctx.func.alloc_vreg();
+            let ret_phys = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(frame_ptr)),
+                src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
+            });
+
+            // Copy incoming parameters into heap frame payload.
+            for (stack_off, frame_off) in saved_params {
+                let pv = ctx.func.alloc_vreg();
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(pv)),
+                    src: MachineOperand::StackSlot(stack_off),
+                });
+                ctx.emit(MachineInstruction::Store {
+                    dst: MachineOperand::Memory {
+                        base: MachineRegister::Virtual(frame_ptr),
+                        offset: frame_off,
+                        index: None,
+                    },
+                    src: MachineOperand::Register(MachineRegister::Virtual(pv)),
+                    size: 8,
+                });
+            }
+
+            // Wrap frame into a future handle and return it.
+            ctx.emit_call_with_args("adesh_async_future_from_frame", &[frame_ptr]);
+            let fut_handle = ctx.func.alloc_vreg();
+            let ret_phys2 = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(fut_handle)),
+                src: MachineOperand::Register(MachineRegister::Physical(ret_phys2)),
+            });
+            let ret_phys3 = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(ret_phys3)),
+                src: MachineOperand::Register(MachineRegister::Virtual(fut_handle)),
+            });
+            ctx.emit(MachineInstruction::Return);
+        }
+        module.add_function(ctor_func);
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. If `async fn main()`, emit exported `main()` calling `adesh_async_block_on`
+    // -----------------------------------------------------------------------
+    if is_async_main {
+        let mut main_func = MachineFunction::new("main");
+        main_func.is_exported = true;
+        {
+            let mut ctx = FunctionLoweringContext::with_signatures(
+                &mut main_func,
+                module,
+                target,
+                Some(HirType::Int),
+                fn_signatures.clone(),
+                variant_tags.clone(),
+            );
+            ctx.module_aliases = module_aliases.clone();
+            ctx.diagnostics = diagnostics.clone();
+            ctx.rest_functions = rest_functions.clone();
+            ctx.foreign_param_types = foreign_param_types.clone();
+            ctx.foreign_variadic = foreign_variadic.clone();
+            ctx.pod_layouts = pod_layouts.clone();
+            ctx.scope = scope.clone();
+
+            for stmt in top_level_init_stmts {
+                match stmt {
+                    HirStmt::Let { name, ty, init, .. } if ctx.global_for(name).is_some() => {
+                        let (sym, _, is_tls) = ctx.global_for(name).expect("checked above");
+                        if let Some(expr) = init {
+                            let vreg = ctx.lower_expression(expr);
+                            let vreg = ctx.coerce_to_declared_float(ty.as_ref(), expr, vreg);
+                            let src_ty =
+                                ctx.normalize_target_int_type(expr, ctx.infer_expr_type(expr));
+                            let vreg =
+                                ctx.widen_to_32_if_needed(vreg, src_ty.as_ref(), ty.as_ref());
+                            ctx.emit_global_store(&sym, vreg, is_tls);
+                        }
+                    }
+                    _ => ctx.lower_statement(stmt),
+                }
+            }
+
+            ctx.emit_call_with_args(&ctor_name, &[]);
+            let fut = ctx.func.alloc_vreg();
+            let ret_phys = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(fut)),
+                src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
+            });
+            ctx.emit_call_with_args("adesh_async_block_on", &[fut]);
+            let res = ctx.func.alloc_vreg();
+            let ret_phys2 = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(res)),
+                src: MachineOperand::Register(MachineRegister::Physical(ret_phys2)),
+            });
+            let ret_phys3 = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(ret_phys3)),
+                src: MachineOperand::Register(MachineRegister::Virtual(res)),
+            });
+            ctx.emit(MachineInstruction::Return);
+        }
+        module.add_function(main_func);
+    }
+}
+
 fn lower_hir_function_inner(
     hir_func: &HirFunction,
     module: &mut NativeModule,
@@ -11487,6 +12874,25 @@ fn lower_hir_function_inner(
     scope: &std::rc::Rc<ModuleScope>,
     top_level_init_stmts: &[HirStmt],
 ) {
+    if hir_func.is_async {
+        lower_async_hir_function(
+            hir_func,
+            module,
+            target,
+            fn_signatures,
+            variant_tags,
+            module_aliases,
+            diagnostics,
+            enclosing_locals,
+            rest_functions,
+            foreign_param_types,
+            foreign_variadic,
+            pod_layouts,
+            scope,
+            top_level_init_stmts,
+        );
+        return;
+    }
     if module.functions.iter().any(|f| f.name == hir_func.name) {
         return;
     }
@@ -11563,11 +12969,6 @@ fn lower_hir_function_inner(
                     .any(|(_, ty, _)| is_f32_type(ty.as_ref())))
         {
             ctx.unsupported("32-bit float (`f32`) signatures on i686 (only `f64` is supported)");
-        }
-        if hir_func.is_async {
-            // Running the body synchronously would silently change
-            // scheduling and ordering semantics.
-            ctx.unsupported("`async fn` (the native backend has no async runtime)");
         }
 
         let ret_abi = ctx.abi_type(hir_func.ret_type.as_ref());
@@ -12659,16 +14060,21 @@ fn lower_hir_module_internal(
             Err(msg) => diagnostics.borrow_mut().push(msg),
         }
     }
+    let mut async_functions: HashSet<String> = HashSet::new();
     for f in &hir.functions {
         let param_tys = f
             .params
             .iter()
             .map(|(_, ty, _)| ty.clone().unwrap_or(HirType::Int))
             .collect();
-        fn_signatures.insert(
-            f.name.clone(),
-            (param_tys, sig_ret_type(&f.ret_type, &f.body)),
-        );
+        let raw_ret = sig_ret_type(&f.ret_type, &f.body);
+        let sig_ret = if f.is_async {
+            async_functions.insert(f.name.clone());
+            Some(HirType::Promise(Box::new(raw_ret.unwrap_or(HirType::Int))))
+        } else {
+            raw_ret
+        };
+        fn_signatures.insert(f.name.clone(), (param_tys, sig_ret));
     }
     // Phase 18: retain `extern` decls as imports with C-ABI signatures.
     for ext in &hir.externs {
@@ -12916,6 +14322,7 @@ fn lower_hir_module_internal(
         enable_native_unwind,
         stdlib_aliases,
         stdlib_named_fns,
+        async_functions,
     });
 
     // Lower user functions

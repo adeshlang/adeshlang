@@ -36,7 +36,7 @@ pub fn synthesize_elf_x86_64_entry(
         0x48, 0x83, 0xe4, 0xf0, // 26..29: and rsp, -16 (align stack before call)
         0xe8, 0x00, 0x00, 0x00, 0x00, // 30..34: call <program_entry> (disp32 @ 31)
         0x89, 0xc7, // 35..36: mov edi, eax (exit code)
-        0xb8, 0x3c, 0x00, 0x00, 0x00, // 37..41: mov eax, 60 (sys_exit syscall)
+        0xb8, 0xe7, 0x00, 0x00, 0x00, // 37..41: mov eax, 231 (sys_exit_group syscall)
         0x0f, 0x05, // 42..43: syscall
         0xf4, // 44: hlt (trap if syscall returns)
     ];
@@ -151,8 +151,8 @@ mod tests {
         assert_eq!(main_reloc.kind, RelocationKind::PcRelative32);
         assert_eq!(main_reloc.addend, -4);
 
-        // Verify syscall 60 (sys_exit) is present
-        assert_eq!(bytes[37..42], [0xb8, 0x3c, 0x00, 0x00, 0x00]);
+        // Verify syscall 231 (sys_exit_group) is present
+        assert_eq!(bytes[37..42], [0xb8, 0xe7, 0x00, 0x00, 0x00]);
         assert_eq!(bytes[42..44], [0x0f, 0x05]);
     }
 }

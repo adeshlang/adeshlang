@@ -419,12 +419,316 @@ impl StandardHostSymbolResolver {
             adesh_runtime::adesh_rt_unwind_resume as *const u8,
         );
 
+        // 6. Phase 20: Native Async Runtime & Stdlib C-ABI symbols
+        {
+            use adesh_runtime::async_rt::c_abi::*;
+            macro_rules! register_async {
+                ($($sym:ident),+ $(,)?) => {
+                    $(
+                        symbols.insert(stringify!($sym).to_string(), $sym as *const u8);
+                    )+
+                };
+            }
+            register_async!(
+                adesh_async_frame_alloc,
+                adesh_async_frame_free,
+                adesh_async_future_from_frame,
+                adesh_async_future_ready,
+                adesh_async_future_poll,
+                adesh_async_future_take_result,
+                adesh_async_future_drop,
+                adesh_async_block_on,
+                adesh_async_spawn,
+                adesh_async_yield_now,
+                adesh_async_sleep_ms,
+                adesh_async_timeout_ms,
+                adesh_async_cancel_token_new,
+                adesh_async_cancel_token_child,
+                adesh_async_cancel_token_cancel,
+                adesh_async_cancel_token_is_cancelled,
+                adesh_async_cancel_token_drop,
+                adesh_async_scope_new,
+                adesh_async_scope_spawn,
+                adesh_async_scope_cancel,
+                adesh_async_scope_join_all,
+                adesh_async_scope_drop,
+                adesh_async_channel_bounded,
+                adesh_async_channel_send,
+                adesh_async_channel_try_send,
+                adesh_async_channel_recv,
+                adesh_async_channel_try_recv,
+                adesh_async_channel_close,
+                adesh_async_channel_drop,
+                adesh_async_oneshot_new,
+                adesh_async_oneshot_send,
+                adesh_async_oneshot_recv,
+                adesh_async_oneshot_drop,
+                adesh_async_mutex_new,
+                adesh_async_mutex_lock,
+                adesh_async_mutex_unlock,
+                adesh_async_mutex_drop,
+                adesh_async_semaphore_new,
+                adesh_async_semaphore_acquire,
+                adesh_async_semaphore_release,
+                adesh_async_semaphore_drop,
+                adesh_async_notify_new,
+                adesh_async_notify_one,
+                adesh_async_notify_all,
+                adesh_async_notify_wait,
+                adesh_async_notify_drop,
+                adesh_async_task_id,
+                adesh_async_task_local_set,
+                adesh_async_task_local_get,
+                adesh_async_tcp_listen,
+                adesh_async_tcp_listen_port,
+                adesh_async_tcp_local_port,
+                adesh_async_tcp_accept,
+                adesh_async_tcp_connect,
+                adesh_async_tcp_connect_loopback,
+                adesh_async_tcp_write_handle,
+                adesh_async_tcp_read_str,
+                adesh_async_tcp_read_handle,
+                adesh_async_tcp_close,
+                adesh_async_udp_bind,
+                adesh_async_udp_bind_loopback,
+                adesh_async_udp_local_port,
+                adesh_async_udp_send_loopback,
+                adesh_async_udp_recv_len,
+                adesh_async_udp_close,
+                adesh_async_stats_spawned,
+                adesh_async_stats_completed,
+                adesh_async_stats_failed,
+                adesh_async_stats_cancelled,
+                adesh_async_stats_polls,
+                adesh_async_stats_wakeups,
+                adesh_async_stats_print,
+                adesh_async_set_trace,
+                adesh_async_poll_cancelled_code,
+            );
+
+            // Direct stdlib archive symbol bindings for in-memory NJIT execution
+            // (matches `crates/adesh-codegen/src/stdlib_builder.rs`).
+            let stdlib_async_aliases: &[(&str, *const u8)] = &[
+                ("adesh_std_async_sleep_ms", adesh_async_sleep_ms as *const u8),
+                ("adesh_std_async_yield_now", adesh_async_yield_now as *const u8),
+                ("adesh_std_async_timeout_ms", adesh_async_timeout_ms as *const u8),
+                ("adesh_std_async_spawn", adesh_async_spawn as *const u8),
+                ("adesh_std_async_block_on", adesh_async_block_on as *const u8),
+                ("adesh_std_async_ready", adesh_async_future_ready as *const u8),
+                (
+                    "adesh_std_async_cancel_token_new",
+                    adesh_async_cancel_token_new as *const u8,
+                ),
+                (
+                    "adesh_std_async_cancel_token_child",
+                    adesh_async_cancel_token_child as *const u8,
+                ),
+                (
+                    "adesh_std_async_cancel_token_cancel",
+                    adesh_async_cancel_token_cancel as *const u8,
+                ),
+                (
+                    "adesh_std_async_cancel_token_is_cancelled",
+                    adesh_async_cancel_token_is_cancelled as *const u8,
+                ),
+                (
+                    "adesh_std_async_cancel_token_drop",
+                    adesh_async_cancel_token_drop as *const u8,
+                ),
+                ("adesh_std_async_scope_new", adesh_async_scope_new as *const u8),
+                ("adesh_std_async_scope_spawn", adesh_async_scope_spawn as *const u8),
+                ("adesh_std_async_scope_cancel", adesh_async_scope_cancel as *const u8),
+                (
+                    "adesh_std_async_scope_join_all",
+                    adesh_async_scope_join_all as *const u8,
+                ),
+                ("adesh_std_async_scope_drop", adesh_async_scope_drop as *const u8),
+                ("adesh_std_async_task_id", adesh_async_task_id as *const u8),
+                (
+                    "adesh_std_async_task_local_set",
+                    adesh_async_task_local_set as *const u8,
+                ),
+                (
+                    "adesh_std_async_task_local_get",
+                    adesh_async_task_local_get as *const u8,
+                ),
+                (
+                    "adesh_std_async_stats_spawned",
+                    adesh_async_stats_spawned as *const u8,
+                ),
+                (
+                    "adesh_std_async_stats_completed",
+                    adesh_async_stats_completed as *const u8,
+                ),
+                (
+                    "adesh_std_async_stats_polls",
+                    adesh_async_stats_polls as *const u8,
+                ),
+                (
+                    "adesh_std_async_stats_print",
+                    adesh_async_stats_print as *const u8,
+                ),
+                ("adesh_std_sync_mutex_new", adesh_async_mutex_new as *const u8),
+                ("adesh_std_sync_mutex_lock", adesh_async_mutex_lock as *const u8),
+                ("adesh_std_sync_mutex_unlock", adesh_async_mutex_unlock as *const u8),
+                ("adesh_std_sync_mutex_drop", adesh_async_mutex_drop as *const u8),
+                (
+                    "adesh_std_sync_semaphore_new",
+                    adesh_async_semaphore_new as *const u8,
+                ),
+                (
+                    "adesh_std_sync_semaphore_acquire",
+                    adesh_async_semaphore_acquire as *const u8,
+                ),
+                (
+                    "adesh_std_sync_semaphore_release",
+                    adesh_async_semaphore_release as *const u8,
+                ),
+                (
+                    "adesh_std_sync_semaphore_drop",
+                    adesh_async_semaphore_drop as *const u8,
+                ),
+                ("adesh_std_sync_notify_new", adesh_async_notify_new as *const u8),
+                ("adesh_std_sync_notify_one", adesh_async_notify_one as *const u8),
+                ("adesh_std_sync_notify_all", adesh_async_notify_all as *const u8),
+                ("adesh_std_sync_notify_wait", adesh_async_notify_wait as *const u8),
+                ("adesh_std_sync_notify_drop", adesh_async_notify_drop as *const u8),
+                (
+                    "adesh_std_channel_bounded",
+                    adesh_async_channel_bounded as *const u8,
+                ),
+                ("adesh_std_channel_send", adesh_async_channel_send as *const u8),
+                (
+                    "adesh_std_channel_try_send",
+                    adesh_async_channel_try_send as *const u8,
+                ),
+                ("adesh_std_channel_recv", adesh_async_channel_recv as *const u8),
+                (
+                    "adesh_std_channel_try_recv",
+                    adesh_async_channel_try_recv as *const u8,
+                ),
+                ("adesh_std_channel_close", adesh_async_channel_close as *const u8),
+                ("adesh_std_channel_drop", adesh_async_channel_drop as *const u8),
+                ("adesh_std_channel_oneshot", adesh_async_oneshot_new as *const u8),
+                (
+                    "adesh_std_channel_oneshot_send",
+                    adesh_async_oneshot_send as *const u8,
+                ),
+                (
+                    "adesh_std_channel_oneshot_recv",
+                    adesh_async_oneshot_recv as *const u8,
+                ),
+                (
+                    "adesh_std_channel_oneshot_drop",
+                    adesh_async_oneshot_drop as *const u8,
+                ),
+                (
+                    "adesh_std_net_tcp_listen",
+                    adesh_async_tcp_listen_port as *const u8,
+                ),
+                (
+                    "adesh_std_net_tcp_local_port",
+                    adesh_async_tcp_local_port as *const u8,
+                ),
+                ("adesh_std_net_tcp_accept", adesh_async_tcp_accept as *const u8),
+                (
+                    "adesh_std_net_tcp_connect",
+                    adesh_async_tcp_connect_loopback as *const u8,
+                ),
+                (
+                    "adesh_std_net_tcp_write",
+                    jit_std_net_tcp_write as *const u8,
+                ),
+                (
+                    "adesh_std_net_tcp_read",
+                    adesh_async_tcp_read_handle as *const u8,
+                ),
+                ("adesh_std_net_tcp_close", adesh_async_tcp_close as *const u8),
+                (
+                    "adesh_std_net_udp_bind",
+                    adesh_async_udp_bind_loopback as *const u8,
+                ),
+                (
+                    "adesh_std_net_udp_local_port",
+                    adesh_async_udp_local_port as *const u8,
+                ),
+                (
+                    "adesh_std_net_udp_send",
+                    jit_std_net_udp_send as *const u8,
+                ),
+                (
+                    "adesh_std_net_udp_recv_len",
+                    adesh_async_udp_recv_len as *const u8,
+                ),
+                ("adesh_std_net_udp_close", adesh_async_udp_close as *const u8),
+            ];
+            for &(name, ptr) in stdlib_async_aliases {
+                symbols.insert(name.to_string(), ptr);
+            }
+            symbols.insert(
+                "adesh_thread_spawn".to_string(),
+                adesh_runtime::adesh_thread_spawn as *const u8,
+            );
+            symbols.insert(
+                "adesh_thread_join".to_string(),
+                adesh_runtime::adesh_thread_join as *const u8,
+            );
+        }
+
         Self { symbols }
     }
 
     /// Register a custom host symbol address.
     pub fn register(&mut self, name: impl Into<String>, ptr: *const u8) {
         self.symbols.insert(name.into(), ptr);
+    }
+}
+
+/// Extract UTF-8 bytes from a string handle that may live in either
+/// `adesh_runtime`'s global handle table, NJIT's `runtime_bridge` table,
+/// or a raw NUL-terminated C string pointer.
+fn jit_resolve_string_bytes(handle: u64) -> Vec<u8> {
+    if handle == 0 {
+        return Vec::new();
+    }
+    if let Some(s) = adesh_runtime::aot_value_as_string(handle) {
+        return s.into_bytes();
+    }
+    if let Some(v) = crate::backends::aot::runtime_bridge::aot_get_value(handle) {
+        return match v {
+            crate::backends::common::builtins::RuntimeValue::String(s) => s.into_bytes(),
+            other => format!("{other:?}").into_bytes(),
+        };
+    }
+    adesh_runtime::try_cstr_abi_string(handle)
+        .map(String::into_bytes)
+        .unwrap_or_default()
+}
+
+extern "C" fn jit_std_net_tcp_write(stream_handle: i64, str_handle: u64) -> i64 {
+    let bytes = jit_resolve_string_bytes(str_handle);
+    // SAFETY: `bytes` slice lives for the duration of `adesh_async_tcp_write_bytes`,
+    // which copies the bytes into an owned `Vec<u8>` immediately.
+    unsafe {
+        adesh_runtime::async_rt::c_abi::adesh_async_tcp_write_bytes(
+            stream_handle,
+            bytes.as_ptr(),
+            bytes.len(),
+        )
+    }
+}
+
+extern "C" fn jit_std_net_udp_send(sock_handle: i64, port: i64, str_handle: u64) -> i64 {
+    let bytes = jit_resolve_string_bytes(str_handle);
+    // SAFETY: `bytes` slice lives for the duration of `adesh_async_udp_send_bytes`,
+    // which copies the bytes into an owned `Vec<u8>` immediately.
+    unsafe {
+        adesh_runtime::async_rt::c_abi::adesh_async_udp_send_bytes(
+            sock_handle,
+            port,
+            bytes.as_ptr(),
+            bytes.len(),
+        )
     }
 }
 

@@ -284,6 +284,10 @@ impl<'a> HirTypeVerifier<'a> {
         for stmt in &module.statements {
             self.verify_stmt(stmt, "<module>", None, &mut top_env);
         }
+
+        // Phase 20.1: Enforce async context, defer-suspension, borrow-across-await, and Send rules.
+        self.errors
+            .extend(super::async_analysis::verify_async_semantics(module));
     }
 
     fn verify_externs(&mut self, externs: &[HirExternFunction]) {

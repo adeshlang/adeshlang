@@ -20,6 +20,7 @@
 
 pub mod ast;
 pub mod ast_optimizer;
+pub mod async_analysis;
 pub mod borrow_check;
 pub mod borrow_inference;
 pub mod cfg_borrow;

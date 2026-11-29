@@ -597,6 +597,427 @@ const STDLIB_SPECS: &[StdlibFnSpec] = &[
             args: &[CallArgSpec::ForwardArg(0)],
         },
     },
+    // Phase 20: std::async
+    StdlibFnSpec {
+        name: "adesh_std_async_sleep_ms",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_sleep_ms",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_yield_now",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_yield_now",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_timeout_ms",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_timeout_ms",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_spawn",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_spawn",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_block_on",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_block_on",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_ready",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_future_ready",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_cancel_token_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_cancel_token_new",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_cancel_token_child",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_cancel_token_child",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_cancel_token_cancel",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_cancel_token_cancel",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_cancel_token_is_cancelled",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_cancel_token_is_cancelled",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_cancel_token_drop",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_cancel_token_drop",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_scope_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_scope_new",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_scope_spawn",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_scope_spawn",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_scope_cancel",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_scope_cancel",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_scope_join_all",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_scope_join_all",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_scope_drop",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_scope_drop",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_task_id",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_task_id",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_task_local_set",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_task_local_set",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_task_local_get",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_task_local_get",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_stats_spawned",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_stats_spawned",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_stats_completed",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_stats_completed",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_stats_polls",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_stats_polls",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_async_stats_print",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_stats_print",
+            args: &[],
+        },
+    },
+    // Phase 20: std::sync
+    StdlibFnSpec {
+        name: "adesh_std_sync_mutex_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_mutex_new",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_mutex_lock",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_mutex_lock",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_mutex_unlock",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_mutex_unlock",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_mutex_drop",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_mutex_drop",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_semaphore_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_semaphore_new",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_semaphore_acquire",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_semaphore_acquire",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_semaphore_release",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_semaphore_release",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_semaphore_drop",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_semaphore_drop",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_notify_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_notify_new",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_notify_one",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_notify_one",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_notify_all",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_notify_all",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_notify_wait",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_notify_wait",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_sync_notify_drop",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_notify_drop",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    // Phase 20: std::channel
+    StdlibFnSpec {
+        name: "adesh_std_channel_bounded",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_channel_bounded",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_send",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_channel_send",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_try_send",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_channel_try_send",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_recv",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_channel_recv",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_try_recv",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_channel_try_recv",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_channel_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_drop",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_channel_drop",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_oneshot",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_oneshot_new",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_oneshot_send",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_oneshot_send",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_oneshot_recv",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_oneshot_recv",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_channel_oneshot_drop",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_oneshot_drop",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    // Phase 20: std::net
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_listen",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_tcp_listen_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_local_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_tcp_local_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_accept",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_tcp_accept",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_connect",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_tcp_connect_loopback",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_write",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_tcp_write_handle",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_read",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_tcp_read_handle",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_tcp_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_bind",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_udp_bind_loopback",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_local_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_udp_local_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_send",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_udp_send_loopback",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_recv_len",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_udp_recv_len",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_async_udp_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
 ];
 
 /// Builder for generating target-specific native precompiled standard library
