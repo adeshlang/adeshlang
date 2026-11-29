@@ -48,10 +48,10 @@ pub type CoroDropFn = unsafe extern "C" fn(frame: *mut u8);
 
 /// ABI-stable 64-byte header at offset 0 of every compiled native coroutine frame.
 ///
-/// Field byte offsets (little-endian 64-bit targets):
+/// Field byte offsets (ABI-invariant across 32-bit and 64-bit targets):
 /// - `0x00` (0):  `state: i64`
-/// - `0x08` (8):  `poll_fn: usize`
-/// - `0x10` (16): `drop_fn: usize`
+/// - `0x08` (8):  `poll_fn: u64`
+/// - `0x10` (16): `drop_fn: u64`
 /// - `0x18` (24): `result: i64`
 /// - `0x20` (32): `child_future: i64`
 /// - `0x28` (40): `error_code: i64`
@@ -61,8 +61,8 @@ pub type CoroDropFn = unsafe extern "C" fn(frame: *mut u8);
 #[repr(C, align(8))]
 pub struct CoroFrameHeader {
     pub state: i64,
-    pub poll_fn: usize,
-    pub drop_fn: usize,
+    pub poll_fn: u64,
+    pub drop_fn: u64,
     pub result: i64,
     pub child_future: i64,
     pub error_code: i64,
@@ -97,8 +97,8 @@ pub fn alloc_coro_frame(total_size: usize, poll_fn: usize, drop_fn: usize) -> *m
     unsafe {
         let hdr = &mut *(ptr as *mut CoroFrameHeader);
         hdr.state = CORO_STATE_INIT;
-        hdr.poll_fn = poll_fn;
-        hdr.drop_fn = drop_fn;
+        hdr.poll_fn = poll_fn as u64;
+        hdr.drop_fn = drop_fn as u64;
         hdr.result = 0;
         hdr.child_future = 0;
         hdr.error_code = 0;
@@ -139,7 +139,8 @@ pub unsafe fn free_coro_frame(frame: *mut u8) {
 
     if drop_fn_addr != 0 {
         // SAFETY: `drop_fn_addr` was registered by the AdeshLang coroutine compiler with `CoroDropFn` ABI.
-        let drop_fn: CoroDropFn = unsafe { std::mem::transmute(drop_fn_addr) };
+        let drop_fn: CoroDropFn =
+            unsafe { std::mem::transmute::<usize, CoroDropFn>(drop_fn_addr as usize) };
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             drop_fn(frame);
         }));
@@ -214,7 +215,8 @@ impl NativeCoroFuture {
         }
 
         // SAFETY: `poll_fn_addr` is a compiler-emitted `CoroPollFn`.
-        let poll_fn: CoroPollFn = unsafe { std::mem::transmute(poll_fn_addr) };
+        let poll_fn: CoroPollFn =
+            unsafe { std::mem::transmute::<usize, CoroPollFn>(poll_fn_addr as usize) };
         let frame_ptr = self.frame;
         let poll_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             poll_fn(frame_ptr, waker_handle)

@@ -195,17 +195,36 @@ fn test_conformance_must_reject_region_blocks() {
 }
 
 #[test]
-fn test_conformance_must_reject_async_functions() {
-    let diags = lowering_error(
+fn test_conformance_async_functions_and_invalid_await() {
+    // Phase 20 supports native `async fn` coroutine lowering.
+    let valid_diags = lowering_error(
         r#"
-        async fn task() {
+        async fn task() -> int {
             return 1;
         }
         fn main() {}
         "#,
     );
     assert!(
-        diags.iter().any(|d| d.contains("`async fn`")),
-        "must reject async fn: {diags:?}"
+        valid_diags.is_empty(),
+        "Phase 20 native lowering must accept valid async fn: {valid_diags:?}"
+    );
+
+    // Invalid `await` outside an async function must still be rejected cleanly.
+    let invalid_diags = lowering_error(
+        r#"
+        async fn task() -> int {
+            return 1;
+        }
+        fn main() {
+            let x = await task();
+        }
+        "#,
+    );
+    assert!(
+        invalid_diags
+            .iter()
+            .any(|d| d.contains("ASYNC-E001") || d.contains("await")),
+        "must reject await outside async fn: {invalid_diags:?}"
     );
 }

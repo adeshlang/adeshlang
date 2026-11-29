@@ -595,6 +595,9 @@ impl OsApiRouter {
             "CreateFileMappingW",
             "OpenFileMappingW",
             "CreateIoCompletionPort",
+            "GetQueuedCompletionStatus",
+            "GetQueuedCompletionStatusEx",
+            "PostQueuedCompletionStatus",
             "CreateSemaphoreW",
             "CreateTimerQueueTimer",
             "CreateToolhelp32Snapshot",
@@ -1458,6 +1461,9 @@ impl OsApiRouter {
             "epoll_ctl",
             "epoll_wait",
             "epoll_pwait",
+            "kqueue",
+            "kevent",
+            "kevent64",
             "eventfd",
             "timerfd_create",
             "timerfd_settime",
@@ -1839,6 +1845,12 @@ mod windows_kernel32_routing_tests {
             "QueryDosDeviceA",
             "__imp_GetLogicalDrives",
             "__imp_QueryDosDeviceW",
+            "CreateIoCompletionPort",
+            "GetQueuedCompletionStatus",
+            "GetQueuedCompletionStatusEx",
+            "PostQueuedCompletionStatus",
+            "__imp_GetQueuedCompletionStatus",
+            "__imp_PostQueuedCompletionStatus",
         ] {
             assert_eq!(
                 OsApiRouter::windows_dll_for(sym),
@@ -1846,6 +1858,11 @@ mod windows_kernel32_routing_tests {
                 "{sym} must route to KERNEL32 for PE + libadesh_runtime links"
             );
         }
+        assert_eq!(
+            OsApiRouter::windows_dll_for("WSAPoll"),
+            Some("ws2_32.dll"),
+            "WSAPoll must route to ws2_32.dll"
+        );
     }
 }
 
@@ -1869,6 +1886,21 @@ mod macho_framework_routing_tests {
                 is_data: false,
             }
         );
+    }
+
+    #[test]
+    fn routes_kqueue_and_kevent_to_libsystem() {
+        for sym in ["kqueue", "kevent", "kevent64"] {
+            let route = OsApiRouter::classify(sym, &macho_target());
+            assert_eq!(
+                route,
+                SymbolRoute::DllImport {
+                    dll: OsApiRouter::MACHO_LIBSYSTEM,
+                    name: format!("_{sym}"),
+                    is_data: false,
+                }
+            );
+        }
     }
 
     #[test]

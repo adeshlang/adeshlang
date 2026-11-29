@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use crate::async_rt::diagnostics::{TraceEventKind, global_metrics};
 
 /// Maximum single async I/O buffer slice size (16 MiB) for checked bounds safety.
@@ -743,6 +744,7 @@ fn macos_kqueue_loop(
                         entry.writable_ready = true;
                         to_wake.append(&mut entry.write_wakers);
                     }
+                    global_metrics().trace(token, 0, TraceEventKind::IoReady);
                 }
             }
         }
@@ -814,6 +816,7 @@ impl IoReactor {
         unsafe {
             let _ = PostQueuedCompletionStatus(self.iocp_handle, 0, 0, std::ptr::null());
         }
+        global_metrics().trace(token, 0, TraceEventKind::IoRegistered);
         Ok(IoToken(token))
     }
 
@@ -924,6 +927,7 @@ fn windows_iocp_loop(
                             entry.writable_ready = true;
                             to_wake.append(&mut entry.write_wakers);
                         }
+                        global_metrics().trace(tok, 0, TraceEventKind::IoReady);
                     }
                 }
             }
