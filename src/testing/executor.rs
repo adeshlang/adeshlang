@@ -225,6 +225,7 @@ impl InterpreterTestExecutor {
     // ── GPU MLIR Backend ────────────────────────────────────────────────────
 
     /// Execute test function with GPU MLIR backend.
+    #[cfg(debug_assertions)]
     fn run_test_gpu(&self, test_name: &str) -> Result<Duration, String> {
         let start = Instant::now();
         let driver_src = self.build_driver_source(test_name);
