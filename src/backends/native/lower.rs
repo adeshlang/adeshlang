@@ -3145,12 +3145,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let catch_body_label = job
                         .catch_body_label
                         .expect("catch landing pad missing catch_body_label");
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::StackSlot(catch_err_slot),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
-                            0,
-                        ))),
-                    });
+                    self.emit_store_unboxed_exception_payload(catch_err_slot);
                     self.emit(MachineInstruction::Branch {
                         target: catch_body_label,
                     });
@@ -5406,6 +5401,23 @@ impl<'a> FunctionLoweringContext<'a> {
         out
     }
 
+    /// Store the payload of the exception just returned in the return register into
+    /// `catch_err_slot`, unboxed so that ints are raw words and the catch variable
+    /// behaves like any other `Any`-typed value. Strings and other heap values stay
+    /// handles.
+    fn emit_store_unboxed_exception_payload(&mut self, catch_err_slot: i32) {
+        let payload = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(payload)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        self.emit_call_with_args("aot_unbox", &[payload]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(catch_err_slot),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+    }
+
     /// Emit an indirect call sequence through a register or memory location.
     pub fn emit_indirect_call_with_args(
         &mut self,
@@ -7190,10 +7202,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.current_block_id = coop_id;
                 // Taking the exception also clears the pending flag.
                 self.emit_call_with_args("aot_get_exception", &[]);
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::StackSlot(catch_err_slot),
-                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-                });
+                self.emit_store_unboxed_exception_payload(catch_err_slot);
                 self.emit(MachineInstruction::Branch {
                     target: catch_body_lbl.clone(),
                 });
