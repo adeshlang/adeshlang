@@ -497,9 +497,9 @@ pub fn analyze_async_function(func: &HirFunction) -> CoroutineAnalysis {
                 // Live if defined before the await and used after the await,
                 // OR inside a loop spanning this await.
                 let live_linear = def_i < idx && use_i > idx;
-                let live_via_loop = loop_spans.iter().any(|&(ls, le)| {
-                    idx >= ls && idx <= le && def_i <= le && use_i >= ls
-                });
+                let live_via_loop = loop_spans
+                    .iter()
+                    .any(|&(ls, le)| idx >= ls && idx <= le && def_i <= le && use_i >= ls);
                 if live_linear || live_via_loop {
                     live_here.push(var.clone());
                     live_set.insert(var.clone());

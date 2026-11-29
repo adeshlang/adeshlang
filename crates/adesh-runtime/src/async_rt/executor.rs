@@ -220,10 +220,7 @@ impl<T> JoinSlot<T> {
     }
 
     fn is_finished(&self) -> bool {
-        self.outcome
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(true)
+        self.outcome.lock().map(|g| g.is_some()).unwrap_or(true)
     }
 
     fn poll_join(&self, cx: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
@@ -716,8 +713,11 @@ impl SchedulerCore {
         }
         task.enqueued_at_ns
             .store(self.monotonic_ns(), Ordering::Relaxed);
-        self.metrics
-            .trace(task.id.0, preferred_worker.unwrap_or(0), TraceEventKind::TaskScheduled);
+        self.metrics.trace(
+            task.id.0,
+            preferred_worker.unwrap_or(0),
+            TraceEventKind::TaskScheduled,
+        );
 
         if let Some(wid) = preferred_worker
             && wid < self.local_queues.len()
@@ -1202,7 +1202,9 @@ impl AsyncRuntime {
         if self.core.shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.core.metrics.trace(0, 0, TraceEventKind::ExecutorShutdown);
+        self.core
+            .metrics
+            .trace(0, 0, TraceEventKind::ExecutorShutdown);
 
         // Drain and cancel any unexecuted queued tasks cleanly.
         if let Ok(mut gq) = self.core.global_queue.lock() {
@@ -1347,7 +1349,8 @@ impl AsyncExecutor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push_back(task);
-        self.parker.wake_with_generation(self.parker.current_generation());
+        self.parker
+            .wake_with_generation(self.parker.current_generation());
         id
     }
 
@@ -1370,9 +1373,8 @@ impl AsyncExecutor {
             let mut still_pending = Vec::new();
             for task in batch {
                 executed += 1;
-                let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    task.poll(&mut cx)
-                }));
+                let poll =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.poll(&mut cx)));
                 match poll {
                     Ok(Poll::Pending) => still_pending.push(task),
                     Ok(Poll::Ready(())) | Err(_) => any_ready = true,

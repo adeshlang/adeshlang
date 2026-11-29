@@ -65,8 +65,7 @@ fn compile_and_run_aot(src: &str, test_name: &str) -> (String, i32) {
     let base = format!("{test_name}_{}_{id}", std::process::id());
 
     let adob_path = dir.join(format!("{base}.adob"));
-    std::fs::write(&adob_path, AdobWriter::write(&adob).expect("encode ADOB"))
-        .expect("write ADOB");
+    std::fs::write(&adob_path, AdobWriter::write(&adob).expect("encode ADOB")).expect("write ADOB");
 
     let referenced_std: Vec<&str> = adob
         .symbols

@@ -85,12 +85,17 @@ impl AsyncTcpListener {
     }
 
     /// Poll for an incoming connection.
-    pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<io::Result<(AsyncTcpStream, SocketAddr)>> {
+    pub fn poll_accept(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<(AsyncTcpStream, SocketAddr)>> {
         loop {
             self.reactor.clear_readable(self.token);
             match self.inner.accept() {
                 Ok((stream, addr)) => {
-                    global_metrics().io_ops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    global_metrics()
+                        .io_ops
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     match AsyncTcpStream::from_std(stream) {
                         Ok(async_stream) => return Poll::Ready(Ok((async_stream, addr))),
                         Err(e) => return Poll::Ready(Err(e)),
@@ -157,7 +162,9 @@ impl AsyncTcpStream {
             .map_err(|e| io::Error::other(e.to_string()))??;
         stream.set_nonblocking(true)?;
         let token = reactor.register(raw_handle_tcp_stream(&stream), Interest::BOTH)?;
-        global_metrics().io_ops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        global_metrics()
+            .io_ops
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(Self {
             inner: stream,
             token,
@@ -208,7 +215,9 @@ impl AsyncRead for AsyncTcpStream {
             self.reactor.clear_readable(self.token);
             match (&self.inner).read(slice) {
                 Ok(n) => {
-                    global_metrics().io_ops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    global_metrics()
+                        .io_ops
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return Poll::Ready(Ok(n));
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -237,7 +246,9 @@ impl AsyncWrite for AsyncTcpStream {
             self.reactor.clear_writable(self.token);
             match (&self.inner).write(slice) {
                 Ok(n) => {
-                    global_metrics().io_ops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    global_metrics()
+                        .io_ops
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return Poll::Ready(Ok(n));
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -325,7 +336,9 @@ impl Future for UdpSendToFuture<'_> {
             self.socket.reactor.clear_writable(self.socket.token);
             match self.socket.inner.send_to(&self.buf[..capped], self.target) {
                 Ok(n) => {
-                    global_metrics().io_ops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    global_metrics()
+                        .io_ops
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return Poll::Ready(Ok(n));
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -355,7 +368,9 @@ impl Future for UdpRecvFromFuture<'_> {
             this.socket.reactor.clear_readable(this.socket.token);
             match this.socket.inner.recv_from(this.buf) {
                 Ok(pair) => {
-                    global_metrics().io_ops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    global_metrics()
+                        .io_ops
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return Poll::Ready(Ok(pair));
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,

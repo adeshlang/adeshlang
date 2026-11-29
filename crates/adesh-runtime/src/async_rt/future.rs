@@ -228,7 +228,8 @@ impl NativeCoroFuture {
                 let val = unsafe {
                     let hdr = &mut *(self.frame as *mut CoroFrameHeader);
                     hdr.state = CORO_STATE_COMPLETED;
-                    hdr.flags.fetch_or(CORO_FLAG_RESULT_VALID, Ordering::Release);
+                    hdr.flags
+                        .fetch_or(CORO_FLAG_RESULT_VALID, Ordering::Release);
                     hdr.result
                 };
                 AbiPoll::Ready(val)

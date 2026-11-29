@@ -466,11 +466,7 @@ impl AsyncNotify {
     }
 
     pub fn notified(&self) -> NotifiedFuture<'_> {
-        let initial_gen = self
-            .state
-            .lock()
-            .map(|s| s.generation)
-            .unwrap_or(0);
+        let initial_gen = self.state.lock().map(|s| s.generation).unwrap_or(0);
         NotifiedFuture {
             notify: self,
             initial_gen,
@@ -525,7 +521,8 @@ impl Future for NotifiedFuture<'_> {
 
         let id = NEXT_SYNC_WAITER.fetch_add(1, Ordering::Relaxed);
         let generation = st.generation;
-        st.waiters.push_back((id, generation, false, cx.waker().clone()));
+        st.waiters
+            .push_back((id, generation, false, cx.waker().clone()));
         this.waiter_id = Some(id);
         Poll::Pending
     }

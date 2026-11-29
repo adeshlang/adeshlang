@@ -54,16 +54,8 @@ impl TaskContext {
     /// Create a child context inheriting parent's `trace_id` and copying raw slots
     /// (for scoped context propagation) while maintaining isolated mutations.
     pub fn derive_child(&self, child_task_id: u64) -> Arc<Self> {
-        let cloned_values = self
-            .values
-            .lock()
-            .map(|m| m.clone())
-            .unwrap_or_default();
-        let cloned_raw = self
-            .raw_slots
-            .lock()
-            .map(|m| m.clone())
-            .unwrap_or_default();
+        let cloned_values = self.values.lock().map(|m| m.clone()).unwrap_or_default();
+        let cloned_raw = self.raw_slots.lock().map(|m| m.clone()).unwrap_or_default();
         Arc::new(Self {
             task_id: child_task_id,
             parent_task_id: Some(self.task_id),

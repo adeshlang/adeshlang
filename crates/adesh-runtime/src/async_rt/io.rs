@@ -308,11 +308,9 @@ impl IoReactor {
         let driver = thread::Builder::new()
             .name("adesh-io-epoll".to_string())
             .spawn(move || linux_epoll_loop(epoll_fd, wake_fd, src_clone, sd_clone))
-            .inspect_err(|_| {
-                unsafe {
-                    libc::close(wake_fd);
-                    libc::close(epoll_fd);
-                }
+            .inspect_err(|_| unsafe {
+                libc::close(wake_fd);
+                libc::close(epoll_fd);
             })?;
 
         Ok(Self {
@@ -374,7 +372,8 @@ impl IoReactor {
         }
         let wakers = {
             let mut map = self.sources.lock().unwrap_or_else(|e| e.into_inner());
-            map.remove(&token.0).map(|e| (e.read_wakers, e.write_wakers))
+            map.remove(&token.0)
+                .map(|e| (e.read_wakers, e.write_wakers))
         };
         if let Some((rw, ww)) = wakers {
             for w in rw.into_iter().chain(ww) {
@@ -423,7 +422,8 @@ fn linux_epoll_loop(
     let mut events = vec![libc::epoll_event { events: 0, u64: 0 }; 128];
     loop {
         // SAFETY: `events` buffer has capacity 128; `epoll_fd` remains open until this thread exits.
-        let n = unsafe { libc::epoll_wait(epoll_fd, events.as_mut_ptr(), events.len() as i32, 250) };
+        let n =
+            unsafe { libc::epoll_wait(epoll_fd, events.as_mut_ptr(), events.len() as i32, 250) };
         if n < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
@@ -542,12 +542,10 @@ impl IoReactor {
         let driver = thread::Builder::new()
             .name("adesh-io-kqueue".to_string())
             .spawn(move || macos_kqueue_loop(kq_fd, wake_read_fd, src_clone, sd_clone))
-            .inspect_err(|_| {
-                unsafe {
-                    libc::close(wake_read_fd);
-                    libc::close(wake_write_fd);
-                    libc::close(kq_fd);
-                }
+            .inspect_err(|_| unsafe {
+                libc::close(wake_read_fd);
+                libc::close(wake_write_fd);
+                libc::close(kq_fd);
             })?;
 
         Ok(Self {
@@ -663,7 +661,11 @@ impl IoReactor {
         }
         let b: u8 = 1;
         unsafe {
-            let _ = libc::write(self.wake_write_fd, &b as *const u8 as *const libc::c_void, 1);
+            let _ = libc::write(
+                self.wake_write_fd,
+                &b as *const u8 as *const libc::c_void,
+                1,
+            );
         }
         if let Ok(mut drv) = self.driver.lock()
             && let Some(h) = drv.take()
@@ -857,9 +859,7 @@ fn windows_iocp_loop(
     sources: Arc<Mutex<HashMap<u64, IoSourceEntry>>>,
     shutdown: Arc<AtomicBool>,
 ) {
-    use windows_sys::Win32::Networking::WinSock::{
-        POLLRDNORM, POLLWRNORM, WSAPOLLFD, WSAPoll,
-    };
+    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, POLLWRNORM, WSAPOLLFD, WSAPoll};
     use windows_sys::Win32::System::IO::GetQueuedCompletionStatus;
 
     loop {

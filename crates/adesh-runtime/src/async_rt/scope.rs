@@ -70,9 +70,7 @@ impl AsyncCancellationToken {
     pub fn child_token(&self) -> Self {
         let already = self.is_cancelled();
         let child = CancelInner::new(already);
-        if !already
-            && let Ok(mut children) = self.inner.children.lock()
-        {
+        if !already && let Ok(mut children) = self.inner.children.lock() {
             children.retain(|w| w.strong_count() > 0);
             children.push(Arc::downgrade(&child));
             // Re-check in case parent cancelled concurrently before push.
@@ -120,11 +118,7 @@ impl Future for CancelledFuture {
             return Poll::Ready(());
         }
         {
-            let mut waiters = self
-                .inner
-                .waiters
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut waiters = self.inner.waiters.lock().unwrap_or_else(|e| e.into_inner());
             waiters.push(cx.waker().clone());
         }
         if self.inner.cancelled.load(Ordering::Acquire) {

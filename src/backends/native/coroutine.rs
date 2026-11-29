@@ -611,9 +611,7 @@ pub fn stmt_contains_await(stmt: &HirStmt) -> bool {
                 || else_branch.as_deref().is_some_and(stmt_contains_await)
         }
         HirStmt::While { cond, body } => expr_contains_await(cond) || stmt_contains_await(body),
-        HirStmt::ForIn { iter, body, .. } => {
-            expr_contains_await(iter) || stmt_contains_await(body)
-        }
+        HirStmt::ForIn { iter, body, .. } => expr_contains_await(iter) || stmt_contains_await(body),
         HirStmt::Block(stmts) => stmts.iter().any(stmt_contains_await),
         HirStmt::TryCatch {
             try_block,
@@ -649,9 +647,7 @@ pub fn expr_contains_await(expr: &HirExpr) -> bool {
         | HirExpr::BorrowMut(e)
         | HirExpr::Deref(e) => expr_contains_await(e),
         HirExpr::SetMember(o, _, v) => expr_contains_await(o) || expr_contains_await(v),
-        HirExpr::Call(c, args, _) => {
-            expr_contains_await(c) || args.iter().any(expr_contains_await)
-        }
+        HirExpr::Call(c, args, _) => expr_contains_await(c) || args.iter().any(expr_contains_await),
         HirExpr::MethodCall(t, _, args) => {
             expr_contains_await(t) || args.iter().any(expr_contains_await)
         }

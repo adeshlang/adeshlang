@@ -509,12 +509,27 @@ impl StandardHostSymbolResolver {
             // Direct stdlib archive symbol bindings for in-memory NJIT execution
             // (matches `crates/adesh-codegen/src/stdlib_builder.rs`).
             let stdlib_async_aliases: &[(&str, *const u8)] = &[
-                ("adesh_std_async_sleep_ms", adesh_async_sleep_ms as *const u8),
-                ("adesh_std_async_yield_now", adesh_async_yield_now as *const u8),
-                ("adesh_std_async_timeout_ms", adesh_async_timeout_ms as *const u8),
+                (
+                    "adesh_std_async_sleep_ms",
+                    adesh_async_sleep_ms as *const u8,
+                ),
+                (
+                    "adesh_std_async_yield_now",
+                    adesh_async_yield_now as *const u8,
+                ),
+                (
+                    "adesh_std_async_timeout_ms",
+                    adesh_async_timeout_ms as *const u8,
+                ),
                 ("adesh_std_async_spawn", adesh_async_spawn as *const u8),
-                ("adesh_std_async_block_on", adesh_async_block_on as *const u8),
-                ("adesh_std_async_ready", adesh_async_future_ready as *const u8),
+                (
+                    "adesh_std_async_block_on",
+                    adesh_async_block_on as *const u8,
+                ),
+                (
+                    "adesh_std_async_ready",
+                    adesh_async_future_ready as *const u8,
+                ),
                 (
                     "adesh_std_async_cancel_token_new",
                     adesh_async_cancel_token_new as *const u8,
@@ -535,14 +550,26 @@ impl StandardHostSymbolResolver {
                     "adesh_std_async_cancel_token_drop",
                     adesh_async_cancel_token_drop as *const u8,
                 ),
-                ("adesh_std_async_scope_new", adesh_async_scope_new as *const u8),
-                ("adesh_std_async_scope_spawn", adesh_async_scope_spawn as *const u8),
-                ("adesh_std_async_scope_cancel", adesh_async_scope_cancel as *const u8),
+                (
+                    "adesh_std_async_scope_new",
+                    adesh_async_scope_new as *const u8,
+                ),
+                (
+                    "adesh_std_async_scope_spawn",
+                    adesh_async_scope_spawn as *const u8,
+                ),
+                (
+                    "adesh_std_async_scope_cancel",
+                    adesh_async_scope_cancel as *const u8,
+                ),
                 (
                     "adesh_std_async_scope_join_all",
                     adesh_async_scope_join_all as *const u8,
                 ),
-                ("adesh_std_async_scope_drop", adesh_async_scope_drop as *const u8),
+                (
+                    "adesh_std_async_scope_drop",
+                    adesh_async_scope_drop as *const u8,
+                ),
                 ("adesh_std_async_task_id", adesh_async_task_id as *const u8),
                 (
                     "adesh_std_async_task_local_set",
@@ -568,10 +595,22 @@ impl StandardHostSymbolResolver {
                     "adesh_std_async_stats_print",
                     adesh_async_stats_print as *const u8,
                 ),
-                ("adesh_std_sync_mutex_new", adesh_async_mutex_new as *const u8),
-                ("adesh_std_sync_mutex_lock", adesh_async_mutex_lock as *const u8),
-                ("adesh_std_sync_mutex_unlock", adesh_async_mutex_unlock as *const u8),
-                ("adesh_std_sync_mutex_drop", adesh_async_mutex_drop as *const u8),
+                (
+                    "adesh_std_sync_mutex_new",
+                    adesh_async_mutex_new as *const u8,
+                ),
+                (
+                    "adesh_std_sync_mutex_lock",
+                    adesh_async_mutex_lock as *const u8,
+                ),
+                (
+                    "adesh_std_sync_mutex_unlock",
+                    adesh_async_mutex_unlock as *const u8,
+                ),
+                (
+                    "adesh_std_sync_mutex_drop",
+                    adesh_async_mutex_drop as *const u8,
+                ),
                 (
                     "adesh_std_sync_semaphore_new",
                     adesh_async_semaphore_new as *const u8,
@@ -588,28 +627,58 @@ impl StandardHostSymbolResolver {
                     "adesh_std_sync_semaphore_drop",
                     adesh_async_semaphore_drop as *const u8,
                 ),
-                ("adesh_std_sync_notify_new", adesh_async_notify_new as *const u8),
-                ("adesh_std_sync_notify_one", adesh_async_notify_one as *const u8),
-                ("adesh_std_sync_notify_all", adesh_async_notify_all as *const u8),
-                ("adesh_std_sync_notify_wait", adesh_async_notify_wait as *const u8),
-                ("adesh_std_sync_notify_drop", adesh_async_notify_drop as *const u8),
+                (
+                    "adesh_std_sync_notify_new",
+                    adesh_async_notify_new as *const u8,
+                ),
+                (
+                    "adesh_std_sync_notify_one",
+                    adesh_async_notify_one as *const u8,
+                ),
+                (
+                    "adesh_std_sync_notify_all",
+                    adesh_async_notify_all as *const u8,
+                ),
+                (
+                    "adesh_std_sync_notify_wait",
+                    adesh_async_notify_wait as *const u8,
+                ),
+                (
+                    "adesh_std_sync_notify_drop",
+                    adesh_async_notify_drop as *const u8,
+                ),
                 (
                     "adesh_std_channel_bounded",
                     adesh_async_channel_bounded as *const u8,
                 ),
-                ("adesh_std_channel_send", adesh_async_channel_send as *const u8),
+                (
+                    "adesh_std_channel_send",
+                    adesh_async_channel_send as *const u8,
+                ),
                 (
                     "adesh_std_channel_try_send",
                     adesh_async_channel_try_send as *const u8,
                 ),
-                ("adesh_std_channel_recv", adesh_async_channel_recv as *const u8),
+                (
+                    "adesh_std_channel_recv",
+                    adesh_async_channel_recv as *const u8,
+                ),
                 (
                     "adesh_std_channel_try_recv",
                     adesh_async_channel_try_recv as *const u8,
                 ),
-                ("adesh_std_channel_close", adesh_async_channel_close as *const u8),
-                ("adesh_std_channel_drop", adesh_async_channel_drop as *const u8),
-                ("adesh_std_channel_oneshot", adesh_async_oneshot_new as *const u8),
+                (
+                    "adesh_std_channel_close",
+                    adesh_async_channel_close as *const u8,
+                ),
+                (
+                    "adesh_std_channel_drop",
+                    adesh_async_channel_drop as *const u8,
+                ),
+                (
+                    "adesh_std_channel_oneshot",
+                    adesh_async_oneshot_new as *const u8,
+                ),
                 (
                     "adesh_std_channel_oneshot_send",
                     adesh_async_oneshot_send as *const u8,
@@ -630,7 +699,10 @@ impl StandardHostSymbolResolver {
                     "adesh_std_net_tcp_local_port",
                     adesh_async_tcp_local_port as *const u8,
                 ),
-                ("adesh_std_net_tcp_accept", adesh_async_tcp_accept as *const u8),
+                (
+                    "adesh_std_net_tcp_accept",
+                    adesh_async_tcp_accept as *const u8,
+                ),
                 (
                     "adesh_std_net_tcp_connect",
                     adesh_async_tcp_connect_loopback as *const u8,
@@ -643,7 +715,10 @@ impl StandardHostSymbolResolver {
                     "adesh_std_net_tcp_read",
                     adesh_async_tcp_read_handle as *const u8,
                 ),
-                ("adesh_std_net_tcp_close", adesh_async_tcp_close as *const u8),
+                (
+                    "adesh_std_net_tcp_close",
+                    adesh_async_tcp_close as *const u8,
+                ),
                 (
                     "adesh_std_net_udp_bind",
                     adesh_async_udp_bind_loopback as *const u8,
@@ -652,15 +727,15 @@ impl StandardHostSymbolResolver {
                     "adesh_std_net_udp_local_port",
                     adesh_async_udp_local_port as *const u8,
                 ),
-                (
-                    "adesh_std_net_udp_send",
-                    jit_std_net_udp_send as *const u8,
-                ),
+                ("adesh_std_net_udp_send", jit_std_net_udp_send as *const u8),
                 (
                     "adesh_std_net_udp_recv_len",
                     adesh_async_udp_recv_len as *const u8,
                 ),
-                ("adesh_std_net_udp_close", adesh_async_udp_close as *const u8),
+                (
+                    "adesh_std_net_udp_close",
+                    adesh_async_udp_close as *const u8,
+                ),
             ];
             for &(name, ptr) in stdlib_async_aliases {
                 symbols.insert(name.to_string(), ptr);

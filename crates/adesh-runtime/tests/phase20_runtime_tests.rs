@@ -248,10 +248,7 @@ fn test_blocking_pool_and_backpressure_limits() {
     let bad = rt
         .spawn_blocking(|| -> i64 { panic!("blocking panic") })
         .unwrap();
-    assert!(matches!(
-        rt.block_on(bad),
-        Err(JoinError::Panicked { .. })
-    ));
+    assert!(matches!(rt.block_on(bad), Err(JoinError::Panicked { .. })));
 
     // Capacity backpressure check using sticky cancellation gate.
     let gate = AsyncCancellationToken::new();

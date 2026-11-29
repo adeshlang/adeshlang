@@ -132,11 +132,7 @@ impl<T> AsyncSender<T> {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.shared
-            .state
-            .lock()
-            .map(|s| s.closed)
-            .unwrap_or(true)
+        self.shared.state.lock().map(|s| s.closed).unwrap_or(true)
     }
 
     pub fn len(&self) -> usize {
@@ -171,11 +167,17 @@ impl<T: Unpin> Future for AsyncSendFuture<'_, T> {
                 st.sender_waiters.retain(|(wid, _)| *wid != id);
             }
             if st.closed {
-                let item = this.item.take().expect("SendFuture polled after completion");
+                let item = this
+                    .item
+                    .take()
+                    .expect("SendFuture polled after completion");
                 return Poll::Ready(Err(SendError(item)));
             }
             if st.queue.len() < st.capacity {
-                let item = this.item.take().expect("SendFuture polled after completion");
+                let item = this
+                    .item
+                    .take()
+                    .expect("SendFuture polled after completion");
                 st.queue.push_back(item);
                 SharedChannel::wake_one_receiver(&mut st)
             } else {
@@ -519,11 +521,7 @@ impl<T: Clone> BroadcastSender<T> {
     }
 
     pub fn subscribe(&self) -> BroadcastReceiver<T> {
-        let next_seq = self
-            .inner
-            .lock()
-            .map(|s| s.next_seq)
-            .unwrap_or(0);
+        let next_seq = self.inner.lock().map(|s| s.next_seq).unwrap_or(0);
         BroadcastReceiver {
             inner: self.inner.clone(),
             next_seq,

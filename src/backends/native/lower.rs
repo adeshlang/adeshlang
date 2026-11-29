@@ -941,13 +941,11 @@ fn stdlib_call_spec(
             args: &[],
             ret: R::Int,
         }),
-        (NativeStdlibModule::Async, "stats_completed" | "statsCompleted") => {
-            Some(StdlibCallSpec {
-                symbol: "adesh_std_async_stats_completed",
-                args: &[],
-                ret: R::Int,
-            })
-        }
+        (NativeStdlibModule::Async, "stats_completed" | "statsCompleted") => Some(StdlibCallSpec {
+            symbol: "adesh_std_async_stats_completed",
+            args: &[],
+            ret: R::Int,
+        }),
         (NativeStdlibModule::Async, "stats_polls" | "statsPolls") => Some(StdlibCallSpec {
             symbol: "adesh_std_async_stats_polls",
             args: &[],

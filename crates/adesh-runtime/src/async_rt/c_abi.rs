@@ -488,10 +488,7 @@ pub extern "C" fn adesh_async_mutex_lock(handle: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_mutex_unlock(handle: i64) -> i64 {
-    if sem_store()
-        .with_ref(handle, |s| s.add_permits(1))
-        .is_some()
-    {
+    if sem_store().with_ref(handle, |s| s.add_permits(1)).is_some() {
         1
     } else {
         0
@@ -531,7 +528,10 @@ pub extern "C" fn adesh_async_notify_new() -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_notify_one(handle: i64) -> i64 {
-    if notify_store().with_ref(handle, |n| n.notify_one()).is_some() {
+    if notify_store()
+        .with_ref(handle, |n| n.notify_one())
+        .is_some()
+    {
         1
     } else {
         0
@@ -660,7 +660,10 @@ pub unsafe extern "C" fn adesh_async_tcp_connect(addr_ptr: *const c_char) -> i64
 /// # Safety
 /// `data_ptr` must be a valid NUL-terminated UTF-8 C string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn adesh_async_tcp_write_str(stream_handle: i64, data_ptr: *const c_char) -> i64 {
+pub unsafe extern "C" fn adesh_async_tcp_write_str(
+    stream_handle: i64,
+    data_ptr: *const c_char,
+) -> i64 {
     if data_ptr.is_null() {
         return register_rust_future(ReadyFuture::new(-1i64));
     }
@@ -809,7 +812,9 @@ pub unsafe extern "C" fn adesh_async_udp_bind(addr_ptr: *const c_char) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_udp_local_port(handle: i64) -> i64 {
     udp_store()
-        .with_ref(handle, |s| s.local_addr().map(|a| a.port() as i64).unwrap_or(0))
+        .with_ref(handle, |s| {
+            s.local_addr().map(|a| a.port() as i64).unwrap_or(0)
+        })
         .unwrap_or(0)
 }
 

@@ -171,7 +171,9 @@ impl TimerReactor {
             waker,
         }));
         st.active_count += 1;
-        global_metrics().active_timers.fetch_add(1, Ordering::Relaxed);
+        global_metrics()
+            .active_timers
+            .fetch_add(1, Ordering::Relaxed);
         global_metrics().trace(id, 0, TraceEventKind::TimerRegistered);
         if earlier {
             self.cv.notify_one();
@@ -304,7 +306,9 @@ fn timer_driver_loop(state: Arc<Mutex<TimerState>>, cv: Arc<Condvar>, shutdown: 
                 Ordering::Relaxed,
                 |v| Some(v.saturating_sub(1)),
             );
-            global_metrics().fired_timers.fetch_add(1, Ordering::Relaxed);
+            global_metrics()
+                .fired_timers
+                .fetch_add(1, Ordering::Relaxed);
             global_metrics().trace(id, 0, TraceEventKind::TimerFired);
             waker.wake();
         }
@@ -428,7 +432,9 @@ pub struct Interval {
 
 impl Interval {
     pub fn new(period: Duration) -> Self {
-        let clamped = period.max(Duration::from_micros(100)).min(MAX_TIMER_DURATION);
+        let clamped = period
+            .max(Duration::from_micros(100))
+            .min(MAX_TIMER_DURATION);
         Self {
             period: clamped,
             next_tick: Instant::now() + clamped,
