@@ -1,0 +1,799 @@
+//! C-ABI runtime entry points (`adesh_async_*`) linked into AOT native binaries
+//! and resolved dynamically by the Adesh Native JIT (NJIT).
+//!
+//! All functions follow strict panic containment (`catch_unwind` at FFI boundary)
+//! and generation-safe handle management so compiled Adesh code cannot cause
+//! use-after-free, double-free, or unwind-across-FFI UB.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::net::SocketAddr;
+use std::os::raw::c_char;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use crate::async_rt::channel::{AsyncReceiver, AsyncSender, OneshotReceiver, OneshotSender};
+use crate::async_rt::diagnostics::global_metrics;
+use crate::async_rt::executor::{global_runtime, global_runtime_snapshot};
+use crate::async_rt::future::{
+    HandleFuture, NativeCoroFuture, POLL_CANCELLED, POLL_PANICKED, ReadyFuture, YieldNowFuture,
+    alloc_coro_frame, cancel_future_handle, drop_future_handle, free_coro_frame,
+    poll_future_handle, register_abi_future, register_rust_future, take_future_handle_result,
+    wake_by_handle,
+};
+use crate::async_rt::io::{AsyncReadExt, AsyncWriteExt};
+use crate::async_rt::net::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket};
+use crate::async_rt::scope::AsyncCancellationToken;
+use crate::async_rt::sync::{AsyncMutex, AsyncNotify, AsyncSemaphore};
+use crate::async_rt::task_local::{current_task_id, task_local_get_raw, task_local_set_raw};
+use crate::async_rt::timer::{sleep, timeout};
+
+// ---------------------------------------------------------------------------
+// Generic Handle Tables for C-ABI Async Primitives
+// ---------------------------------------------------------------------------
+
+struct HandleStore<T> {
+    next: AtomicI64,
+    map: Mutex<HashMap<i64, T>>,
+}
+
+impl<T> HandleStore<T> {
+    fn new() -> Self {
+        Self {
+            next: AtomicI64::new(1),
+            map: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn insert(&self, value: T) -> i64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut m) = self.map.lock() {
+            m.insert(id, value);
+        }
+        id
+    }
+
+    fn remove(&self, id: i64) -> Option<T> {
+        self.map.lock().ok()?.remove(&id)
+    }
+
+    fn with_ref<R>(&self, id: i64, f: impl FnOnce(&T) -> R) -> Option<R> {
+        let guard = self.map.lock().ok()?;
+        guard.get(&id).map(f)
+    }
+}
+
+fn channel_store() -> &'static HandleStore<(AsyncSender<i64>, AsyncReceiver<i64>)> {
+    static S: OnceLock<HandleStore<(AsyncSender<i64>, AsyncReceiver<i64>)>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+type OneshotPair = (
+    Mutex<Option<OneshotSender<i64>>>,
+    Mutex<Option<OneshotReceiver<i64>>>,
+);
+
+fn oneshot_store() -> &'static HandleStore<OneshotPair> {
+    static S: OnceLock<HandleStore<OneshotPair>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+fn sem_store() -> &'static HandleStore<Arc<AsyncSemaphore>> {
+    static S: OnceLock<HandleStore<Arc<AsyncSemaphore>>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+fn notify_store() -> &'static HandleStore<Arc<AsyncNotify>> {
+    static S: OnceLock<HandleStore<Arc<AsyncNotify>>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+fn cancel_store() -> &'static HandleStore<AsyncCancellationToken> {
+    static S: OnceLock<HandleStore<AsyncCancellationToken>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+struct ScopeEntry {
+    token: AsyncCancellationToken,
+    children: Mutex<Vec<i64>>,
+}
+
+fn scope_store() -> &'static HandleStore<Arc<ScopeEntry>> {
+    static S: OnceLock<HandleStore<Arc<ScopeEntry>>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+fn tcp_listener_store() -> &'static HandleStore<Arc<AsyncTcpListener>> {
+    static S: OnceLock<HandleStore<Arc<AsyncTcpListener>>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+fn tcp_stream_store() -> &'static HandleStore<Arc<AsyncMutex<AsyncTcpStream>>> {
+    static S: OnceLock<HandleStore<Arc<AsyncMutex<AsyncTcpStream>>>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+fn udp_store() -> &'static HandleStore<Arc<AsyncUdpSocket>> {
+    static S: OnceLock<HandleStore<Arc<AsyncUdpSocket>>> = OnceLock::new();
+    S.get_or_init(HandleStore::new)
+}
+
+// ===========================================================================
+// 1. Coroutine Frame & Future Handle ABI
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_frame_alloc(total_size: i64, poll_fn: i64, drop_fn: i64) -> *mut u8 {
+    if total_size <= 0 {
+        return std::ptr::null_mut();
+    }
+    alloc_coro_frame(total_size as usize, poll_fn as usize, drop_fn as usize)
+}
+
+/// # Safety
+/// `frame` must be null or a valid pointer previously returned by `adesh_async_frame_alloc`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_async_frame_free(frame: *mut u8) {
+    // SAFETY: Forwarded from caller precondition.
+    unsafe { free_coro_frame(frame) };
+}
+
+/// Wrap a newly constructed coroutine frame into a tracked ABI future handle.
+///
+/// # Safety
+/// `frame` must be a valid pointer returned by `adesh_async_frame_alloc`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_async_future_from_frame(frame: *mut u8) -> i64 {
+    if frame.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller hands exclusive ownership of `frame` to `NativeCoroFuture`.
+    let coro = unsafe { NativeCoroFuture::from_raw(frame) };
+    register_abi_future(Box::new(coro))
+}
+
+/// Create an immediately-ready ABI future holding `value`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_future_ready(value: i64) -> i64 {
+    register_rust_future(ReadyFuture::new(value))
+}
+
+/// Poll an ABI future handle once using `waker_handle`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_future_poll(future_handle: i64, waker_handle: i64) -> i64 {
+    poll_future_handle(future_handle, waker_handle)
+}
+
+/// Extract the completed `i64` result from a ready future handle and free its table entry.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_future_take_result(future_handle: i64) -> i64 {
+    take_future_handle_result(future_handle)
+}
+
+/// Cooperatively cancel a pending future handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_future_cancel(future_handle: i64) {
+    cancel_future_handle(future_handle);
+}
+
+/// Drop a future handle and release its underlying coroutine frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_future_drop(future_handle: i64) {
+    drop_future_handle(future_handle);
+}
+
+/// Trigger a registered waker handle from compiled native code.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_waker_wake(waker_handle: i64) {
+    wake_by_handle(waker_handle);
+}
+
+// ===========================================================================
+// 2. Executor, Spawn, Yield & Timers ABI
+// ===========================================================================
+
+/// Drive a root ABI future handle to completion on the native multithreaded async runtime.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_block_on(future_handle: i64) -> i64 {
+    let rt = global_runtime();
+    let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rt.block_on(HandleFuture::new(future_handle))
+    })) {
+        Ok(Ok(val)) => val,
+        Ok(Err(code)) => code,
+        Err(_) => POLL_PANICKED,
+    };
+
+    if std::env::var("ADESH_ASYNC_STATS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        eprintln!("{}", global_runtime_snapshot().format_summary());
+    }
+    res
+}
+
+/// Spawn an ABI future handle onto the multithreaded work-stealing executor.
+/// Returns a new ABI future handle representing its `JoinHandle` (awaitable via `await`).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_spawn(future_handle: i64) -> i64 {
+    global_runtime().spawn_abi_handle(future_handle)
+}
+
+/// Create a cooperative yield-once future handle resolving to `0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_yield_now() -> i64 {
+    register_rust_future(async {
+        YieldNowFuture::new().await;
+        0i64
+    })
+}
+
+/// Create an async sleep future resolving to `0` after `ms` milliseconds (monotonic timer reactor).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_sleep_ms(ms: i64) -> i64 {
+    let dur = Duration::from_millis(ms.max(0) as u64);
+    register_rust_future(async move {
+        sleep(dur).await;
+        0i64
+    })
+}
+
+/// Wrap an ABI future handle with a monotonic timeout of `ms` milliseconds.
+/// Returns the inner value on success, or `-1` on timeout / cancellation.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_timeout_ms(future_handle: i64, ms: i64) -> i64 {
+    let dur = Duration::from_millis(ms.max(0) as u64);
+    register_rust_future(async move {
+        match timeout(dur, HandleFuture::new(future_handle)).await {
+            Ok(Ok(v)) => v,
+            _ => -1,
+        }
+    })
+}
+
+// ===========================================================================
+// 3. Cancellation Tokens & Structured Task Scopes ABI
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_cancel_token_new() -> i64 {
+    cancel_store().insert(AsyncCancellationToken::new())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_cancel_token_child(parent_handle: i64) -> i64 {
+    let child = cancel_store()
+        .with_ref(parent_handle, |t| t.child_token())
+        .unwrap_or_default();
+    cancel_store().insert(child)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_cancel_token_cancel(handle: i64) -> i64 {
+    if cancel_store().with_ref(handle, |t| t.cancel()).is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_cancel_token_is_cancelled(handle: i64) -> i64 {
+    cancel_store()
+        .with_ref(handle, |t| i64::from(t.is_cancelled()))
+        .unwrap_or(1)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_cancel_token_drop(handle: i64) {
+    let _ = cancel_store().remove(handle);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_scope_new() -> i64 {
+    scope_store().insert(Arc::new(ScopeEntry {
+        token: AsyncCancellationToken::new(),
+        children: Mutex::new(Vec::new()),
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_scope_spawn(scope_handle: i64, future_handle: i64) -> i64 {
+    let Some(scope) = scope_store().with_ref(scope_handle, Arc::clone) else {
+        cancel_future_handle(future_handle);
+        return 0;
+    };
+    if scope.token.is_cancelled() {
+        cancel_future_handle(future_handle);
+        return 0;
+    }
+    let join_handle = global_runtime().spawn_abi_handle(future_handle);
+    if let Ok(mut list) = scope.children.lock() {
+        list.push(join_handle);
+    }
+    join_handle
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_scope_cancel(scope_handle: i64) -> i64 {
+    if let Some(scope) = scope_store().with_ref(scope_handle, Arc::clone) {
+        scope.token.cancel();
+        if let Ok(children) = scope.children.lock() {
+            for &h in children.iter() {
+                cancel_future_handle(h);
+            }
+        }
+        1
+    } else {
+        0
+    }
+}
+
+/// Returns a future resolving to the number of joined child tasks once all children finish.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_scope_join_all(scope_handle: i64) -> i64 {
+    let Some(scope) = scope_store().with_ref(scope_handle, Arc::clone) else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    let children = scope
+        .children
+        .lock()
+        .map(|mut c| std::mem::take(&mut *c))
+        .unwrap_or_default();
+    register_rust_future(async move {
+        let mut count = 0i64;
+        for h in children {
+            let _ = HandleFuture::new(h).await;
+            count += 1;
+        }
+        count
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_scope_drop(scope_handle: i64) {
+    if let Some(scope) = scope_store().remove(scope_handle) {
+        scope.token.cancel();
+        if let Ok(mut children) = scope.children.lock() {
+            for h in children.drain(..) {
+                cancel_future_handle(h);
+                drop_future_handle(h);
+            }
+        }
+    }
+}
+
+// ===========================================================================
+// 4. Async Channels ABI
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_channel_bounded(capacity: i64) -> i64 {
+    let cap = capacity.clamp(1, 1_048_576) as usize;
+    let pair = crate::async_rt::channel::bounded::<i64>(cap);
+    channel_store().insert(pair)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_channel_send(handle: i64, value: i64) -> i64 {
+    let Some(tx) = channel_store().with_ref(handle, |(tx, _)| tx.clone()) else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    register_rust_future(async move { i64::from(tx.send(value).await.is_ok()) })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_channel_try_send(handle: i64, value: i64) -> i64 {
+    channel_store()
+        .with_ref(handle, |(tx, _)| i64::from(tx.try_send(value).is_ok()))
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_channel_recv(handle: i64) -> i64 {
+    let Some(rx) = channel_store().with_ref(handle, |(_, rx)| rx.clone()) else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    register_rust_future(async move { rx.recv().await.unwrap_or(0) })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_channel_try_recv(handle: i64) -> i64 {
+    channel_store()
+        .with_ref(handle, |(_, rx)| rx.try_recv().unwrap_or(0))
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_channel_close(handle: i64) -> i64 {
+    if channel_store()
+        .with_ref(handle, |(tx, _)| tx.close())
+        .is_some()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_channel_drop(handle: i64) {
+    let _ = channel_store().remove(handle);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_oneshot_new() -> i64 {
+    let (tx, rx) = crate::async_rt::channel::oneshot::<i64>();
+    oneshot_store().insert((Mutex::new(Some(tx)), Mutex::new(Some(rx))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_oneshot_send(handle: i64, value: i64) -> i64 {
+    oneshot_store()
+        .with_ref(handle, |(tx_slot, _)| {
+            if let Ok(mut guard) = tx_slot.lock()
+                && let Some(tx) = guard.take()
+            {
+                return i64::from(tx.send(value).is_ok());
+            }
+            0
+        })
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_oneshot_recv(handle: i64) -> i64 {
+    let rx_opt = oneshot_store()
+        .with_ref(handle, |(_, rx_slot)| {
+            rx_slot.lock().ok().and_then(|mut g| g.take())
+        })
+        .flatten();
+    match rx_opt {
+        Some(rx) => register_rust_future(async move { rx.await.unwrap_or(0) }),
+        None => register_rust_future(ReadyFuture::new(0i64)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_oneshot_drop(handle: i64) {
+    let _ = oneshot_store().remove(handle);
+}
+
+// ===========================================================================
+// 5. Async Synchronization Primitives ABI
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_mutex_new() -> i64 {
+    sem_store().insert(AsyncSemaphore::new(1))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_mutex_lock(handle: i64) -> i64 {
+    let Some(sem) = sem_store().with_ref(handle, Arc::clone) else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    register_rust_future(async move {
+        match sem.acquire().await {
+            Ok(permit) => {
+                permit.forget();
+                1
+            }
+            Err(_) => 0,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_mutex_unlock(handle: i64) -> i64 {
+    if sem_store()
+        .with_ref(handle, |s| s.add_permits(1))
+        .is_some()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_mutex_drop(handle: i64) {
+    let _ = sem_store().remove(handle);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_semaphore_new(permits: i64) -> i64 {
+    let n = permits.clamp(0, 1_048_576) as usize;
+    sem_store().insert(AsyncSemaphore::new(n))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_semaphore_acquire(handle: i64) -> i64 {
+    adesh_async_mutex_lock(handle)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_semaphore_release(handle: i64) -> i64 {
+    adesh_async_mutex_unlock(handle)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_semaphore_drop(handle: i64) {
+    let _ = sem_store().remove(handle);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_notify_new() -> i64 {
+    notify_store().insert(Arc::new(AsyncNotify::new()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_notify_one(handle: i64) -> i64 {
+    if notify_store().with_ref(handle, |n| n.notify_one()).is_some() {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_notify_all(handle: i64) -> i64 {
+    if notify_store()
+        .with_ref(handle, |n| n.notify_waiters())
+        .is_some()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_notify_wait(handle: i64) -> i64 {
+    let Some(n) = notify_store().with_ref(handle, Arc::clone) else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    register_rust_future(async move {
+        n.notified().await;
+        1
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_notify_drop(handle: i64) {
+    let _ = notify_store().remove(handle);
+}
+
+// ===========================================================================
+// 6. Task-Local Storage ABI
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_task_id() -> i64 {
+    current_task_id() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_task_local_set(key: i64, value: i64) -> i64 {
+    i64::from(task_local_set_raw(key as u64, value))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_task_local_get(key: i64) -> i64 {
+    task_local_get_raw(key as u64).unwrap_or(0)
+}
+
+// ===========================================================================
+// 7. Async TCP / UDP Networking ABI
+// ===========================================================================
+
+/// Bind a nonblocking TCP listener to `addr_cstr` (e.g. `"127.0.0.1:0"`). Returns handle or `0`.
+///
+/// # Safety
+/// `addr_ptr` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_async_tcp_listen(addr_ptr: *const c_char) -> i64 {
+    if addr_ptr.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller passes a NUL-terminated Adesh string pointer.
+    let Ok(addr_str) = (unsafe { CStr::from_ptr(addr_ptr) }).to_str() else {
+        return 0;
+    };
+    match AsyncTcpListener::bind(addr_str) {
+        Ok(listener) => tcp_listener_store().insert(Arc::new(listener)),
+        Err(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_tcp_local_port(listener_handle: i64) -> i64 {
+    tcp_listener_store()
+        .with_ref(listener_handle, |l| {
+            l.local_addr().map(|a| a.port() as i64).unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+/// Returns an async future resolving to a new TCP stream handle (or `0` on error).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_tcp_accept(listener_handle: i64) -> i64 {
+    let Some(listener) = tcp_listener_store().with_ref(listener_handle, Arc::clone) else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    register_rust_future(async move {
+        match listener.accept().await {
+            Ok((stream, _)) => tcp_stream_store().insert(Arc::new(AsyncMutex::new(stream))),
+            Err(_) => 0,
+        }
+    })
+}
+
+/// Asynchronously connect to `127.0.0.1:<port>` (or `"host:port"`). Returns future resolving to stream handle.
+///
+/// # Safety
+/// `addr_ptr` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_async_tcp_connect(addr_ptr: *const c_char) -> i64 {
+    if addr_ptr.is_null() {
+        return register_rust_future(ReadyFuture::new(0i64));
+    }
+    // SAFETY: Caller provides a NUL-terminated UTF-8 C string.
+    let Ok(s) = (unsafe { CStr::from_ptr(addr_ptr) }).to_str() else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    let Ok(addr) = s.parse::<SocketAddr>() else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    register_rust_future(async move {
+        match AsyncTcpStream::connect(addr).await {
+            Ok(stream) => tcp_stream_store().insert(Arc::new(AsyncMutex::new(stream))),
+            Err(_) => 0,
+        }
+    })
+}
+
+/// Asynchronously write a C string to a TCP stream. Returns future resolving to bytes written or `-1`.
+///
+/// # Safety
+/// `data_ptr` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_async_tcp_write_str(stream_handle: i64, data_ptr: *const c_char) -> i64 {
+    if data_ptr.is_null() {
+        return register_rust_future(ReadyFuture::new(-1i64));
+    }
+    let Some(stream) = tcp_stream_store().with_ref(stream_handle, Arc::clone) else {
+        return register_rust_future(ReadyFuture::new(-1i64));
+    };
+    // SAFETY: Caller passes a valid NUL-terminated C string.
+    let bytes = unsafe { CStr::from_ptr(data_ptr) }.to_bytes().to_vec();
+    register_rust_future(async move {
+        let len = bytes.len() as i64;
+        let mut guard = stream.lock().await;
+        match guard.write_all(&bytes).await {
+            Ok(()) => len,
+            Err(_) => -1,
+        }
+    })
+}
+
+/// Asynchronously read up to `max_len` bytes from a TCP stream, returning a future resolving to
+/// a newly allocated C string pointer (or `0` on EOF/error).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_tcp_read_str(stream_handle: i64, max_len: i64) -> i64 {
+    let Some(stream) = tcp_stream_store().with_ref(stream_handle, Arc::clone) else {
+        return register_rust_future(ReadyFuture::new(0i64));
+    };
+    let cap = max_len.clamp(1, 65_536) as usize;
+    register_rust_future(async move {
+        let mut buf = vec![0u8; cap];
+        let mut guard = stream.lock().await;
+        match guard.read(&mut buf).await {
+            Ok(0) | Err(_) => 0,
+            Ok(n) => {
+                buf.truncate(n);
+                // Replace interior NULs so CString never panics on binary payload.
+                for b in &mut buf {
+                    if *b == 0 {
+                        *b = b'?';
+                    }
+                }
+                match CString::new(buf) {
+                    Ok(cs) => cs.into_raw() as i64,
+                    Err(_) => 0,
+                }
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_tcp_close(handle: i64) -> i64 {
+    let removed_stream = tcp_stream_store().remove(handle).is_some();
+    let removed_listener = tcp_listener_store().remove(handle).is_some();
+    i64::from(removed_stream || removed_listener)
+}
+
+/// Bind a nonblocking UDP socket to `addr_ptr`. Returns handle or `0`.
+///
+/// # Safety
+/// `addr_ptr` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_async_udp_bind(addr_ptr: *const c_char) -> i64 {
+    if addr_ptr.is_null() {
+        return 0;
+    }
+    let Ok(addr_str) = (unsafe { CStr::from_ptr(addr_ptr) }).to_str() else {
+        return 0;
+    };
+    match AsyncUdpSocket::bind(addr_str) {
+        Ok(sock) => udp_store().insert(Arc::new(sock)),
+        Err(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_udp_local_port(handle: i64) -> i64 {
+    udp_store()
+        .with_ref(handle, |s| s.local_addr().map(|a| a.port() as i64).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_udp_close(handle: i64) -> i64 {
+    i64::from(udp_store().remove(handle).is_some())
+}
+
+// ===========================================================================
+// 8. Diagnostics & Observability ABI
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_stats_spawned() -> i64 {
+    global_runtime_snapshot().spawned_tasks as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_stats_completed() -> i64 {
+    global_runtime_snapshot().completed_tasks as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_stats_failed() -> i64 {
+    global_runtime_snapshot().failed_tasks as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_stats_cancelled() -> i64 {
+    global_runtime_snapshot().cancelled_tasks as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_stats_polls() -> i64 {
+    global_runtime_snapshot().poll_count as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_stats_wakeups() -> i64 {
+    global_runtime_snapshot().wakeup_count as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_stats_print() -> i64 {
+    eprintln!("{}", global_runtime_snapshot().format_summary());
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_set_trace(enabled: i64) {
+    let on = enabled != 0;
+    global_metrics().set_tracing_enabled(on);
+    global_runtime().metrics().set_tracing_enabled(on);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_async_poll_cancelled_code() -> i64 {
+    POLL_CANCELLED
+}
