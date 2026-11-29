@@ -128,6 +128,7 @@ Implemented in `crates/adesh-runtime/src/async_rt/scope.rs`, `future.rs`, and `c
 - Dropping a `TaskScope` cancels unfinished children and awaits cleanup completion.
 - `adesh_coro_drop` uses atomic compare-exchange on `CoroFrameHeader` flags to guarantee exactly-once destruction even under concurrent drop/cancel races.
 - ELF linker startup stubs (`linker/src/elf/{x86_64,aarch64,i686,riscv64}.rs`) updated to terminate via `SYS_exit_group` (Linux) so standalone AOT binaries cleanly tear down background worker/timer/reactor threads on exit.
+- Cooperative-exception targets (macOS, and any target without native unwinding) now fail the process when a `throw` is never caught. The entry function calls `adesh_rt_exit_if_uncaught` (`crates/adesh-runtime/src/unwind_abi.rs`) before it returns, so an uncaught exception exits with status 101 instead of 0.
 
 ---
 
@@ -196,8 +197,8 @@ Status definitions used strictly across all Phase 20 documentation:
 | --- | --- | --- | --- |
 | **Linux x86_64** | `epoll` + `eventfd` | **Verified on the actual target platform** | Full workspace build, clippy, runtime unit/integration tests, NJIT, standalone AOT ELF binaries, loopback TCP/UDP, stress & benchmarks executed live. |
 | **WASM-WASI (wasm32)** | Pure state lowering + capability gate | **Verified on the actual target platform** | Compiled and executed live under `wasmtime`; OS-only async modules verified to fail cleanly with `WASM-ASYNC-E001`. |
-| **Windows x86_64** | IOCP + WinSock2 | **Implemented; wired in CI (`windows-pe-gate`)** | Not executed locally (Linux host). CI job `windows-pe-gate` runs runtime, compiler, parity, and stress suites on `windows-latest`. |
-| **macOS aarch64 / x86_64** | `kqueue` | **Implemented; wired in CI (`macho-dyld-gate`)** | Not executed locally (Linux host). CI job `macho-dyld-gate` runs runtime and compiler async suites on `macos-latest`. |
+| **Windows x86_64** | IOCP + WinSock2 | **Verified on the actual target platform (CI)** | Not executed locally (Linux host). CI job `windows-pe-gate` runs runtime, compiler, parity, and stress suites on `windows-latest` and passed on `5539780` (CI run `46263565126` on `5539780`). |
+| **macOS aarch64 / x86_64** | `kqueue` | **Verified on the actual target platform (CI)** | Not executed locally (Linux host). CI jobs `macho-dyld-gate (aarch64-apple-darwin)` and `macho-dyld-gate (x86_64-apple-darwin)` run runtime, async E2E, parity, stress, and CLI exception suites on `macos-latest` and both passed on `5539780` (CI run `46263565126` on `5539780`). |
 
 ---
 
@@ -257,7 +258,7 @@ All commands executed locally on `Linux 6.12.113+ x86_64` against the final code
 Updated `.github/workflows/ci.yml` without removing any Phase 19 gates and with zero `continue-on-error` usage:
 - `light-gate` (Linux): runs `cargo fmt`, `cargo clippy -D warnings`, `adesh-runtime` async tests, and Phase 20 E2E/parity suites.
 - `workspace-gate` (Linux): runs full workspace tests plus `phase20_async_e2e_test`, `phase20_backend_parity_test`, and `phase20_stress_security_test`.
-- `macho-dyld-gate` (macOS): runs `adesh-runtime` Phase 20 `kqueue` runtime tests and native async compilation checks.
+- `macho-dyld-gate` (macOS, aarch64 and x86_64): runs `adesh-runtime` Phase 20 `kqueue` runtime tests, native async E2E, parity, stress, and the CLI uncaught-exception regression suite.
 - `windows-pe-gate` (Windows): runs `adesh-runtime` Phase 20 IOCP/WinSock2 runtime tests, E2E native async, and stress/security tests.
 
 CI runs trigger automatically upon PR creation/push to `phase-20-native-async-runtime` against `main`.
@@ -284,13 +285,14 @@ Commits on `phase-20-native-async-runtime`:
 3. `521f9c0` — `Phase 20.1/20.3/20.18/20.19: Coroutine state-machine compiler, async semantics, native stdlib, NJIT & standalone AOT execution`
 4. `2cc3a13` — `Phase 20.18/20.20-20.25: Interpreter & WASM async parity, CLI observability, stress/security/benchmarks, and cross-platform CI`
 5. `61f9f61` — `Phase 20.24: Resolve all clippy lints and rustfmt formatting across workspace`
-6. *(Final commit)* — `Phase 20.26: Complete Phase 20 architecture, specification, benchmark, and certification documentation`
+6. `ba8d56a` — `Phase 20.26: Complete Phase 20 architecture, specification, benchmark, and certification documentation`
+7. CI convergence commits: `2236e7d`, `f7d7e54`, `fc78667`, `32eeaa3`, `920285a`, `d5a7166`, `5539780` (final, green)
 
 ---
 
 ## 20. Known Limitations
 
-1. **Windows and macOS Live Execution:** Windows IOCP/WinSock2 and macOS `kqueue` backends are implemented and wired into GitHub Actions CI (`windows-pe-gate`, `macho-dyld-gate`), but live OS execution on Windows/macOS runners is pending CI runner confirmation (verified locally on Linux x86_64 and WASM/`wasmtime`).
+1. **Windows and macOS Live Execution:** Verified on GitHub Actions runners through `windows-pe-gate` and `macho-dyld-gate` (both Apple arches) on `5539780`. The Windows and macOS gates exercise the runtime, compiler, and parity suites; `phase20_runtime_tests` runs in the macOS and Windows jobs, not only on Linux.
 2. **WASM OS Facilities:** WASM-WASI does not provide native OS threads, `epoll`/`kqueue`/IOCP, or native sockets; attempting to import `std:async`, `std:sync`, `std:channel`, or `std:net` on WASM targets produces a structured `WASM-ASYNC-E001` compile error rather than silently falling back.
 3. **Regular File I/O:** Regular file operations in `fs.rs` dispatch through the bounded blocking pool rather than kernel-native `io_uring`, which is explicitly documented and reserved as an optional future Linux optimization.
 4. **TLS / HTTP / DNS / WebSocket:** Higher-level protocol layers (TLS, async DNS, HTTP/1.1–2, WebSocket) have compatible stream/socket abstractions ready for Phase 21 without inventing custom cryptography.
@@ -299,7 +301,6 @@ Commits on `phase-20-native-async-runtime`:
 
 ## 21. Remaining Work (Post-Phase 20 Roadmap)
 
-- Confirm green runs on GitHub Actions `windows-pe-gate` and `macho-dyld-gate` runners once the PR executes in CI.
 - Optional Linux `io_uring` backend behind a feature flag for zero-syscall-overhead file and network I/O.
 - Phase 21 higher-level ecosystem layers: audited TLS integration, async DNS resolver, HTTP client/server, and Desk Studio live runtime telemetry viewer consuming `global_runtime_snapshot()`.
 
@@ -350,8 +351,8 @@ Commits on `phase-20-native-async-runtime`:
 
 ### Platform Verification
 - [x] Linux native execution (verified live on `Linux 6.12.113+ x86_64`).
-- [ ] Windows native execution (**Pending CI runner:** IOCP/WinSock2 implemented and wired into `windows-pe-gate`; cannot execute Windows binaries on Linux host).
-- [ ] macOS compatibility and applicable execution (**Pending CI runner:** `kqueue` implemented and wired into `macho-dyld-gate`; cannot execute macOS binaries on Linux host).
+- [x] Windows native execution (verified on `windows-latest` via `windows-pe-gate`, CI run `46263565126` on `5539780`).
+- [x] macOS compatibility and execution (verified on `macos-latest` for `aarch64-apple-darwin` and `x86_64-apple-darwin` via `macho-dyld-gate`, CI run `46263565126` on `5539780`).
 - [x] WASM runtime verification where applicable (verified live via `wasmtime`).
 
 ### Quality
@@ -363,6 +364,6 @@ Commits on `phase-20-native-async-runtime`:
 - [x] Memory-safety tests pass (`native_phase19_memory_lifetime_test`, `phase20_runtime_tests`).
 - [x] Security tests pass (`phase20_stress_security_test` handle/bounds/overflow/race/limit tests).
 - [x] Benchmarks recorded (`docs/phase20/PHASE_20_BENCHMARKS.md`).
-- [ ] CI required jobs green (**Pending GitHub Actions run** on PR push; all local equivalents verified green).
+- [x] CI required jobs green (CI run `46263565126` on `5539780`: all 13 checks completed without failure; see the completion report for the per-job breakdown).
 - [x] Documentation reconciled (`docs/phase20/*` and all 7 root/toolchain status documents).
 - [x] Final certification report published (`docs/phase20/PHASE_20_FINAL_CERTIFICATION.md`).

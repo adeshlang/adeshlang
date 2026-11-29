@@ -7,8 +7,8 @@ Each operating system uses its native nonblocking kernel readiness/completion AP
 | Platform | Reactor Backend | Wakeup Mechanism | Verification Status |
 |---|---|---|---|
 | **Linux** | `epoll` (`epoll_create1(EPOLL_CLOEXEC)`, `epoll_ctl`, `epoll_wait`) | `eventfd(EFD_NONBLOCK \| EFD_CLOEXEC)` | Implemented, Verified through tests, **Verified on Linux x86_64** |
-| **macOS / BSD** | `kqueue` (`kqueue`, `kevent`, `EVFILT_READ` / `EVFILT_WRITE`) | `EVFILT_USER` (`NOTE_TRIGGER`) | Implemented, Wired into `macho-dyld-gate` CI (pending GitHub macOS runner run) |
-| **Windows** | `IOCP` (`CreateIoCompletionPort`, `GetQueuedCompletionStatusEx`) + WinSock2 readiness | `PostQueuedCompletionStatus` | Implemented, Wired into `windows-pe-gate` CI (pending GitHub Windows runner run) |
+| **macOS / BSD** | `kqueue` (`kqueue`, `kevent`, `EVFILT_READ` / `EVFILT_WRITE`) | `EVFILT_USER` (`NOTE_TRIGGER`) | Implemented; verified on GitHub macOS runners (`macho-dyld-gate`, both Apple arches) |
+| **Windows** | `IOCP` (`CreateIoCompletionPort`, `GetQueuedCompletionStatusEx`) + WinSock2 readiness | `PostQueuedCompletionStatus` | Implemented; verified on GitHub Windows runners (`windows-pe-gate`) |
 | **WASM / WASI** | No OS socket reactor; pure async/await only | Host WASI imports (`fd_write`) | Implemented, Verified through `wasmtime`; OS async modules rejected via `WASM-ASYNC-E001` |
 
 ### Buffer & Lifetime Safety
