@@ -39,9 +39,13 @@ impl Default for CancellationToken {
 }
 
 /// Structured task scope ensuring all spawned child tasks complete or cancel before scope exits.
+///
+/// Phase 20 upgrade: schedules child tasks on the shared `AdeshThreadPool` worker pool
+/// (never spawning an OS thread per task) and uses a `Condvar` for `join_all` (zero 1ms polling).
 pub struct TaskScope {
     cancellation_token: CancellationToken,
     active_tasks: Arc<AtomicUsize>,
+    done_lock: Arc<(Mutex<usize>, Condvar)>,
 }
 
 impl TaskScope {
@@ -49,6 +53,7 @@ impl TaskScope {
         Self {
             cancellation_token: CancellationToken::new(),
             active_tasks: Arc::new(AtomicUsize::new(0)),
+            done_lock: Arc::new((Mutex::new(0), Condvar::new())),
         }
     }
 
@@ -60,18 +65,35 @@ impl TaskScope {
     where
         F: FnOnce(CancellationToken) + Send + 'static,
     {
-        struct ActiveTaskGuard(Arc<AtomicUsize>);
+        struct ActiveTaskGuard {
+            active: Arc<AtomicUsize>,
+            done_lock: Arc<(Mutex<usize>, Condvar)>,
+        }
         impl Drop for ActiveTaskGuard {
             fn drop(&mut self) {
-                self.0.fetch_sub(1, Ordering::SeqCst);
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                let (lock, cv) = &*self.done_lock;
+                let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    cv.notify_all();
+                }
             }
         }
 
         self.active_tasks.fetch_add(1, Ordering::SeqCst);
-        let guard = ActiveTaskGuard(self.active_tasks.clone());
+        {
+            let (lock, _) = &*self.done_lock;
+            let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *count += 1;
+        }
+        let guard = ActiveTaskGuard {
+            active: self.active_tasks.clone(),
+            done_lock: self.done_lock.clone(),
+        };
         let token = self.cancellation_token.clone();
 
-        std::thread::spawn(move || {
+        crate::threading::AdeshThreadPool::global().submit(move || {
             let _guard = guard;
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 task(token);
@@ -88,13 +110,20 @@ impl TaskScope {
     }
 
     pub fn join_all(&self, timeout: Duration) -> bool {
-        let start = std::time::Instant::now();
-        while self.active_tasks.load(Ordering::SeqCst) > 0 {
-            if start.elapsed() >= timeout {
+        let deadline = std::time::Instant::now() + timeout;
+        let (lock, cv) = &*self.done_lock;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *count > 0 {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                drop(count);
                 self.cancel();
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            let (next_count, _) = cv
+                .wait_timeout(count, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            count = next_count;
         }
         true
     }

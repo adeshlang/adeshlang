@@ -36,7 +36,7 @@ pub fn synthesize_elf_aarch64_entry(
         0x91000063, // add x3, x3, environ  (reloc: AArch64AddLo12)
         0xF9000062, // str x2, [x3]  (environ = envp)
         0x94000000, // bl <main> -- relocation applied at byte offset 36 (9*4)
-        0xD2800BA8, // mov x8, #93  (sys_exit syscall number)
+        0xD2800BC8, // mov x8, #94  (sys_exit_group syscall number)
         0xD4000001, // svc #0
         0xD4200000, // brk #0  (trap if svc returns)
     ];
@@ -215,8 +215,8 @@ mod tests {
         let bl_bytes = &bytes[36..40];
         assert_eq!(bl_bytes, &[0x00, 0x00, 0x00, 0x94]);
 
-        // Verify sys_exit (x8 = 93 = 0x5D): mov x8, #93 => D2800BA8 LE: A8 0B 80 D2
-        assert_eq!(&bytes[40..44], &[0xA8, 0x0B, 0x80, 0xD2]);
+        // Verify sys_exit_group (x8 = 94 = 0x5E): mov x8, #94 => D2800BC8 LE: C8 0B 80 D2
+        assert_eq!(&bytes[40..44], &[0xC8, 0x0B, 0x80, 0xD2]);
 
         // environ materialization: adrp x3 / add x3 / str x2, [x3]
         let adrp = relocs.iter().find(|r| r.offset == 24).unwrap();

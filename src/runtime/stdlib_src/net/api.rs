@@ -275,5 +275,17 @@ pub fn build_net_module_object() -> Value {
         }))),
     );
 
+    // Merge Phase 20 native async networking helpers (`tcp_listen`, `tcp_accept`,
+    // `tcp_connect`, `tcp_write`, `tcp_read`, `tcp_close`, `udp_bind`,
+    // `udp_local_port`, `udp_send`, `udp_recv_len`, `udp_close`) without
+    // overriding legacy synchronous camelCase methods.
+    if let Value::Object(async_net) =
+        crate::runtime::stdlib_src::phase20_async::build_net_namespace()
+    {
+        for (k, v) in async_net.iter() {
+            map.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+
     Value::Object(Arc::new(map))
 }

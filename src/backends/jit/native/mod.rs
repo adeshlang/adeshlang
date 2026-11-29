@@ -95,9 +95,26 @@ pub fn native_jit_run_with_stats_with_opt_level(
     let hir = ast_to_hir(&ast, true)?;
 
     // Choose compilation path
-    let use_adesh_jit = std::env::var("ADESH_JIT_BACKEND")
-        .map(|v| v.to_lowercase() == "adesh" || v == "1")
-        .unwrap_or(false);
+    let has_native_async = hir.functions.iter().any(|f| f.is_async)
+        || hir.statements.iter().any(|s| match s {
+            crate::parsing::hir::HirStmt::Import { path, .. }
+            | crate::parsing::hir::HirStmt::ImportNames { path, .. } => {
+                let low = path.to_ascii_lowercase();
+                low.starts_with("std:async")
+                    || low.starts_with("std::async")
+                    || low.starts_with("std:sync")
+                    || low.starts_with("std::sync")
+                    || low.starts_with("std:channel")
+                    || low.starts_with("std::channel")
+                    || low.starts_with("std:net")
+                    || low.starts_with("std::net")
+            }
+            _ => false,
+        });
+    let use_adesh_jit = has_native_async
+        || std::env::var("ADESH_JIT_BACKEND")
+            .map(|v| v.to_lowercase() == "adesh" || v == "1")
+            .unwrap_or(false);
 
     if use_adesh_jit {
         return execute_with_adesh_native_jit(&hir, compile_start, adesh_opt_level);
@@ -157,12 +174,12 @@ pub fn native_jit_run_with_stats_with_opt_level(
     })
 }
 
-/// Execute HIR program directly via the pure in-house Adesh Native JIT engine.
-fn execute_with_adesh_native_jit(
+/// Execute HIR program directly via the pure in-house Adesh Native JIT engine
+/// and return the integer exit/return value of `main()`.
+pub fn execute_hir_with_adesh_native_jit_result(
     hir: &crate::parsing::hir::HirModule,
-    compile_start: std::time::Instant,
     opt_level: Option<adesh_codegen::opt::OptLevel>,
-) -> Result<NativeJitProfileStats, String> {
+) -> Result<i64, String> {
     use adesh_object::TargetDescriptor;
 
     let triple = if cfg!(target_os = "windows") {
@@ -179,7 +196,13 @@ fn execute_with_adesh_native_jit(
     let native_module = crate::backends::native::lower::lower_hir_module_for_jit(hir, &target)
         .map_err(|e| format!("Native HIR lowering error: {:?}", e))?;
 
-    // 2. Load and relocate in-memory with strict W^X safety
+    // 2. Verify every generated MachineFunction passes MachineIRVerifier!
+    for f in &native_module.functions {
+        adesh_codegen::opt::MachineIRVerifier::verify(f)
+            .map_err(|e| format!("MachineIRVerifier failed on `{}`: {e:?}", f.name))?;
+    }
+
+    // 3. Load and relocate in-memory with strict W^X safety
     let resolver = crate::backends::jit::native::resolver::StandardHostSymbolResolver::new();
     let loader = match opt_level {
         Some(level) => JitLoader::new(&target, &resolver).with_opt_level(level),
@@ -189,19 +212,28 @@ fn execute_with_adesh_native_jit(
         .load_module(&native_module)
         .map_err(|e| format!("Native JIT loading error: {:?}", e))?;
 
-    let compile_time = compile_start.elapsed();
-    let exec_start = std::time::Instant::now();
-
-    // 3. Obtain function pointer to main or start
-    unsafe {
+    // 4. Obtain function pointer to main or start and execute natively on CPU
+    let result = unsafe {
         let entry_fn = loaded
             .get_function::<extern "C" fn() -> i64>("main")
             .or_else(|_| loaded.get_function::<extern "C" fn() -> i64>("entry"))
             .map_err(|e| format!("JIT entry point error: {:?}", e))?;
 
-        entry_fn();
-    }
+        entry_fn()
+    };
 
+    Ok(result)
+}
+
+/// Execute HIR program directly via the pure in-house Adesh Native JIT engine.
+fn execute_with_adesh_native_jit(
+    hir: &crate::parsing::hir::HirModule,
+    compile_start: std::time::Instant,
+    opt_level: Option<adesh_codegen::opt::OptLevel>,
+) -> Result<NativeJitProfileStats, String> {
+    let compile_time = compile_start.elapsed();
+    let exec_start = std::time::Instant::now();
+    let _ = execute_hir_with_adesh_native_jit_result(hir, opt_level)?;
     let exec_time = exec_start.elapsed();
 
     Ok(NativeJitProfileStats {

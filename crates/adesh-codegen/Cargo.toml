@@ -6,12 +6,11 @@ authors = ["AdeshLang Contributors"]
 description = "Universal target backend code generation framework and native CPU/GPU/Accelerator codegen for Adesh"
 license = "Apache-2.0"
 
+[lints]
+workspace = true
+
 [dependencies]
 adesh-object = { path = "../adesh-object" }
-num-bigint = "0.4"
-num-traits = "0.2"
-rustc-hash = "1.1"
-target-lexicon = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"

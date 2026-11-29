@@ -598,7 +598,13 @@ pub fn lower(hir: &HirModule) -> Result<Module, String> {
     }
     let mut signatures = BTreeMap::new();
     for f in &hir.functions {
-        if f.is_async || f.is_unsafe || !f.decorators.is_empty() || !f.move_params.is_empty() {
+        if f.is_async {
+            return Err(format!(
+                "WASM-ASYNC-E001: async function `{}` is unsupported by the standalone scalar-only WASM backend (use WASI/Env WASM compiler for pure async/await or native AOT/NJIT for full async runtime)",
+                f.name
+            ));
+        }
+        if f.is_unsafe || !f.decorators.is_empty() || !f.move_params.is_empty() {
             return Err(format!(
                 "unsupported standalone function attributes on `{}`",
                 f.name

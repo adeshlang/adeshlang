@@ -6,6 +6,9 @@ authors = ["AdeshLang Contributors"]
 description = "Core monitoring engine, SQLite durable history, and IPC collector for Adesh Observatory (ARO)"
 license = "Apache-2.0"
 
+[lints]
+workspace = true
+
 [dependencies]
 adesh-monitor-protocol = { path = "../adesh-monitor-protocol" }
 adesh-monitor-platform = { path = "../adesh-monitor-platform" }

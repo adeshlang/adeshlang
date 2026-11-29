@@ -21,12 +21,8 @@ dependencies = [
  "cranelift-frontend 0.110.3",
  "cranelift-module",
  "cranelift-object",
- "num-bigint",
- "num-traits",
- "rustc-hash 1.1.0",
  "serde",
  "serde_json",
- "target-lexicon 0.12.16",
  "tempfile",
  "toml",
 ]
@@ -35,7 +31,6 @@ dependencies = [
 name = "adesh-editor"
 version = "0.1.0"
 dependencies = [
- "crossbeam-channel",
  "crossterm 0.27.0",
  "dirs",
  "lsp-types",

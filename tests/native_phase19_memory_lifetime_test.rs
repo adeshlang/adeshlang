@@ -1029,3 +1029,46 @@ fn phase19_5_elf_unwind_double_exception_in_cleanup_aborts() {
         "expected double-exception abort message on stderr, got: {stderr:?}"
     );
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn phase19_5_elf_catch_binds_unboxed_payload() {
+    if !can_execute_elf() {
+        return;
+    }
+    let out = compile_link_and_run_linux_output(
+        r#"
+        fn same_fn_catch(v: int): int {
+            try {
+                if v < 0 {
+                    throw v * 3;
+                }
+                return v + 1;
+            } catch (e) {
+                return e + 100;
+            }
+        }
+
+        fn main(): int {
+            if same_fn_catch(-4) != 88 { return 1; }
+            if same_fn_catch(5) != 6 { return 2; }
+            let caught = 0;
+            try {
+                throw 7;
+            } catch (e) {
+                if e != 7 { return 3; }
+                caught = e;
+            }
+            if caught != 7 { return 4; }
+            return 0;
+        }
+        "#,
+        "phase19_5_catch_unboxed_payload",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "catch variable must hold the unboxed thrown int, stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

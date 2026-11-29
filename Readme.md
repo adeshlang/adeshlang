@@ -11,7 +11,7 @@
 [![Memory Safety](https://img.shields.io/badge/Memory-Zero%20GC%20%2B%20ARC-red.svg)](docs/MEMORY_SAFETY.md)
 [![Status](https://img.shields.io/badge/Native%20Toolchain-Experimental%20%2B%20Execution--tested-yellow.svg)](CURRENT_STATE.md)
 
-*Compile-Time Memory-Safety Architecture • Zero Garbage Collector • Four Execution Runtimes • Self-Contained Native Toolchain (ADOB + `adeshlink`) • First-Class ARC • Cross-Platform TUI Editor • Parallel Execution • Modern Standard Library*
+*Compile-Time Memory-Safety Architecture • Zero Garbage Collector • Native Async Runtime & Coroutine Compiler (Zero Tokio) • Four Execution Runtimes • Self-Contained Native Toolchain (ADOB + `adeshlink`) • First-Class ARC • Cross-Platform TUI Editor • Parallel Execution • Modern Standard Library*
 
 [Documentation](docs/README.md) • [Runtimes](#the-four-execution-runtimes) • [Quick Start](#installation) • [Toolchain Status](CURRENT_STATE.md) • [Contributing](CONTRIBUTING.md) • [Security](SECURITY.md) • [License](#license)
 

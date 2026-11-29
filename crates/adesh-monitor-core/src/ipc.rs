@@ -425,8 +425,13 @@ mod tests {
         assert!(active);
     }
 
+    static CAPTURE_LEASE_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_atomic_lease_creation_and_renewal() {
+        let _guard = CAPTURE_LEASE_FILE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let my_pid = std::process::id();
         let res = create_capture_lease(my_pid);
         assert!(res.is_ok());
@@ -456,6 +461,9 @@ mod tests {
 
     #[test]
     fn test_concurrent_lease_renewals() {
+        let _guard = CAPTURE_LEASE_FILE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let my_pid = std::process::id();
         let mut handles = Vec::new();
         for _ in 0..10 {

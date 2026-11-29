@@ -6,6 +6,9 @@ authors = ["AdeshLang Contributors"]
 description = "Tauri 2 desktop bridge and host for Adesh Observatory (ARO)"
 license = "Apache-2.0"
 
+[lints]
+workspace = true
+
 [dependencies]
 adesh-monitor-protocol = { path = "../adesh-monitor-protocol" }
 adesh-monitor-core = { path = "../adesh-monitor-core" }

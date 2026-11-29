@@ -512,6 +512,12 @@ impl ParsedArgs {
                 "--memory" | "--mem" => {
                     config.show_memory = true;
                 }
+                "--async-stats" => {
+                    config.async_stats = true;
+                }
+                "--async-trace" => {
+                    config.async_trace = true;
+                }
                 "--verbose" => {
                     config.verbose = true;
                 }

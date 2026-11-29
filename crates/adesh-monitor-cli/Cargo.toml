@@ -6,6 +6,9 @@ authors = ["AdeshLang Contributors"]
 description = "Scriptable CLI and monitoring tool for Adesh Observatory (ARO)"
 license = "Apache-2.0"
 
+[lints]
+workspace = true
+
 [lib]
 name = "adesh_monitor_cli"
 path = "src/lib.rs"

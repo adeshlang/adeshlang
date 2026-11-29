@@ -523,6 +523,11 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 None
             };
 
+            // Enable Phase 20 live async scheduler tracing if `--async-trace` is set.
+            if parsed.config.async_trace {
+                adesh_runtime::async_rt::c_abi::adesh_async_set_trace(1);
+            }
+
             // Execute based on backend selection - async/await now natively supported in JIT/bytecode
             let (result, memory_stats): (Result<(), String>, MemoryStats) = if parsed
                 .config
@@ -608,6 +613,12 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             // Print memory usage if --memory flag is enabled
             if parsed.config.show_memory {
                 cli_impl::print_memory_stats(memory_stats);
+            }
+
+            // Print Phase 20 native async runtime diagnostics if `--async-stats` is enabled.
+            if parsed.config.async_stats {
+                let snap = adesh_runtime::async_rt::global_runtime_snapshot();
+                eprintln!("{}", snap.format_summary());
             }
 
             // Ensure global stdout buffer is flushed

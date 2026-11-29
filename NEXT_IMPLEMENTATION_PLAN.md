@@ -1,6 +1,7 @@
 # Adesh Native Toolchain — Next Implementation Plan (Phases 11–21)
 
 **Created:** 2026-10-24
+**Last updated:** 2026-11-29 (Phase 20 Native Async Runtime, Coroutine State-Machine Compiler, Work-Stealing Executor, Timers, epoll/kqueue/IOCP I/O, TCP/UDP Networking, Channels, Sync, Task-Local Storage, 4-Backend Parity, CLI Diagnostics, Stress/Security/Benchmarks & CI gates completed — see `docs/phase20/PHASE_20_FINAL_CERTIFICATION.md`; Phase 21+ follow-on items: `io_uring` optional reactor, native TLS/HTTP async clients, and macOS/Windows runner verification on GitHub Actions).
 **Baseline audit:** `CURRENT_STATE.md` §0.5 and `TARGET_MATRIX.md`
 **Scope:** finish the self-contained native toolchain so every advertised target
 is either execution-verified in CI or explicitly labelled unsupported.

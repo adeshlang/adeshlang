@@ -123,11 +123,20 @@ impl OsApiRouter {
             || name.starts_with("_tlv_")
             || name.starts_with("__tlv_")
         {
-            // dyld's TLV bootstrap accessor is a real libSystem export, not
-            // a linker-private `__tlv_*` section symbol. Carving it out lets
-            // classify_macho route it as a DllImport so descriptor thunks
-            // bind under real dyld (Phase 16 TLV host gate).
-            if name == "__tlv_bootstrap" || name == "_tlv_bootstrap" || name == "tlv_bootstrap" {
+            // dyld's TLV bootstrap accessor and thread-local destructor
+            // registrar are real libSystem exports, not linker-private
+            // `__tlv_*` section symbols. Carving them out lets classify_macho
+            // route them as DllImports so descriptor thunks and Rust std
+            // `thread_local!` bind under real dyld (Phase 16/20 TLV host gates).
+            if matches!(
+                name,
+                "__tlv_bootstrap"
+                    | "_tlv_bootstrap"
+                    | "tlv_bootstrap"
+                    | "__tlv_atexit"
+                    | "_tlv_atexit"
+                    | "tlv_atexit"
+            ) {
                 return false;
             }
             return true;
@@ -595,6 +604,9 @@ impl OsApiRouter {
             "CreateFileMappingW",
             "OpenFileMappingW",
             "CreateIoCompletionPort",
+            "GetQueuedCompletionStatus",
+            "GetQueuedCompletionStatusEx",
+            "PostQueuedCompletionStatus",
             "CreateSemaphoreW",
             "CreateTimerQueueTimer",
             "CreateToolhelp32Snapshot",
@@ -1458,6 +1470,9 @@ impl OsApiRouter {
             "epoll_ctl",
             "epoll_wait",
             "epoll_pwait",
+            "kqueue",
+            "kevent",
+            "kevent64",
             "eventfd",
             "timerfd_create",
             "timerfd_settime",
@@ -1773,14 +1788,21 @@ impl OsApiRouter {
             return SymbolRoute::Undefined;
         }
 
-        // dyld TLV bootstrap: data bind target for every `__thread_vars`
-        // descriptor thunk. Must be a libSystem import (not InternalRuntime).
+        // dyld TLV bootstrap & destructor registration: real libSystem exports
+        // (not InternalRuntime).
         if clean == "tlv_bootstrap" || sym_name == "__tlv_bootstrap" || sym_name == "tlv_bootstrap"
         {
             return SymbolRoute::DllImport {
                 dll: Self::MACHO_LIBSYSTEM,
                 name: "__tlv_bootstrap".to_string(),
                 is_data: true,
+            };
+        }
+        if clean == "tlv_atexit" || sym_name == "__tlv_atexit" || sym_name == "tlv_atexit" {
+            return SymbolRoute::DllImport {
+                dll: Self::MACHO_LIBSYSTEM,
+                name: "__tlv_atexit".to_string(),
+                is_data: false,
             };
         }
 
@@ -1839,6 +1861,12 @@ mod windows_kernel32_routing_tests {
             "QueryDosDeviceA",
             "__imp_GetLogicalDrives",
             "__imp_QueryDosDeviceW",
+            "CreateIoCompletionPort",
+            "GetQueuedCompletionStatus",
+            "GetQueuedCompletionStatusEx",
+            "PostQueuedCompletionStatus",
+            "__imp_GetQueuedCompletionStatus",
+            "__imp_PostQueuedCompletionStatus",
         ] {
             assert_eq!(
                 OsApiRouter::windows_dll_for(sym),
@@ -1846,6 +1874,11 @@ mod windows_kernel32_routing_tests {
                 "{sym} must route to KERNEL32 for PE + libadesh_runtime links"
             );
         }
+        assert_eq!(
+            OsApiRouter::windows_dll_for("WSAPoll"),
+            Some("ws2_32.dll"),
+            "WSAPoll must route to ws2_32.dll"
+        );
     }
 }
 
@@ -1869,6 +1902,21 @@ mod macho_framework_routing_tests {
                 is_data: false,
             }
         );
+    }
+
+    #[test]
+    fn routes_kqueue_and_kevent_to_libsystem() {
+        for sym in ["kqueue", "kevent", "kevent64"] {
+            let route = OsApiRouter::classify(sym, &macho_target());
+            assert_eq!(
+                route,
+                SymbolRoute::DllImport {
+                    dll: OsApiRouter::MACHO_LIBSYSTEM,
+                    name: format!("_{sym}"),
+                    is_data: false,
+                }
+            );
+        }
     }
 
     #[test]
@@ -1947,5 +1995,25 @@ mod macho_framework_routing_tests {
                 is_data: true,
             }
         );
+    }
+
+    #[test]
+    fn routes_tlv_atexit_to_libsystem_not_internal() {
+        for sym in ["_tlv_atexit", "__tlv_atexit", "tlv_atexit"] {
+            assert!(
+                !OsApiRouter::is_internal(sym),
+                "{sym} must not be classified as linker-internal"
+            );
+            let route = OsApiRouter::classify(sym, &macho_target());
+            assert_eq!(
+                route,
+                SymbolRoute::DllImport {
+                    dll: OsApiRouter::MACHO_LIBSYSTEM,
+                    name: "__tlv_atexit".to_string(),
+                    is_data: false,
+                },
+                "{sym} must route to libSystem __tlv_atexit"
+            );
+        }
     }
 }

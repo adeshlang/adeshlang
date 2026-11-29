@@ -418,7 +418,11 @@ mod win64_seh {
     }
 
     pub fn resume_unwind(exc_ptr: u64) -> ! {
-        if let Some(mut state) = RESUME_STATES.lock().remove(&thread_key()) {
+        // Release the map lock before `RtlUnwindEx`, which does not return: a
+        // guard held in an `if let` scrutinee would stay locked and deadlock the
+        // next cleanup or rethrow that touches `RESUME_STATES`.
+        let saved_state = RESUME_STATES.lock().remove(&thread_key());
+        if let Some(mut state) = saved_state {
             let final_exc = if exc_ptr != 0 { exc_ptr } else { state.exc_ptr };
             unsafe {
                 RtlUnwindEx(
@@ -751,6 +755,28 @@ fn format_exception_value(val: &RuntimeValue) -> String {
         RuntimeValue::Null => "null".to_string(),
         other => format!("{other:?}"),
     }
+}
+
+/// Terminate the process non-zero when a cooperative-mode `throw` is still pending.
+///
+/// Targets without native two-phase unwinding record the exception in the
+/// per-thread slot and return normally. Nothing consumes it once the entry
+/// function has no enclosing `try`, so the entry function calls this before it
+/// returns to the C runtime.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_exit_if_uncaught() -> i64 {
+    let pending = crate::with_current_exception(|exc| exc.take());
+    if let Some(val) = pending {
+        let mut stderr = std::io::stderr();
+        let _ = writeln!(
+            stderr,
+            "adesh runtime: unhandled exception: {}",
+            format_exception_value(&val)
+        );
+        let _ = stderr.flush();
+        std::process::exit(101);
+    }
+    0
 }
 
 fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {

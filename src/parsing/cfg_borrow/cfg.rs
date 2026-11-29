@@ -723,10 +723,17 @@ impl CfgBuilder {
         }
     }
 
-    /// If `current_block` is the function `entry` block, transition to a fresh
-    /// `Normal` block so `blocks[entry]` always preserves `BlockKind::Entry`.
-    fn ensure_non_entry_block(&mut self, current_block: BlockId) -> BlockId {
-        if current_block == self.cfg.entry {
+    /// Ensure `current_block` is an unterminated `BlockKind::Normal` block with
+    /// no pre-existing outgoing edges before mutating its `BlockKind` (e.g. into
+    /// `Return`, `Throw`, `Break`, `Continue`, or `Conditional`).
+    /// Structural blocks (`Entry`, `Try`, `Catch`, `Defer`, `LoopHeader`, etc.)
+    /// must preserve their `BlockKind`, so we transition to a fresh `Normal` block.
+    fn ensure_normal_block(&mut self, current_block: BlockId) -> BlockId {
+        let needs_fresh = self
+            .cfg
+            .get_block(current_block)
+            .is_some_and(|b| b.kind != BlockKind::Normal || !b.successors.is_empty());
+        if needs_fresh {
             let next = self.create_block(BlockKind::Normal);
             self.add_edge(current_block, next);
             next
@@ -860,7 +867,7 @@ impl CfgBuilder {
         match expr {
             HirExpr::Conditional(cond, then_expr, else_expr) => {
                 let cond_exit = self.lower_expr_cfg(cond, current_block, exit_block);
-                let cond_exit = self.ensure_non_entry_block(cond_exit);
+                let cond_exit = self.ensure_normal_block(cond_exit);
                 if let Some(b) = self.cfg.get_block_mut(cond_exit) {
                     b.kind = BlockKind::Conditional;
                     b.label = format!("ternary_cond_{}", cond_exit);
@@ -903,7 +910,7 @@ impl CfgBuilder {
 
             HirExpr::Match(scrutinee, arms) => {
                 let scrut_exit = self.lower_expr_cfg(scrutinee, current_block, exit_block);
-                let scrut_exit = self.ensure_non_entry_block(scrut_exit);
+                let scrut_exit = self.ensure_normal_block(scrut_exit);
                 if let Some(b) = self.cfg.get_block_mut(scrut_exit) {
                     b.kind = BlockKind::Conditional;
                     b.label = format!("match_scrutinee_{}", scrut_exit);
@@ -941,7 +948,7 @@ impl CfgBuilder {
                 if matches!(op, BinOp::And | BinOp::Or | BinOp::NullCoalesce) =>
             {
                 let lhs_exit = self.lower_expr_cfg(lhs, current_block, exit_block);
-                let lhs_exit = self.ensure_non_entry_block(lhs_exit);
+                let lhs_exit = self.ensure_normal_block(lhs_exit);
                 if let Some(b) = self.cfg.get_block_mut(lhs_exit) {
                     b.kind = BlockKind::Conditional;
                     b.label = format!("short_circuit_lhs_{}", lhs_exit);
@@ -1218,7 +1225,7 @@ impl CfgBuilder {
 
                 // Run all active defers before returning to exit_block
                 let after_defers = self.emit_defers_from_depth(0, ret_block, exit_block);
-                let term_block = self.ensure_non_entry_block(after_defers);
+                let term_block = self.ensure_normal_block(after_defers);
                 if term_block == ret_block {
                     if let Some(block) = self.cfg.get_block_mut(term_block) {
                         block.kind = BlockKind::Return;
@@ -1259,7 +1266,7 @@ impl CfgBuilder {
 
                 let after_defers =
                     self.emit_defers_from_depth(defer_depth, throw_block, exit_block);
-                let term_block = self.ensure_non_entry_block(after_defers);
+                let term_block = self.ensure_normal_block(after_defers);
                 if let Some(block) = self.cfg.get_block_mut(term_block) {
                     block.kind = BlockKind::Throw;
                     block.label = format!("throw_{}", term_block);
@@ -1281,7 +1288,7 @@ impl CfgBuilder {
                     .unwrap_or(self.scope_defers.len());
                 let after_defers =
                     self.emit_defers_from_depth(defer_depth, current_block, exit_block);
-                let break_block = self.ensure_non_entry_block(after_defers);
+                let break_block = self.ensure_normal_block(after_defers);
                 if let Some(block) = self.cfg.get_block_mut(break_block) {
                     block.kind = BlockKind::Break;
                 }
@@ -1307,7 +1314,7 @@ impl CfgBuilder {
                     .unwrap_or(self.scope_defers.len());
                 let after_defers =
                     self.emit_defers_from_depth(defer_depth, current_block, exit_block);
-                let cont_block = self.ensure_non_entry_block(after_defers);
+                let cont_block = self.ensure_normal_block(after_defers);
                 if let Some(block) = self.cfg.get_block_mut(cont_block) {
                     block.kind = BlockKind::Continue;
                 }
@@ -1331,7 +1338,7 @@ impl CfgBuilder {
                     .map(|ctx| ctx.defer_scope_depth)
                     .unwrap_or(self.scope_defers.len());
                 let after_defers = self.emit_defers_from_depth(defer_depth, after_expr, exit_block);
-                let jump_block = self.ensure_non_entry_block(after_defers);
+                let jump_block = self.ensure_normal_block(after_defers);
                 if let Some(block) = self.cfg.get_block_mut(jump_block) {
                     block.kind = BlockKind::Continue;
                     block.label = format!("jump_{}", jump_block);
@@ -1469,7 +1476,7 @@ impl CfgBuilder {
             }
             current_block
         };
-        let cond_block = self.ensure_non_entry_block(cond_block);
+        let cond_block = self.ensure_normal_block(cond_block);
 
         if let Some(block) = self.cfg.get_block_mut(cond_block) {
             block.kind = BlockKind::Conditional;
@@ -1669,26 +1676,36 @@ impl CfgBuilder {
             block.label = format!("catch_{}", catch_block_id);
         }
 
+        let try_body_entry = self.create_block(BlockKind::Normal);
+        if let Some(block) = self.cfg.get_block_mut(try_body_entry) {
+            block.label = format!("try_body_{}", try_body_entry);
+        }
+        self.add_edge(try_block_id, try_body_entry);
+
         self.try_catch_stack.push(TryCatchContext {
             catch_block: catch_block_id,
             defer_scope_depth: self.scope_defers.len(),
         });
-        let try_exit = self.process_stmt(try_block, try_block_id, exit_block);
+        let try_exit = self.process_stmt(try_block, try_body_entry, exit_block);
         self.try_catch_stack.pop();
 
         // Any block inside the try region can potentially throw (e.g. via calls or runtime checks).
         // Connect try entry and non-terminated try exit to catch so exception paths are conservatively modeled.
         self.add_edge(try_block_id, catch_block_id);
-        if try_exit != try_block_id
-            && !self
-                .cfg
-                .get_block(try_exit)
-                .is_some_and(BasicBlock::is_terminated)
+        if !self
+            .cfg
+            .get_block(try_exit)
+            .is_some_and(BasicBlock::is_terminated)
         {
             self.add_edge(try_exit, catch_block_id);
         }
 
-        let catch_exit = self.process_stmt(catch_block, catch_block_id, exit_block);
+        let catch_body_entry = self.create_block(BlockKind::Normal);
+        if let Some(block) = self.cfg.get_block_mut(catch_body_entry) {
+            block.label = format!("catch_body_{}", catch_body_entry);
+        }
+        self.add_edge(catch_block_id, catch_body_entry);
+        let catch_exit = self.process_stmt(catch_block, catch_body_entry, exit_block);
 
         let join_block = self.create_block(BlockKind::Normal);
         if let Some(block) = self.cfg.get_block_mut(join_block) {
@@ -1964,5 +1981,81 @@ mod tests {
         }
         assert!(dot.contains("UNREACHABLE"));
         assert!(summary.contains("reachable=false"));
+    }
+
+    #[test]
+    fn test_throw_inside_try_with_return_or_rethrow_in_catch_preserves_cfg_invariants() {
+        // Regression test for E0502 CLI CFG validation bug:
+        // When catch starts with `return`, `throw`, or `if`, or try starts with `return`,
+        // structural blocks (`Try`, `Catch`, `Defer`) must keep their BlockKind.
+        let func = make_test_function(vec![HirStmt::TryCatch {
+            try_block: Box::new(HirStmt::Block(vec![
+                HirStmt::If {
+                    cond: HirExpr::LoadVar("x".to_string()),
+                    then_branch: Box::new(HirStmt::Throw(HirExpr::Literal(HirLiteral::Int(1)))),
+                    else_branch: None,
+                },
+                HirStmt::Return(Some(HirExpr::Literal(HirLiteral::Int(2)))),
+            ])),
+            error_name: "e".to_string(),
+            catch_block: Box::new(HirStmt::Return(Some(HirExpr::LoadVar("e".to_string())))),
+        }]);
+        let cfg = CfgBuilder::build(&func);
+        validate_cfg(&cfg).expect("try/throw/return-in-catch CFG must validate");
+        assert_eq!(cfg.blocks[cfg.entry].kind, BlockKind::Entry);
+        assert!(cfg.blocks.iter().any(|b| b.kind == BlockKind::Try));
+        assert!(cfg.blocks.iter().any(|b| b.kind == BlockKind::Catch));
+        assert!(cfg.blocks.iter().any(|b| b.kind == BlockKind::Throw));
+        assert!(cfg.blocks.iter().any(|b| b.kind == BlockKind::Return));
+
+        // Direct return in try + direct throw (rethrow) in catch inside outer try
+        let nested = make_test_function(vec![HirStmt::TryCatch {
+            try_block: Box::new(HirStmt::TryCatch {
+                try_block: Box::new(HirStmt::Throw(HirExpr::Literal(HirLiteral::Int(10)))),
+                error_name: "inner_e".to_string(),
+                catch_block: Box::new(HirStmt::Throw(HirExpr::LoadVar("inner_e".to_string()))),
+            }),
+            error_name: "outer_e".to_string(),
+            catch_block: Box::new(HirStmt::Return(Some(HirExpr::LoadVar(
+                "outer_e".to_string(),
+            )))),
+        }]);
+        let nested_cfg = CfgBuilder::build(&nested);
+        validate_cfg(&nested_cfg).expect("nested try/rethrow CFG must validate");
+        let dom = super::super::dominators::DominatorTree::compute(&nested_cfg);
+        assert!(dom.dominates(nested_cfg.entry, nested_cfg.exits[0]));
+
+        // Try block containing only Return
+        let try_ret = make_test_function(vec![HirStmt::TryCatch {
+            try_block: Box::new(HirStmt::Return(Some(HirExpr::Literal(HirLiteral::Int(7))))),
+            error_name: "e".to_string(),
+            catch_block: Box::new(HirStmt::Return(Some(HirExpr::Literal(HirLiteral::Int(9))))),
+        }]);
+        let try_ret_cfg = CfgBuilder::build(&try_ret);
+        validate_cfg(&try_ret_cfg).expect("try{return} catch{return} CFG must validate");
+    }
+
+    #[test]
+    fn test_defer_with_conditional_and_while_short_circuit_preserve_structural_kinds() {
+        let func = make_test_function(vec![
+            HirStmt::Defer(Box::new(HirStmt::If {
+                cond: HirExpr::LoadVar("x".to_string()),
+                then_branch: Box::new(HirStmt::Expr(HirExpr::Literal(HirLiteral::Int(1)))),
+                else_branch: None,
+            })),
+            HirStmt::While {
+                cond: HirExpr::BinaryOp(
+                    Box::new(HirExpr::LoadVar("x".to_string())),
+                    BinOp::And,
+                    Box::new(HirExpr::Literal(HirLiteral::Bool(true))),
+                ),
+                body: Box::new(HirStmt::Break),
+            },
+        ]);
+        let cfg = CfgBuilder::build(&func);
+        validate_cfg(&cfg).expect("defer+if and short-circuit while CFG must validate");
+        assert!(cfg.blocks.iter().any(|b| b.kind == BlockKind::Defer));
+        assert!(cfg.blocks.iter().any(|b| b.kind == BlockKind::LoopHeader));
+        assert!(cfg.blocks.iter().any(|b| b.kind == BlockKind::Break));
     }
 }

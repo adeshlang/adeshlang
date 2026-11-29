@@ -1370,6 +1370,11 @@ fn gen_expr_f64(
             out.push(0x0B); // end
             Ok(ty_then)
         }
+        ExprKind::Await(inner) => gen_expr_f64(inner, out, ctx),
+        ExprKind::Spawn(_) => Err(
+            "WASM-ASYNC-E001: `spawn` requires a multithreaded native worker pool and is unsupported on WASM targets"
+                .to_string(),
+        ),
         _ => Err(format!("unsupported expression in wasm MVP: {:?}", e.kind)),
     }
 }
@@ -2008,6 +2013,11 @@ fn gen_expr_i32(
             out.push(0x0B); // end
             Ok(ty_then)
         }
+        ExprKind::Await(inner) => gen_expr_i32(inner, out, ctx),
+        ExprKind::Spawn(_) => Err(
+            "WASM-ASYNC-E001: `spawn` requires a multithreaded native worker pool and is unsupported on WASM targets"
+                .to_string(),
+        ),
         _ => Err(format!("unsupported i32 expression: {:?}", e.kind)),
     }
 }
@@ -3827,6 +3837,19 @@ fn gen_stmt(
             Ok(())
         }
         StmtKind::ExprStmt(e) => {
+            if let ExprKind::Await(inner) = &e.kind {
+                let unwrapped = Stmt {
+                    kind: StmtKind::ExprStmt((**inner).clone()),
+                    span: s.span.clone(),
+                };
+                return gen_stmt(&unwrapped, out, ctx, ret_type);
+            }
+            if let ExprKind::Spawn(_) = &e.kind {
+                return Err(
+                    "WASM-ASYNC-E001: `spawn` requires a multithreaded native worker pool and is unsupported on WASM targets"
+                        .to_string(),
+                );
+            }
             if let ExprKind::Call(callee, args, _) = &e.kind {
                 if ctx.is_main {
                     if let Some((_, prints)) =
@@ -4777,6 +4800,41 @@ pub(crate) fn compile_ast_to_file_with_abi(
     abi: WasmAbi,
 ) -> Result<(), LangError> {
     let wasi_abi = WasiAbi::default();
+    // Phase 20: enforce explicit WASM async host-capability boundaries.
+    // OS-threaded async runtime modules (worker pool, epoll/kqueue/IOCP sockets,
+    // OS-backed channels/sync) are not silently stubbed on WASM; fail loudly
+    // with a structured capability diagnostic.
+    for s in &prog {
+        let import_path = match &s.kind {
+            StmtKind::Import { path, .. }
+            | StmtKind::ImportDefault { path, .. }
+            | StmtKind::ImportNames { path, .. } => Some(path.as_str()),
+            _ => None,
+        };
+        if let Some(path) = import_path {
+            if matches!(
+                path,
+                "std:async"
+                    | "std::async"
+                    | "std:sync"
+                    | "std::sync"
+                    | "std:channel"
+                    | "std::channel"
+                    | "std:net"
+                    | "std::net"
+            ) {
+                return Err(LangError::new(
+                    ErrorKind::User,
+                    format!(
+                        "WASM-ASYNC-E001: native OS async module `{path}` requires OS threads/epoll/IOCP and is unsupported on WASM targets (pure async/await is supported)"
+                    ),
+                    0,
+                    0,
+                    "".into(),
+                ));
+            }
+        }
+    }
     let uses_dates = prog.iter().any(super::dates::uses_dates);
     if uses_dates && abi == WasmAbi::WasiPreview1 {
         return Err(LangError::new(
@@ -6029,10 +6087,11 @@ fn has_value_return(stmt: &Stmt) -> bool {
     }
 }
 
-fn is_numeric_expr(e: &Expr, _funcs: &FastMap<String, (u32, Vec<u8>, Option<u8>)>) -> bool {
+fn is_numeric_expr(e: &Expr, funcs: &FastMap<String, (u32, Vec<u8>, Option<u8>)>) -> bool {
     match &e.kind {
         ExprKind::Literal(Value::Number(_)) => true,
         ExprKind::Binary(..) | ExprKind::Unary(..) => true,
+        ExprKind::Await(inner) => is_numeric_expr(inner, funcs),
         _ => false,
     }
 }

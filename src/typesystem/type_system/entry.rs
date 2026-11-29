@@ -345,6 +345,17 @@ fn enhance_type_message(msg: &str) -> String {
     }
 }
 
+pub(crate) fn effective_ret_type(ret_type: &Option<String>, is_async: bool) -> Option<String> {
+    if !is_async {
+        return ret_type.clone();
+    }
+    match ret_type.as_deref() {
+        Some(rt) if rt.starts_with("Future<") || rt.starts_with("Promise<") => Some(rt.to_string()),
+        Some(rt) => Some(format!("Future<{rt}>")),
+        None => Some("Future<any>".to_string()),
+    }
+}
+
 pub(crate) fn collect_sigs(
     s: &Stmt,
     fns: &mut FastMap<String, Vec<Option<String>>>,
@@ -366,7 +377,7 @@ pub(crate) fn collect_sigs(
             if !f.type_params.is_empty() {
                 fns_type_params.insert(f.name.clone(), f.type_params.clone());
             }
-            fns_ret_types.insert(f.name.clone(), f.ret_type.clone());
+            fns_ret_types.insert(f.name.clone(), effective_ret_type(&f.ret_type, f.is_async));
         }
         StmtKind::Struct(_s, _export) => {}
         StmtKind::Interface(_i, _export) => {}
@@ -386,7 +397,7 @@ pub(crate) fn collect_sigs(
                 if !m.type_params.is_empty() {
                     fns_type_params.insert(key.clone(), m.type_params.clone());
                 }
-                fns_ret_types.insert(key.clone(), m.ret_type.clone());
+                fns_ret_types.insert(key.clone(), effective_ret_type(&m.ret_type, m.is_async));
             }
         }
         StmtKind::Extend(_name, target, _implements, methods, _export) => {
@@ -404,7 +415,7 @@ pub(crate) fn collect_sigs(
                 if !m.type_params.is_empty() {
                     fns_type_params.insert(key.clone(), m.type_params.clone());
                 }
-                fns_ret_types.insert(key.clone(), m.ret_type.clone());
+                fns_ret_types.insert(key.clone(), effective_ret_type(&m.ret_type, m.is_async));
             }
         }
         StmtKind::Block(bs) => {

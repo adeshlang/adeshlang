@@ -291,6 +291,10 @@ pub struct RuntimeConfig {
     pub debug: bool,
     /// Show memory usage statistics after execution
     pub show_memory: bool,
+    /// Print native async runtime diagnostics after execution (`--async-stats`)
+    pub async_stats: bool,
+    /// Enable live native async scheduler tracing (`--async-trace`)
+    pub async_trace: bool,
     /// Enable verbose FFI call logging and resolution tracing
     pub ffi_debug: bool,
     /// Additional header files to import for FFI (@cImport equivalent via CLI)
@@ -379,6 +383,8 @@ impl Default for RuntimeConfig {
                 || std::env::var("ADESHLANG_NO_WARNINGS").is_ok(),
             debug: false,
             show_memory: false,
+            async_stats: false,
+            async_trace: false,
             ffi_debug: false,
             ffi_imports: Vec::new(),
             wasm_modules: Vec::new(),
@@ -437,6 +443,8 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: true,
             show_memory: false,
+            async_stats: false,
+            async_trace: false,
             check_ownership: true, // Extra checks in dev mode
             check_moves: true,
             stack_size: 128 * 1024 * 1024, // 128MB initial (increased to prevent stack overflow in debug mode)
@@ -492,6 +500,8 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: false,
             show_memory: false,
+            async_stats: false,
+            async_trace: false,
             stack_size: 128 * 1024 * 1024, // 128MB for production (increased to prevent stack overflow in debug mode)
             heap_size: 0,                  // Unlimited
             adaptive_memory: true,         // Enable adaptive growth
@@ -543,6 +553,8 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: false,
             show_memory: false,
+            async_stats: false,
+            async_trace: false,
             stack_size: 16 * 1024 * 1024, // 16MB default
             heap_size: 0,                 // Unlimited
             adaptive_memory: true,        // Enable adaptive growth

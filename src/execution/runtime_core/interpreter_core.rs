@@ -9094,6 +9094,12 @@ impl Interpreter {
                         return Ok(Flow::Next);
                     }
                 }
+                if let Some(ns_val) =
+                    crate::stdlib::phase20_async::resolve_phase20_stdlib_module(path)
+                {
+                    self.define_at(env, alias.clone(), ns_val, None);
+                    return Ok(Flow::Next);
+                }
                 if path == "time" || path == "std:time" {
                     let registry = crate::stdlib::create_stdlib();
                     if let Some(func) = registry.get("time") {
@@ -9806,6 +9812,12 @@ impl Interpreter {
                         self.define_at(env, alias.clone(), cmath_val, None);
                         return Ok(Flow::Next);
                     }
+                }
+                if let Some(ns_val) =
+                    crate::stdlib::phase20_async::resolve_phase20_stdlib_module(path)
+                {
+                    self.define_at(env, alias.clone(), ns_val, None);
+                    return Ok(Flow::Next);
                 }
                 if path == "time" || path == "std:time" {
                     let registry = crate::stdlib::create_stdlib();
@@ -10525,6 +10537,10 @@ impl Interpreter {
                     "std:IO".to_string()
                 } else if path == "time" || path == "std:time" {
                     "stdlib:time".to_string()
+                } else if crate::stdlib::phase20_async::resolve_phase20_stdlib_module(path)
+                    .is_some()
+                {
+                    format!("stdlib:{path}")
                 } else if path == "Regex"
                     || path == "std:Regex"
                     || path == "regex"
@@ -10706,6 +10722,10 @@ impl Interpreter {
                         loader.cache.insert(full_path, res_obj.clone());
                         res_obj
                     }
+                } else if let Some(ns_val) =
+                    crate::stdlib::phase20_async::resolve_phase20_stdlib_module(path)
+                {
+                    ns_val
                 } else if path == "time" || path == "std:time" {
                     let registry = crate::stdlib::create_stdlib();
                     if let Some(func) = registry.get("time") {
@@ -17539,6 +17559,11 @@ impl Interpreter {
 impl Interpreter {
     // Synchronously block this interpreter until the given promise settles.
     fn wait_promise_blocking(&mut self, pid: u64) -> Result<Value, String> {
+        if crate::stdlib::phase20_async::is_native_future_promise(pid) {
+            return Ok(crate::stdlib::phase20_async::await_native_future_promise(
+                pid,
+            ));
+        }
         let start = std::time::Instant::now();
         loop {
             if let Some(entry) = self.promises.get(&pid) {

@@ -128,6 +128,29 @@ impl ObjectFile {
                     })?;
                     validate_riscv_uleb128_pair(set, sub)?;
                 }
+                if reloc.kind.is_diff_pair() {
+                    use crate::relocation::validate_diff_pair;
+                    if matches!(
+                        sec.kind,
+                        crate::section::SectionKind::Bss | crate::section::SectionKind::TBss
+                    ) {
+                        return Err(LinkError::new(
+                            ErrorCode::InvalidObject,
+                            "difference relocation field cannot be in BSS",
+                        ));
+                    }
+                    let pair = if reloc.kind.is_diff_set() {
+                        sec.relocations.get(i + 1).map(|sub| (reloc, sub))
+                    } else {
+                        i.checked_sub(1)
+                            .and_then(|j| sec.relocations.get(j))
+                            .map(|set| (set, reloc))
+                    };
+                    let (set, sub) = pair.ok_or_else(|| {
+                        LinkError::new(ErrorCode::InvalidObject, "orphan difference relocation")
+                    })?;
+                    validate_diff_pair(set, sub)?;
+                }
                 let size = reloc.kind.size_in_bytes();
                 if sec.kind != crate::section::SectionKind::Bss
                     && reloc

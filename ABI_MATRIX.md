@@ -1,6 +1,7 @@
 # Adesh ABI & Calling Convention Specification Matrix
 
 **Generated:** 2026-10-01  
+**Last updated:** 2026-11-29 (Phase 20 native coroutine frame ABI: 64-byte 16-byte-aligned `CoroFrameHeader` + liveness-pruned 8-byte live-local slots; `poll(frame: *mut u8, waker: *mut u8) -> i64` and `drop(frame: *mut u8)` using the target's native C ABI; complete `adesh_async_*` C-ABI surface documented in `docs/phase20/PHASE_20_COROUTINE_LOWERING.md`).
 **Scope:** Target ABI Rules, Register Usage, and Stack Alignment
 
 **Low-width note (2026-11-27):** On i686 (`System V i386 cdecl`), integer

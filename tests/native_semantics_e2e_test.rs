@@ -101,12 +101,25 @@ fn test_native_rejects_imports_and_regions() {
     assert!(lowering_diagnostics("print(1 + 2);").is_empty());
 }
 
-/// Enum variant patterns used to always match and bind nothing; async code
-/// ran synchronously; lambdas silently lost captured variables. Each must now
-/// be a compile error until the backend implements it.
+/// Phase 20: native backend now compiles `async fn` into state machines and
+/// `verify_hir_module` rejects invalid `await` outside an async context.
 #[test]
-fn test_native_rejects_async() {
-    let diags = lowering_diagnostics(
+fn test_native_async_lowering_and_diagnostics() {
+    // Valid async program lowers cleanly to native Machine IR.
+    let valid_diags = lowering_diagnostics(
+        r#"
+        async fn work(): int { return 1; }
+        async fn main() {
+            let x = await work();
+            print(x);
+        }
+        "#,
+    );
+    assert!(valid_diags.is_empty(), "{valid_diags:?}");
+
+    // `await` of an async function inside a synchronous function is rejected
+    // by the Phase 20 HIR async semantic verifier (`ASYNC-E001`).
+    let tokens = Lexer::new(
         r#"
         async fn work(): int { return 1; }
         fn main() {
@@ -114,9 +127,18 @@ fn test_native_rejects_async() {
             print(x);
         }
         "#,
+    )
+    .tokenize()
+    .expect("tokenize");
+    let mut parser = Parser::new(tokens, None);
+    let ast = parser.parse_program().expect("parse");
+    let hir = ast_to_hir(&ast, true).expect("ast_to_hir");
+    let errs = adeshlang::parsing::hir_type_verify::verify_hir_module(&hir)
+        .expect_err("sync await of async fn must be rejected");
+    assert!(
+        errs.iter().any(|e| e.to_string().contains("ASYNC-E001")),
+        "unexpected errors: {errs:?}"
     );
-    assert!(diags.iter().any(|d| d.contains("`async fn`")), "{diags:?}");
-    assert!(diags.iter().any(|d| d.contains("`await`")), "{diags:?}");
 }
 
 #[test]

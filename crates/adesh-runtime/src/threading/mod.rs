@@ -170,6 +170,22 @@ impl AdeshThreadPool {
         self.total_failures.load(Ordering::Relaxed)
     }
 
+    /// Submit a single fire-and-forget job onto the existing worker pool without spawning
+    /// a new OS thread per task.
+    pub fn submit<F>(&self, job: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        {
+            let mut guard = self
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.jobs.push_back(Box::new(job));
+        }
+        self.wake.notify_one();
+    }
+
     /// Submit `jobs` and block until every one of them has finished executing.
     /// Returns how many of the submitted jobs panicked (0 = all succeeded).
     pub fn run_batch(&self, jobs: Vec<Job>) -> usize {
