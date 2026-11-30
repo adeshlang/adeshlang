@@ -1,0 +1,33 @@
+import "std:websocket" as ws;
+
+async fn main() {
+    let srv = ws.server_bind("127.0.0.1:0");
+    let port = ws.server_port(srv);
+    let url = "ws://127.0.0.1:" + port + "/room";
+
+    // Accept two sequential clients and echo each client's message.
+    let acc1 = ws.server_accept(srv, 5000, 0);
+    let c1 = await ws.connect(url, 5000, 0);
+    let s1 = await acc1;
+    let _ = await ws.send_text(c1, "alpha", 0);
+    let m1 = await ws.recv_text(s1, 0);
+    let _ = await ws.send_text(s1, "room:" + m1, 0);
+    let r1 = await ws.recv_text(c1, 0);
+    let _ = await ws.close(c1, 1000, "bye");
+    let _ = await ws.close(s1, 1000, "bye");
+
+    let acc2 = ws.server_accept(srv, 5000, 0);
+    let c2 = await ws.connect(url, 5000, 0);
+    let s2 = await acc2;
+    let _ = await ws.send_text(c2, "beta", 0);
+    let m2 = await ws.recv_text(s2, 0);
+    let _ = await ws.send_text(s2, "room:" + m2, 0);
+    let r2 = await ws.recv_text(c2, 0);
+    let _ = await ws.close(c2, 1000, "bye");
+    let _ = await ws.close(s2, 1000, "bye");
+
+    let shut_rc = ws.server_shutdown(srv);
+    print("ws_srv_1=" + r1);
+    print("ws_srv_2=" + r2);
+    print("ws_srv_shutdown=" + shut_rc);
+}

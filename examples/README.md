@@ -49,6 +49,7 @@ adeshlang run examples/misc/basic.adesh --jit --verbose
 | `concurrency/` | Async, threads, channels | `--parallel` |
 | `gpu/` | GPU acceleration | `--device=cuda/metal` |
 | `wasm/` | WebAssembly compilation | `--wasm` |
+| `phase-21-networking/` | Phase 21 production networking suite (25 verified examples: TCP, UDP, DNS, TLS, HTTP/1.1, HTTP/2, WebSocket, pooling, cancellation, timeouts, diagnostics) | `adesh build`, `--njit`, `--interpreter` |
 | `adl/` | ADL ecosystem manifest, lockfile, and package layout examples | `adl install`, `adl build` |
 | `package_management_demo/` | End-to-end package manager demo showing library creation, installation, and imports | `adesh install`, `adesh run` |
 

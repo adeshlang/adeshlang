@@ -1,0 +1,21 @@
+import "std:net" as net;
+
+async fn main() {
+    let receiver = net.udp_bind_addr("127.0.0.1:0");
+    let sender = net.udp_bind_addr("127.0.0.1:0");
+    let rx_port = net.udp_ep_port(receiver);
+    let target = "127.0.0.1:" + rx_port;
+
+    let sent_bytes = await net.udp_send_to(sender, target, "hello-udp-client");
+    let packet = await net.udp_recv_from(receiver, 512, 5000);
+
+    let _ = net.udp_ep_close(receiver);
+    let _ = net.udp_ep_close(sender);
+
+    print("udp_sent=" + sent_bytes);
+    if packet.contains("|hello-udp-client") {
+        print("udp_recv=ok");
+    } else {
+        print("udp_recv=fail");
+    }
+}

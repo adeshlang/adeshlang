@@ -1,0 +1,29 @@
+import "std:net" as net;
+
+async fn main() {
+    let server = net.tcp_listen_addr("127.0.0.1:0", 64, 32);
+    let port = net.tcp_server_port(server);
+    let addr = "127.0.0.1:" + port;
+
+    let acc = net.tcp_accept_timeout(server, 5000, 0);
+    let client = await net.tcp_connect_addr(addr, 5000);
+    let peer = await acc;
+
+    // Echo three sequential messages across the persistent TCP stream.
+    let _ = await net.tcp_write_timeout(client, "msg-one", 5000, 0);
+    let rx1 = await net.tcp_read_timeout(peer, 64, 5000, 0);
+    let _ = await net.tcp_write_timeout(peer, rx1, 5000, 0);
+    let e1 = await net.tcp_read_timeout(client, 64, 5000, 0);
+
+    let _ = await net.tcp_write_timeout(client, "msg-two", 5000, 0);
+    let rx2 = await net.tcp_read_timeout(peer, 64, 5000, 0);
+    let _ = await net.tcp_write_timeout(peer, rx2, 5000, 0);
+    let e2 = await net.tcp_read_timeout(client, 64, 5000, 0);
+
+    let _ = await net.tcp_shutdown(client);
+    let _ = await net.tcp_shutdown(peer);
+    let _ = net.tcp_server_shutdown(server);
+
+    print("echo1=" + e1);
+    print("echo2=" + e2);
+}

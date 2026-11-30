@@ -1,0 +1,35 @@
+import "std:http" as http;
+
+async fn main() {
+    let cert = "examples/phase-21-networking/.certs/localhost.crt";
+    let key = "examples/phase-21-networking/.certs/localhost.key";
+
+    // 1. Cleartext HTTP/2 (h2c) server
+    let r_h2c = http.server_new();
+    let _ = http.server_route_echo(r_h2c, "POST", "/h2c-echo");
+    let srv_h2c = http.h2_server_start_h2c(r_h2c, "127.0.0.1:0");
+    let p_h2c = http.h2_server_port(srv_h2c);
+
+    let c_h2c = await http.h2_connect_h2c("127.0.0.1:" + p_h2c, "localhost", 0);
+    let resp_h2c = await http.h2_request(c_h2c, "POST /h2c-echo", "hello-h2c", 5000);
+    let body_h2c = http.response_body(resp_h2c);
+    let _ = http.response_close(resp_h2c);
+    let _ = http.h2_close(c_h2c);
+    let _ = http.h2_server_shutdown(srv_h2c);
+
+    // 2. TLS HTTP/2 (ALPN h2) server
+    let r_tls = http.server_new();
+    let _ = http.server_route_json(r_tls, "GET /version", 200, "{\"protocol\":\"h2\"}");
+    let srv_tls = http.h2_server_start_tls_files(r_tls, "127.0.0.1:0", cert, key);
+    let p_tls = http.h2_server_port(srv_tls);
+
+    let c_tls = await http.h2_connect_tls_file("127.0.0.1:" + p_tls, "localhost", cert, 0);
+    let resp_tls = await http.h2_request(c_tls, "GET /version", "", 5000);
+    let body_tls = http.response_body(resp_tls);
+    let _ = http.response_close(resp_tls);
+    let _ = http.h2_close(c_tls);
+    let _ = http.h2_server_shutdown(srv_tls);
+
+    print("h2c=" + body_h2c);
+    print("h2_tls=" + body_tls);
+}

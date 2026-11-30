@@ -1,0 +1,35 @@
+import "std:http" as http;
+
+async fn main() {
+    let router = http.server_new();
+    let _ = http.server_route_text(
+        router,
+        "GET /download",
+        200,
+        "CHUNK-AAA-CHUNK-BBB-CHUNK-CCC"
+    );
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let port = http.server_port(srv);
+    let url = "http://127.0.0.1:" + port + "/download";
+
+    let client = http.client_new();
+    let req = http.request_new("GET", url);
+    let stream = await http.request_send_streaming(client, req, 0);
+    let status = http.stream_status(stream);
+
+    // Read incrementally in bounded 10-byte chunks without buffering the entire response at once.
+    let c1 = await http.stream_read_chunk(stream, 10, 0);
+    let c2 = await http.stream_read_chunk(stream, 10, 0);
+    let c3 = await http.stream_read_chunk(stream, 10, 0);
+    let eof = await http.stream_read_chunk(stream, 10, 0);
+
+    let _ = http.stream_close(stream);
+    let _ = http.client_close(client);
+    let _ = http.server_shutdown(srv);
+
+    print("stream_status=" + status);
+    print("stream_c1=" + c1);
+    print("stream_c2=" + c2);
+    print("stream_c3=" + c3);
+    print("stream_eof_empty=" + (eof == ""));
+}

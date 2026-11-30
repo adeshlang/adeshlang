@@ -2,6 +2,9 @@
 
 Production-grade HTTP library for AdeshLang with HTTP/1.1, HTTP/2, HTTP/3 support.
 
+> **Phase 21 Cross-Backend Networking Suite**: For async, cross-backend (`adesh build` standalone AOT + `adeshlink`, NJIT, and Interpreter) examples covering TCP, UDP, DNS, TLS 1.2/1.3, HTTP/1.1, HTTP/2, WebSockets, connection pooling, cancellation, timeouts, and diagnostics without requiring external internet hosts, see [`examples/phase-21-networking/`](../../phase-21-networking/README.md).
+> The examples in this directory (`HTTP.*`) demonstrate the synchronous interpreter-side `HTTP` convenience module.
+
 ## Quick Start
 
 ```sh

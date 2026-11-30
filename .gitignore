@@ -124,3 +124,4 @@ ai/llama_cpp_repo/
 *.backup
 output.txt
 scratch_test_diff.py
+examples/phase-21-networking/.certs/

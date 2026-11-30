@@ -1,0 +1,43 @@
+import "std:async" as a;
+import "std:channel" as ch_mod;
+import "std:http" as http;
+import "std:net" as net;
+
+async fn main() {
+    // Demonstrate unified Phase 20 async primitives + Phase 21 networking on one runtime.
+    let ch = ch_mod.bounded(4);
+
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /ping", 200, "async-net-pong");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let url = "http://127.0.0.1:" + http.server_port(srv) + "/ping";
+
+    // Short async timer followed by concurrent TCP + HTTP operations.
+    let _ = await a.sleep_ms(10);
+    let resp = await http.get(url);
+    let status = http.response_status(resp);
+    let body = http.response_body(resp);
+    let _ = http.response_close(resp);
+
+    // Push status code through a Phase 20 async channel and receive it.
+    let _ = await ch_mod.send(ch, status);
+    let ch_val = await ch_mod.recv(ch);
+    let _ = ch_mod.close(ch);
+    let _ = ch_mod.drop(ch);
+
+    // Quick UDP datagram check on the same executor.
+    let ep = net.udp_bind_addr("127.0.0.1:0");
+    let ep_addr = "127.0.0.1:" + net.udp_ep_port(ep);
+    let _ = await net.udp_send_to(ep, ep_addr, "self-dgram");
+    let dgram = await net.udp_recv_from(ep, 64, 2000);
+    let _ = net.udp_ep_close(ep);
+    let _ = http.server_shutdown(srv);
+
+    print("async_ch_status=" + ch_val);
+    print("async_http=" + body);
+    if dgram.contains("|self-dgram") {
+        print("async_udp=ok");
+    } else {
+        print("async_udp=fail");
+    }
+}
