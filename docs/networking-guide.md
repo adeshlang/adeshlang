@@ -1,6 +1,7 @@
 # networking-guide.md
 
 > Consolidated from 6 documentation files on 2026-08-29.
+> **Phase 21 Update (2026-11-30):** Production asynchronous networking across Interpreter, Native JIT (NJIT), and Standalone Native AOT (`adeshlink`) is now available via `std:net`, `std:net:dns`, `std:crypto:tls` (TLS 1.2/1.3 via `rustls`), `std:http` (HTTP/1.1 & HTTP/2 with HPACK, streaming, pooling, redirects), `std:websocket` (RFC 6455 `ws://`/`wss://`), and `std:net:diagnostics`. See [`docs/phase-21/PHASE_21_ARCHITECTURE.md`](phase-21/PHASE_21_ARCHITECTURE.md), [`docs/phase-21/PHASE_21_PLATFORM_MATRIX.md`](phase-21/PHASE_21_PLATFORM_MATRIX.md), and the 25 verified runnable examples in [`examples/phase-21-networking/`](../examples/phase-21-networking/).
 
 ---
 
