@@ -92,8 +92,28 @@ status document — and [`TARGET_MATRIX.md`](TARGET_MATRIX.md).
   packaging for accelerator/quantum payloads.
 
 ### Standard library
-Native compiled standard library modules (linked via ADOB stdlib archives for AOT, NJIT, and Interpreter) plus fourteen interpreter-side modules in [`src/stdlib/`](src/stdlib/): **Net**, **DNS**, **TLS**, **HTTP/1.1 & HTTP/2**, **WebSocket**, **Network Diagnostics**, **Async/Sync/Channels**, **Crypto**, **Compression**, **Encoding**, **URL**, **Path**, **Process**, **IO**, **Env**, **Random**, **System**, **Time**.
-Phase 21 adds production asynchronous networking built directly on AdeshLang's Phase 20 native async runtime (`std:net`, `std:net:dns`, `std:crypto:tls` via `rustls 0.23` TLS 1.2/1.3, `std:http` with HTTP/1.1 client/server/streaming/pooling and HTTP/2 HPACK multiplexing + ALPN `h2`, `std:websocket` RFC 6455 `ws://`/`wss://`, and `std:net:diagnostics`) with 25 verified end-to-end examples in [`examples/phase-21-networking/`](examples/phase-21-networking/). HTTP/3 (QUIC) remains deferred to a future phase.
+Fourteen modules in [`src/stdlib/`](src/stdlib/): **HTTP**, **TLS**, **WebSocket**,
+**Crypto**, **Compression**, **Encoding**, **URL**, **Path**, **Process**, **IO**,
+**Env**, **Random**, **System**, **Time**. HTTP is a synchronous and async
+request/response client over an injected transport (`get`/`post`/`put`/`patch`/
+`head`/`options` + `*Async` variants); TLS provides client `connect`/`wrap` and
+server `bindServer`/`Server` with certificate and policy handling. The
+`HttpVersion` class declares `HTTP/2.0` and `HTTP/3.0` constants but implements no
+frame layer — there is no HPACK and no QUIC, so **HTTP/1.1 is the only protocol
+actually negotiated today**.
+
+The interpreter also has a Rust-backed library tree in
+[`src/runtime/stdlib_src/`](src/runtime/stdlib_src/) (`net/`, `dns/`, `tls/`,
+`http/` including HTTP/1 parsing, HTTP/2 frames and HPACK, WebSocket frames and
+handshake, and `url/`), exercised by the programs in
+[`examples/Libraries/`](examples/Libraries/). Phase 21 adds a separate async,
+native-backed `std:net`, `std:net:dns`, `std:crypto:tls`, `std:http`,
+`std:websocket`, and `std:net:diagnostics` surface that runs on the Phase 20
+runtime and is compiled by the native AOT, NJIT, Interpreter, and WASM-rejection
+paths; see [`docs/phase-21/`](docs/phase-21/) and
+[`examples/phase-21-networking/`](examples/phase-21-networking/). The two
+surfaces overlap and are not yet unified (see the overlap audit in
+`docs/phase-21/PHASE_21_BASELINE.md`).
 
 ### Ecosystem & tooling
 - **`adl`** — the ADL package manager (`adl add`, `adl run`, `adl build`, `adl test`).

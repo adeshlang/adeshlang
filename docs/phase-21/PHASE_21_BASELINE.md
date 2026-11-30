@@ -64,6 +64,16 @@ The root `adeshlang` crate contains synchronous, interpreter-only modules (`net/
 
 ---
 
+### 2.3 Audit Against Existing Interpreter Libraries (added in review)
+
+This section was added after review found that the initial baseline did not audit `examples/Libraries/` or assess reuse of the interpreter modules before Phase 21 was built.
+
+- **Existing example programs:** 124 `.adesh` files under `examples/Libraries/{net,dns,tls,http,websocket,url}/`. They import the capitalized modules `Net`, `DNS`, `TLS`, `HTTP`, `WebSocket`, and `URL`, which resolve to `src/runtime/stdlib_src/`. None import `std:http` or `std:websocket`.
+- **Existing implementation coverage** (`src/runtime/stdlib_src/`): TCP/UDP (`net/tcp.rs`, `net/udp.rs`); DNS records, DNSSEC, EDNS, and cache (`dns/`); rustls 0.23 TLS client and server with policy (`tls/connection.rs`); HTTP/1 parser, chunked encoding, and smuggling checks (`http/http1/`); HTTP/2 frames and HPACK, plus an ALPN `h2` path in the client (`http/http2/`, `http/client/client.rs`); client pool, cookie jar, redirects, and retries (`http/client/`); server router, middleware, and static files (`http/server/`); WebSocket frames, handshake, and session (`http/websocket/`).
+- **Regression check on this branch:** all 124 example programs were run with the `main` (`f86e5c1`) and branch (`151700b`) interpreter binaries, 10-second timeout each. Exit codes are identical for all 124. After normalizing live-network values (DNS answers, ephemeral ports, TTLs, dates, response sizes) and timing text, the captured output is identical.
+- **Alias change:** `import "std:http"` and `import "std:websocket"` (lowercase virtual paths) no longer reach the legacy `HTTP` and `WebSocket` module objects. They now reach the Phase 21 namespaces. No checked-in program uses those aliases outside Phase 21 tests.
+- **Overlap that is not yet resolved:** Phase 21 `std:http`, `std:websocket`, `std:net:dns`, and `std:crypto:tls` re-implement protocol areas that the existing interpreter modules already cover, on a separate async, native-backed code path. The two surfaces have different APIs (for example, the legacy `HTTP` object exposes `get`/`post`/`Status`/`OpenAPI`, while Phase 21 `std:http` exposes `client_new`/`request_new`/`server_new`). The `connect` name in `std:websocket` exists in both with different signatures. Unifying them is an open design decision.
+
 ## 3. Existing Backend Support
 
 | Backend | Compilation / Execution Path | Phase 20 Async | Phase 21 Networking (Baseline) |
