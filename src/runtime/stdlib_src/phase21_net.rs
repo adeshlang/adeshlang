@@ -35,9 +35,7 @@ pub fn resolve_phase21_stdlib_module(path: &str) -> Option<Value> {
             "std:crypto:tls" | "std::crypto::tls" => Some(build_tls_namespace()),
             "std:http" | "std::http" => Some(build_http_namespace()),
             "std:websocket" | "std::websocket" => Some(build_websocket_namespace()),
-            "std:net:diagnostics" | "std::net::diagnostics" => {
-                Some(build_diagnostics_namespace())
-            }
+            "std:net:diagnostics" | "std::net::diagnostics" => Some(build_diagnostics_namespace()),
             _ => None,
         }
     }
@@ -75,17 +73,13 @@ pub fn extend_net_namespace(m: &mut StringMap<Value>) {
     insert_fn(m, &["tcp_server_port", "tcpServerPort"], |_, args| {
         Ok(Value::I64(adesh_net_tcp_server_port(arg_i64(&args, 0))))
     });
-    insert_fn(
-        m,
-        &["tcp_accept_timeout", "tcpAcceptTimeout"],
-        |_, args| {
-            Ok(tag_int_future(adesh_net_tcp_accept_timeout(
-                arg_i64(&args, 0),
-                arg_i64(&args, 1),
-                arg_i64(&args, 2),
-            )))
-        },
-    );
+    insert_fn(m, &["tcp_accept_timeout", "tcpAcceptTimeout"], |_, args| {
+        Ok(tag_int_future(adesh_net_tcp_accept_timeout(
+            arg_i64(&args, 0),
+            arg_i64(&args, 1),
+            arg_i64(&args, 2),
+        )))
+    });
     insert_fn(m, &["tcp_read_timeout", "tcpReadTimeout"], |_, args| {
         Ok(tag_str_future(adesh_net_tcp_read_timeout(
             arg_i64(&args, 0),
@@ -330,7 +324,11 @@ pub fn build_http_namespace() -> Value {
     insert_fn(
         &mut m,
         &["client_with_ca_file", "clientWithCaFile"],
-        |_, args| Ok(Value::I64(adesh_http_client_with_ca_file(str_arg(&args, 0)))),
+        |_, args| {
+            Ok(Value::I64(adesh_http_client_with_ca_file(str_arg(
+                &args, 0,
+            ))))
+        },
     );
     insert_fn(
         &mut m,
@@ -344,9 +342,11 @@ pub fn build_http_namespace() -> Value {
             )))
         },
     );
-    insert_fn(&mut m, &["client_pool_idle", "clientPoolIdle"], |_, args| {
-        Ok(Value::I64(adesh_http_client_pool_idle(arg_i64(&args, 0))))
-    });
+    insert_fn(
+        &mut m,
+        &["client_pool_idle", "clientPoolIdle"],
+        |_, args| Ok(Value::I64(adesh_http_client_pool_idle(arg_i64(&args, 0)))),
+    );
     insert_fn(
         &mut m,
         &["client_pool_active", "clientPoolActive"],
@@ -355,7 +355,11 @@ pub fn build_http_namespace() -> Value {
     insert_fn(
         &mut m,
         &["client_pool_cleanup", "clientPoolCleanup"],
-        |_, args| Ok(Value::I64(adesh_http_client_pool_cleanup(arg_i64(&args, 0)))),
+        |_, args| {
+            Ok(Value::I64(adesh_http_client_pool_cleanup(arg_i64(
+                &args, 0,
+            ))))
+        },
     );
     insert_fn(&mut m, &["client_close", "clientClose"], |_, args| {
         Ok(Value::I64(adesh_http_client_close(arg_i64(&args, 0))))
@@ -458,12 +462,20 @@ pub fn build_http_namespace() -> Value {
     insert_fn(
         &mut m,
         &["response_final_url", "responseFinalUrl"],
-        |_, args| Ok(handle_to_str(adesh_http_response_final_url(arg_i64(&args, 0)))),
+        |_, args| {
+            Ok(handle_to_str(adesh_http_response_final_url(arg_i64(
+                &args, 0,
+            ))))
+        },
     );
     insert_fn(
         &mut m,
         &["response_duration_ms", "responseDurationMs"],
-        |_, args| Ok(Value::I64(adesh_http_response_duration_ms(arg_i64(&args, 0)))),
+        |_, args| {
+            Ok(Value::I64(adesh_http_response_duration_ms(arg_i64(
+                &args, 0,
+            ))))
+        },
     );
     insert_fn(&mut m, &["response_close", "responseClose"], |_, args| {
         Ok(Value::I64(adesh_http_response_close(arg_i64(&args, 0))))

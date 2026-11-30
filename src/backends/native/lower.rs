@@ -452,9 +452,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         }
         "crypto:tls" | "crypto::tls" if has_std_prefix => Some(NativeStdlibModule::CryptoTls),
         "http" if has_std_prefix || path == "Http" => Some(NativeStdlibModule::Http),
-        "websocket" if has_std_prefix || path == "WebSocket" => {
-            Some(NativeStdlibModule::WebSocket)
-        }
+        "websocket" if has_std_prefix || path == "WebSocket" => Some(NativeStdlibModule::WebSocket),
         _ => None,
     };
     if matched.is_some() {

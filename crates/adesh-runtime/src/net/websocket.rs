@@ -26,7 +26,9 @@ use crate::net::http1::{
     HttpHeaders, ParsedUrl, StreamBufReader, parse_request_and_headers, parse_status_and_headers,
 };
 use crate::net::tcp_udp::{TcpConnection, TcpServer};
-use crate::net::tls::{AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsServerConfig};
+use crate::net::tls::{
+    AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsServerConfig,
+};
 use crate::net::transport::{SocketConfig, run_with_timeout_and_cancel, write_all_stream};
 
 /// RFC 6455 WebSocket GUID for `Sec-WebSocket-Accept`.
@@ -173,7 +175,10 @@ impl WebSocketConnection {
         if parsed.scheme != "ws" && parsed.scheme != "wss" {
             return Err(NetworkError::new(
                 NetworkErrorKind::WebSocketError,
-                format!("WebSocket URL must use ws:// or wss:// scheme, got '{}'", parsed.scheme),
+                format!(
+                    "WebSocket URL must use ws:// or wss:// scheme, got '{}'",
+                    parsed.scheme
+                ),
             ));
         }
 
@@ -191,11 +196,23 @@ impl WebSocketConnection {
         let metrics = global_net_metrics();
         match &res {
             Ok(_) => {
-                metrics.record_trace(NetTraceCategory::WebSocket, "connect", url_str, elapsed_us, "ok");
+                metrics.record_trace(
+                    NetTraceCategory::WebSocket,
+                    "connect",
+                    url_str,
+                    elapsed_us,
+                    "ok",
+                );
             }
             Err(e) => {
                 metrics.connection_errors.fetch_add(1, Ordering::Relaxed);
-                metrics.record_trace(NetTraceCategory::WebSocket, "connect", url_str, elapsed_us, e.code());
+                metrics.record_trace(
+                    NetTraceCategory::WebSocket,
+                    "connect",
+                    url_str,
+                    elapsed_us,
+                    e.code(),
+                );
             }
         }
         res
@@ -231,7 +248,10 @@ impl WebSocketConnection {
             Some(c) => c,
             None => {
                 return Err(last_err.unwrap_or_else(|| {
-                    NetworkError::new(NetworkErrorKind::ConnectionRefused, "WebSocket TCP connect failed")
+                    NetworkError::new(
+                        NetworkErrorKind::ConnectionRefused,
+                        "WebSocket TCP connect failed",
+                    )
                 }));
             }
         };
@@ -288,8 +308,12 @@ impl WebSocketConnection {
         }
 
         let metrics = global_net_metrics();
-        metrics.active_websocket_connections.fetch_add(1, Ordering::Relaxed);
-        metrics.total_websocket_connections.fetch_add(1, Ordering::Relaxed);
+        metrics
+            .active_websocket_connections
+            .fetch_add(1, Ordering::Relaxed);
+        metrics
+            .total_websocket_connections
+            .fetch_add(1, Ordering::Relaxed);
 
         Ok(Self {
             reader,
@@ -346,8 +370,12 @@ impl WebSocketConnection {
         let _ = inner.flush().await;
 
         let metrics = global_net_metrics();
-        metrics.active_websocket_connections.fetch_add(1, Ordering::Relaxed);
-        metrics.total_websocket_connections.fetch_add(1, Ordering::Relaxed);
+        metrics
+            .active_websocket_connections
+            .fetch_add(1, Ordering::Relaxed);
+        metrics
+            .total_websocket_connections
+            .fetch_add(1, Ordering::Relaxed);
 
         Ok(Self {
             reader: StreamBufReader::new(inner),
@@ -385,7 +413,11 @@ impl WebSocketConnection {
             fin,
             opcode,
             masked: self.is_client,
-            mask_key: if self.is_client { generate_mask_key() } else { [0; 4] },
+            mask_key: if self.is_client {
+                generate_mask_key()
+            } else {
+                [0; 4]
+            },
             payload,
         };
         let wire = frame.encode();
@@ -420,7 +452,8 @@ impl WebSocketConnection {
         data: &[u8],
         cancel: Option<&AsyncCancellationToken>,
     ) -> NetResult<()> {
-        self.send_frame(true, WS_OP_BINARY, data.to_vec(), cancel).await
+        self.send_frame(true, WS_OP_BINARY, data.to_vec(), cancel)
+            .await
     }
 
     pub async fn send_ping(
@@ -434,7 +467,8 @@ impl WebSocketConnection {
                 "WebSocket control frame payload must be <= 125 bytes",
             ));
         }
-        self.send_frame(true, WS_OP_PING, data.to_vec(), cancel).await
+        self.send_frame(true, WS_OP_PING, data.to_vec(), cancel)
+            .await
     }
 
     pub async fn send_pong(
@@ -448,7 +482,8 @@ impl WebSocketConnection {
                 "WebSocket control frame payload must be <= 125 bytes",
             ));
         }
-        self.send_frame(true, WS_OP_PONG, data.to_vec(), cancel).await
+        self.send_frame(true, WS_OP_PONG, data.to_vec(), cancel)
+            .await
     }
 
     pub async fn close(
@@ -476,10 +511,7 @@ impl WebSocketConnection {
 
     /// Receive the next complete WebSocket message (reassembling fragmented frames
     /// and enforcing RFC 6455 masking, opcode, UTF-8, and size rules).
-    pub async fn recv(
-        &mut self,
-        cancel: Option<&AsyncCancellationToken>,
-    ) -> NetResult<WsMessage> {
+    pub async fn recv(&mut self, cancel: Option<&AsyncCancellationToken>) -> NetResult<WsMessage> {
         let mut frag_opcode: Option<u8> = None;
         let mut frag_buf: Vec<u8> = Vec::new();
         let timeout = self.io_timeout;
@@ -745,7 +777,14 @@ impl WebSocketReconnector {
             {
                 return Err(NetworkError::cancelled("ws_reconnect"));
             }
-            match WebSocketConnection::connect(&self.url, &self.headers, self.config.clone(), cancel).await {
+            match WebSocketConnection::connect(
+                &self.url,
+                &self.headers,
+                self.config.clone(),
+                cancel,
+            )
+            .await
+            {
                 Ok(conn) => return Ok(conn),
                 Err(e) => {
                     last_err = Some(e);

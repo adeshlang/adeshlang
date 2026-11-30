@@ -106,6 +106,12 @@ jobs:
           cargo test --test phase20_backend_parity_test -- --nocapture --test-threads=1
           cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
 
+      # Phase 21: Production networking runtime, backend parity (Interpreter/NJIT/AOT/WASM), and verified examples.
+      - name: Host smoke (Phase 21 networking runtime & backend parity)
+        run: |
+          cargo test -p adesh-runtime --test phase21_foundation_tests --test phase21_web_protocols_tests --test phase21_benchmarks_test -- --nocapture --test-threads=1
+          cargo test --test phase21_backend_parity_test -- --nocapture --test-threads=1
+
       - name: Display sccache stats
         if: always()
         run: sccache --show-stats
@@ -168,6 +174,7 @@ jobs:
           cargo test --no-fail-fast --test phase19_differential_parity_test --test phase19_security_perf_test --test native_phase19_memory_lifetime_test --test native_phase19_runtime_bounds_test --test native_phase19_stdlib_test --test native_phase19_win64_seh_test --test day1_regressions -- --test-threads=1
           cargo test --no-fail-fast --test phase20_async_e2e_test --test phase20_backend_parity_test --test cli_exception_cfg_regression_test -- --test-threads=1
           timeout 180 cargo test --test phase20_stress_security_test -- --nocapture
+          cargo test --no-fail-fast --test phase21_backend_parity_test --test phase21_examples_test -- --nocapture --test-threads=1
           cargo test --no-fail-fast --test wasm_wasmtime_execution_test --test wasm_wasi_compiler_test --test wasm_standalone_source_test --test wasm_syntax_regressions
           cargo test --no-fail-fast -p adesh-codegen --test wasm_standalone_exec
 
@@ -325,6 +332,13 @@ jobs:
           cargo test --test phase20_stress_security_test -- --nocapture
           cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
 
+      # Phase 21: Production networking on macOS (kqueue TCP/UDP, async DNS, TLS Security.framework trust store, HTTP/1.1, HTTP/2, WebSocket, backend parity).
+      - name: Phase 21 production networking (macOS kqueue, TLS, HTTP/1.1, HTTP/2, WebSocket & parity)
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p adesh-runtime --test phase21_foundation_tests --test phase21_web_protocols_tests --test phase21_benchmarks_test -- --nocapture --test-threads=1
+          cargo test --test phase21_backend_parity_test -- --nocapture --test-threads=1
+
       - name: Upload Mach-O failure diagnostics
         if: failure()
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
@@ -418,6 +432,14 @@ jobs:
           cargo test --test phase20_backend_parity_test -- --nocapture --test-threads=1
           cargo test --test phase20_stress_security_test -- --nocapture
           cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
+
+      # Phase 21: Production networking on Windows (IOCP TCP/UDP, async DNS, TLS crypt32 trust store, HTTP/1.1, HTTP/2, WebSocket, backend parity).
+      - name: Phase 21 production networking (Windows IOCP, TLS, HTTP/1.1, HTTP/2, WebSocket & parity)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo test -p adesh-runtime --test phase21_foundation_tests --test phase21_web_protocols_tests --test phase21_benchmarks_test -- --nocapture --test-threads=1
+          cargo test --test phase21_backend_parity_test -- --nocapture --test-threads=1
 
       - name: Upload Windows PE/SEH failure diagnostics
         if: failure()

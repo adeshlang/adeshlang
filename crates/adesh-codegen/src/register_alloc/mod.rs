@@ -2704,9 +2704,9 @@ impl<'a> LinearScanAllocator<'a> {
                         // Only copy back and refresh the snapshot slot when `event.vreg`
                         // is actually live leaving this block; otherwise its spill slot
                         // may already have been reused by a later non-overlapping split.
-                        if block_live_out.is_some_and(|out| {
-                            out.contains(&MachineRegister::Virtual(event.vreg))
-                        }) {
+                        if block_live_out
+                            .is_some_and(|out| out.contains(&MachineRegister::Virtual(event.vreg)))
+                        {
                             edge_copybacks.push(*event);
                         }
                     }

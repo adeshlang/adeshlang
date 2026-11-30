@@ -139,26 +139,22 @@ pub trait SecureStream: Connection {
     fn peer_verified(&self) -> bool;
 }
 
+/// Boxed `Send` future returned by object-safe networking transport traits.
+pub type NetFuture<'a, T> = Pin<Box<dyn Future<Output = NetResult<T>> + Send + 'a>>;
+
 /// Asynchronous connection listener abstraction.
 pub trait Listener: Send + Sync {
     type Stream: Connection;
     fn local_addr(&self) -> NetResult<SocketAddr>;
-    fn accept_next(&self) -> Pin<Box<dyn Future<Output = NetResult<(Self::Stream, SocketAddr)>> + Send + '_>>;
+    fn accept_next(&self) -> NetFuture<'_, (Self::Stream, SocketAddr)>;
     fn close(&self);
 }
 
 /// Asynchronous datagram abstraction (UDP).
 pub trait AsyncDatagram: Send + Sync {
     fn local_addr(&self) -> NetResult<SocketAddr>;
-    fn send_datagram<'a>(
-        &'a self,
-        data: &'a [u8],
-        target: SocketAddr,
-    ) -> Pin<Box<dyn Future<Output = NetResult<usize>> + Send + 'a>>;
-    fn recv_datagram<'a>(
-        &'a self,
-        buf: &'a mut [u8],
-    ) -> Pin<Box<dyn Future<Output = NetResult<(usize, SocketAddr)>> + Send + 'a>>;
+    fn send_datagram<'a>(&'a self, data: &'a [u8], target: SocketAddr) -> NetFuture<'a, usize>;
+    fn recv_datagram<'a>(&'a self, buf: &'a mut [u8]) -> NetFuture<'a, (usize, SocketAddr)>;
 }
 
 /// Race a fallible async operation against an optional `Duration` timeout and
@@ -304,22 +300,22 @@ pub fn split_host_port(addr: &str) -> NetResult<(String, u16)> {
         return Err(NetworkError::invalid_address("empty network address"));
     }
     if let Some(rest) = trimmed.strip_prefix('[') {
-        let close = rest
-            .find(']')
-            .ok_or_else(|| NetworkError::invalid_address(format!("unclosed IPv6 bracket: {addr}")))?;
+        let close = rest.find(']').ok_or_else(|| {
+            NetworkError::invalid_address(format!("unclosed IPv6 bracket: {addr}"))
+        })?;
         let host = &rest[..close];
         let after = &rest[close + 1..];
-        let port_str = after
-            .strip_prefix(':')
-            .ok_or_else(|| NetworkError::invalid_address(format!("missing port in address: {addr}")))?;
-        let port: u16 = port_str
-            .parse()
-            .map_err(|_| NetworkError::invalid_address(format!("invalid port in address: {addr}")))?;
+        let port_str = after.strip_prefix(':').ok_or_else(|| {
+            NetworkError::invalid_address(format!("missing port in address: {addr}"))
+        })?;
+        let port: u16 = port_str.parse().map_err(|_| {
+            NetworkError::invalid_address(format!("invalid port in address: {addr}"))
+        })?;
         return Ok((host.to_string(), port));
     }
-    let (host, port_str) = trimmed
-        .rsplit_once(':')
-        .ok_or_else(|| NetworkError::invalid_address(format!("missing ':port' in address: {addr}")))?;
+    let (host, port_str) = trimmed.rsplit_once(':').ok_or_else(|| {
+        NetworkError::invalid_address(format!("missing ':port' in address: {addr}"))
+    })?;
     if host.is_empty() || host.contains(':') {
         return Err(NetworkError::invalid_address(format!(
             "invalid host in address (wrap IPv6 in brackets): {addr}"

@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 
-use crate::async_rt::io::{AsyncRead, AsyncWrite, AsyncWriteExt, Interest, IoToken, global_io_reactor};
+use crate::async_rt::io::{
+    AsyncRead, AsyncWrite, AsyncWriteExt, Interest, IoToken, global_io_reactor,
+};
 use crate::async_rt::net::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket};
 use crate::async_rt::scope::AsyncCancellationToken;
 use crate::net::diagnostics::{NetTraceCategory, global_net_metrics};
@@ -157,7 +159,10 @@ impl TcpConnection {
                 }
             }
             Err(e) => {
-                return Err(NetworkError::from_io(e, NetworkErrorKind::ConnectionRefused));
+                return Err(NetworkError::from_io(
+                    e,
+                    NetworkErrorKind::ConnectionRefused,
+                ));
             }
         }
 
@@ -166,16 +171,16 @@ impl TcpConnection {
         let local_addr = std_stream
             .local_addr()
             .map_err(|e| NetworkError::from_io(e, NetworkErrorKind::ConnectionReset))?;
-        let peer_addr = std_stream
-            .peer_addr()
-            .unwrap_or(addr);
+        let peer_addr = std_stream.peer_addr().unwrap_or(addr);
         let async_stream = AsyncTcpStream::from_std(std_stream)
             .map_err(|e| NetworkError::from_io(e, NetworkErrorKind::ConnectionReset))?;
 
         let metrics = global_net_metrics();
         metrics.active_connections.fetch_add(1, Ordering::Relaxed);
         metrics.open_tcp_connections.fetch_add(1, Ordering::Relaxed);
-        metrics.total_tcp_connections.fetch_add(1, Ordering::Relaxed);
+        metrics
+            .total_tcp_connections
+            .fetch_add(1, Ordering::Relaxed);
 
         Ok(Self {
             stream: async_stream,
@@ -203,7 +208,9 @@ impl TcpConnection {
         let metrics = global_net_metrics();
         metrics.active_connections.fetch_add(1, Ordering::Relaxed);
         metrics.open_tcp_connections.fetch_add(1, Ordering::Relaxed);
-        metrics.total_tcp_connections.fetch_add(1, Ordering::Relaxed);
+        metrics
+            .total_tcp_connections
+            .fetch_add(1, Ordering::Relaxed);
         Ok(Self {
             stream,
             state: ConnectionState::Connected,
@@ -569,7 +576,9 @@ impl UdpEndpoint {
             .map_err(|e| NetworkError::from_io(e, NetworkErrorKind::InvalidAddress))?;
         sock.set_reuse_address(config.reuse_addr)
             .map_err(|e| NetworkError::from_io(e, NetworkErrorKind::InvalidAddress))?;
-        if addr.is_ipv6() && let Some(v6_only) = config.ipv6_only {
+        if addr.is_ipv6()
+            && let Some(v6_only) = config.ipv6_only
+        {
             let _ = sock.set_only_v6(v6_only);
         }
         if let Some(sz) = config.recv_buffer_size {

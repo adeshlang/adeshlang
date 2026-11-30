@@ -114,11 +114,9 @@ fn assert_native_parity(label: &str, src: &str, expected: &str) {
 /// Generate an ephemeral self-signed TLS certificate for `localhost` / `127.0.0.1`
 /// and write `(cert_path, key_path)` into `dir`.
 fn write_local_tls_cert(dir: &tempfile::TempDir) -> (String, String) {
-    let certified = rcgen::generate_simple_self_signed(vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-    ])
-    .expect("generate self-signed cert");
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+            .expect("generate self-signed cert");
     let cert_path = dir.path().join("server.crt");
     let key_path = dir.path().join("server.key");
     fs::write(&cert_path, certified.cert.pem()).expect("write cert pem");

@@ -101,7 +101,11 @@ fn run_example_aot(src: &Path) -> String {
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    assert!(bin.exists(), "standalone AOT binary missing for {}", src.display());
+    assert!(
+        bin.exists(),
+        "standalone AOT binary missing for {}",
+        src.display()
+    );
     let run = Command::new(&bin)
         .current_dir(repo_root())
         .output()
@@ -159,15 +163,27 @@ fn verify_all_25_phase21_examples_end_to_end() {
             "tcp_server_r1=served:client-1\ntcp_server_r2=served:client-2\ntcp_server_shutdown=0",
             "WASM-ASYNC-E001",
         ),
-        ("03-tcp-echo", "echo1=msg-one\necho2=msg-two", "WASM-ASYNC-E001"),
-        ("04-udp-client", "udp_sent=16\nudp_recv=ok", "WASM-ASYNC-E001"),
+        (
+            "03-tcp-echo",
+            "echo1=msg-one\necho2=msg-two",
+            "WASM-ASYNC-E001",
+        ),
+        (
+            "04-udp-client",
+            "udp_sent=16\nudp_recv=ok",
+            "WASM-ASYNC-E001",
+        ),
         ("05-udp-server", "udp_server_echo=ok", "WASM-ASYNC-E001"),
         (
             "06-dns-lookup",
             "dns_valid=1\ndns_invalid=0\ndns_ipv4=127.0.0.1\ndns_cache_populated=true\ndns_cache_cleared=0\ndns_lookup=ok",
             "WASM-NET-E001",
         ),
-        ("07-https-get", "https_status=200\nhttps_body=https-ok", "WASM-NET-E001"),
+        (
+            "07-https-get",
+            "https_status=200\nhttps_body=https-ok",
+            "WASM-NET-E001",
+        ),
         (
             "08-http-post-json",
             "post_status=200\npost_ct=application/json\npost_body=POST /api/users {\"name\":\"Adesh\",\"phase\":21}",
@@ -272,7 +288,11 @@ fn verify_all_25_phase21_examples_end_to_end() {
             .join("examples/phase-21-networking")
             .join(dir)
             .join("README.md");
-        assert!(readme.exists(), "missing example README {}", readme.display());
+        assert!(
+            readme.exists(),
+            "missing example README {}",
+            readme.display()
+        );
 
         let interp = run_example_interpreter(&src);
         assert_eq!(interp, expected, "[{dir}] interpreter output mismatch");

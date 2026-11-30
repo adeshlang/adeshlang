@@ -220,17 +220,22 @@ impl AsyncDnsResolver {
             metrics
                 .dns_lookup_duration_us
                 .fetch_add(elapsed_us, Ordering::Relaxed);
-            metrics.record_trace(NetTraceCategory::Dns, "lookup_cache_hit", host, elapsed_us, "ok");
+            metrics.record_trace(
+                NetTraceCategory::Dns,
+                "lookup_cache_hit",
+                host,
+                elapsed_us,
+                "ok",
+            );
             return cached;
         }
         metrics.dns_cache_misses.fetch_add(1, Ordering::Relaxed);
 
         // 2. Single-flight deduplication: check if another task is already resolving `key`.
         let follower_rx = {
-            let mut map = self
-                .in_flight
-                .lock()
-                .map_err(|_| NetworkError::new(NetworkErrorKind::DnsError, "in-flight lock poisoned"))?;
+            let mut map = self.in_flight.lock().map_err(|_| {
+                NetworkError::new(NetworkErrorKind::DnsError, "in-flight lock poisoned")
+            })?;
             if let Some(waiters) = map.get_mut(&key) {
                 let (tx, rx) = oneshot();
                 waiters.push(tx);
@@ -480,15 +485,13 @@ impl AsyncDnsResolver {
         let fut = async move {
             let join = global_runtime()
                 .spawn_blocking(move || -> NetResult<Vec<IpAddr>> {
-                    let iter = (host_owned.as_str(), 0u16)
-                        .to_socket_addrs()
-                        .map_err(|e| {
-                            NetworkError::new(
-                                NetworkErrorKind::ResolveFailed,
-                                format!("failed to resolve '{host_owned}': {e}"),
-                            )
-                            .with_os_code(e.raw_os_error())
-                        })?;
+                    let iter = (host_owned.as_str(), 0u16).to_socket_addrs().map_err(|e| {
+                        NetworkError::new(
+                            NetworkErrorKind::ResolveFailed,
+                            format!("failed to resolve '{host_owned}': {e}"),
+                        )
+                        .with_os_code(e.raw_os_error())
+                    })?;
                     let mut addrs = Vec::new();
                     for sa in iter {
                         let ip = sa.ip();
@@ -667,9 +670,7 @@ pub fn parse_dns_response(
     if txid != expected_txid {
         return Err(NetworkError::new(
             NetworkErrorKind::DnsError,
-            format!(
-                "DNS response TXID mismatch: expected {expected_txid:#06x}, got {txid:#06x}"
-            ),
+            format!("DNS response TXID mismatch: expected {expected_txid:#06x}, got {txid:#06x}"),
         ));
     }
 
@@ -864,9 +865,7 @@ fn decode_dns_name(packet: &[u8], start: usize) -> NetResult<(String, usize)> {
 }
 
 fn normalize_key(host: &str) -> String {
-    host.trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
+    host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// Global shared async DNS resolver instance.

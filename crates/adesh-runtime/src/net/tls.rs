@@ -309,8 +309,8 @@ impl AsyncTlsStream {
                 format!("invalid TLS SNI server name: '{server_name}'"),
             )
         })?;
-        let client_conn = ClientConnection::new(rustls_cfg, sni)
-            .map_err(|e| map_rustls_error(&e))?;
+        let client_conn =
+            ClientConnection::new(rustls_cfg, sni).map_err(|e| map_rustls_error(&e))?;
 
         let mut stream = Self {
             tcp,
@@ -338,17 +338,33 @@ impl AsyncTlsStream {
         match hs_res {
             Ok(()) => {
                 stream.state = ConnectionState::Connected;
-                metrics.tls_handshakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                metrics
+                    .tls_handshakes
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 metrics
                     .tls_handshake_duration_us
                     .fetch_add(elapsed_us, std::sync::atomic::Ordering::Relaxed);
-                metrics.record_trace(NetTraceCategory::Tls, "client_handshake", server_name, elapsed_us, "ok");
+                metrics.record_trace(
+                    NetTraceCategory::Tls,
+                    "client_handshake",
+                    server_name,
+                    elapsed_us,
+                    "ok",
+                );
                 Ok(stream)
             }
             Err(e) => {
                 stream.state = ConnectionState::Faulted;
-                metrics.connection_errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                metrics.record_trace(NetTraceCategory::Tls, "client_handshake", server_name, elapsed_us, e.code());
+                metrics
+                    .connection_errors
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                metrics.record_trace(
+                    NetTraceCategory::Tls,
+                    "client_handshake",
+                    server_name,
+                    elapsed_us,
+                    e.code(),
+                );
                 Err(e)
             }
         }
@@ -366,8 +382,7 @@ impl AsyncTlsStream {
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_else(|_| "unknown".to_string());
-        let server_conn = ServerConnection::new(rustls_cfg)
-            .map_err(|e| map_rustls_error(&e))?;
+        let server_conn = ServerConnection::new(rustls_cfg).map_err(|e| map_rustls_error(&e))?;
 
         let mut stream = Self {
             tcp,
@@ -395,17 +410,33 @@ impl AsyncTlsStream {
         match hs_res {
             Ok(()) => {
                 stream.state = ConnectionState::Connected;
-                metrics.tls_handshakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                metrics
+                    .tls_handshakes
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 metrics
                     .tls_handshake_duration_us
                     .fetch_add(elapsed_us, std::sync::atomic::Ordering::Relaxed);
-                metrics.record_trace(NetTraceCategory::Tls, "server_handshake", &peer_str, elapsed_us, "ok");
+                metrics.record_trace(
+                    NetTraceCategory::Tls,
+                    "server_handshake",
+                    &peer_str,
+                    elapsed_us,
+                    "ok",
+                );
                 Ok(stream)
             }
             Err(e) => {
                 stream.state = ConnectionState::Faulted;
-                metrics.connection_errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                metrics.record_trace(NetTraceCategory::Tls, "server_handshake", &peer_str, elapsed_us, e.code());
+                metrics
+                    .connection_errors
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                metrics.record_trace(
+                    NetTraceCategory::Tls,
+                    "server_handshake",
+                    &peer_str,
+                    elapsed_us,
+                    e.code(),
+                );
                 Err(e)
             }
         }
@@ -500,7 +531,10 @@ impl AsyncTlsStream {
     fn drain_tls_to_write_buf(&mut self) -> NetResult<()> {
         while self.tls.wants_write() {
             self.tls.write_tls(&mut self.write_buf).map_err(|e| {
-                NetworkError::new(NetworkErrorKind::TlsError, format!("TLS write_tls error: {e}"))
+                NetworkError::new(
+                    NetworkErrorKind::TlsError,
+                    format!("TLS write_tls error: {e}"),
+                )
             })?;
         }
         Ok(())
@@ -769,6 +803,7 @@ impl AsyncTlsListener {
 }
 
 /// Unified transport stream (plaintext TCP or encrypted TLS) for HTTP/1.1, HTTP/2, and WebSocket.
+#[allow(clippy::large_enum_variant)]
 pub enum NetStream {
     Plain(TcpConnection),
     Tls(Box<AsyncTlsStream>),

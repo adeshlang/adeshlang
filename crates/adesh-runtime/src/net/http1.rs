@@ -19,7 +19,9 @@ use crate::net::dns::{AsyncDnsResolver, global_dns_resolver};
 use crate::net::error::{NetResult, NetworkError, NetworkErrorKind};
 use crate::net::pool::{ConnectionPool, PoolConfig, PoolKey};
 use crate::net::tcp_udp::{TcpConnection, TcpServer};
-use crate::net::tls::{AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsServerConfig};
+use crate::net::tls::{
+    AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsServerConfig,
+};
 use crate::net::transport::{
     ResourceLimits, SocketConfig, run_with_timeout_and_cancel, write_all_stream,
 };
@@ -38,10 +40,7 @@ impl ParsedUrl {
     pub fn parse(raw: &str) -> NetResult<Self> {
         let s = raw.trim();
         if s.is_empty() {
-            return Err(NetworkError::new(
-                NetworkErrorKind::HttpError,
-                "empty URL",
-            ));
+            return Err(NetworkError::new(NetworkErrorKind::HttpError, "empty URL"));
         }
         if s.bytes().any(|b| b < 0x21 || b == 0x7F) {
             return Err(NetworkError::new(
@@ -50,7 +49,10 @@ impl ParsedUrl {
             ));
         }
         let (scheme_raw, rest) = s.split_once("://").ok_or_else(|| {
-            NetworkError::new(NetworkErrorKind::HttpError, format!("missing scheme in URL: {s}"))
+            NetworkError::new(
+                NetworkErrorKind::HttpError,
+                format!("missing scheme in URL: {s}"),
+            )
         })?;
         let scheme = scheme_raw.to_ascii_lowercase();
         let default_port = match scheme.as_str() {
@@ -79,7 +81,10 @@ impl ParsedUrl {
 
         let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
             let close = after_open.find(']').ok_or_else(|| {
-                NetworkError::new(NetworkErrorKind::InvalidAddress, "unclosed IPv6 host bracket")
+                NetworkError::new(
+                    NetworkErrorKind::InvalidAddress,
+                    "unclosed IPv6 host bracket",
+                )
             })?;
             let host = &after_open[..close];
             let tail = &after_open[close + 1..];
@@ -114,7 +119,14 @@ impl ParsedUrl {
 
         let (path_raw, query) = match path_and_query.split_once('?') {
             Some((p, q)) => (if p.is_empty() { "/" } else { p }, Some(q.to_string())),
-            None => (if path_and_query.is_empty() { "/" } else { path_and_query }, None),
+            None => (
+                if path_and_query.is_empty() {
+                    "/"
+                } else {
+                    path_and_query
+                },
+                None,
+            ),
         };
 
         validate_percent_encoding(path_raw)?;
@@ -189,7 +201,12 @@ impl ParsedUrl {
     }
 
     pub fn to_url_string(&self) -> String {
-        format!("{}://{}{}", self.scheme, self.host_header(), self.path_and_query())
+        format!(
+            "{}://{}{}",
+            self.scheme,
+            self.host_header(),
+            self.path_and_query()
+        )
     }
 }
 
@@ -256,7 +273,8 @@ pub fn is_valid_http_token(s: &str) -> bool {
 
 /// Validate RFC 9110 HTTP header value (rejects CR, LF, NUL).
 pub fn is_valid_header_value(v: &str) -> bool {
-    v.bytes().all(|b| b == b'\t' || (0x20..=0x7E).contains(&b) || b >= 0x80)
+    v.bytes()
+        .all(|b| b == b'\t' || (0x20..=0x7E).contains(&b) || b >= 0x80)
 }
 
 /// Ordered HTTP headers preserving multi-value entries and case-insensitive lookup.
@@ -401,7 +419,8 @@ impl HttpRequest {
     }
 
     pub fn text(mut self, body: impl Into<String>) -> NetResult<Self> {
-        self.headers.insert("Content-Type", "text/plain; charset=utf-8")?;
+        self.headers
+            .insert("Content-Type", "text/plain; charset=utf-8")?;
         self.body = body.into().into_bytes();
         Ok(self)
     }
@@ -481,7 +500,9 @@ impl HttpResponse {
 
     pub fn text(status: u16, text: impl Into<String>) -> Self {
         let mut resp = Self::new(status, text.into().into_bytes());
-        let _ = resp.headers.insert("Content-Type", "text/plain; charset=utf-8");
+        let _ = resp
+            .headers
+            .insert("Content-Type", "text/plain; charset=utf-8");
         resp
     }
 
@@ -726,7 +747,10 @@ impl<S: AsyncRead + Unpin> StreamBufReader<S> {
     }
 
     /// Read bytes until `\r\n\r\n` with strict size cap (`max_header_bytes`) and bare-LF rejection.
-    pub async fn read_header_block(&mut self, max_header_bytes: usize) -> NetResult<Option<Vec<u8>>> {
+    pub async fn read_header_block(
+        &mut self,
+        max_header_bytes: usize,
+    ) -> NetResult<Option<Vec<u8>>> {
         loop {
             let unread = &self.buf[self.pos..];
             if let Some(end_idx) = find_subsequence(unread, b"\r\n\r\n") {
@@ -809,7 +833,7 @@ impl<S: AsyncRead + Unpin> StreamBufReader<S> {
             self.compact();
             return Ok(out);
         }
-        let mut tmp = vec![0u8; max_bytes.min(65_536).max(1)];
+        let mut tmp = vec![0u8; max_bytes.clamp(1, 65_536)];
         let n = self
             .stream
             .read(&mut tmp)
@@ -1398,7 +1422,14 @@ impl HttpClient {
 
         loop {
             let (resp, _reused) = self
-                .execute_single_hop(&req.method, &current_url, &req.headers, &req.body, req.connect_timeout, cancel)
+                .execute_single_hop(
+                    &req.method,
+                    &current_url,
+                    &req.headers,
+                    &req.body,
+                    req.connect_timeout,
+                    cancel,
+                )
                 .await?;
 
             let is_redirect = matches!(resp.status, 301 | 302 | 303 | 307 | 308);
@@ -1554,22 +1585,22 @@ impl HttpClient {
                 }
             };
 
-            let (version, status, reason, resp_headers) = match parse_status_and_headers(&head_bytes)
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    self.pool.release_active_slot();
-                    return Err(e);
-                }
-            };
-            let framing = match determine_body_framing(&resp_headers, false, Some(status), Some(method))
-            {
-                Ok(f) => f,
-                Err(e) => {
-                    self.pool.release_active_slot();
-                    return Err(e);
-                }
-            };
+            let (version, status, reason, resp_headers) =
+                match parse_status_and_headers(&head_bytes) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.pool.release_active_slot();
+                        return Err(e);
+                    }
+                };
+            let framing =
+                match determine_body_framing(&resp_headers, false, Some(status), Some(method)) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        self.pool.release_active_slot();
+                        return Err(e);
+                    }
+                };
             let resp_body = match reader
                 .read_body(framing, self.config.limits.max_response_bytes)
                 .await
@@ -1648,8 +1679,10 @@ impl HttpClient {
                 .lookup_socket_addrs(&url.host, url.port, cancel)
                 .await?
         };
-        let mut sock_cfg = SocketConfig::default();
-        sock_cfg.connect_timeout = connect_timeout.or(self.config.connect_timeout);
+        let sock_cfg = SocketConfig {
+            connect_timeout: connect_timeout.or(self.config.connect_timeout),
+            ..SocketConfig::default()
+        };
 
         let mut last_err = None;
         let mut tcp = None;
@@ -1672,8 +1705,8 @@ impl HttpClient {
         })?;
 
         if url.is_tls() {
-            let tls = AsyncTlsStream::connect_over_tcp(tcp, &url.host, &self.config.tls, cancel)
-                .await?;
+            let tls =
+                AsyncTlsStream::connect_over_tcp(tcp, &url.host, &self.config.tls, cancel).await?;
             Ok(NetStream::Tls(Box::new(tls)))
         } else {
             Ok(NetStream::Plain(tcp))
@@ -1692,9 +1725,7 @@ pub fn encode_http1_request(
     chunked: bool,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(256 + body.len());
-    out.extend_from_slice(
-        format!("{method} {} HTTP/1.1\r\n", url.path_and_query()).as_bytes(),
-    );
+    out.extend_from_slice(format!("{method} {} HTTP/1.1\r\n", url.path_and_query()).as_bytes());
     if headers.get("host").is_none() {
         out.extend_from_slice(format!("Host: {}\r\n", url.host_header()).as_bytes());
     }
@@ -1717,7 +1748,9 @@ pub fn encode_http1_request(
         }
         out.extend_from_slice(b"\r\n");
     } else {
-        if headers.get("content-length").is_none() && (!body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH")) {
+        if headers.get("content-length").is_none()
+            && (!body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH"))
+        {
             out.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
         }
         out.extend_from_slice(b"\r\n");
@@ -1727,7 +1760,9 @@ pub fn encode_http1_request(
 }
 
 /// Parse HTTP/1.1 status line and header lines strictly.
-pub fn parse_status_and_headers(head_bytes: &[u8]) -> NetResult<(String, u16, String, HttpHeaders)> {
+pub fn parse_status_and_headers(
+    head_bytes: &[u8],
+) -> NetResult<(String, u16, String, HttpHeaders)> {
     let text = std::str::from_utf8(head_bytes).map_err(|_| {
         NetworkError::new(
             NetworkErrorKind::HttpProtocolError,
@@ -1736,7 +1771,10 @@ pub fn parse_status_and_headers(head_bytes: &[u8]) -> NetResult<(String, u16, St
     })?;
     let mut lines = text.split("\r\n");
     let status_line = lines.next().ok_or_else(|| {
-        NetworkError::new(NetworkErrorKind::HttpProtocolError, "missing HTTP status line")
+        NetworkError::new(
+            NetworkErrorKind::HttpProtocolError,
+            "missing HTTP status line",
+        )
     })?;
     let mut parts = status_line.splitn(3, ' ');
     let version = parts.next().unwrap_or("");
@@ -1787,7 +1825,10 @@ pub fn parse_request_and_headers(
     })?;
     let mut lines = text.split("\r\n");
     let req_line = lines.next().ok_or_else(|| {
-        NetworkError::new(NetworkErrorKind::HttpProtocolError, "missing HTTP request line")
+        NetworkError::new(
+            NetworkErrorKind::HttpProtocolError,
+            "missing HTTP request line",
+        )
     })?;
     let parts: Vec<&str> = req_line.split(' ').collect();
     if parts.len() != 3 {
@@ -1838,7 +1879,13 @@ pub fn parse_request_and_headers(
         ));
     }
 
-    Ok((method.to_string(), path, query, version.to_string(), headers))
+    Ok((
+        method.to_string(),
+        path,
+        query,
+        version.to_string(),
+        headers,
+    ))
 }
 
 /// Encode an HTTP/1.1 response wire buffer.
@@ -1869,9 +1916,7 @@ pub fn encode_http1_response(resp: &HttpResponse, keep_alive: bool) -> Vec<u8> {
 
 /// Async route handler signature.
 pub type AsyncHttpHandler = Arc<
-    dyn Fn(IncomingHttpRequest) -> Pin<Box<dyn Future<Output = HttpResponse> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(IncomingHttpRequest) -> Pin<Box<dyn Future<Output = HttpResponse> + Send>> + Send + Sync,
 >;
 
 struct RouteEntry {
@@ -1986,7 +2031,11 @@ pub struct HttpServer {
 
 impl HttpServer {
     pub fn bind(addr: SocketAddr, config: HttpServerConfig, router: HttpRouter) -> NetResult<Self> {
-        let tcp = TcpServer::bind(addr, config.socket.clone(), config.limits.max_open_connections)?;
+        let tcp = TcpServer::bind(
+            addr,
+            config.socket.clone(),
+            config.limits.max_open_connections,
+        )?;
         let shutdown = tcp.shutdown_token();
         Ok(Self {
             listener: ServerListener::Plain(tcp),
@@ -2057,9 +2106,9 @@ impl HttpServer {
                     let router = Arc::clone(&self.router);
                     let cfg = self.config.clone();
                     let shutdown = self.shutdown.clone();
-                    let _ = global_runtime().spawn(async move {
+                    drop(global_runtime().spawn(async move {
                         let _ = serve_http1_connection(stream, peer, router, cfg, shutdown).await;
-                    });
+                    }));
                 }
                 Err(e) if e.kind == NetworkErrorKind::Cancelled => break,
                 Err(_) => {
@@ -2097,7 +2146,9 @@ async fn serve_http1_connection(
             Err(e) => {
                 let status = match e.kind {
                     NetworkErrorKind::ReadTimeout => 408,
-                    NetworkErrorKind::HttpProtocolError if e.message.contains("exceed maximum") => 431,
+                    NetworkErrorKind::HttpProtocolError if e.message.contains("exceed maximum") => {
+                        431
+                    }
                     NetworkErrorKind::HttpProtocolError => 400,
                     _ => break,
                 };

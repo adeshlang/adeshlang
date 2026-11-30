@@ -29,7 +29,9 @@ use crate::net::http1::{
     is_valid_header_value, is_valid_http_token,
 };
 use crate::net::tcp_udp::{TcpConnection, TcpServer};
-use crate::net::tls::{AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsServerConfig};
+use crate::net::tls::{
+    AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsServerConfig,
+};
 use crate::net::transport::{
     SecureStream, SocketConfig, run_with_timeout_and_cancel, write_all_stream,
 };
@@ -216,7 +218,12 @@ impl Http2Frame {
     }
 
     pub fn rst_stream(stream_id: u32, error_code: u32) -> Self {
-        Self::new(FRAME_RST_STREAM, 0, stream_id, error_code.to_be_bytes().to_vec())
+        Self::new(
+            FRAME_RST_STREAM,
+            0,
+            stream_id,
+            error_code.to_be_bytes().to_vec(),
+        )
     }
 
     pub fn goaway(last_stream_id: u32, error_code: u32, debug: &[u8]) -> Self {
@@ -551,38 +558,134 @@ fn decode_hpack_str(buf: &[u8], pos: &mut usize) -> NetResult<String> {
 fn hpack_huffman_decode(input: &[u8]) -> NetResult<Vec<u8>> {
     // Full RFC 7541 Appendix B table for ASCII symbols (code, bit_len) covering 0..128.
     static TABLE: &[(u32, u8)] = &[
-        (0x1ff8, 13), (0x7fffd8, 23), (0xfffffe2, 28), (0xfffffe3, 28),
-        (0xfffffe4, 28), (0xfffffe5, 28), (0xfffffe6, 28), (0xfffffe7, 28),
-        (0xfffffe8, 28), (0xffffea, 24), (0x3ffffffc, 30), (0xfffffe9, 28),
-        (0xfffffea, 28), (0x3ffffffd, 30), (0xfffffeb, 28), (0xfffffec, 28),
-        (0xfffffed, 28), (0xfffffee, 28), (0xfffffef, 28), (0xffffff0, 28),
-        (0xffffff1, 28), (0xffffff2, 28), (0x3ffffffe, 30), (0xffffff3, 28),
-        (0xffffff4, 28), (0xffffff5, 28), (0xffffff6, 28), (0xffffff7, 28),
-        (0xffffff8, 28), (0xffffff9, 28), (0xffffffa, 28), (0xffffffb, 28),
-        (0x14, 6), (0x3f8, 10), (0x3f9, 10), (0xffa, 12),
-        (0x1ff9, 13), (0x15, 6), (0xf8, 8), (0x7fa, 11),
-        (0x3fa, 10), (0x3fb, 10), (0xf9, 8), (0x7fb, 11),
-        (0xfa, 8), (0x16, 6), (0x17, 6), (0x18, 6),
-        (0x0, 5), (0x1, 5), (0x2, 5), (0x19, 6),
-        (0x1a, 6), (0x1b, 6), (0x1c, 6), (0x1d, 6),
-        (0x1e, 6), (0x1f, 6), (0x5c, 7), (0xfb, 8),
-        (0x7ffc, 15), (0x20, 6), (0xffb, 12), (0x3fc, 10),
-        (0x1ffa, 13), (0x21, 6), (0x5d, 7), (0x5e, 7),
-        (0x5f, 7), (0x60, 7), (0x61, 7), (0x62, 7),
-        (0x63, 7), (0x64, 7), (0x65, 7), (0x66, 7),
-        (0x67, 7), (0x68, 7), (0x69, 7), (0x6a, 7),
-        (0x6b, 7), (0x6c, 7), (0x6d, 7), (0x6e, 7),
-        (0x6f, 7), (0x70, 7), (0x71, 7), (0x72, 7),
-        (0xfc, 8), (0x73, 7), (0xfd, 8), (0x1ffb, 13),
-        (0x7fff0, 19), (0x1ffc, 13), (0x3ffc, 14), (0x22, 6),
-        (0x7ffd, 15), (0x3, 5), (0x23, 6), (0x4, 5),
-        (0x24, 6), (0x5, 5), (0x25, 6), (0x26, 6),
-        (0x27, 6), (0x6, 5), (0x74, 7), (0x75, 7),
-        (0x28, 6), (0x29, 6), (0x2a, 6), (0x7, 5),
-        (0x2b, 6), (0x76, 7), (0x2c, 6), (0x8, 5),
-        (0x9, 5), (0x2d, 6), (0x77, 7), (0x78, 7),
-        (0x79, 7), (0x7a, 7), (0x7b, 7), (0x7ffe, 15),
-        (0x7fc, 11), (0x3ffd, 14), (0x1ffd, 13), (0xffffffc, 28),
+        (0x1ff8, 13),
+        (0x7fffd8, 23),
+        (0xfffffe2, 28),
+        (0xfffffe3, 28),
+        (0xfffffe4, 28),
+        (0xfffffe5, 28),
+        (0xfffffe6, 28),
+        (0xfffffe7, 28),
+        (0xfffffe8, 28),
+        (0xffffea, 24),
+        (0x3ffffffc, 30),
+        (0xfffffe9, 28),
+        (0xfffffea, 28),
+        (0x3ffffffd, 30),
+        (0xfffffeb, 28),
+        (0xfffffec, 28),
+        (0xfffffed, 28),
+        (0xfffffee, 28),
+        (0xfffffef, 28),
+        (0xffffff0, 28),
+        (0xffffff1, 28),
+        (0xffffff2, 28),
+        (0x3ffffffe, 30),
+        (0xffffff3, 28),
+        (0xffffff4, 28),
+        (0xffffff5, 28),
+        (0xffffff6, 28),
+        (0xffffff7, 28),
+        (0xffffff8, 28),
+        (0xffffff9, 28),
+        (0xffffffa, 28),
+        (0xffffffb, 28),
+        (0x14, 6),
+        (0x3f8, 10),
+        (0x3f9, 10),
+        (0xffa, 12),
+        (0x1ff9, 13),
+        (0x15, 6),
+        (0xf8, 8),
+        (0x7fa, 11),
+        (0x3fa, 10),
+        (0x3fb, 10),
+        (0xf9, 8),
+        (0x7fb, 11),
+        (0xfa, 8),
+        (0x16, 6),
+        (0x17, 6),
+        (0x18, 6),
+        (0x0, 5),
+        (0x1, 5),
+        (0x2, 5),
+        (0x19, 6),
+        (0x1a, 6),
+        (0x1b, 6),
+        (0x1c, 6),
+        (0x1d, 6),
+        (0x1e, 6),
+        (0x1f, 6),
+        (0x5c, 7),
+        (0xfb, 8),
+        (0x7ffc, 15),
+        (0x20, 6),
+        (0xffb, 12),
+        (0x3fc, 10),
+        (0x1ffa, 13),
+        (0x21, 6),
+        (0x5d, 7),
+        (0x5e, 7),
+        (0x5f, 7),
+        (0x60, 7),
+        (0x61, 7),
+        (0x62, 7),
+        (0x63, 7),
+        (0x64, 7),
+        (0x65, 7),
+        (0x66, 7),
+        (0x67, 7),
+        (0x68, 7),
+        (0x69, 7),
+        (0x6a, 7),
+        (0x6b, 7),
+        (0x6c, 7),
+        (0x6d, 7),
+        (0x6e, 7),
+        (0x6f, 7),
+        (0x70, 7),
+        (0x71, 7),
+        (0x72, 7),
+        (0xfc, 8),
+        (0x73, 7),
+        (0xfd, 8),
+        (0x1ffb, 13),
+        (0x7fff0, 19),
+        (0x1ffc, 13),
+        (0x3ffc, 14),
+        (0x22, 6),
+        (0x7ffd, 15),
+        (0x3, 5),
+        (0x23, 6),
+        (0x4, 5),
+        (0x24, 6),
+        (0x5, 5),
+        (0x25, 6),
+        (0x26, 6),
+        (0x27, 6),
+        (0x6, 5),
+        (0x74, 7),
+        (0x75, 7),
+        (0x28, 6),
+        (0x29, 6),
+        (0x2a, 6),
+        (0x7, 5),
+        (0x2b, 6),
+        (0x76, 7),
+        (0x2c, 6),
+        (0x8, 5),
+        (0x9, 5),
+        (0x2d, 6),
+        (0x77, 7),
+        (0x78, 7),
+        (0x79, 7),
+        (0x7a, 7),
+        (0x7b, 7),
+        (0x7ffe, 15),
+        (0x7fc, 11),
+        (0x3ffd, 14),
+        (0x1ffd, 13),
+        (0xffffffc, 28),
     ];
 
     let mut out = Vec::with_capacity(input.len() * 2);
@@ -767,7 +870,9 @@ impl Http2Client {
         let tls = AsyncTlsStream::connect_over_tcp(tcp, server_name, &tls_cfg, cancel).await?;
         let negotiated = tls.alpn_protocol();
         if negotiated.as_deref() != Some("h2") {
-            return Ok(Http2ConnectOutcome::FallbackHttp1(NetStream::Tls(Box::new(tls))));
+            return Ok(Http2ConnectOutcome::FallbackHttp1(NetStream::Tls(
+                Box::new(tls),
+            )));
         }
         let authority = if addr.port() == 443 {
             server_name.to_string()
@@ -796,8 +901,8 @@ impl Http2Client {
         // Send HTTP/2 client preface + initial SETTINGS.
         write_all_stream(&mut stream, HTTP2_PREFACE).await?;
         let init_settings = Http2Frame::settings(&[
-            (0x2, 0), // ENABLE_PUSH = 0
-            (0x3, 128), // MAX_CONCURRENT_STREAMS = 128
+            (0x2, 0),         // ENABLE_PUSH = 0
+            (0x3, 128),       // MAX_CONCURRENT_STREAMS = 128
             (0x4, 1_048_576), // INITIAL_WINDOW_SIZE = 1 MiB
         ]);
         write_all_stream(&mut stream, &init_settings.encode()).await?;
@@ -854,7 +959,11 @@ impl Http2Client {
         let cmd = ClientCmd::Request {
             stream_id,
             method: method.to_ascii_uppercase(),
-            path: if path.is_empty() { "/".to_string() } else { path.to_string() },
+            path: if path.is_empty() {
+                "/".to_string()
+            } else {
+                path.to_string()
+            },
             authority: self.authority.clone(),
             scheme: self.scheme.clone(),
             headers,
@@ -862,10 +971,7 @@ impl Http2Client {
             resp_tx,
         };
         self.cmd_tx.send(cmd).await.map_err(|_| {
-            NetworkError::new(
-                NetworkErrorKind::BrokenPipe,
-                "HTTP/2 client driver closed",
-            )
+            NetworkError::new(NetworkErrorKind::BrokenPipe, "HTTP/2 client driver closed")
         })?;
 
         let res = run_with_timeout_and_cancel(
@@ -893,7 +999,11 @@ impl Http2Client {
     }
 
     /// Send an HTTP/2 PING and await the peer's PING ACK.
-    pub async fn ping(&self, payload: [u8; 8], timeout_dur: Option<Duration>) -> NetResult<[u8; 8]> {
+    pub async fn ping(
+        &self,
+        payload: [u8; 8],
+        timeout_dur: Option<Duration>,
+    ) -> NetResult<[u8; 8]> {
         let (tx, rx) = oneshot();
         self.cmd_tx
             .send(ClientCmd::Ping(payload, tx))
@@ -1001,7 +1111,8 @@ async fn run_h2_client_driver(
                         fail_all_client_streams(&mut streams, &err);
                         let _ = write_all_stream(
                             &mut stream,
-                            &Http2Frame::goaway(0, H2_PROTOCOL_ERROR, err.message.as_bytes()).encode(),
+                            &Http2Frame::goaway(0, H2_PROTOCOL_ERROR, err.message.as_bytes())
+                                .encode(),
                         )
                         .await;
                         break 'driver;
@@ -1053,7 +1164,10 @@ async fn run_h2_client_driver(
                 ];
                 for (k, v) in headers.iter() {
                     let lk = k.to_ascii_lowercase();
-                    if matches!(lk.as_str(), "connection" | "keep-alive" | "transfer-encoding" | "upgrade" | "host") {
+                    if matches!(
+                        lk.as_str(),
+                        "connection" | "keep-alive" | "transfer-encoding" | "upgrade" | "host"
+                    ) {
                         continue;
                     }
                     hpack_headers.push((lk, v.to_string()));
@@ -1103,7 +1217,11 @@ async fn run_h2_client_driver(
                 {
                     let _ = tx.send(Err(NetworkError::cancelled("http2_stream")));
                 }
-                let _ = write_all_stream(&mut stream, &Http2Frame::rst_stream(sid, H2_CANCEL).encode()).await;
+                let _ = write_all_stream(
+                    &mut stream,
+                    &Http2Frame::rst_stream(sid, H2_CANCEL).encode(),
+                )
+                .await;
                 let _ = stream.flush().await;
             }
             DriverEvent::Cmd(Some(ClientCmd::Ping(data, tx))) => {
@@ -1117,7 +1235,11 @@ async fn run_h2_client_driver(
                 let _ = stream.flush().await;
             }
             DriverEvent::Cmd(Some(ClientCmd::GoAway)) | DriverEvent::Cmd(None) => {
-                let _ = write_all_stream(&mut stream, &Http2Frame::goaway(0, H2_NO_ERROR, b"").encode()).await;
+                let _ = write_all_stream(
+                    &mut stream,
+                    &Http2Frame::goaway(0, H2_NO_ERROR, b"").encode(),
+                )
+                .await;
                 let _ = stream.shutdown_graceful().await;
                 break 'driver;
             }
@@ -1163,7 +1285,7 @@ async fn handle_client_inbound_frame(
     match frame.frame_type {
         FRAME_SETTINGS => {
             if (frame.flags & FLAG_ACK) == 0 {
-                for chunk in frame.payload.chunks_exact(6) {
+                for chunk in frame.payload.as_chunks::<6>().0 {
                     let id = u16::from_be_bytes([chunk[0], chunk[1]]);
                     let val = u32::from_be_bytes([chunk[2], chunk[3], chunk[4], chunk[5]]);
                     match id {
@@ -1175,7 +1297,9 @@ async fn handle_client_inbound_frame(
                             }
                         }
                         0x5 => {
-                            if (DEFAULT_MAX_FRAME_SIZE..=MAX_ALLOWED_FRAME_SIZE).contains(&(val as usize)) {
+                            if (DEFAULT_MAX_FRAME_SIZE..=MAX_ALLOWED_FRAME_SIZE)
+                                .contains(&(val as usize))
+                            {
                                 *peer_max_frame_size = val as usize;
                             } else {
                                 return Err(NetworkError::new(
@@ -1230,7 +1354,8 @@ async fn handle_client_inbound_frame(
         }
         FRAME_HEADERS | FRAME_CONTINUATION => {
             let end_headers = (frame.flags & FLAG_END_HEADERS) != 0;
-            let end_stream = frame.frame_type == FRAME_HEADERS && (frame.flags & FLAG_END_STREAM) != 0;
+            let end_stream =
+                frame.frame_type == FRAME_HEADERS && (frame.flags & FLAG_END_STREAM) != 0;
             let frag = if frame.frame_type == FRAME_HEADERS {
                 strip_h2_padding(&frame)?
             } else {
@@ -1256,7 +1381,8 @@ async fn handle_client_inbound_frame(
                         }
                     }
                 }
-                if end_stream && !st.awaiting_continuation
+                if end_stream
+                    && !st.awaiting_continuation
                     && let Some(done_st) = streams.remove(&frame.stream_id)
                 {
                     complete_client_stream(done_st);
@@ -1302,7 +1428,10 @@ async fn handle_client_inbound_frame(
                 };
                 let _ = tx.send(Err(NetworkError::new(
                     kind,
-                    format!("HTTP/2 stream {} reset by peer (code {code})", frame.stream_id),
+                    format!(
+                        "HTTP/2 stream {} reset by peer (code {code})",
+                        frame.stream_id
+                    ),
                 )));
             }
         }
@@ -1345,7 +1474,13 @@ fn complete_client_stream(mut st: PendingClientStream) {
     let elapsed_us = st.started.elapsed().as_micros() as u64;
     let metrics = global_net_metrics();
     metrics.record_http_status(status);
-    metrics.record_trace(NetTraceCategory::Http2, "stream_complete", "", elapsed_us, &status.to_string());
+    metrics.record_trace(
+        NetTraceCategory::Http2,
+        "stream_complete",
+        "",
+        elapsed_us,
+        &status.to_string(),
+    );
     if let Some(tx) = st.resp_tx.take() {
         let _ = tx.send(Ok(HttpResponse {
             status,
@@ -1380,7 +1515,9 @@ async fn send_stream_data_windowed(
         if avail <= 0 {
             break;
         }
-        let n = (avail as usize).min(max_frame_size).min(st.pending_data.len());
+        let n = (avail as usize)
+            .min(max_frame_size)
+            .min(st.pending_data.len());
         let chunk: Vec<u8> = st.pending_data.drain(..n).collect();
         *conn_send_window -= n as i64;
         st.send_window -= n as i64;
@@ -1522,9 +1659,9 @@ impl Http2Server {
                 Ok((stream, peer)) => {
                     let router = Arc::clone(&self.router);
                     let shutdown = self.shutdown.clone();
-                    let _ = global_runtime().spawn(async move {
+                    drop(global_runtime().spawn(async move {
                         let _ = serve_h2_connection(stream, peer, router, shutdown).await;
-                    });
+                    }));
                 }
                 Err(e) if e.kind == NetworkErrorKind::Cancelled => break,
                 Err(_) => continue,
@@ -1652,9 +1789,10 @@ async fn serve_h2_connection(
                 Ok(Some(frame)) => match frame.frame_type {
                     FRAME_SETTINGS => {
                         if (frame.flags & FLAG_ACK) == 0 {
-                            for chunk in frame.payload.chunks_exact(6) {
+                            for chunk in frame.payload.as_chunks::<6>().0 {
                                 let id = u16::from_be_bytes([chunk[0], chunk[1]]);
-                                let val = u32::from_be_bytes([chunk[2], chunk[3], chunk[4], chunk[5]]);
+                                let val =
+                                    u32::from_be_bytes([chunk[2], chunk[3], chunk[4], chunk[5]]);
                                 match id {
                                     0x4 => {
                                         let delta = val as i64 - peer_initial_window;
@@ -1671,7 +1809,8 @@ async fn serve_h2_connection(
                                     _ => {}
                                 }
                             }
-                            write_all_stream(&mut stream, &Http2Frame::settings_ack().encode()).await?;
+                            write_all_stream(&mut stream, &Http2Frame::settings_ack().encode())
+                                .await?;
                             let _ = stream.flush().await;
                         }
                     }
@@ -1679,7 +1818,8 @@ async fn serve_h2_connection(
                         if (frame.flags & FLAG_ACK) == 0 {
                             let mut data = [0u8; 8];
                             data.copy_from_slice(&frame.payload);
-                            write_all_stream(&mut stream, &Http2Frame::ping(data, true).encode()).await?;
+                            write_all_stream(&mut stream, &Http2Frame::ping(data, true).encode())
+                                .await?;
                             let _ = stream.flush().await;
                         }
                     }
@@ -1718,22 +1858,24 @@ async fn serve_h2_connection(
                             last_stream_id = sid;
                         }
                         let end_headers = (frame.flags & FLAG_END_HEADERS) != 0;
-                        let end_stream =
-                            frame.frame_type == FRAME_HEADERS && (frame.flags & FLAG_END_STREAM) != 0;
+                        let end_stream = frame.frame_type == FRAME_HEADERS
+                            && (frame.flags & FLAG_END_STREAM) != 0;
                         let frag = if frame.frame_type == FRAME_HEADERS {
                             strip_h2_padding(&frame)?
                         } else {
                             frame.payload.as_slice()
                         };
-                        let entry = in_streams.entry(sid).or_insert_with(|| ServerInFlightStream {
-                            method: String::new(),
-                            path: String::new(),
-                            query: None,
-                            headers: HttpHeaders::new(),
-                            body: Vec::new(),
-                            header_block: Vec::new(),
-                            headers_done: false,
-                        });
+                        let entry = in_streams
+                            .entry(sid)
+                            .or_insert_with(|| ServerInFlightStream {
+                                method: String::new(),
+                                path: String::new(),
+                                query: None,
+                                headers: HttpHeaders::new(),
+                                body: Vec::new(),
+                                header_block: Vec::new(),
+                                headers_done: false,
+                            });
                         entry.header_block.extend_from_slice(frag);
                         if end_headers {
                             let block = std::mem::take(&mut entry.header_block);
@@ -1779,7 +1921,8 @@ async fn serve_h2_connection(
                             }
                             entry.headers_done = true;
                         }
-                        if end_stream && in_streams.get(&sid).is_some_and(|s| s.headers_done)
+                        if end_stream
+                            && in_streams.get(&sid).is_some_and(|s| s.headers_done)
                             && let Some(done) = in_streams.remove(&sid)
                         {
                             spawn_h2_route(sid, done, peer, Arc::clone(&router), out_tx.clone());
@@ -1790,10 +1933,16 @@ async fn serve_h2_connection(
                         let data = strip_h2_padding(&frame)?;
                         let flow_len = frame.payload.len() as u32;
                         if flow_len > 0 {
-                            write_all_stream(&mut stream, &Http2Frame::window_update(0, flow_len).encode())
-                                .await?;
-                            write_all_stream(&mut stream, &Http2Frame::window_update(sid, flow_len).encode())
-                                .await?;
+                            write_all_stream(
+                                &mut stream,
+                                &Http2Frame::window_update(0, flow_len).encode(),
+                            )
+                            .await?;
+                            write_all_stream(
+                                &mut stream,
+                                &Http2Frame::window_update(sid, flow_len).encode(),
+                            )
+                            .await?;
                             let _ = stream.flush().await;
                         }
                         if let Some(entry) = in_streams.get_mut(&sid) {
@@ -1801,7 +1950,13 @@ async fn serve_h2_connection(
                             if (frame.flags & FLAG_END_STREAM) != 0
                                 && let Some(done) = in_streams.remove(&sid)
                             {
-                                spawn_h2_route(sid, done, peer, Arc::clone(&router), out_tx.clone());
+                                spawn_h2_route(
+                                    sid,
+                                    done,
+                                    peer,
+                                    Arc::clone(&router),
+                                    out_tx.clone(),
+                                );
                             }
                         }
                     }
@@ -1811,8 +1966,12 @@ async fn serve_h2_connection(
                 Err(err) => {
                     let _ = write_all_stream(
                         &mut stream,
-                        &Http2Frame::goaway(last_stream_id, H2_PROTOCOL_ERROR, err.message.as_bytes())
-                            .encode(),
+                        &Http2Frame::goaway(
+                            last_stream_id,
+                            H2_PROTOCOL_ERROR,
+                            err.message.as_bytes(),
+                        )
+                        .encode(),
                     )
                     .await;
                     let _ = stream.shutdown_graceful().await;
@@ -1839,7 +1998,10 @@ async fn serve_h2_connection(
                 let mut hpack_hdrs = vec![(":status".to_string(), resp.status.to_string())];
                 for (k, v) in resp.headers.iter() {
                     let lk = k.to_ascii_lowercase();
-                    if matches!(lk.as_str(), "connection" | "keep-alive" | "transfer-encoding" | "upgrade") {
+                    if matches!(
+                        lk.as_str(),
+                        "connection" | "keep-alive" | "transfer-encoding" | "upgrade"
+                    ) {
                         continue;
                     }
                     hpack_hdrs.push((lk, v.to_string()));
@@ -1890,7 +2052,7 @@ fn spawn_h2_route(
     router: Arc<HttpRouter>,
     out_tx: AsyncSender<ServerOutMsg>,
 ) {
-    let _ = global_runtime().spawn(async move {
+    drop(global_runtime().spawn(async move {
         let resp = if let Some((handler, params)) = router.match_route(&st.method, &st.path) {
             let req = IncomingHttpRequest {
                 method: st.method,
@@ -1906,8 +2068,10 @@ fn spawn_h2_route(
         } else {
             HttpResponse::text(404, "Not Found")
         };
-        let _ = out_tx.send(ServerOutMsg::Response { stream_id, resp }).await;
-    });
+        let _ = out_tx
+            .send(ServerOutMsg::Response { stream_id, resp })
+            .await;
+    }));
 }
 
 async fn flush_server_out_data(
@@ -2000,6 +2164,8 @@ pub async fn h2_request_url(
 }
 
 #[allow(dead_code)]
-async fn _unused_read_frame_guard<S: AsyncRead + Unpin>(s: &mut S) -> NetResult<Option<Http2Frame>> {
+async fn _unused_read_frame_guard<S: AsyncRead + Unpin>(
+    s: &mut S,
+) -> NetResult<Option<Http2Frame>> {
     read_h2_frame(s, DEFAULT_MAX_FRAME_SIZE).await
 }

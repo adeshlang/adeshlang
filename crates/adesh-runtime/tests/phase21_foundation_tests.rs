@@ -18,10 +18,10 @@ use adesh_runtime::async_rt::{
 };
 use adesh_runtime::net::{
     AsyncDnsResolver, AsyncTlsListener, AsyncTlsStream, Connection, ConnectionState, DNS_CLASS_IN,
-    DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_CNAME, DnsConfig, MAX_UDP_DATAGRAM_BYTES,
-    NetTraceCategory, NetworkErrorKind, SecureStream, SocketConfig, TcpConnection, TcpServer,
-    TlsClientConfig, TlsServerConfig, UdpEndpoint, global_net_metrics, parse_dns_response,
-    redact_sensitive, split_host_port, validate_hostname,
+    DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_CNAME, DnsConfig, MAX_UDP_DATAGRAM_BYTES, NetTraceCategory,
+    NetworkErrorKind, SecureStream, SocketConfig, TcpConnection, TcpServer, TlsClientConfig,
+    TlsServerConfig, UdpEndpoint, global_net_metrics, parse_dns_response, redact_sensitive,
+    split_host_port, validate_hostname,
 };
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -30,9 +30,15 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 
 #[test]
 fn stage21_1_error_and_address_and_diagnostics() {
-    assert_eq!(split_host_port("127.0.0.1:8080").unwrap(), ("127.0.0.1".into(), 8080));
+    assert_eq!(
+        split_host_port("127.0.0.1:8080").unwrap(),
+        ("127.0.0.1".into(), 8080)
+    );
     assert_eq!(split_host_port("[::1]:9000").unwrap(), ("::1".into(), 9000));
-    assert_eq!(split_host_port("example.com:443").unwrap(), ("example.com".into(), 443));
+    assert_eq!(
+        split_host_port("example.com:443").unwrap(),
+        ("example.com".into(), 443)
+    );
     assert!(split_host_port("invalid_no_port").is_err());
     assert!(split_host_port("[::1").is_err());
     assert!(split_host_port(":8080").is_err());
@@ -77,7 +83,10 @@ fn stage21_1_tcp_client_server_ipv4_and_options_and_cancellation() {
 
         let srv = Arc::clone(&server);
         let server_task = global_runtime().spawn(async move {
-            let (mut conn, _peer) = srv.accept(Some(Duration::from_secs(5)), None).await.unwrap();
+            let (mut conn, _peer) = srv
+                .accept(Some(Duration::from_secs(5)), None)
+                .await
+                .unwrap();
             assert_eq!(conn.state(), ConnectionState::Connected);
             let mut buf = [0u8; 256];
             let n = conn.read_with_cancel(&mut buf, None).await.unwrap();
@@ -85,9 +94,11 @@ fn stage21_1_tcp_client_server_ipv4_and_options_and_cancellation() {
             conn.shutdown_graceful().await.unwrap();
         });
 
-        let mut cfg = SocketConfig::default();
-        cfg.nodelay = true;
-        cfg.read_timeout = Some(Duration::from_secs(3));
+        let cfg = SocketConfig {
+            nodelay: true,
+            read_timeout: Some(Duration::from_secs(3)),
+            ..SocketConfig::default()
+        };
         let mut client = TcpConnection::connect_addr(addr, cfg, None).await.unwrap();
         assert_eq!(client.peer_addr().unwrap(), addr);
         assert_eq!(client.state(), ConnectionState::Connected);
@@ -122,7 +133,11 @@ fn stage21_1_tcp_client_server_ipv4_and_options_and_cancellation() {
             sleep(Duration::from_millis(30)).await;
             tok2.cancel();
         });
-        let err = srv2.accept(Some(Duration::from_secs(5)), Some(&tok)).await.err().unwrap();
+        let err = srv2
+            .accept(Some(Duration::from_secs(5)), Some(&tok))
+            .await
+            .err()
+            .unwrap();
         assert_eq!(err.kind, NetworkErrorKind::Cancelled);
     });
 }
@@ -142,9 +157,14 @@ fn stage21_1_udp_ipv4_and_size_limit_and_timeout() {
         .unwrap();
         let b_addr = b.local_addr().unwrap();
 
-        a.send_to(b"udp-payload-21", b_addr, Some(Duration::from_secs(2)), None)
-            .await
-            .unwrap();
+        a.send_to(
+            b"udp-payload-21",
+            b_addr,
+            Some(Duration::from_secs(2)),
+            None,
+        )
+        .await
+        .unwrap();
         let mut buf = [0u8; 64];
         let (n, from) = b
             .recv_from(&mut buf, Some(Duration::from_secs(2)), None)
@@ -316,16 +336,20 @@ fn stage21_2_dns_mock_server_cache_ttl_dedup_and_malformed() {
         let mut handles = Vec::new();
         for _ in 0..8 {
             let r = Arc::clone(&resolver);
-            handles.push(global_runtime().spawn(async move {
-                r.lookup("service.adesh.test", None).await
-            }));
+            handles.push(
+                global_runtime().spawn(async move { r.lookup("service.adesh.test", None).await }),
+            );
         }
         for h in handles {
             let res = h.await.unwrap().unwrap();
-            assert!(res.addresses.contains(&IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42))));
-            assert!(res.addresses.contains(&IpAddr::V6(Ipv6Addr::new(
-                0x2001, 0xdb8, 0, 0, 0, 0, 0, 42
-            ))));
+            assert!(
+                res.addresses
+                    .contains(&IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42)))
+            );
+            assert!(
+                res.addresses
+                    .contains(&IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 42)))
+            );
             assert_eq!(res.cnames, vec!["alias.adesh.test".to_string()]);
         }
         assert_eq!(query_count.load(Ordering::Relaxed), 2);
@@ -342,15 +366,24 @@ fn stage21_2_dns_mock_server_cache_ttl_dedup_and_malformed() {
         assert_eq!(query_count.load(Ordering::Relaxed), 4);
 
         // 4. Negative caching for NXDOMAIN.
-        let nx = resolver.lookup("missing.adesh.test", None).await.unwrap_err();
+        let nx = resolver
+            .lookup("missing.adesh.test", None)
+            .await
+            .unwrap_err();
         assert_eq!(nx.kind, NetworkErrorKind::ResolveFailed);
         let q_before = query_count.load(Ordering::Relaxed);
-        let nx2 = resolver.lookup("missing.adesh.test", None).await.unwrap_err();
+        let nx2 = resolver
+            .lookup("missing.adesh.test", None)
+            .await
+            .unwrap_err();
         assert_eq!(nx2.kind, NetworkErrorKind::ResolveFailed);
         assert_eq!(query_count.load(Ordering::Relaxed), q_before);
 
         // 5. Malformed response rejected cleanly.
-        let bad = resolver.lookup("corrupt.adesh.test", None).await.unwrap_err();
+        let bad = resolver
+            .lookup("corrupt.adesh.test", None)
+            .await
+            .unwrap_err();
         assert_eq!(bad.kind, NetworkErrorKind::DnsError);
 
         stop.cancel();
@@ -365,7 +398,8 @@ struct TestPki {
 }
 
 fn generate_test_pki(san: &str, expired: bool) -> TestPki {
-    let mut ca_params = rcgen::CertificateParams::new(vec!["Adesh Test Root CA".to_string()]).unwrap();
+    let mut ca_params =
+        rcgen::CertificateParams::new(vec!["Adesh Test Root CA".to_string()]).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let ca_cert = ca_params.self_signed(&ca_key).unwrap();
@@ -448,7 +482,10 @@ fn stage21_3_tls_valid_alpn_and_security_rejections() {
             .unwrap();
         assert!(tls_client.peer_verified());
         assert_eq!(tls_client.alpn_protocol().as_deref(), Some("h2"));
-        assert!(matches!(tls_client.tls_version(), Some("TLSv1.3" | "TLSv1.2")));
+        assert!(matches!(
+            tls_client.tls_version(),
+            Some("TLSv1.3" | "TLSv1.2")
+        ));
 
         tls_client.write_all(b"secure-ping").await.unwrap();
         tls_client.flush().await.unwrap();
@@ -482,10 +519,8 @@ fn stage21_3_tls_valid_alpn_and_security_rejections() {
         let _ = srv_task.await;
 
         // 2. Expired certificate MUST fail with CertificateError.
-        let exp_srv_cfg = TlsServerConfig::from_pem(
-            expired_pki.server_cert_pem,
-            expired_pki.server_key_pem,
-        );
+        let exp_srv_cfg =
+            TlsServerConfig::from_pem(expired_pki.server_cert_pem, expired_pki.server_key_pem);
         let exp_listener = Arc::new(
             AsyncTlsListener::bind(
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),

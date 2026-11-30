@@ -163,7 +163,13 @@ impl NetworkError {
 impl fmt::Display for NetworkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.os_code {
-            Some(os) => write!(f, "[{}] {} (os error {})", self.kind.code(), self.message, os),
+            Some(os) => write!(
+                f,
+                "[{}] {} (os error {})",
+                self.kind.code(),
+                self.message,
+                os
+            ),
             None => write!(f, "[{}] {}", self.kind.code(), self.message),
         }
     }

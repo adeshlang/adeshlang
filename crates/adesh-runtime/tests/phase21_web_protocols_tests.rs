@@ -49,14 +49,14 @@ fn loopback_ephemeral() -> SocketAddr {
 }
 
 fn tls_client_with_ca(ca_pem: &str, alpn: Vec<Vec<u8>>) -> TlsClientConfig {
-    let mut cfg = TlsClientConfig::default();
-    cfg.custom_ca_pems.push(ca_pem.as_bytes().to_vec());
+    let mut cfg = TlsClientConfig::default().with_custom_ca_pem(ca_pem.as_bytes().to_vec());
     cfg.alpn_protocols = alpn;
     cfg
 }
 
 fn tls_server_with_alpn(cert_pem: &str, key_pem: &str, alpn: Vec<Vec<u8>>) -> TlsServerConfig {
-    let mut cfg = TlsServerConfig::from_pem(cert_pem.as_bytes().to_vec(), key_pem.as_bytes().to_vec());
+    let mut cfg =
+        TlsServerConfig::from_pem(cert_pem.as_bytes().to_vec(), key_pem.as_bytes().to_vec());
     cfg.alpn_protocols = alpn;
     cfg
 }
@@ -90,16 +90,14 @@ fn test_http1_parser_security_hardening() {
     // Smuggling: conflicting Content-Length + Transfer-Encoding rejected
     let raw_smuggle =
         b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n";
-    let (_, _, _, _, headers) =
-        parse_request_and_headers(raw_smuggle).expect("header syntax ok");
+    let (_, _, _, _, headers) = parse_request_and_headers(raw_smuggle).expect("header syntax ok");
     let err = determine_body_framing(&headers, true, None, Some("POST")).unwrap_err();
     assert_eq!(err.kind, NetworkErrorKind::HttpProtocolError);
 
     // Duplicate conflicting Content-Length rejected
     let raw_dup_cl =
         b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n";
-    let (_, _, _, _, headers) =
-        parse_request_and_headers(raw_dup_cl).expect("header syntax ok");
+    let (_, _, _, _, headers) = parse_request_and_headers(raw_dup_cl).expect("header syntax ok");
     assert_eq!(
         determine_body_framing(&headers, true, None, Some("POST"))
             .unwrap_err()
@@ -109,7 +107,9 @@ fn test_http1_parser_security_hardening() {
 
     // Whitespace before header colon rejected (RFC 9112 §5.1)
     assert_eq!(
-        parse_header_lines(&["Host : example.com"]).unwrap_err().kind,
+        parse_header_lines(&["Host : example.com"])
+            .unwrap_err()
+            .kind,
         NetworkErrorKind::HttpProtocolError
     );
 
@@ -154,7 +154,11 @@ fn test_http1_client_server_full_features_and_pooling() {
     rt.block_on(async {
         let mut router = HttpRouter::new();
         router.route("GET", "/hello/:name", |req| async move {
-            let name = req.params.get("name").map(String::as_str).unwrap_or("world");
+            let name = req
+                .params
+                .get("name")
+                .map(String::as_str)
+                .unwrap_or("world");
             let q = req.query.clone().unwrap_or_default();
             let mut resp = HttpResponse::text(200, format!("hello {name} q={q}"));
             let _ = resp.headers.insert("X-Method", req.method.clone());
@@ -185,7 +189,9 @@ fn test_http1_client_server_full_features_and_pooling() {
         router.route("GET", "/large", |_req| async move {
             let data: Vec<u8> = (0..(192 * 1024)).map(|i| (i % 251) as u8).collect();
             let mut resp = HttpResponse::new(200, data);
-            let _ = resp.headers.insert("Content-Type", "application/octet-stream");
+            let _ = resp
+                .headers
+                .insert("Content-Type", "application/octet-stream");
             resp
         });
         router.route("POST", "/redir-303", |_req| async move {
@@ -229,8 +235,12 @@ fn test_http1_client_server_full_features_and_pooling() {
             HttpResponse::text(200, format!("auth={has_auth},cookie={has_cookie}"))
         });
         let target_server = Arc::new(
-            HttpServer::bind(loopback_ephemeral(), HttpServerConfig::default(), target_router)
-                .expect("bind target server"),
+            HttpServer::bind(
+                loopback_ephemeral(),
+                HttpServerConfig::default(),
+                target_router,
+            )
+            .expect("bind target server"),
         );
         let target_addr = target_server.local_addr().expect("target addr");
 
@@ -245,8 +255,12 @@ fn test_http1_client_server_full_features_and_pooling() {
             }
         });
         let origin_server = Arc::new(
-            HttpServer::bind(loopback_ephemeral(), HttpServerConfig::default(), origin_router)
-                .expect("bind origin server"),
+            HttpServer::bind(
+                loopback_ephemeral(),
+                HttpServerConfig::default(),
+                origin_router,
+            )
+            .expect("bind origin server"),
         );
         let origin_addr = origin_server.local_addr().expect("origin addr");
 
@@ -312,7 +326,10 @@ fn test_http1_client_server_full_features_and_pooling() {
 
         // 5. Streaming download (incremental chunks)
         let mut stream_resp = client
-            .send_streaming(HttpRequest::new("GET", format!("http://{addr}/large")), None)
+            .send_streaming(
+                HttpRequest::new("GET", format!("http://{addr}/large")),
+                None,
+            )
             .await
             .expect("streaming download");
         assert_eq!(stream_resp.status, 200);
@@ -449,9 +466,11 @@ fn test_https_client_and_server() {
             let _ = s.run().await;
         });
 
-        let mut cfg = HttpClientConfig::default();
-        cfg.tls = tls_client_with_ca(&ca_pem, vec![b"http/1.1".to_vec()]);
-        cfg.redirect_policy = RedirectPolicy::None;
+        let cfg = HttpClientConfig {
+            tls: tls_client_with_ca(&ca_pem, vec![b"http/1.1".to_vec()]),
+            redirect_policy: RedirectPolicy::None,
+            ..HttpClientConfig::default()
+        };
         let client = HttpClient::new(cfg);
 
         let resp = client
@@ -541,8 +560,7 @@ fn test_http2_tls_alpn_multiplexing_flow_control_and_cancel() {
         });
 
         let server = Arc::new(
-            Http2Server::bind_tls(loopback_ephemeral(), srv_tls, router)
-                .expect("bind h2 server"),
+            Http2Server::bind_tls(loopback_ephemeral(), srv_tls, router).expect("bind h2 server"),
         );
         let addr = server.local_addr().expect("addr");
         let s = Arc::clone(&server);
@@ -761,7 +779,7 @@ fn test_websocket_ws_wss_fragmentation_and_multi_client() {
 
         let srv_task = global_runtime().spawn(async move {
             while let Ok((mut conn, _peer)) = srv_ref.accept(None, None).await {
-                let _ = global_runtime().spawn(async move {
+                drop(global_runtime().spawn(async move {
                     while let Ok(msg) = conn.recv(None).await {
                         match msg {
                             WsMessage::Text(t) => {
@@ -774,7 +792,7 @@ fn test_websocket_ws_wss_fragmentation_and_multi_client() {
                             _ => {}
                         }
                     }
-                });
+                }));
             }
         });
 
@@ -884,8 +902,10 @@ fn test_websocket_ws_wss_fragmentation_and_multi_client() {
             }
         });
 
-        let mut wss_cfg = WsConfig::default();
-        wss_cfg.tls = tls_client_with_ca(&ca_pem, vec![]);
+        let wss_cfg = WsConfig {
+            tls: tls_client_with_ca(&ca_pem, vec![]),
+            ..WsConfig::default()
+        };
         let mut wss_client = WebSocketConnection::connect(
             &format!("wss://localhost:{wss_port}/ws"),
             &HttpHeaders::new(),

@@ -197,8 +197,8 @@ fn http_resp_store() -> &'static NetHandleStore<HttpResponse> {
     S.get_or_init(NetHandleStore::new)
 }
 
-fn http_stream_resp_store() -> &'static NetHandleStore<Arc<AsyncMutex<Option<StreamingHttpResponse>>>>
-{
+fn http_stream_resp_store()
+-> &'static NetHandleStore<Arc<AsyncMutex<Option<StreamingHttpResponse>>>> {
     static S: OnceLock<NetHandleStore<Arc<AsyncMutex<Option<StreamingHttpResponse>>>>> =
         OnceLock::new();
     S.get_or_init(NetHandleStore::new)
@@ -324,7 +324,11 @@ pub extern "C" fn adesh_net_tcp_listen_addr(addr_h: u64, backlog: i64, max_conns
         if backlog > 0 {
             cfg.backlog = backlog as i32;
         }
-        let max_c = if max_conns > 0 { max_conns as usize } else { 1024 };
+        let max_c = if max_conns > 0 {
+            max_conns as usize
+        } else {
+            1024
+        };
         match TcpServer::bind(addr, cfg, max_c) {
             Ok(srv) => tcp_srv_store().insert(Arc::new(srv)),
             Err(e) => record_err(e),
@@ -336,7 +340,9 @@ pub extern "C" fn adesh_net_tcp_listen_addr(addr_h: u64, backlog: i64, max_conns
 pub extern "C" fn adesh_net_tcp_server_port(srv_h: i64) -> i64 {
     ffi_i64(|| {
         tcp_srv_store()
-            .with_ref(srv_h, |s| s.local_addr().map(|a| a.port() as i64).unwrap_or(-1))
+            .with_ref(srv_h, |s| {
+                s.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+            })
             .unwrap_or(-1)
     })
 }
@@ -433,10 +439,7 @@ pub extern "C" fn adesh_net_tcp_peer_addr(conn_h: i64) -> i64 {
         };
         let s = global_runtime().block_on(async move {
             let guard = conn.lock().await;
-            guard
-                .peer_addr()
-                .map(|a| a.to_string())
-                .unwrap_or_default()
+            guard.peer_addr().map(|a| a.to_string()).unwrap_or_default()
         });
         write_str(s)
     })
@@ -508,7 +511,9 @@ pub extern "C" fn adesh_net_udp_bind_addr(addr_h: u64) -> i64 {
 pub extern "C" fn adesh_net_udp_ep_port(ep_h: i64) -> i64 {
     ffi_i64(|| {
         udp_ep_store()
-            .with_ref(ep_h, |ep| ep.local_addr().map(|a| a.port() as i64).unwrap_or(-1))
+            .with_ref(ep_h, |ep| {
+                ep.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+            })
             .unwrap_or(-1)
     })
 }
@@ -570,7 +575,13 @@ pub extern "C" fn adesh_net_udp_set_broadcast(ep_h: i64, enabled: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_net_udp_ep_close(ep_h: i64) -> i64 {
-    ffi_i64(|| if udp_ep_store().remove(ep_h).is_some() { 0 } else { -1 })
+    ffi_i64(|| {
+        if udp_ep_store().remove(ep_h).is_some() {
+            0
+        } else {
+            -1
+        }
+    })
 }
 
 // ===========================================================================
@@ -667,7 +678,11 @@ pub extern "C" fn adesh_dns_lookup_v6(host_h: u64) -> i64 {
 pub extern "C" fn adesh_dns_validate_hostname(host_h: u64) -> i64 {
     ffi_i64(|| {
         let host = read_str(host_h);
-        if validate_hostname(&host).is_ok() { 1 } else { 0 }
+        if validate_hostname(&host).is_ok() {
+            1
+        } else {
+            0
+        }
     })
 }
 
@@ -758,7 +773,13 @@ pub extern "C" fn adesh_tls_client_config_set_timeout(cfg_h: i64, timeout_ms: i6
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_tls_client_config_drop(cfg_h: i64) -> i64 {
-    ffi_i64(|| if tls_cfg_store().remove(cfg_h).is_some() { 0 } else { -1 })
+    ffi_i64(|| {
+        if tls_cfg_store().remove(cfg_h).is_some() {
+            0
+        } else {
+            -1
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -797,7 +818,10 @@ pub extern "C" fn adesh_tls_connect(host_h: u64, port: i64, cfg_h: i64, cancel_h
             }
             let Some(tcp_conn) = tcp else {
                 return record_err(last_e.unwrap_or_else(|| {
-                    NetworkError::new(NetworkErrorKind::ConnectionRefused, "TLS TCP connect failed")
+                    NetworkError::new(
+                        NetworkErrorKind::ConnectionRefused,
+                        "TLS TCP connect failed",
+                    )
                 }));
             };
             match AsyncTlsStream::connect_over_tcp(tcp_conn, &host, &cfg, cancel.as_ref()).await {
@@ -910,16 +934,17 @@ pub extern "C" fn adesh_tls_shutdown(stream_h: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_tls_close(stream_h: i64) -> i64 {
-    ffi_i64(|| if tls_stream_store().remove(stream_h).is_some() { 0 } else { -1 })
+    ffi_i64(|| {
+        if tls_stream_store().remove(stream_h).is_some() {
+            0
+        } else {
+            -1
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn adesh_tls_listen_pem(
-    addr_h: u64,
-    cert_h: u64,
-    key_h: u64,
-    alpn_h: u64,
-) -> i64 {
+pub extern "C" fn adesh_tls_listen_pem(addr_h: u64, cert_h: u64, key_h: u64, alpn_h: u64) -> i64 {
     ffi_i64(|| {
         let addr_str = read_str(addr_h);
         let Ok(addr) = addr_str.parse::<SocketAddr>() else {
@@ -957,11 +982,15 @@ pub extern "C" fn adesh_tls_listen_files(
         };
         let cert_pem = match std::fs::read(read_str(cert_path_h)) {
             Ok(b) => b,
-            Err(e) => return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError)),
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
         };
         let key_pem = match std::fs::read(read_str(key_path_h)) {
             Ok(b) => b,
-            Err(e) => return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError)),
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
         };
         let mut cfg = TlsServerConfig::from_pem(cert_pem, key_pem);
         cfg.alpn_protocols = parse_alpn_csv(&read_str(alpn_h));
@@ -976,7 +1005,9 @@ pub extern "C" fn adesh_tls_listen_files(
 pub extern "C" fn adesh_tls_listener_port(listener_h: i64) -> i64 {
     ffi_i64(|| {
         tls_listener_store()
-            .with_ref(listener_h, |l| l.local_addr().map(|a| a.port() as i64).unwrap_or(-1))
+            .with_ref(listener_h, |l| {
+                l.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+            })
             .unwrap_or(-1)
     })
 }
@@ -1022,7 +1053,9 @@ pub extern "C" fn adesh_http_client_new() -> i64 {
 pub extern "C" fn adesh_http_client_with_ca_pem(ca_pem_h: u64) -> i64 {
     ffi_i64(|| {
         let mut cfg = HttpClientConfig::default();
-        cfg.tls.custom_ca_pems.push(runtime_handle_to_bytes(ca_pem_h));
+        cfg.tls
+            .custom_ca_pems
+            .push(runtime_handle_to_bytes(ca_pem_h));
         http_client_store().insert(Arc::new(HttpClient::new(cfg)))
     })
 }
@@ -1264,7 +1297,10 @@ pub extern "C" fn adesh_http_request_send_chunked(
             .collect();
         let cancel = lookup_cancel_token(cancel_h);
         spawn_net_future(async move {
-            match client.send_chunked_upload(req, chunks, cancel.as_ref()).await {
+            match client
+                .send_chunked_upload(req, chunks, cancel.as_ref())
+                .await
+            {
                 Ok(resp) => http_resp_store().insert(resp),
                 Err(e) => record_err(e),
             }
@@ -1372,7 +1408,13 @@ pub extern "C" fn adesh_http_response_duration_ms(resp_h: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_http_response_close(resp_h: i64) -> i64 {
-    ffi_i64(|| if http_resp_store().remove(resp_h).is_some() { 0 } else { -1 })
+    ffi_i64(|| {
+        if http_resp_store().remove(resp_h).is_some() {
+            0
+        } else {
+            -1
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1389,11 +1431,7 @@ pub extern "C" fn adesh_http_stream_status(sresp_h: i64) -> i64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn adesh_http_stream_read_chunk(
-    sresp_h: i64,
-    max_bytes: i64,
-    cancel_h: i64,
-) -> i64 {
+pub extern "C" fn adesh_http_stream_read_chunk(sresp_h: i64, max_bytes: i64, cancel_h: i64) -> i64 {
     ffi_i64(|| {
         let Some(sr) = http_stream_resp_store().with_ref(sresp_h, Arc::clone) else {
             return register_rust_future(async { write_str(String::new()) });
@@ -1514,7 +1552,10 @@ pub extern "C" fn adesh_http_server_route_echo(
                     let out = if hdr_custom.is_empty() {
                         format!("{} {} {}", req.method, req.path, body_s)
                     } else {
-                        format!("{} {} [X-Custom={}] {}", req.method, req.path, hdr_custom, body_s)
+                        format!(
+                            "{} {} [X-Custom={}] {}",
+                            req.method, req.path, hdr_custom, body_s
+                        )
                     };
                     let mut resp = HttpResponse::text(200, out.trim_end().to_string());
                     if let Some(ct) = req.headers.get("Content-Type") {
@@ -1574,9 +1615,9 @@ pub extern "C" fn adesh_http_server_start(router_h: i64, addr_h: u64) -> i64 {
         };
         let port = srv.local_addr().map(|a| a.port()).unwrap_or(0);
         let srv_bg = Arc::clone(&srv);
-        let _ = global_runtime().spawn(async move {
+        drop(global_runtime().spawn(async move {
             let _ = srv_bg.run().await;
-        });
+        }));
         running_http1_store().insert(RunningHttp1Server { server: srv, port })
     })
 }
@@ -1601,11 +1642,15 @@ pub extern "C" fn adesh_http_server_start_tls_files(
         };
         let cert_pem = match std::fs::read(read_str(cert_path_h)) {
             Ok(b) => b,
-            Err(e) => return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError)),
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
         };
         let key_pem = match std::fs::read(read_str(key_path_h)) {
             Ok(b) => b,
-            Err(e) => return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError)),
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
         };
         let mut tls_cfg = TlsServerConfig::from_pem(cert_pem, key_pem);
         tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -1615,9 +1660,9 @@ pub extern "C" fn adesh_http_server_start_tls_files(
         };
         let port = srv.local_addr().map(|a| a.port()).unwrap_or(0);
         let srv_bg = Arc::clone(&srv);
-        let _ = global_runtime().spawn(async move {
+        drop(global_runtime().spawn(async move {
             let _ = srv_bg.run().await;
-        });
+        }));
         running_http1_store().insert(RunningHttp1Server { server: srv, port })
     })
 }
@@ -1830,9 +1875,9 @@ pub extern "C" fn adesh_h2_server_start_h2c(router_h: i64, addr_h: u64) -> i64 {
         };
         let port = srv.local_addr().map(|a| a.port()).unwrap_or(0);
         let srv_bg = Arc::clone(&srv);
-        let _ = global_runtime().spawn(async move {
+        drop(global_runtime().spawn(async move {
             let _ = srv_bg.run().await;
-        });
+        }));
         running_h2_store().insert(RunningH2Server { server: srv, port })
     })
 }
@@ -1857,11 +1902,15 @@ pub extern "C" fn adesh_h2_server_start_tls_files(
         };
         let cert_pem = match std::fs::read(read_str(cert_path_h)) {
             Ok(b) => b,
-            Err(e) => return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError)),
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
         };
         let key_pem = match std::fs::read(read_str(key_path_h)) {
             Ok(b) => b,
-            Err(e) => return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError)),
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
         };
         let mut tls_cfg = TlsServerConfig::from_pem(cert_pem, key_pem);
         tls_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -1871,9 +1920,9 @@ pub extern "C" fn adesh_h2_server_start_tls_files(
         };
         let port = srv.local_addr().map(|a| a.port()).unwrap_or(0);
         let srv_bg = Arc::clone(&srv);
-        let _ = global_runtime().spawn(async move {
+        drop(global_runtime().spawn(async move {
             let _ = srv_bg.run().await;
-        });
+        }));
         running_h2_store().insert(RunningH2Server { server: srv, port })
     })
 }
@@ -2078,11 +2127,15 @@ pub extern "C" fn adesh_ws_server_bind_tls_files(
         };
         let cert_pem = match std::fs::read(read_str(cert_path_h)) {
             Ok(b) => b,
-            Err(e) => return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError)),
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
         };
         let key_pem = match std::fs::read(read_str(key_path_h)) {
             Ok(b) => b,
-            Err(e) => return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError)),
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
         };
         let tls_cfg = TlsServerConfig::from_pem(cert_pem, key_pem);
         match WebSocketServer::bind_tls(addr, &tls_cfg, WsConfig::default()) {
@@ -2096,7 +2149,9 @@ pub extern "C" fn adesh_ws_server_bind_tls_files(
 pub extern "C" fn adesh_ws_server_port(srv_h: i64) -> i64 {
     ffi_i64(|| {
         ws_srv_store()
-            .with_ref(srv_h, |s| s.local_addr().map(|a| a.port() as i64).unwrap_or(-1))
+            .with_ref(srv_h, |s| {
+                s.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+            })
             .unwrap_or(-1)
     })
 }

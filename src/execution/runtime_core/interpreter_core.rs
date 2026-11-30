@@ -8820,10 +8820,7 @@ impl Interpreter {
                         ));
                     }
                 }
-                if path == "WebSocket"
-                    || path == "std:WebSocket"
-                    || path == "websocket"
-                {
+                if path == "WebSocket" || path == "std:WebSocket" || path == "websocket" {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let ws_val = crate::runtime::stdlib_src::http::websocket::api::build_websocket_module_object();
@@ -9520,10 +9517,7 @@ impl Interpreter {
                         ));
                     }
                 }
-                if path == "WebSocket"
-                    || path == "std:WebSocket"
-                    || path == "websocket"
-                {
+                if path == "WebSocket" || path == "std:WebSocket" || path == "websocket" {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let ws_val = crate::runtime::stdlib_src::http::websocket::api::build_websocket_module_object();
@@ -10402,10 +10396,7 @@ impl Interpreter {
                         ));
                     }
                 }
-                if path == "WebSocket"
-                    || path == "std:WebSocket"
-                    || path == "websocket"
-                {
+                if path == "WebSocket" || path == "std:WebSocket" || path == "websocket" {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let ws_val = crate::runtime::stdlib_src::http::websocket::api::build_websocket_module_object();
