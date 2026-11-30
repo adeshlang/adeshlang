@@ -287,6 +287,8 @@ pub struct AsyncTlsStream {
     verified: bool,
     state: ConnectionState,
     read_eof: bool,
+    read_buf: Vec<u8>,
+    read_pos: usize,
     write_buf: Vec<u8>,
     write_pos: usize,
 }
@@ -316,6 +318,8 @@ impl AsyncTlsStream {
             verified: config.is_verification_enabled(),
             state: ConnectionState::Connecting,
             read_eof: false,
+            read_buf: Vec::new(),
+            read_pos: 0,
             write_buf: Vec::with_capacity(8192),
             write_pos: 0,
         };
@@ -371,6 +375,8 @@ impl AsyncTlsStream {
             verified: true,
             state: ConnectionState::Connecting,
             read_eof: false,
+            read_buf: Vec::new(),
+            read_pos: 0,
             write_buf: Vec::with_capacity(8192),
             write_pos: 0,
         };
@@ -405,6 +411,30 @@ impl AsyncTlsStream {
         }
     }
 
+    /// Feed any buffered ciphertext in `read_buf` into rustls without dropping trailing bytes.
+    fn feed_read_buf_into_tls(&mut self) -> Result<bool, rustls::Error> {
+        let mut progressed = false;
+        while self.read_pos < self.read_buf.len() {
+            let mut slice = &self.read_buf[self.read_pos..];
+            let before = slice.len();
+            match self.tls.read_tls(&mut slice) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let consumed = before - slice.len();
+                    self.read_pos += consumed;
+                    progressed = true;
+                    self.tls.process_new_packets()?;
+                }
+                Err(_) => break,
+            }
+        }
+        if self.read_pos >= self.read_buf.len() {
+            self.read_buf.clear();
+            self.read_pos = 0;
+        }
+        Ok(progressed)
+    }
+
     /// Drive the Sans-I/O rustls state machine until `is_handshaking()` is false.
     async fn complete_handshake(&mut self) -> NetResult<()> {
         let mut read_tmp = [0u8; 16_384];
@@ -413,6 +443,13 @@ impl AsyncTlsStream {
             self.flush_tls_output_async().await?;
             if !self.tls.is_handshaking() {
                 break;
+            }
+            if self.read_pos < self.read_buf.len() {
+                if let Err(err) = self.feed_read_buf_into_tls() {
+                    let _ = self.flush_tls_output_async().await;
+                    return Err(map_rustls_error(&err));
+                }
+                continue;
             }
             if self.tls.wants_read() {
                 let n = self
@@ -426,11 +463,8 @@ impl AsyncTlsStream {
                         "unexpected EOF during TLS handshake",
                     ));
                 }
-                let mut slice = &read_tmp[..n];
-                self.tls.read_tls(&mut slice).map_err(|e| {
-                    NetworkError::new(NetworkErrorKind::TlsError, format!("TLS read_tls error: {e}"))
-                })?;
-                if let Err(err) = self.tls.process_new_packets() {
+                self.read_buf.extend_from_slice(&read_tmp[..n]);
+                if let Err(err) = self.feed_read_buf_into_tls() {
                     // Best-effort flush of alert record before returning error.
                     let _ = self.flush_tls_output_async().await;
                     return Err(map_rustls_error(&err));
@@ -534,6 +568,21 @@ impl AsyncRead for AsyncTlsStream {
                 let _ = self.poll_flush_write_buf(cx);
             }
 
+            // 1b. If we have buffered ciphertext left over from a previous read, feed it first.
+            if self.read_pos < self.read_buf.len() {
+                match self.feed_read_buf_into_tls() {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(err) => {
+                        self.state = ConnectionState::Faulted;
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            map_rustls_error(&err).to_string(),
+                        )));
+                    }
+                }
+            }
+
             // 2. Read encrypted records from underlying Phase 20 TcpConnection.
             let mut raw = [0u8; 16_384];
             match Pin::new(&mut self.tcp).poll_read(cx, &mut raw) {
@@ -560,12 +609,8 @@ impl AsyncRead for AsyncTlsStream {
                     }
                 }
                 Poll::Ready(Ok(n)) => {
-                    let mut slice = &raw[..n];
-                    if let Err(e) = self.tls.read_tls(&mut slice) {
-                        self.state = ConnectionState::Faulted;
-                        return Poll::Ready(Err(e));
-                    }
-                    if let Err(err) = self.tls.process_new_packets() {
+                    self.read_buf.extend_from_slice(&raw[..n]);
+                    if let Err(err) = self.feed_read_buf_into_tls() {
                         self.state = ConnectionState::Faulted;
                         return Poll::Ready(Err(io::Error::new(
                             io::ErrorKind::InvalidData,
