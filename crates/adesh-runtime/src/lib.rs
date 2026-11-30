@@ -20,6 +20,7 @@ pub mod backtrace;
 pub mod concurrency_v2;
 pub mod native_abi;
 pub mod native_output;
+pub mod net;
 pub mod panic;
 pub mod platform;
 pub mod plugin;
@@ -2094,7 +2095,26 @@ pub unsafe extern "C" fn aot_make_string(string_ptr: *const c_char) -> u64 {
     })
 }
 
-/// Extract UTF-8 bytes from either a runtime string handle or a raw C-string pointer.
+type ExternalStringResolverFn = fn(u64) -> Option<Vec<u8>>;
+type ExternalStringAllocatorFn = fn(String) -> u64;
+
+static EXTERNAL_STRING_RESOLVER: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static EXTERNAL_STRING_ALLOCATOR: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Register optional host callbacks so in-process hosts (such as NJIT) can
+/// seamlessly share string handles with `adesh_runtime` C-ABI functions.
+pub fn register_external_string_hooks(
+    resolver: ExternalStringResolverFn,
+    allocator: ExternalStringAllocatorFn,
+) {
+    EXTERNAL_STRING_RESOLVER.store(resolver as *mut (), Ordering::Release);
+    EXTERNAL_STRING_ALLOCATOR.store(allocator as *mut (), Ordering::Release);
+}
+
+/// Extract UTF-8 bytes from either a runtime string handle, an optional host
+/// string handle table, or a raw C-string pointer.
 pub(crate) fn runtime_handle_to_bytes(handle: u64) -> Vec<u8> {
     if handle == 0 {
         return Vec::new();
@@ -2108,6 +2128,15 @@ pub(crate) fn runtime_handle_to_bytes(handle: u64) -> Vec<u8> {
             };
         }
     }
+    let ext = EXTERNAL_STRING_RESOLVER.load(Ordering::Acquire);
+    if !ext.is_null() {
+        // SAFETY: `EXTERNAL_STRING_RESOLVER` is only populated via
+        // `register_external_string_hooks` with a valid `ExternalStringResolverFn`.
+        let resolver: ExternalStringResolverFn = unsafe { std::mem::transmute(ext) };
+        if let Some(bytes) = resolver(handle) {
+            return bytes;
+        }
+    }
     try_cstr_abi_string(handle)
         .map(String::into_bytes)
         .unwrap_or_default()
@@ -2115,6 +2144,13 @@ pub(crate) fn runtime_handle_to_bytes(handle: u64) -> Vec<u8> {
 
 /// Store a Rust `String` as a tracked Adesh runtime string handle.
 pub(crate) fn runtime_string_to_handle(s: String) -> u64 {
+    let ext = EXTERNAL_STRING_ALLOCATOR.load(Ordering::Acquire);
+    if !ext.is_null() {
+        // SAFETY: `EXTERNAL_STRING_ALLOCATOR` is only populated via
+        // `register_external_string_hooks` with a valid `ExternalStringAllocatorFn`.
+        let allocator: ExternalStringAllocatorFn = unsafe { std::mem::transmute(ext) };
+        return allocator(s);
+    }
     aot_store_value(RuntimeValue::String(s))
 }
 

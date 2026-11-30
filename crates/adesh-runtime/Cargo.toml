@@ -26,3 +26,14 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+socket2 = { version = "0.5", features = ["all"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.7"
+rustls-pemfile = "2.1"
+webpki-roots = "0.26"
+rustls-native-certs = "0.7"
+sha1 = "0.10"
+base64 = "0.22"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rcgen = "0.13"

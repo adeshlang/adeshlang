@@ -335,6 +335,28 @@ impl OsApiRouter {
             return Some("bcryptprimitives.dll");
         }
 
+        // ── Exact-match: crypt32.dll — Windows root certificate store (rustls-native-certs) ─
+        const CRYPT32_EXACT: &[&str] = &[
+            "CertOpenSystemStoreW",
+            "CertOpenSystemStoreA",
+            "CertOpenStore",
+            "CertCloseStore",
+            "CertEnumCertificatesInStore",
+            "CertFreeCertificateContext",
+            "CertDuplicateCertificateContext",
+            "CertGetEnhancedKeyUsage",
+            "CertGetCertificateContextProperty",
+            "CertVerifyCertificateChainPolicy",
+            "CertGetCertificateChain",
+            "CertFreeCertificateChain",
+            "CryptQueryObject",
+        ];
+        static CRYPT32_SET: LazyLock<HashSet<&'static str>> =
+            LazyLock::new(|| CRYPT32_EXACT.iter().copied().collect());
+        if in_set(&CRYPT32_SET, clean, raw) {
+            return Some("crypt32.dll");
+        }
+
         // ── Exact-match: ws2_32.dll — socket functions ───────────────────────
         const WS2_EXACT: &[&str] = &[
             "socket",
@@ -1736,12 +1758,12 @@ impl OsApiRouter {
     /// not a libSystem export. Prefixes mirror the AOT driver's
     /// `-framework CoreFoundation/Security/SystemConfiguration` set.
     fn macho_framework_for(clean: &str) -> Option<&'static str> {
-        // CoreFoundation: CFRelease, CFString*, CFAllocator*, CFDictionary*, …
-        if clean.starts_with("CF") {
+        // CoreFoundation: CFRelease, CFString*, kCFAllocatorDefault, …
+        if clean.starts_with("CF") || clean.starts_with("kCF") {
             return Some(Self::MACHO_COREFOUNDATION);
         }
-        // Security.framework: SecRandomCopyBytes, SecKeychain*, SecItem*, …
-        if clean.starts_with("Sec") {
+        // Security.framework: SecRandomCopyBytes, SecKeychain*, SecTrust*, kSec*, …
+        if clean.starts_with("Sec") || clean.starts_with("kSec") {
             return Some(Self::MACHO_SECURITY);
         }
         // SystemConfiguration: SCDynamicStoreCopyProxies, SCNetworkReachability*, …

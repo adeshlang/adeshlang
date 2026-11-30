@@ -80,6 +80,17 @@ impl AsyncTcpListener {
         })
     }
 
+    /// Wrap an existing `std::net::TcpListener` registered on a specific reactor.
+    pub fn from_std_on(inner: TcpListener, reactor: &'static IoReactor) -> io::Result<Self> {
+        inner.set_nonblocking(true)?;
+        let token = reactor.register(raw_handle_tcp_listener(&inner), Interest::READABLE)?;
+        Ok(Self {
+            inner,
+            token,
+            reactor,
+        })
+    }
+
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.inner.local_addr()
     }
@@ -214,6 +225,10 @@ impl AsyncTcpStream {
     pub fn shutdown_write(&self) -> io::Result<()> {
         self.inner.shutdown(Shutdown::Write)
     }
+
+    pub fn inner_ref(&self) -> &TcpStream {
+        &self.inner
+    }
 }
 
 impl AsyncRead for AsyncTcpStream {
@@ -327,6 +342,21 @@ impl AsyncUdpSocket {
             token,
             reactor,
         })
+    }
+
+    /// Wrap an existing `std::net::UdpSocket` registered on a specific reactor.
+    pub fn from_std_on(inner: UdpSocket, reactor: &'static IoReactor) -> io::Result<Self> {
+        inner.set_nonblocking(true)?;
+        let token = reactor.register(raw_handle_udp(&inner), Interest::BOTH)?;
+        Ok(Self {
+            inner,
+            token,
+            reactor,
+        })
+    }
+
+    pub fn inner_ref(&self) -> &UdpSocket {
+        &self.inner
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
