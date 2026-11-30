@@ -7,7 +7,7 @@ use super::query::QueryParams;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct URL {
-    pub(crate) components: ParsedURLComponents,
+    pub components: ParsedURLComponents,
 }
 
 impl URL {

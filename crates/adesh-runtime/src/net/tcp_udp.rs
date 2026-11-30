@@ -21,9 +21,10 @@ use crate::async_rt::net::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket};
 use crate::async_rt::scope::AsyncCancellationToken;
 use crate::net::diagnostics::{NetTraceCategory, global_net_metrics};
 use crate::net::error::{NetResult, NetworkError, NetworkErrorKind};
+use crate::net::policy::{IpAddress, current_network_policy};
 use crate::net::transport::{
-    AsyncDatagram, Connection, ConnectionState, Listener, SocketConfig, read_some_stream,
-    run_with_timeout_and_cancel, write_all_stream,
+    AsyncDatagram, Connection, ConnectionState, Listener, SocketConfig, read_exact_stream,
+    read_some_stream, run_with_timeout_and_cancel, write_all_stream,
 };
 
 /// Maximum safe IPv4 UDP datagram payload size.
@@ -132,6 +133,7 @@ impl TcpConnection {
     }
 
     async fn connect_addr_inner(addr: SocketAddr, config: SocketConfig) -> NetResult<Self> {
+        current_network_policy().validate_socket_addr(addr)?;
         let domain = match addr {
             SocketAddr::V4(_) => Domain::IPV4,
             SocketAddr::V6(_) => Domain::IPV6,
@@ -232,6 +234,52 @@ impl TcpConnection {
 
     pub fn set_write_timeout(&mut self, dur: Option<Duration>) {
         self.config.write_timeout = dur;
+    }
+
+    pub fn set_nodelay(&mut self, nodelay: bool) -> NetResult<()> {
+        self.config.nodelay = nodelay;
+        self.stream
+            .inner_ref()
+            .set_nodelay(nodelay)
+            .map_err(|e| NetworkError::from_io(e, NetworkErrorKind::InvalidAddress))
+    }
+
+    pub fn set_keepalive(&mut self, keepalive: Option<Duration>) -> NetResult<()> {
+        self.config.keepalive = keepalive;
+        if let Some(ka) = keepalive {
+            let sock_ref = socket2::SockRef::from(self.stream.inner_ref());
+            let cfg = TcpKeepalive::new().with_time(ka);
+            sock_ref
+                .set_tcp_keepalive(&cfg)
+                .map_err(|e| NetworkError::from_io(e, NetworkErrorKind::InvalidAddress))?;
+        }
+        Ok(())
+    }
+
+    pub async fn read_exact_with_cancel(
+        &mut self,
+        buf: &mut [u8],
+        cancel: Option<&AsyncCancellationToken>,
+    ) -> NetResult<()> {
+        if self.state == ConnectionState::Closed {
+            return Err(NetworkError::new(
+                NetworkErrorKind::UnexpectedEof,
+                "cannot read_exact on closed connection",
+            ));
+        }
+        let timeout_dur = self.config.read_timeout;
+        let res = run_with_timeout_and_cancel(
+            read_exact_stream(&mut self.stream, buf),
+            timeout_dur,
+            NetworkErrorKind::ReadTimeout,
+            cancel,
+            "tcp_read_exact",
+        )
+        .await;
+        if res.is_err() {
+            self.state = ConnectionState::Faulted;
+        }
+        res
     }
 
     pub async fn write_all_with_cancel(
@@ -621,6 +669,10 @@ impl UdpEndpoint {
             .map_err(|e| NetworkError::from_io(e, NetworkErrorKind::ConnectionReset))
     }
 
+    pub fn inner_socket(&self) -> &AsyncUdpSocket {
+        &self.socket
+    }
+
     pub fn set_broadcast(&self, enabled: bool) -> NetResult<()> {
         self.socket
             .inner_ref()
@@ -663,6 +715,7 @@ impl UdpEndpoint {
         timeout_dur: Option<Duration>,
         cancel: Option<&AsyncCancellationToken>,
     ) -> NetResult<usize> {
+        current_network_policy().validate_socket_addr(target)?;
         if data.len() > MAX_UDP_DATAGRAM_BYTES {
             return Err(NetworkError::resource_limit(format!(
                 "UDP datagram size {} exceeds maximum {}",
@@ -843,20 +896,8 @@ async fn wait_socket_writable(sock: &Socket) -> NetResult<()> {
 }
 
 /// Helper to check whether an IP address is private/loopback/link-local (useful for DNS rebinding checks).
+/// Unwraps IPv4-mapped IPv6 addresses (`::ffff:127.0.0.1`) so checks cannot be bypassed.
 pub fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
-                || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
-        }
-    }
+    let addr = IpAddress::from_std(ip);
+    !addr.is_global()
 }

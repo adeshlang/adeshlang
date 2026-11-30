@@ -1,7 +1,60 @@
 //! Special Scheme URL Handlers (file://, data:, mailto:, ws://, wss://) for AdeshLang.
 
 use super::url_object::URL;
-use crate::runtime::stdlib_src::encoding::base64 as b64;
+
+mod b64 {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn base64_encode(input: &[u8]) -> String {
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        let mut i = 0;
+        while i < input.len() {
+            let b0 = input[i] as u32;
+            let b1 = if i + 1 < input.len() { input[i + 1] as u32 } else { 0 };
+            let b2 = if i + 2 < input.len() { input[i + 2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+            out.push(if i + 1 < input.len() { TABLE[((n >> 6) & 0x3F) as usize] as char } else { '=' });
+            out.push(if i + 2 < input.len() { TABLE[(n & 0x3F) as usize] as char } else { '=' });
+            i += 3;
+        }
+        out
+    }
+
+    pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+        let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        if clean.len() % 4 != 0 {
+            return Err("Invalid base64 length".to_string());
+        }
+        let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+        let val = |c: u8| -> Result<u32, String> {
+            match c {
+                b'A'..=b'Z' => Ok((c - b'A') as u32),
+                b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
+                b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
+                b'+' => Ok(62),
+                b'/' => Ok(63),
+                _ => Err(format!("Invalid base64 byte: {}", c as char)),
+            }
+        };
+        for chunk in clean.chunks_exact(4) {
+            let a = val(chunk[0])?;
+            let b = val(chunk[1])?;
+            let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };
+            let d = if chunk[3] == b'=' { 0 } else { val(chunk[3])? };
+            let n = (a << 18) | (b << 12) | (c << 6) | d;
+            out.push(((n >> 16) & 0xFF) as u8);
+            if chunk[2] != b'=' {
+                out.push(((n >> 8) & 0xFF) as u8);
+            }
+            if chunk[3] != b'=' {
+                out.push((n & 0xFF) as u8);
+            }
+        }
+        Ok(out)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DataURL {

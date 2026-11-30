@@ -169,10 +169,14 @@ version = "0.3.0"
 dependencies = [
  "adesh-format",
  "base64 0.22.1",
+ "bytes",
  "cc",
  "chrono",
+ "flate2",
  "libc",
+ "quinn-proto",
  "rcgen",
+ "ring",
  "rustls",
  "rustls-native-certs 0.7.3",
  "rustls-pemfile",
@@ -181,6 +185,7 @@ dependencies = [
  "socket2 0.5.10",
  "webpki-roots 0.26.11",
  "windows-sys 0.52.0",
+ "x509-parser",
 ]
 
 [[package]]

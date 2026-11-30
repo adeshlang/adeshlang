@@ -7,16 +7,23 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::async_rt::executor::global_runtime;
 use crate::async_rt::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use crate::async_rt::scope::AsyncCancellationToken;
+use crate::async_rt::timer::sleep;
 use crate::net::diagnostics::{NetTraceCategory, global_net_metrics, is_sensitive_header};
 use crate::net::dns::{AsyncDnsResolver, global_dns_resolver};
 use crate::net::error::{NetResult, NetworkError, NetworkErrorKind};
+use crate::net::http_ecosystem::{
+    BudgetPolicy, CookieJar, HttpVersionPolicy, ResponseCache, RetryPolicy,
+    maybe_decompress_response,
+};
+use crate::net::http2::{Http2Client, serve_h2_connection};
+use crate::net::http3::Http3Client;
 use crate::net::pool::{ConnectionPool, PoolConfig, PoolKey};
 use crate::net::tcp_udp::{TcpConnection, TcpServer};
 use crate::net::tls::{
@@ -453,7 +460,7 @@ impl HttpRequest {
         self
     }
 
-    fn effective_url(&self) -> String {
+    pub fn effective_url(&self) -> String {
         if self.query_params.is_empty() {
             return self.url.clone();
         }
@@ -1122,6 +1129,12 @@ pub struct HttpClientConfig {
     pub limits: ResourceLimits,
     pub user_agent: String,
     pub keep_alive: bool,
+    pub version_policy: HttpVersionPolicy,
+    pub cookie_jar: Option<CookieJar>,
+    pub retry_policy: RetryPolicy,
+    pub response_cache: Option<ResponseCache>,
+    pub auto_decompress: bool,
+    pub budget: BudgetPolicy,
 }
 
 impl Default for HttpClientConfig {
@@ -1135,16 +1148,23 @@ impl Default for HttpClientConfig {
             limits: ResourceLimits::default(),
             user_agent: "AdeshLang-HTTP/21".to_string(),
             keep_alive: true,
+            version_policy: HttpVersionPolicy::Auto,
+            cookie_jar: None,
+            retry_policy: RetryPolicy::none(),
+            response_cache: None,
+            auto_decompress: true,
+            budget: BudgetPolicy::default(),
         }
     }
 }
 
-/// Asynchronous HTTP/1.1 client with DNS resolution, TLS, redirect handling,
-/// streaming support, and connection pooling.
+/// Asynchronous unified HTTP/1.1 + HTTP/2 (ALPN) + HTTP/3 (QUIC) client with DNS
+/// resolution, TLS, redirect handling, cookies, retries, caching, compression, and pooling.
 pub struct HttpClient {
     config: HttpClientConfig,
     pool: Arc<ConnectionPool>,
     dns: Option<Arc<AsyncDnsResolver>>,
+    h2_sessions: Arc<Mutex<HashMap<PoolKey, Http2Client>>>,
 }
 
 impl HttpClient {
@@ -1154,6 +1174,7 @@ impl HttpClient {
             config,
             pool,
             dns: None,
+            h2_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -1168,16 +1189,34 @@ impl HttpClient {
 
     pub fn shutdown(&self) {
         self.pool.shutdown();
+        if let Ok(mut guard) = self.h2_sessions.lock() {
+            guard.clear();
+        }
     }
 
-    /// Execute an HTTP/1.1 request, following redirects per `RedirectPolicy` and
-    /// reusing pooled keep-alive connections where safe.
+    /// Execute an HTTP request with configured protocol policy, retries, cookies, cache,
+    /// redirects, and transparent gzip/deflate decompression.
     pub async fn send(
         &self,
         request: HttpRequest,
         cancel: Option<&AsyncCancellationToken>,
     ) -> NetResult<HttpResponse> {
         let started = Instant::now();
+        if request.body.len() > self.config.budget.max_request_bytes {
+            return Err(NetworkError::resource_limit(format!(
+                "HTTP request body {} exceeds budget limit {}",
+                request.body.len(),
+                self.config.budget.max_request_bytes
+            )));
+        }
+
+        let effective_url = request.effective_url();
+        if let Some(ref cache) = self.config.response_cache
+            && let Some(cached) = cache.get(&request.method, &effective_url)
+        {
+            return Ok(cached);
+        }
+
         let metrics = global_net_metrics();
         metrics.active_http_requests.fetch_add(1, Ordering::Relaxed);
         metrics.total_http_requests.fetch_add(1, Ordering::Relaxed);
@@ -1193,7 +1232,7 @@ impl HttpClient {
         let _active_guard = ActiveGuard;
 
         let overall_timeout = request.timeout.or(self.config.default_timeout);
-        let fut = self.send_with_redirects(request, cancel, started);
+        let fut = self.send_with_retries(request, cancel, started);
         let res = run_with_timeout_and_cancel(
             fut,
             overall_timeout,
@@ -1223,6 +1262,66 @@ impl HttpClient {
             }
         }
         res
+    }
+
+    async fn send_with_retries(
+        &self,
+        request: HttpRequest,
+        cancel: Option<&AsyncCancellationToken>,
+        started: Instant,
+    ) -> NetResult<HttpResponse> {
+        let max_attempts = if self.config.retry_policy.is_method_retryable(&request.method) {
+            self.config.retry_policy.max_retries + 1
+        } else {
+            1
+        };
+        let cache_key_url = request.effective_url();
+        let req_method = request.method.clone();
+
+        for attempt in 0..max_attempts {
+            let res = self
+                .send_with_redirects(request.clone(), cancel, started)
+                .await;
+            match res {
+                Ok(mut resp) => {
+                    if self
+                        .config
+                        .retry_policy
+                        .retry_statuses
+                        .contains(&resp.status)
+                        && attempt + 1 < max_attempts
+                    {
+                        sleep(self.config.retry_policy.delay_for_attempt(attempt)).await;
+                        continue;
+                    }
+                    if self.config.auto_decompress {
+                        resp = maybe_decompress_response(
+                            resp,
+                            self.config.limits.max_response_bytes,
+                        )?;
+                    }
+                    if let Some(ref cache) = self.config.response_cache {
+                        cache.put(&req_method, &cache_key_url, &resp);
+                    }
+                    return Ok(resp);
+                }
+                Err(err) => {
+                    let retryable_err = matches!(
+                        err.kind,
+                        NetworkErrorKind::ConnectionTimeout
+                            | NetworkErrorKind::ReadTimeout
+                            | NetworkErrorKind::ConnectionReset
+                            | NetworkErrorKind::UnexpectedEof
+                    );
+                    if retryable_err && attempt + 1 < max_attempts {
+                        sleep(self.config.retry_policy.delay_for_attempt(attempt)).await;
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        unreachable!("retry loop always returns")
     }
 
     /// Execute an HTTP/1.1 request and return an incremental `StreamingHttpResponse`.
@@ -1421,16 +1520,31 @@ impl HttpClient {
         let mut redirect_count = 0usize;
 
         loop {
+            let mut hop_headers = req.headers.clone();
+            if self.config.auto_decompress && hop_headers.get("accept-encoding").is_none() {
+                let _ = hop_headers.insert("accept-encoding", "gzip, deflate");
+            }
+            if let Some(ref jar) = self.config.cookie_jar
+                && hop_headers.get("cookie").is_none()
+                && let Some(cookie_str) = jar.cookie_header_for(&current_url)
+            {
+                let _ = hop_headers.insert("cookie", cookie_str);
+            }
+
             let (resp, _reused) = self
                 .execute_single_hop(
                     &req.method,
                     &current_url,
-                    &req.headers,
+                    &hop_headers,
                     &req.body,
                     req.connect_timeout,
                     cancel,
                 )
                 .await?;
+
+            if let Some(ref jar) = self.config.cookie_jar {
+                jar.store_from_response(&current_url, &resp.headers);
+            }
 
             let is_redirect = matches!(resp.status, 301 | 302 | 303 | 307 | 308);
             if !is_redirect {
@@ -1513,6 +1627,98 @@ impl HttpClient {
     ) -> NetResult<(HttpResponse, bool)> {
         let key = PoolKey::new(url.is_tls(), url.host.clone(), url.port);
 
+        // HTTP/3 (QUIC) path when requested by policy.
+        if url.is_tls()
+            && matches!(
+                self.config.version_policy,
+                HttpVersionPolicy::Http3Only | HttpVersionPolicy::Http3Preferred
+            )
+        {
+            let h3_client = Http3Client::new(self.config.tls.clone());
+            let mut h3_req = HttpRequest::new(method, url.to_url_string()).body_bytes(body.to_vec());
+            h3_req.headers = headers.clone();
+            match h3_client.request(&h3_req, cancel).await {
+                Ok(resp) => return Ok((resp, false)),
+                Err(e) if self.config.version_policy == HttpVersionPolicy::Http3Only => {
+                    return Err(e);
+                }
+                Err(_) => {
+                    // Http3Preferred: gracefully fall through to H2/H1.
+                }
+            }
+        }
+
+        // Check cached multiplexed HTTP/2 session when policy allows H2.
+        if !matches!(
+            self.config.version_policy,
+            HttpVersionPolicy::Http1Only | HttpVersionPolicy::Http3Only
+        ) {
+            let cached_h2 = self
+                .h2_sessions
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&key).filter(|c| !c.is_closed()).cloned());
+            if let Some(h2) = cached_h2 {
+                let resp = h2
+                    .request(
+                        method,
+                        &url.path_and_query(),
+                        headers.clone(),
+                        body.to_vec(),
+                        self.config.default_timeout,
+                        cancel,
+                    )
+                    .await?;
+                return Ok((resp, true));
+            }
+        }
+
+        // Explicit Http2Only path (TLS ALPN `h2` or cleartext `h2c`).
+        if self.config.version_policy == HttpVersionPolicy::Http2Only {
+            let addrs = if let Some(custom_dns) = &self.dns {
+                custom_dns.lookup_socket_addrs(&url.host, url.port, cancel).await?
+            } else {
+                global_dns_resolver()
+                    .lookup_socket_addrs(&url.host, url.port, cancel)
+                    .await?
+            };
+            let addr = *addrs.first().ok_or_else(|| {
+                NetworkError::new(
+                    NetworkErrorKind::ResolveFailed,
+                    format!("no IP address resolved for '{}'", url.host),
+                )
+            })?;
+            let h2 = if url.is_tls() {
+                match Http2Client::connect_tls(addr, &url.host, self.config.tls.clone(), cancel)
+                    .await?
+                {
+                    crate::net::http2::Http2ConnectOutcome::Http2(c) => c,
+                    crate::net::http2::Http2ConnectOutcome::FallbackHttp1(_) => {
+                        return Err(NetworkError::new(
+                            NetworkErrorKind::HttpProtocolError,
+                            format!("server '{}' did not negotiate ALPN h2", url.host),
+                        ));
+                    }
+                }
+            } else {
+                Http2Client::connect_h2c(addr, &url.host_header(), cancel).await?
+            };
+            if let Ok(mut g) = self.h2_sessions.lock() {
+                g.insert(key.clone(), h2.clone());
+            }
+            let resp = h2
+                .request(
+                    method,
+                    &url.path_and_query(),
+                    headers.clone(),
+                    body.to_vec(),
+                    self.config.default_timeout,
+                    cancel,
+                )
+                .await?;
+            return Ok((resp, false));
+        }
+
         // Retry once if a reused pooled connection was closed concurrently by the server.
         for attempt in 0..2 {
             let (mut stream, created_at, reused) = if attempt == 0 {
@@ -1540,6 +1746,29 @@ impl HttpClient {
                     }
                 }
             };
+
+            // If Auto policy negotiated ALPN `h2`, seamlessly upgrade to multiplexed HTTP/2!
+            if self.config.version_policy == HttpVersionPolicy::Auto
+                && stream.alpn_protocol().as_deref() == Some("h2")
+            {
+                self.pool.release_active_slot();
+                let scheme = if url.is_tls() { "https" } else { "http" };
+                let h2 = Http2Client::from_stream(stream, url.host_header(), scheme).await?;
+                if let Ok(mut g) = self.h2_sessions.lock() {
+                    g.insert(key.clone(), h2.clone());
+                }
+                let resp = h2
+                    .request(
+                        method,
+                        &url.path_and_query(),
+                        headers.clone(),
+                        body.to_vec(),
+                        self.config.default_timeout,
+                        cancel,
+                    )
+                    .await?;
+                return Ok((resp, false));
+            }
 
             let wire = encode_http1_request(
                 method,
@@ -1705,8 +1934,18 @@ impl HttpClient {
         })?;
 
         if url.is_tls() {
+            let mut tls_cfg = self.config.tls.clone();
+            if matches!(
+                self.config.version_policy,
+                HttpVersionPolicy::Auto | HttpVersionPolicy::Http3Preferred
+            ) && tls_cfg.alpn_protocols == vec![b"http/1.1".to_vec()]
+            {
+                tls_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+            } else if self.config.version_policy == HttpVersionPolicy::Http1Only {
+                tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+            }
             let tls =
-                AsyncTlsStream::connect_over_tcp(tcp, &url.host, &self.config.tls, cancel).await?;
+                AsyncTlsStream::connect_over_tcp(tcp, &url.host, &tls_cfg, cancel).await?;
             Ok(NetStream::Tls(Box::new(tls)))
         } else {
             Ok(NetStream::Plain(tcp))
@@ -1949,6 +2188,63 @@ impl HttpRouter {
         }));
     }
 
+    pub fn get<F, Fut>(&mut self, pattern: &str, handler: F)
+    where
+        F: Fn(IncomingHttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HttpResponse> + Send + 'static,
+    {
+        self.route("GET", pattern, handler);
+    }
+
+    pub fn post<F, Fut>(&mut self, pattern: &str, handler: F)
+    where
+        F: Fn(IncomingHttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HttpResponse> + Send + 'static,
+    {
+        self.route("POST", pattern, handler);
+    }
+
+    pub fn put<F, Fut>(&mut self, pattern: &str, handler: F)
+    where
+        F: Fn(IncomingHttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HttpResponse> + Send + 'static,
+    {
+        self.route("PUT", pattern, handler);
+    }
+
+    pub fn delete<F, Fut>(&mut self, pattern: &str, handler: F)
+    where
+        F: Fn(IncomingHttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HttpResponse> + Send + 'static,
+    {
+        self.route("DELETE", pattern, handler);
+    }
+
+    pub fn patch<F, Fut>(&mut self, pattern: &str, handler: F)
+    where
+        F: Fn(IncomingHttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HttpResponse> + Send + 'static,
+    {
+        self.route("PATCH", pattern, handler);
+    }
+
+    pub fn any<F, Fut>(&mut self, pattern: &str, handler: F)
+    where
+        F: Fn(IncomingHttpRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = HttpResponse> + Send + 'static,
+    {
+        self.route("*", pattern, handler);
+    }
+
+    pub async fn dispatch(&self, mut req: IncomingHttpRequest) -> HttpResponse {
+        if let Some((handler, params)) = self.match_route(&req.method, &req.path) {
+            req.params = params;
+            handler(req).await
+        } else {
+            HttpResponse::text(404, "Not Found")
+        }
+    }
+
     pub fn match_route(
         &self,
         method: &str,
@@ -2107,7 +2403,11 @@ impl HttpServer {
                     let cfg = self.config.clone();
                     let shutdown = self.shutdown.clone();
                     drop(global_runtime().spawn(async move {
-                        let _ = serve_http1_connection(stream, peer, router, cfg, shutdown).await;
+                        if stream.alpn_protocol().as_deref() == Some("h2") {
+                            let _ = serve_h2_connection(stream, peer, router, shutdown).await;
+                        } else {
+                            let _ = serve_http1_connection(stream, peer, router, cfg, shutdown).await;
+                        }
                     }));
                 }
                 Err(e) if e.kind == NetworkErrorKind::Cancelled => break,

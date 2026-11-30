@@ -11,9 +11,19 @@ pub mod c_abi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dns;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod dnssec;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod http1;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http2;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http3;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http_ecosystem;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod obj_bridge;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod policy;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pool;
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,9 +49,23 @@ pub use error::{
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use dns::{
-    AsyncDnsResolver, DNS_CLASS_IN, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_CNAME, DnsConfig,
-    DnsResolution, ParsedDnsResponse, encode_dns_query, global_dns_resolver, parse_dns_response,
-    validate_hostname,
+    AsyncDnsResolver, DNS_CLASS_IN, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_ANY, DNS_TYPE_CAA,
+    DNS_TYPE_CNAME, DNS_TYPE_DNSKEY, DNS_TYPE_DS, DNS_TYPE_HTTPS, DNS_TYPE_MX, DNS_TYPE_NS,
+    DNS_TYPE_NSEC, DNS_TYPE_OPT, DNS_TYPE_PTR, DNS_TYPE_RRSIG, DNS_TYPE_SOA, DNS_TYPE_SRV,
+    DNS_TYPE_TXT, DnsConfig, DnsRecord, DnsRecordData, DnsResolution, ParsedDnsResponse,
+    encode_dns_query, encode_dns_query_ex, global_dns_resolver, parse_dns_response,
+    system_nameservers, validate_hostname,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use dnssec::{
+    DnskeyRdata, DnssecStatus, DsRdata, RrsigRdata, root_trust_anchors, verify_ds_matches_dnskey,
+    verify_rrsig,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use policy::{
+    CidrBlock, IpAddress, NetworkInterfaceInfo, NetworkPolicy, SocketAddress,
+    current_network_policy, global_network_policy, list_network_interfaces,
+    set_global_network_policy,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use http1::{
@@ -61,13 +85,28 @@ pub use http2::{
     Http2ConnectOutcome, Http2Frame, Http2Server, h2_request_url,
 };
 #[cfg(not(target_arch = "wasm32"))]
+pub use http3::{
+    H3_FRAME_CANCEL_PUSH, H3_FRAME_DATA, H3_FRAME_GOAWAY, H3_FRAME_HEADERS, H3_FRAME_MAX_PUSH_ID,
+    H3_FRAME_PUSH_PROMISE, H3_FRAME_SETTINGS, Http3Client, Http3Server, decode_h3_frame,
+    decode_qpack_headers, encode_h3_frame, encode_qpack_headers,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use http_ecosystem::{
+    BudgetPolicy, CircuitBreaker, CircuitState, ConcurrencyGuard, ConcurrencyLimiter, CookieJar,
+    CorsConfig, CsrfConfig, HttpCookie, HttpVersionPolicy, LoadBalancer, LoadBalancerStrategy,
+    MockClient, MultipartForm, MultipartPart, ProblemDetails, RateLimiter, ResponseCache,
+    RetryPolicy, ReverseProxy, SecurityHeadersConfig, SseEvent, StaticFileHandler, TestClient,
+    UpstreamTarget, compress_deflate, compress_gzip, decompress_deflate, decompress_gzip,
+    guess_mime, maybe_decompress_response,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub use pool::{CheckedOutStream, ConnectionPool, PoolConfig, PoolKey, PoolStats};
 #[cfg(not(target_arch = "wasm32"))]
 pub use tcp_udp::{MAX_UDP_DATAGRAM_BYTES, TcpConnection, TcpServer, UdpEndpoint, is_private_ip};
 #[cfg(not(target_arch = "wasm32"))]
 pub use tls::{
-    AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsServerConfig,
-    ensure_tls_provider,
+    AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsMinVersion, TlsPeerCertInfo,
+    TlsServerConfig, ensure_tls_provider, generate_self_signed_cert, inspect_der_cert,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::{
@@ -78,6 +117,7 @@ pub use transport::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use websocket::{
     DEFAULT_MAX_WS_MESSAGE_BYTES, WS_OP_BINARY, WS_OP_CLOSE, WS_OP_CONTINUATION, WS_OP_PING,
-    WS_OP_PONG, WS_OP_TEXT, WebSocketConnection, WebSocketReconnector, WebSocketServer, WsConfig,
-    WsFrame, WsMessage, compute_websocket_accept, is_valid_close_code,
+    WS_OP_PONG, WS_OP_TEXT, WebSocketConnection, WebSocketReconnector, WebSocketRoomRegistry,
+    WebSocketServer, WsConfig, WsFrame, WsMessage, compute_websocket_accept, is_valid_close_code,
+    ws_permessage_deflate_compress, ws_permessage_deflate_decompress,
 };

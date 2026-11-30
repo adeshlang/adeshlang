@@ -31,6 +31,7 @@ pub enum NetworkErrorKind {
     Cancelled,
     ResourceLimitExceeded,
     UnsupportedOperation,
+    PolicyDenied,
 }
 
 impl NetworkErrorKind {
@@ -57,6 +58,7 @@ impl NetworkErrorKind {
             Self::Cancelled => "NET-E018",
             Self::ResourceLimitExceeded => "NET-E019",
             Self::UnsupportedOperation => "NET-E020",
+            Self::PolicyDenied => "NET-E021",
         }
     }
 
@@ -83,6 +85,7 @@ impl NetworkErrorKind {
             Self::Cancelled => 18,
             Self::ResourceLimitExceeded => 19,
             Self::UnsupportedOperation => 20,
+            Self::PolicyDenied => 21,
         }
     }
 }
@@ -157,6 +160,10 @@ impl NetworkError {
 
     pub fn unsupported(detail: impl Into<String>) -> Self {
         Self::new(NetworkErrorKind::UnsupportedOperation, detail)
+    }
+
+    pub fn policy_denied(detail: impl Into<String>) -> Self {
+        Self::new(NetworkErrorKind::PolicyDenied, detail)
     }
 }
 

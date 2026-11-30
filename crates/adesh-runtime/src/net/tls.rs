@@ -13,12 +13,14 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
     ClientConfig, ClientConnection, Connection as RustlsConnection, DigitallySignedStruct,
     RootCertStore, ServerConfig, ServerConnection, SignatureScheme,
 };
+use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::async_rt::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use crate::async_rt::scope::AsyncCancellationToken;
@@ -37,6 +39,113 @@ pub fn ensure_tls_provider() {
     });
 }
 
+/// Minimum TLS protocol version allowed by policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsMinVersion {
+    Tls12,
+    Tls13,
+}
+
+/// Parsed X.509 certificate summary returned by `AsyncTlsStream::peer_cert_info()`.
+#[derive(Debug, Clone)]
+pub struct TlsPeerCertInfo {
+    pub subject: String,
+    pub issuer: String,
+    pub serial_hex: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub san_dns: Vec<String>,
+    pub san_ips: Vec<String>,
+    pub sha256_fingerprint: String,
+    pub spki_sha256: String,
+    pub is_ca: bool,
+    pub version: u32,
+}
+
+/// Inspect a DER-encoded X.509 certificate using `x509-parser` and `ring::digest::SHA256`.
+pub fn inspect_der_cert(der: &[u8]) -> NetResult<TlsPeerCertInfo> {
+    let (_, cert) = X509Certificate::from_der(der).map_err(|e| {
+        NetworkError::new(
+            NetworkErrorKind::CertificateError,
+            format!("failed to parse X.509 certificate DER: {e}"),
+        )
+    })?;
+    let cert_sha = ring::digest::digest(&ring::digest::SHA256, der);
+    let spki_sha = ring::digest::digest(
+        &ring::digest::SHA256,
+        cert.tbs_certificate.subject_pki.raw,
+    );
+
+    let mut san_dns = Vec::new();
+    let mut san_ips = Vec::new();
+    if let Ok(Some(san)) = cert.subject_alternative_name() {
+        for name in &san.value.general_names {
+            match name {
+                x509_parser::extensions::GeneralName::DNSName(d) => {
+                    san_dns.push((*d).to_string());
+                }
+                x509_parser::extensions::GeneralName::IPAddress(bytes) => {
+                    if bytes.len() == 4 {
+                        san_ips.push(
+                            std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3])
+                                .to_string(),
+                        );
+                    } else if bytes.len() == 16 {
+                        let mut oct = [0u8; 16];
+                        oct.copy_from_slice(bytes);
+                        san_ips.push(std::net::Ipv6Addr::from(oct).to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(TlsPeerCertInfo {
+        subject: cert.subject().to_string(),
+        issuer: cert.issuer().to_string(),
+        serial_hex: to_hex_lower(&cert.raw_serial()),
+        not_before: cert.validity().not_before.to_string(),
+        not_after: cert.validity().not_after.to_string(),
+        san_dns,
+        san_ips,
+        sha256_fingerprint: to_hex_lower(cert_sha.as_ref()),
+        spki_sha256: to_hex_lower(spki_sha.as_ref()),
+        is_ca: cert.is_ca(),
+        version: cert.version().0 + 1,
+    })
+}
+
+fn to_hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Generate a self-signed X.509 certificate + PKCS#8 private key PEM pair via `rcgen`
+/// for local TLS / QUIC / HTTP3 development and testing.
+pub fn generate_self_signed_cert(
+    common_name: &str,
+    subject_alt_names: &[String],
+) -> NetResult<(Vec<u8>, Vec<u8>)> {
+    let mut sans = subject_alt_names.to_vec();
+    if sans.is_empty() {
+        sans.push(common_name.to_string());
+    }
+    let certified = rcgen::generate_simple_self_signed(sans).map_err(|e| {
+        NetworkError::new(
+            NetworkErrorKind::CertificateError,
+            format!("failed to generate self-signed certificate: {e}"),
+        )
+    })?;
+    Ok((
+        certified.cert.pem().into_bytes(),
+        certified.key_pair.serialize_pem().into_bytes(),
+    ))
+}
+
 /// TLS client configuration. Certificate & hostname verification are ALWAYS
 /// enabled by default and can never be disabled silently.
 #[derive(Clone)]
@@ -45,6 +154,9 @@ pub struct TlsClientConfig {
     pub custom_ca_pems: Vec<Vec<u8>>,
     pub alpn_protocols: Vec<Vec<u8>>,
     pub handshake_timeout: Option<Duration>,
+    pub min_version: TlsMinVersion,
+    /// Optional SPKI SHA-256 hex or base64 pins; always enforces full PKI verification first.
+    pub spki_pins_sha256: Vec<String>,
     danger_disable_verify: bool,
 }
 
@@ -55,6 +167,8 @@ impl Default for TlsClientConfig {
             custom_ca_pems: Vec::new(),
             alpn_protocols: vec![b"http/1.1".to_vec()],
             handshake_timeout: Some(Duration::from_secs(15)),
+            min_version: TlsMinVersion::Tls12,
+            spki_pins_sha256: Vec::new(),
             danger_disable_verify: false,
         }
     }
@@ -88,6 +202,19 @@ impl TlsClientConfig {
         self
     }
 
+    /// Require TLS 1.3 only (strict modern profile).
+    pub fn with_tls13_only(mut self) -> Self {
+        self.min_version = TlsMinVersion::Tls13;
+        self
+    }
+
+    /// Add a SHA-256 SPKI pin (hex or base64). Enforces full WebPKI chain validation
+    /// before checking the pin; never weakens certificate verification.
+    pub fn with_spki_pin_sha256(mut self, pin: impl Into<String>) -> Self {
+        self.spki_pins_sha256.push(pin.into());
+        self
+    }
+
     /// Explicitly disable certificate verification for local development only.
     /// Never enabled by default; callers must invoke this visibly named method.
     pub fn danger_disable_cert_verification_for_dev(mut self) -> Self {
@@ -99,12 +226,16 @@ impl TlsClientConfig {
         !self.danger_disable_verify
     }
 
-    /// Build a validated `rustls::ClientConfig` enforcing TLS 1.2 and TLS 1.3 only.
+    /// Build a validated `rustls::ClientConfig` enforcing TLS 1.2/1.3 (or TLS 1.3 only).
     pub fn build_rustls_config(&self) -> NetResult<Arc<ClientConfig>> {
         ensure_tls_provider();
         let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let versions: &[&'static rustls::SupportedProtocolVersion] = match self.min_version {
+            TlsMinVersion::Tls13 => &[&rustls::version::TLS13],
+            TlsMinVersion::Tls12 => &[&rustls::version::TLS13, &rustls::version::TLS12],
+        };
         let builder = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .with_protocol_versions(versions)
             .map_err(|e| NetworkError::new(NetworkErrorKind::TlsError, e.to_string()))?;
 
         let mut cfg = if self.danger_disable_verify {
@@ -165,7 +296,26 @@ impl TlsClientConfig {
                 ));
             }
 
-            builder.with_root_certificates(roots).with_no_client_auth()
+            if self.spki_pins_sha256.is_empty() {
+                builder.with_root_certificates(roots).with_no_client_auth()
+            } else {
+                let inner = WebPkiServerVerifier::builder(Arc::new(roots))
+                    .build()
+                    .map_err(|e| {
+                        NetworkError::new(
+                            NetworkErrorKind::CertificateError,
+                            format!("failed to construct WebPKI verifier: {e}"),
+                        )
+                    })?;
+                let pinned = PinnedServerCertVerifier {
+                    inner,
+                    pins: self.spki_pins_sha256.clone(),
+                };
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(pinned))
+                    .with_no_client_auth()
+            }
         };
 
         cfg.alpn_protocols = self.alpn_protocols.clone();
@@ -567,6 +717,45 @@ impl AsyncTlsStream {
     pub fn is_alive(&self) -> bool {
         self.state == ConnectionState::Connected && self.tcp.is_alive()
     }
+
+    /// Upgrade an existing plaintext `TcpConnection` to TLS client (STARTTLS).
+    pub async fn wrap_tcp_client(
+        tcp: TcpConnection,
+        server_name: &str,
+        config: &TlsClientConfig,
+        cancel: Option<&AsyncCancellationToken>,
+    ) -> NetResult<Self> {
+        Self::connect_over_tcp(tcp, server_name, config, cancel).await
+    }
+
+    /// Upgrade an existing plaintext `TcpConnection` to TLS server (STARTTLS).
+    pub async fn wrap_tcp_server(
+        tcp: TcpConnection,
+        config: &TlsServerConfig,
+        cancel: Option<&AsyncCancellationToken>,
+    ) -> NetResult<Self> {
+        let rustls_cfg = config.build_rustls_config()?;
+        Self::accept_over_tcp(tcp, rustls_cfg, config.handshake_timeout, cancel).await
+    }
+
+    /// Inspect the peer's end-entity X.509 certificate if presented.
+    pub fn peer_cert_info(&self) -> Option<TlsPeerCertInfo> {
+        let certs = self.tls.peer_certificates()?;
+        let first = certs.first()?;
+        inspect_der_cert(first.as_ref()).ok()
+    }
+
+    /// Return the full peer certificate chain length.
+    pub fn peer_chain_len(&self) -> usize {
+        self.tls.peer_certificates().map(|c| c.len()).unwrap_or(0)
+    }
+
+    /// Negotiated TLS cipher suite name.
+    pub fn cipher_suite_name(&self) -> Option<String> {
+        self.tls
+            .negotiated_cipher_suite()
+            .map(|c| format!("{:?}", c.suite()))
+    }
 }
 
 impl AsyncRead for AsyncTlsStream {
@@ -931,4 +1120,85 @@ impl ServerCertVerifier for NoCertificateVerification {
             .signature_verification_algorithms
             .supported_schemes()
     }
+}
+
+/// Composite certificate verifier that runs full WebPKI chain + hostname validation
+/// FIRST and then verifies the end-entity certificate's SPKI SHA-256 (or full cert SHA-256)
+/// against at least one configured pin.
+#[derive(Debug)]
+struct PinnedServerCertVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+    pins: Vec<String>,
+}
+
+impl ServerCertVerifier for PinnedServerCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let verified = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        let info = inspect_der_cert(end_entity.as_ref())
+            .map_err(|_| rustls::Error::General("failed to parse peer X.509 for SPKI pin".into()))?;
+        let spki_b64 = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            hex_to_bytes(&info.spki_sha256),
+        );
+        let matched = self.pins.iter().any(|p| {
+            let norm = p.trim().strip_prefix("sha256/").unwrap_or(p.trim());
+            norm.eq_ignore_ascii_case(&info.spki_sha256)
+                || norm.eq_ignore_ascii_case(&info.sha256_fingerprint)
+                || norm == spki_b64
+        });
+        if !matched {
+            return Err(rustls::Error::General(
+                "TLS SPKI pin mismatch (PKI valid, pin did not match)".into(),
+            ));
+        }
+        Ok(verified)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+fn hex_to_bytes(hex: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    let b = hex.as_bytes();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if let Ok(v) = u8::from_str_radix(&hex[i..i + 2], 16) {
+            out.push(v);
+        }
+        i += 2;
+    }
+    out
 }

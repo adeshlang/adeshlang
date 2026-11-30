@@ -555,7 +555,7 @@ fn decode_hpack_str(buf: &[u8], pos: &mut usize) -> NetResult<String> {
 }
 
 /// Minimal RFC 7541 Appendix B Huffman decoder for interoperability with external HTTP/2 peers.
-fn hpack_huffman_decode(input: &[u8]) -> NetResult<Vec<u8>> {
+pub(crate) fn hpack_huffman_decode(input: &[u8]) -> NetResult<Vec<u8>> {
     // Full RFC 7541 Appendix B table for ASCII symbols (code, bit_len) covering 0..128.
     static TABLE: &[(u32, u8)] = &[
         (0x1ff8, 13),
@@ -893,7 +893,7 @@ impl Http2Client {
         Self::from_stream(NetStream::Plain(tcp), authority.to_string(), "http").await
     }
 
-    async fn from_stream(
+    pub(crate) async fn from_stream(
         mut stream: NetStream,
         authority: String,
         scheme: &str,
@@ -1716,7 +1716,7 @@ struct OutboundStreamData {
     send_window: i64,
 }
 
-async fn serve_h2_connection(
+pub(crate) async fn serve_h2_connection(
     mut stream: NetStream,
     peer: SocketAddr,
     router: Arc<HttpRouter>,

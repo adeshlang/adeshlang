@@ -330,6 +330,7 @@ fn stage21_2_dns_mock_server_cache_ttl_dedup_and_malformed() {
             max_pending: 16,
             block_private_ips: false,
             nameserver: Some(ns_addr),
+            ..DnsConfig::default()
         }));
 
         // 1. Concurrent single-flight deduplication: 8 parallel lookups => 2 UDP queries (1 A + 1 AAAA) total!

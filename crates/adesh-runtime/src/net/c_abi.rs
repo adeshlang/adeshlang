@@ -2275,3 +2275,203 @@ pub extern "C" fn adesh_net_diag_set_tracing(enabled: i64) -> i64 {
 pub extern "C" fn adesh_net_diag_trace_count() -> i64 {
     ffi_i64(|| global_net_metrics().trace_events().len() as i64)
 }
+
+// ===========================================================================
+// 8. Unified OOP Module Handles & Runtime Object Construction / Invocation
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_net_module() -> u64 {
+    crate::aot_store_value(crate::net::obj_bridge::build_net_module())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_dns_module() -> u64 {
+    crate::aot_store_value(crate::net::obj_bridge::build_dns_module())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_tls_module() -> u64 {
+    crate::aot_store_value(crate::net::obj_bridge::build_tls_module())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_http_module() -> u64 {
+    crate::aot_store_value(crate::net::obj_bridge::build_http_module())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_ws_module() -> u64 {
+    crate::aot_store_value(crate::net::obj_bridge::build_ws_module())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_url_module() -> u64 {
+    crate::aot_store_value(crate::net::obj_bridge::build_url_module())
+}
+
+/// Construct a built-in networking/URL class (`new URL(...)`, `new HttpRouter()`, etc.).
+///
+/// # Safety
+/// `args_ptr` must be null or point to `args_count` readable `u64` words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_net_construct(
+    cls_name_h: u64,
+    args_ptr: *const u64,
+    args_count: usize,
+) -> u64 {
+    let cls_name = read_str(cls_name_h);
+    let raw_args = if args_ptr.is_null() || args_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(args_ptr, args_count) }
+    };
+    let args: Vec<crate::RuntimeValue> = raw_args
+        .iter()
+        .map(|&h| crate::unpack_aot_arg(h))
+        .collect();
+    match crate::net::obj_bridge::construct_named_class(&cls_name, &args) {
+        Some(v) => crate::aot_store_value(v),
+        None => crate::aot_store_value(crate::RuntimeValue::Null),
+    }
+}
+
+/// Invoke either a `__net_callable` object (e.g. `SecurityPolicy()`, `URL(...)`)
+/// or a regular Adesh function/closure pointer.
+///
+/// # Safety
+/// `args_ptr` must be null or point to `args_count` readable `u64` words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_net_invoke_callable(
+    target_h: u64,
+    args_ptr: *const u64,
+    args_count: usize,
+) -> u64 {
+    let raw_args = if args_ptr.is_null() || args_count == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(args_ptr, args_count) }
+    };
+    let target_val = crate::unpack_aot_arg(target_h);
+    if let crate::RuntimeValue::Object(ref map) = target_val
+        && let Some(crate::RuntimeValue::String(cname)) = map.get("__net_callable")
+    {
+        let args: Vec<crate::RuntimeValue> = raw_args
+            .iter()
+            .map(|&h| crate::unpack_aot_arg(h))
+            .collect();
+        let res = crate::net::obj_bridge::invoke_named_callable(cname, &args);
+        return crate::aot_store_value(res);
+    }
+    if let Some(fp) = target_val.as_fn_ptr() {
+        let iargs: Vec<i64> = raw_args.iter().map(|&h| h as i64).collect();
+        return crate::native_abi::call_callable(fp, &iargs);
+    }
+    crate::aot_store_value(crate::RuntimeValue::Null)
+}
+
+// ===========================================================================
+// 9. Extended Phase 21 C-ABI Primitives (DNSSEC, Happy Eyeballs, Policy, H3, WS)
+// ===========================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_net_interfaces_json() -> i64 {
+    ffi_i64(|| {
+        let list = crate::net::policy::list_network_interfaces();
+        let items: Vec<String> = list
+            .into_iter()
+            .map(|i| {
+                let addrs: Vec<String> = i
+                    .addresses
+                    .into_iter()
+                    .map(|a| format!("\"{a}\""))
+                    .collect();
+                format!(
+                    "{{\"name\":\"{}\",\"is_up\":{},\"is_loopback\":{},\"addresses\":[{}]}}",
+                    i.name,
+                    i.is_up,
+                    i.is_loopback,
+                    addrs.join(",")
+                )
+            })
+            .collect();
+        write_str(format!("[{}]", items.join(",")))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_dns_query_records_json(host_h: u64, rtype_h: u64) -> i64 {
+    ffi_i64(|| {
+        let host = read_str(host_h);
+        let rtype_s = read_str(rtype_h);
+        let Ok(rtype) = crate::net::dns::dns_type_from_str(&rtype_s) else {
+            return register_rust_future(async { write_str("[]".to_string()) });
+        };
+        spawn_net_future(async move {
+            match global_dns_resolver().query_records(&host, rtype, None).await {
+                Ok(resp) => {
+                    let entries: Vec<String> = resp
+                        .records
+                        .into_iter()
+                        .map(|r| {
+                            format!(
+                                "{{\"name\":\"{}\",\"type\":\"{}\",\"ttl\":{}}}",
+                                r.name,
+                                crate::net::dns::dns_type_to_str(r.rtype),
+                                r.ttl
+                            )
+                        })
+                        .collect();
+                    write_str(format!("[{}]", entries.join(",")))
+                }
+                Err(e) => record_err_str(e),
+            }
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_dns_happy_eyeballs(host_h: u64, port: i64, timeout_ms: i64) -> i64 {
+    ffi_i64(|| {
+        let host = read_str(host_h);
+        let p = port.clamp(1, 65_535) as u16;
+        let mut cfg = SocketConfig::default();
+        if timeout_ms > 0 {
+            cfg.connect_timeout = Some(Duration::from_millis(timeout_ms as u64));
+        }
+        spawn_net_future(async move {
+            match crate::net::dns::connect_happy_eyeballs(&host, p, cfg, None).await {
+                Ok(conn) => tcp_conn_store().insert(Arc::new(AsyncMutex::new(conn))),
+                Err(e) => record_err(e),
+            }
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_tls_generate_self_signed_json(cn_h: u64) -> i64 {
+    ffi_i64(|| {
+        let cn = read_str(cn_h);
+        let cn_eff = if cn.is_empty() { "localhost".to_string() } else { cn };
+        match crate::net::tls::generate_self_signed_cert(&cn_eff, &[cn_eff.clone(), "127.0.0.1".to_string()]) {
+            Ok((cert, key)) => {
+                let c = String::from_utf8_lossy(&cert).replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                let k = String::from_utf8_lossy(&key).replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                write_str(format!("{{\"cert_pem\":\"{c}\",\"key_pem\":\"{k}\"}}"))
+            }
+            Err(e) => record_err_str(e),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_http_gzip_compress(data_h: u64) -> i64 {
+    ffi_i64(|| {
+        let data = runtime_handle_to_bytes(data_h);
+        match crate::net::http_ecosystem::compress_gzip(&data) {
+            Ok(out) => write_str(String::from_utf8_lossy(&out).into_owned()),
+            Err(e) => record_err_str(e),
+        }
+    })
+}
+

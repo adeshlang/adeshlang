@@ -1,6 +1,6 @@
 //! Query Parameters & Form URL Encoding for AdeshLang URL.
 
-use crate::runtime::stdlib_src::encoding::percent;
+use super::percent;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QueryParams {

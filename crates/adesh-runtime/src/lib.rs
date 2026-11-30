@@ -29,6 +29,7 @@ pub mod stream_io;
 pub mod sys_io;
 pub mod threading;
 pub mod unwind_abi;
+pub mod url;
 pub mod wasm_alloc;
 
 pub use abi::*;
@@ -792,12 +793,19 @@ pub const fn is_handle_tagged(raw: u64) -> bool {
     (raw & HANDLE_TAG_MASK) == HANDLE_TAG && (raw & !HANDLE_TAG_MASK) != 0
 }
 
+/// Returns `true` iff `raw` is a handle allocated by `adesh_runtime` (distinct
+/// from in-process `runtime_bridge` handles which use payload ids `< 2^60`).
+#[inline]
+pub const fn is_adesh_runtime_handle(raw: u64) -> bool {
+    is_handle_tagged(raw) && (raw & 0x3000_0000_0000_0000) == 0x1000_0000_0000_0000
+}
+
 /// Hidden object key naming an instance's class. It travels with the value
 /// (into arrays, fields, copies) and is skipped by printing and key iteration.
 pub const CLASS_TAG_KEY: &str = "__class__";
 static HANDLE_SHARDS: [RuntimeMutex<BTreeMap<u64, RuntimeValue>>; N_SHARDS] =
     [const { RuntimeMutex::new(BTreeMap::new()) }; N_SHARDS];
-static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(100);
+static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(0x1000_0000_0000_0000);
 
 fn shard_index(handle: u64) -> usize {
     ((handle ^ HANDLE_TAG) % N_SHARDS as u64) as usize
@@ -1142,12 +1150,22 @@ pub fn try_cstr_abi_string(raw: u64) -> Option<String> {
 /// heuristic). Otherwise the word is returned as `Int`.
 #[inline]
 pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
+    if crate::native_abi::is_native_closure(raw) {
+        return RuntimeValue::Function(raw as usize);
+    }
     if let Some(v) = aot_get_value(raw) {
         return v;
     }
-    // A handle-tagged word that is absent from the handle store is stale or forged;
-    // never interpret it as an arbitrary integer or pointer.
     if is_handle_tagged(raw) {
+        if !is_adesh_runtime_handle(raw) {
+            let ext = EXTERNAL_VALUE_RESOLVER.load(Ordering::Acquire);
+            if !ext.is_null() {
+                let resolver: ExternalValueResolverFn = unsafe { std::mem::transmute(ext) };
+                if let Some(v) = resolver(raw) {
+                    return v;
+                }
+            }
+        }
         return RuntimeValue::Null;
     }
     if let Some(s) = try_cstr_abi_string(raw) {
@@ -1789,7 +1807,10 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
     ffi_guard(0, || {
         let field_name = match get_string_val(field_handle) {
             Some(s) => s,
-            None => return 0,
+            None => match unpack_aot_arg(field_handle) {
+                RuntimeValue::String(s) => s,
+                _ => return 0,
+            },
         };
         let value = unpack_aot_arg(val_handle);
 
@@ -1924,7 +1945,10 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
     ffi_guard(0, || {
         let field_name = match get_string_val(field_handle) {
             Some(s) => s,
-            None => return aot_store_value(RuntimeValue::Null),
+            None => match unpack_aot_arg(field_handle) {
+                RuntimeValue::String(s) => s,
+                _ => return aot_store_value(RuntimeValue::Null),
+            },
         };
 
         let resolved = aot_get_value(obj_handle).unwrap_or(RuntimeValue::Null);
@@ -2129,11 +2153,20 @@ pub unsafe extern "C" fn aot_make_string(string_ptr: *const c_char) -> u64 {
 
 type ExternalStringResolverFn = fn(u64) -> Option<Vec<u8>>;
 type ExternalStringAllocatorFn = fn(String) -> u64;
+pub type ExternalValueResolverFn = fn(u64) -> Option<RuntimeValue>;
 
 static EXTERNAL_STRING_RESOLVER: std::sync::atomic::AtomicPtr<()> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 static EXTERNAL_STRING_ALLOCATOR: std::sync::atomic::AtomicPtr<()> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static EXTERNAL_VALUE_RESOLVER: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Register an optional host value resolver so in-process hosts (NJIT) can
+/// pass `RuntimeValue` objects/arrays/strings into `adesh_runtime` C-ABI calls.
+pub fn register_external_value_resolver(resolver: ExternalValueResolverFn) {
+    EXTERNAL_VALUE_RESOLVER.store(resolver as *mut (), Ordering::Release);
+}
 
 /// Register optional host callbacks so in-process hosts (such as NJIT) can
 /// seamlessly share string handles with `adesh_runtime` C-ABI functions.
@@ -2206,7 +2239,7 @@ pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
         if value == 0 {
             return aot_store_value(RuntimeValue::Null);
         }
-        if aot_value_exists(value) {
+        if aot_value_exists(value) || is_handle_tagged(value) {
             return value;
         }
         if value < 0x10000 {
@@ -4343,7 +4376,12 @@ fn aot_call_method_impl(
     args_ptr: *const u64,
     args_count: usize,
 ) -> u64 {
-    let method_name = get_string_val(method_name_handle).unwrap_or_default();
+    let method_name = get_string_val(method_name_handle)
+        .or_else(|| match unpack_aot_arg(method_name_handle) {
+            RuntimeValue::String(s) => Some(s),
+            _ => None,
+        })
+        .unwrap_or_default();
     if !valid_aot_arg_count(args_count) {
         return 0;
     }
@@ -4926,7 +4964,31 @@ fn aot_call_method_impl(
             "len" | "length" => aot_store_value(RuntimeValue::Int(set.len() as i64)),
             _ => aot_store_value(RuntimeValue::Null),
         },
-        RuntimeValue::Object(mut map) => match method_name.as_str() {
+        RuntimeValue::Object(mut map) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if map.contains_key("__net_kind")
+                || map.contains_key("__net_module")
+                || map.contains_key("__url_kind")
+                || map.contains_key("__net_callable")
+            {
+                if let Some(res) = crate::net::obj_bridge::dispatch_method(
+                    target_handle,
+                    &mut map,
+                    &method_name,
+                    &args,
+                ) {
+                    return aot_store_value(res);
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(RuntimeValue::String(kind)) = map.get("__net_kind")
+                && kind == "URL"
+                && let Some(RuntimeValue::Int(id)) = map.get("__net_id")
+                && let Some(res) = crate::url::c_abi::dispatch_url_method(*id, &method_name, &args)
+            {
+                return aot_store_value(res);
+            }
+            match method_name.as_str() {
             "keys" | "values" | "entries" | "len" | "length" => {
                 map.remove(CLASS_TAG_KEY);
                 match method_name.as_str() {
@@ -4977,7 +5039,8 @@ fn aot_call_method_impl(
                 aot_store_value(RuntimeValue::Bool(has))
             }
             _ => aot_store_value(RuntimeValue::Null),
-        },
+            }
+        }
         RuntimeValue::String(s) => match method_name.as_str() {
             "toLowerCase" => aot_store_value(RuntimeValue::String(s.to_lowercase())),
             "toUpperCase" => aot_store_value(RuntimeValue::String(s.to_uppercase())),
@@ -5035,9 +5098,16 @@ fn aot_call_method_impl(
                     .unwrap_or_default();
                 aot_store_value(RuntimeValue::String(ch))
             }
+            "toString" => aot_store_value(RuntimeValue::String(s)),
             _ => aot_store_value(RuntimeValue::Null),
         },
-        _ => aot_store_value(RuntimeValue::Null),
+        other => {
+            if method_name == "toString" {
+                aot_store_value(RuntimeValue::String(other.as_string()))
+            } else {
+                aot_store_value(RuntimeValue::Null)
+            }
+        }
     }
 }
 

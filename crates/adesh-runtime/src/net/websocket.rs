@@ -8,12 +8,15 @@
 //! - Text (strict UTF-8 validated), Binary, Ping, Pong, and Close frames with RFC 6455 close codes.
 //! - Configurable maximum message size, timeouts, cancellation, and optional reconnection helper.
 
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
 use sha1::{Digest, Sha1};
 
 use crate::async_rt::io::AsyncWriteExt;
@@ -93,6 +96,7 @@ pub enum WsMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WsFrame {
     pub fin: bool,
+    pub rsv1: bool,
     pub opcode: u8,
     pub masked: bool,
     pub mask_key: [u8; 4],
@@ -103,7 +107,9 @@ impl WsFrame {
     /// Encode a WebSocket frame to wire bytes (masking payload if `self.masked`).
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(14 + self.payload.len());
-        let b0 = (if self.fin { 0x80 } else { 0 }) | (self.opcode & 0x0F);
+        let b0 = (if self.fin { 0x80 } else { 0 })
+            | (if self.rsv1 { 0x40 } else { 0 })
+            | (self.opcode & 0x0F);
         out.push(b0);
 
         let mask_bit = if self.masked { 0x80 } else { 0 };
@@ -137,6 +143,12 @@ pub struct WsConfig {
     pub io_timeout: Option<Duration>,
     pub auto_pong: bool,
     pub tls: TlsClientConfig,
+    /// Enable RFC 7692 `permessage-deflate` negotiation.
+    pub enable_compression: bool,
+    /// Ordered list of supported WebSocket subprotocols (`Sec-WebSocket-Protocol`).
+    pub subprotocols: Vec<String>,
+    /// Optional Origin allowlist enforced by `WebSocketServer`. Empty = allow all origins.
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for WsConfig {
@@ -147,6 +159,9 @@ impl Default for WsConfig {
             io_timeout: None,
             auto_pong: true,
             tls: TlsClientConfig::default(),
+            enable_compression: false,
+            subprotocols: Vec::new(),
+            allowed_origins: Vec::new(),
         }
     }
 }
@@ -160,6 +175,9 @@ pub struct WebSocketConnection {
     auto_pong: bool,
     closed: bool,
     counted_active: bool,
+    compression_negotiated: bool,
+    negotiated_subprotocol: Option<String>,
+    last_pong_epoch_ms: u64,
 }
 
 impl WebSocketConnection {
@@ -272,6 +290,17 @@ impl WebSocketConnection {
             parsed.path_and_query(),
             parsed.host_header()
         );
+        if config.enable_compression && extra_headers.get("sec-websocket-extensions").is_none() {
+            req.push_str(
+                "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover; server_no_context_takeover\r\n",
+            );
+        }
+        if !config.subprotocols.is_empty() && extra_headers.get("sec-websocket-protocol").is_none() {
+            req.push_str(&format!(
+                "Sec-WebSocket-Protocol: {}\r\n",
+                config.subprotocols.join(", ")
+            ));
+        }
         for (k, v) in extra_headers.iter() {
             req.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -306,6 +335,14 @@ impl WebSocketConnection {
                 "invalid WebSocket upgrade response headers or Sec-WebSocket-Accept mismatch",
             ));
         }
+        let compression_negotiated = config.enable_compression
+            && headers
+                .get("sec-websocket-extensions")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("permessage-deflate"));
+        let negotiated_subprotocol = headers
+            .get("sec-websocket-protocol")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         let metrics = global_net_metrics();
         metrics
@@ -323,6 +360,9 @@ impl WebSocketConnection {
             auto_pong: config.auto_pong,
             closed: false,
             counted_active: true,
+            compression_negotiated,
+            negotiated_subprotocol,
+            last_pong_epoch_ms: epoch_ms_now(),
         })
     }
 
@@ -341,6 +381,18 @@ impl WebSocketConnection {
                 NetworkErrorKind::WebSocketError,
                 "WebSocket upgrade request must use GET",
             ));
+        }
+        if !config.allowed_origins.is_empty() {
+            let origin_ok = headers
+                .get("origin")
+                .is_some_and(|o| config.allowed_origins.iter().any(|a| a == o || a == "*"));
+            if !origin_ok {
+                let mut inner = reader.into_inner();
+                let _ = write_all_stream(&mut inner, b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
+                return Err(NetworkError::policy_denied(
+                    "WebSocket Origin header rejected by allowed_origins policy",
+                ));
+            }
         }
         let upgrade_ok = headers
             .get("upgrade")
@@ -361,10 +413,36 @@ impl WebSocketConnection {
             ));
         }
 
+        let compression_negotiated = config.enable_compression
+            && headers
+                .get("sec-websocket-extensions")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("permessage-deflate"));
+
+        let negotiated_subprotocol = if config.subprotocols.is_empty() {
+            None
+        } else {
+            headers.get("sec-websocket-protocol").and_then(|offered| {
+                offered
+                    .split(',')
+                    .map(str::trim)
+                    .find(|p| config.subprotocols.iter().any(|s| s == p))
+                    .map(ToString::to_string)
+            })
+        };
+
         let accept = compute_websocket_accept(key);
-        let resp = format!(
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        let mut resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n"
         );
+        if compression_negotiated {
+            resp.push_str(
+                "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover; server_no_context_takeover\r\n",
+            );
+        }
+        if let Some(ref proto) = negotiated_subprotocol {
+            resp.push_str(&format!("Sec-WebSocket-Protocol: {proto}\r\n"));
+        }
+        resp.push_str("\r\n");
         let mut inner = reader.into_inner();
         write_all_stream(&mut inner, resp.as_bytes()).await?;
         let _ = inner.flush().await;
@@ -385,7 +463,22 @@ impl WebSocketConnection {
             auto_pong: config.auto_pong,
             closed: false,
             counted_active: true,
+            compression_negotiated,
+            negotiated_subprotocol,
+            last_pong_epoch_ms: epoch_ms_now(),
         })
+    }
+
+    pub fn negotiated_subprotocol(&self) -> Option<&str> {
+        self.negotiated_subprotocol.as_deref()
+    }
+
+    pub fn compression_enabled(&self) -> bool {
+        self.compression_negotiated
+    }
+
+    pub fn last_pong_epoch_ms(&self) -> u64 {
+        self.last_pong_epoch_ms
     }
 
     /// Send a single raw WebSocket frame (supports testing fragmentation directly).
@@ -402,15 +495,22 @@ impl WebSocketConnection {
                 "cannot send on closed WebSocket connection",
             ));
         }
-        if payload.len() > self.max_message_size {
+        let is_data = opcode == WS_OP_TEXT || opcode == WS_OP_BINARY;
+        let (rsv1, wire_payload) = if self.compression_negotiated && is_data && fin && payload.len() >= 32 {
+            (true, ws_permessage_deflate_compress(&payload)?)
+        } else {
+            (false, payload)
+        };
+        if wire_payload.len() > self.max_message_size {
             return Err(NetworkError::resource_limit(format!(
                 "WebSocket payload {} exceeds max {}",
-                payload.len(),
+                wire_payload.len(),
                 self.max_message_size
             )));
         }
         let frame = WsFrame {
             fin,
+            rsv1,
             opcode,
             masked: self.is_client,
             mask_key: if self.is_client {
@@ -418,7 +518,7 @@ impl WebSocketConnection {
             } else {
                 [0; 4]
             },
-            payload,
+            payload: wire_payload,
         };
         let wire = frame.encode();
         let timeout = self.io_timeout;
@@ -513,6 +613,7 @@ impl WebSocketConnection {
     /// and enforcing RFC 6455 masking, opcode, UTF-8, and size rules).
     pub async fn recv(&mut self, cancel: Option<&AsyncCancellationToken>) -> NetResult<WsMessage> {
         let mut frag_opcode: Option<u8> = None;
+        let mut frag_compressed = false;
         let mut frag_buf: Vec<u8> = Vec::new();
         let timeout = self.io_timeout;
 
@@ -541,7 +642,10 @@ impl WebSocketConnection {
                         }
                         return Ok(WsMessage::Ping(frame.payload));
                     }
-                    WS_OP_PONG => return Ok(WsMessage::Pong(frame.payload)),
+                    WS_OP_PONG => {
+                        self.last_pong_epoch_ms = epoch_ms_now();
+                        return Ok(WsMessage::Pong(frame.payload));
+                    }
                     WS_OP_CLOSE => {
                         let parsed_close = if frame.payload.is_empty() {
                             None
@@ -594,8 +698,13 @@ impl WebSocketConnection {
                         ));
                     }
                     if frame.fin {
+                        let payload = if frame.rsv1 {
+                            ws_permessage_deflate_decompress(&frame.payload, self.max_message_size)?
+                        } else {
+                            frame.payload
+                        };
                         if frame.opcode == WS_OP_TEXT {
-                            let text = String::from_utf8(frame.payload).map_err(|_| {
+                            let text = String::from_utf8(payload).map_err(|_| {
                                 NetworkError::new(
                                     NetworkErrorKind::WebSocketError,
                                     "invalid UTF-8 in WebSocket text frame",
@@ -603,9 +712,10 @@ impl WebSocketConnection {
                             })?;
                             return Ok(WsMessage::Text(text));
                         }
-                        return Ok(WsMessage::Binary(frame.payload));
+                        return Ok(WsMessage::Binary(payload));
                     }
                     frag_opcode = Some(frame.opcode);
+                    frag_compressed = frame.rsv1;
                     frag_buf.extend_from_slice(&frame.payload);
                 }
                 WS_OP_CONTINUATION => {
@@ -623,7 +733,10 @@ impl WebSocketConnection {
                     }
                     frag_buf.extend_from_slice(&frame.payload);
                     if frame.fin {
-                        let data = std::mem::take(&mut frag_buf);
+                        let mut data = std::mem::take(&mut frag_buf);
+                        if frag_compressed {
+                            data = ws_permessage_deflate_decompress(&data, self.max_message_size)?;
+                        }
                         if op == WS_OP_TEXT {
                             let text = String::from_utf8(data).map_err(|_| {
                                 NetworkError::new(
@@ -650,8 +763,10 @@ impl WebSocketConnection {
         let head2 = self.reader.read_exact_vec(2).await?;
         let b0 = head2[0];
         let b1 = head2[1];
-        // RSV1, RSV2, RSV3 must be 0 when no extensions are negotiated.
-        if (b0 & 0x70) != 0 {
+        let rsv1 = (b0 & 0x40) != 0;
+        let rsv2_3 = (b0 & 0x30) != 0;
+        // RSV2 and RSV3 must always be 0; RSV1 is only allowed if permessage-deflate was negotiated.
+        if rsv2_3 || (rsv1 && !self.compression_negotiated) {
             return Err(NetworkError::new(
                 NetworkErrorKind::WebSocketError,
                 "RFC 6455 protocol error: non-zero reserved bits",
@@ -724,6 +839,7 @@ impl WebSocketConnection {
 
         Ok(WsFrame {
             fin,
+            rsv1,
             opcode,
             masked,
             mask_key,
@@ -881,5 +997,135 @@ impl WebSocketServer {
         };
         let ws = WebSocketConnection::accept_server(stream, &self.config).await?;
         Ok((ws, peer))
+    }
+}
+
+fn epoch_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// RFC 7692 permessage-deflate compression (raw deflate, trailing `0x00 0x00 0xff 0xff` stripped).
+pub fn ws_permessage_deflate_compress(input: &[u8]) -> NetResult<Vec<u8>> {
+    let mut comp = Compress::new(Compression::default(), false);
+    let mut out = vec![0u8; input.len() + 64];
+    comp.compress(input, &mut out, FlushCompress::Sync)
+        .map_err(|e| {
+            NetworkError::new(
+                NetworkErrorKind::WebSocketError,
+                format!("permessage-deflate compress failed: {e}"),
+            )
+        })?;
+    let total = comp.total_out() as usize;
+    out.truncate(total);
+    if out.ends_with(&[0x00, 0x00, 0xff, 0xff]) {
+        out.truncate(out.len() - 4);
+    }
+    Ok(out)
+}
+
+/// RFC 7692 permessage-deflate decompression (appends `0x00 0x00 0xff 0xff` trailer).
+pub fn ws_permessage_deflate_decompress(input: &[u8], max_size: usize) -> NetResult<Vec<u8>> {
+    let mut src = Vec::with_capacity(input.len() + 4);
+    src.extend_from_slice(input);
+    src.extend_from_slice(&[0x00, 0x00, 0xff, 0xff]);
+    let mut decomp = Decompress::new(false);
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut pos = 0usize;
+    loop {
+        let before_in = decomp.total_in() as usize;
+        let before_out = decomp.total_out() as usize;
+        let status = decomp
+            .decompress(&src[pos..], &mut chunk, FlushDecompress::Sync)
+            .map_err(|e| {
+                NetworkError::new(
+                    NetworkErrorKind::WebSocketError,
+                    format!("permessage-deflate decompress failed: {e}"),
+                )
+            })?;
+        let consumed = (decomp.total_in() as usize) - before_in;
+        let produced = (decomp.total_out() as usize) - before_out;
+        pos += consumed;
+        if out.len() + produced > max_size {
+            return Err(NetworkError::resource_limit(format!(
+                "decompressed WebSocket message exceeds max {max_size}"
+            )));
+        }
+        out.extend_from_slice(&chunk[..produced]);
+        if matches!(status, flate2::Status::StreamEnd) || (pos >= src.len() && produced == 0) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Thread-safe WebSocket Room / Channel Membership & Broadcast Queue Registry.
+#[derive(Debug, Default, Clone)]
+pub struct WebSocketRoomRegistry {
+    rooms: Arc<RwLock<HashMap<String, HashSet<u64>>>>,
+    outboxes: Arc<RwLock<HashMap<u64, Vec<WsMessage>>>>,
+}
+
+impl WebSocketRoomRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn join_room(&self, room: &str, conn_id: u64) {
+        let mut rooms = self.rooms.write().unwrap_or_else(|e| e.into_inner());
+        rooms.entry(room.to_string()).or_default().insert(conn_id);
+    }
+
+    pub fn leave_room(&self, room: &str, conn_id: u64) {
+        let mut rooms = self.rooms.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(members) = rooms.get_mut(room) {
+            members.remove(&conn_id);
+            if members.is_empty() {
+                rooms.remove(room);
+            }
+        }
+    }
+
+    pub fn leave_all(&self, conn_id: u64) {
+        let mut rooms = self.rooms.write().unwrap_or_else(|e| e.into_inner());
+        rooms.retain(|_, members| {
+            members.remove(&conn_id);
+            !members.is_empty()
+        });
+        if let Ok(mut out) = self.outboxes.write() {
+            out.remove(&conn_id);
+        }
+    }
+
+    pub fn room_members(&self, room: &str) -> Vec<u64> {
+        let rooms = self.rooms.read().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<u64> = rooms
+            .get(room)
+            .map(|m| m.iter().copied().collect())
+            .unwrap_or_default();
+        list.sort_unstable();
+        list
+    }
+
+    pub fn broadcast_room(&self, room: &str, msg: WsMessage, except_conn: Option<u64>) -> usize {
+        let members = self.room_members(room);
+        let mut count = 0usize;
+        let mut outboxes = self.outboxes.write().unwrap_or_else(|e| e.into_inner());
+        for cid in members {
+            if Some(cid) == except_conn {
+                continue;
+            }
+            outboxes.entry(cid).or_default().push(msg.clone());
+            count += 1;
+        }
+        count
+    }
+
+    pub fn drain_outbox(&self, conn_id: u64) -> Vec<WsMessage> {
+        let mut outboxes = self.outboxes.write().unwrap_or_else(|e| e.into_inner());
+        outboxes.remove(&conn_id).unwrap_or_default()
     }
 }
