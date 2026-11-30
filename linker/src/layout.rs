@@ -3627,9 +3627,15 @@ impl LayoutEngine {
                                 }
                                 // Variant II (x86 / x86-64): TP points past the TLS block.
                                 // On i686 (`Arch::X86`), our static TLS prologue aligns the TP
-                                // span to `align_to(memsz, align)`; x86-64 static local-exec
-                                // uses `tls_memsz` directly to match `__tls_end`.
+                                // span to `align_to(memsz, align)`. On dynamic x86-64 ELF images,
+                                // ld-linux (`_dl_allocate_tls_init`) likewise places the main
+                                // executable's static TLS block at `TP - align_to(p_memsz, p_align)`.
+                                // Static x86-64 local-exec uses `tls_memsz` directly to match `__tls_end`.
                                 crate::target::Arch::X86 => {
+                                    let span = tls_sec_tp_span.unwrap_or(tls_memsz);
+                                    (sym_va as i64 - tls_start as i64) - span as i64
+                                }
+                                crate::target::Arch::X86_64 if elf_dynamic => {
                                     let span = tls_sec_tp_span.unwrap_or(tls_memsz);
                                     (sym_va as i64 - tls_start as i64) - span as i64
                                 }
@@ -3767,7 +3773,9 @@ impl LayoutEngine {
                                     ),
                                 ));
                             }
-                            let span = if target.arch == crate::target::Arch::X86 {
+                            let span = if target.arch == crate::target::Arch::X86
+                                || (target.arch == crate::target::Arch::X86_64 && elf_dynamic)
+                            {
                                 tls_sec_tp_span.unwrap_or(tls_memsz)
                             } else {
                                 tls_memsz
@@ -4090,6 +4098,10 @@ impl LayoutEngine {
                             sym_va as i64 - tls_start as i64
                         }
                         crate::target::Arch::X86 => {
+                            let span = tls_sec_tp_span.unwrap_or(tls_memsz);
+                            (sym_va as i64 - tls_start as i64) - span as i64
+                        }
+                        crate::target::Arch::X86_64 if elf_dynamic => {
                             let span = tls_sec_tp_span.unwrap_or(tls_memsz);
                             (sym_va as i64 - tls_start as i64) - span as i64
                         }

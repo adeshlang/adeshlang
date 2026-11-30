@@ -1573,6 +1573,7 @@ impl OsApiRouter {
             "flock",
             "mkfifo",
             "realpath",
+            "sendfile",
             "sendfile64",
             "gethostname",
             "getpwuid_r",
