@@ -901,7 +901,7 @@ pub fn get_string_val(handle: u64) -> Option<String> {
 const MIN_PLAUSIBLE_CSTR_ADDR: u64 = 0x10_0000; // 1 MiB
 
 /// Cap on how far we will scan for a NUL when probing a candidate C string.
-const MAX_CSTR_PROBE_BYTES: usize = 4096;
+const MAX_CSTR_PROBE_BYTES: usize = 64 * 1024;
 
 /// Check whether `[ptr, ptr + len)` lies in mapped readable pages of this process.
 /// Rejects null, low non-pointer integers, and handle-tagged words.
@@ -1048,11 +1048,11 @@ fn readable_cstr_prefix_len(ptr: *const u8) -> Option<usize> {
 
     #[cfg(unix)]
     {
-        // Probe whether the page containing `ptr` is mapped in the current
-        // address space without faulting via `msync(page, page_size, MS_ASYNC)`.
-        // On Linux and macOS, `msync` returns -1 (`ENOMEM`) for unmapped
-        // addresses instead of delivering SIGSEGV, so arbitrary integers like
-        // `0x200000` are rejected safely.
+        // Probe contiguous readable pages starting at `ptr` via `msync(..., MS_ASYNC)`
+        // without faulting. Stops at the first NUL terminator, an unmapped page, or
+        // `MAX_CSTR_PROBE_BYTES`. Probing across page boundaries ensures C strings
+        // in `.rodata` or heap allocations that straddle a 4 KiB boundary (or span
+        // multiple pages) are never truncated before their NUL terminator.
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         let page_size = if page_size > 0 {
             page_size as usize
@@ -1060,13 +1060,45 @@ fn readable_cstr_prefix_len(ptr: *const u8) -> Option<usize> {
             4096
         };
         let addr_usize = ptr as usize;
-        let page_base = addr_usize & !(page_size - 1);
-        let rc = unsafe { libc::msync(page_base as *mut libc::c_void, page_size, libc::MS_ASYNC) };
-        if rc != 0 {
-            return None;
+        let mut total_avail = 0usize;
+        let mut cur_page = addr_usize & !(page_size - 1);
+        let first_offset = addr_usize - cur_page;
+
+        while total_avail < MAX_CSTR_PROBE_BYTES {
+            let rc =
+                unsafe { libc::msync(cur_page as *mut libc::c_void, page_size, libc::MS_ASYNC) };
+            if rc != 0 {
+                break;
+            }
+            let chunk_start = if total_avail == 0 {
+                addr_usize
+            } else {
+                cur_page
+            };
+            let chunk_len = if total_avail == 0 {
+                page_size - first_offset
+            } else {
+                page_size
+            }
+            .min(MAX_CSTR_PROBE_BYTES - total_avail);
+
+            // SAFETY: `msync` confirmed `cur_page..cur_page+page_size` is mapped.
+            let slice = unsafe { std::slice::from_raw_parts(chunk_start as *const u8, chunk_len) };
+            if let Some(nul_pos) = slice.iter().position(|&b| b == 0) {
+                return Some(total_avail + nul_pos + 1);
+            }
+            total_avail += chunk_len;
+            cur_page = match cur_page.checked_add(page_size) {
+                Some(next) => next,
+                None => break,
+            };
         }
-        let avail = page_size.saturating_sub(addr_usize - page_base);
-        Some(avail.min(MAX_CSTR_PROBE_BYTES))
+
+        if total_avail == 0 {
+            None
+        } else {
+            Some(total_avail)
+        }
     }
 
     #[cfg(not(any(windows, unix)))]

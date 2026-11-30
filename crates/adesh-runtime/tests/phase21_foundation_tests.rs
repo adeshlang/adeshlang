@@ -539,3 +539,30 @@ fn stage21_3_tls_valid_alpn_and_security_rejections() {
         assert_eq!(err.kind, NetworkErrorKind::ConnectionTimeout);
     });
 }
+
+#[test]
+fn cstr_abi_probe_handles_page_boundary_and_long_strings() {
+    // Allocate a 16 KiB buffer and find an interior offset that straddles a 4 KiB
+    // page boundary, verifying `try_cstr_abi_string` never truncates or rejects it.
+    let mut buf = vec![b'A'; 16 * 1024];
+    let base = buf.as_ptr() as usize;
+    let page = 4096usize;
+    let next_page = (base + page) & !(page - 1);
+    let offset = (next_page - base).saturating_sub(12);
+    let sample = b"https://localhost:46809/status\0";
+    buf[offset..offset + sample.len()].copy_from_slice(sample);
+    let ptr = unsafe { buf.as_ptr().add(offset) } as usize as u64;
+    let decoded = adesh_runtime::try_cstr_abi_string(ptr);
+    assert_eq!(
+        decoded.as_deref(),
+        Some("https://localhost:46809/status"),
+        "C string straddling a 4 KiB page boundary must decode intact"
+    );
+
+    // Also verify a multi-page (>4 KiB) C string decodes completely.
+    let mut long_buf = vec![b'x'; 8192];
+    long_buf.push(0);
+    let long_ptr = long_buf.as_ptr() as usize as u64;
+    let decoded_long = adesh_runtime::try_cstr_abi_string(long_ptr);
+    assert_eq!(decoded_long.as_ref().map(|s| s.len()), Some(8192));
+}
