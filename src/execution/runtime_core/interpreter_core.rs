@@ -6082,6 +6082,22 @@ impl Interpreter {
         // Process each statement once: functions go to global, others to local env
         // This eliminates double iteration and unnecessary vector allocations
         if parent == self.global {
+            let top_level_calls_main = stmts.iter().any(|s| {
+                fn expr_calls_main(e: &Expr) -> bool {
+                    match &e.kind {
+                        ExprKind::Call(callee, _, _) => {
+                            matches!(&callee.kind, ExprKind::Variable(name) if name == "main")
+                        }
+                        ExprKind::Await(inner) => expr_calls_main(inner),
+                        _ => false,
+                    }
+                }
+                match &s.kind {
+                    StmtKind::ExprStmt(e) => expr_calls_main(e),
+                    StmtKind::Let(_, Some(e), _, _, _, _) => expr_calls_main(e),
+                    _ => false,
+                }
+            });
             // Single-pass: register functions and execute other statements inline
             for s in stmts {
                 match &s.kind {
@@ -6116,9 +6132,9 @@ impl Interpreter {
                 }
             }
 
-            // Call main() after variables are initialized (skip if in test mode)
+            // Call main() after variables are initialized (skip if in test mode or already called at top level)
             // Look for main in global scope (where it was registered)
-            if !self.skip_main_on_module_load {
+            if !self.skip_main_on_module_load && !top_level_calls_main {
                 if let Some(Value::UserFunction(main_func)) =
                     self.envs[self.global].values.get("main")
                 {

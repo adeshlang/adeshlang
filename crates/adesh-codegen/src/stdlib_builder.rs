@@ -2035,6 +2035,110 @@ const STDLIB_SPECS: &[StdlibFnSpec] = &[
             args: &[],
         },
     },
+    // Unified OOP Module Builders & Runtime Object Construct / Invoke
+    StdlibFnSpec {
+        name: "adesh_std_net_module",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_module",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_module",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_module",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_module",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_module",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_module",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_module",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_module",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_module",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_url_module",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_url_module",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_construct",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_construct",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_invoke_callable",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_invoke_callable",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_interfaces_json",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_interfaces_json",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_query_records_json",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_query_records_json",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_happy_eyeballs",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_happy_eyeballs",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_generate_self_signed_json",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_generate_self_signed_json",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_gzip_compress",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_gzip_compress",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
 ];
 
 /// Builder for generating target-specific native precompiled standard library

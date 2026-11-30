@@ -4845,6 +4845,17 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     | "std::http"
                     | "std:websocket"
                     | "std::websocket"
+                    | "Net"
+                    | "net"
+                    | "DNS"
+                    | "dns"
+                    | "TLS"
+                    | "tls"
+                    | "HTTP"
+                    | "Http"
+                    | "http"
+                    | "WebSocket"
+                    | "websocket"
             ) {
                 return Err(LangError::new(
                     ErrorKind::User,

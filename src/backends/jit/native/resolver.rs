@@ -749,10 +749,11 @@ impl StandardHostSymbolResolver {
                 adesh_runtime::adesh_thread_join as *const u8,
             );
 
-            // Phase 21: Connect `adesh_runtime`'s string handle reader to NJIT's
-            // `runtime_bridge` table so string literals/handles created by NJIT
-            // seamlessly pass into Phase 21 C-ABI networking functions.
+            // Phase 21: Connect `adesh_runtime`'s string/value handle readers to NJIT's
+            // `runtime_bridge` table so literals, objects, and closures created by NJIT
+            // seamlessly pass into Phase 21 C-ABI & unified OOP networking functions.
             adesh_runtime::register_external_string_resolver(jit_external_string_resolver);
+            adesh_runtime::register_external_value_resolver(jit_external_value_resolver);
 
             use adesh_runtime::net::c_abi::*;
             let phase21_net_symbols: &[(&str, *const u8)] = &[
@@ -1568,6 +1569,68 @@ impl StandardHostSymbolResolver {
                     "adesh_std_net_diag_trace_count",
                     adesh_net_diag_trace_count as *const u8,
                 ),
+                ("adesh_net_module", adesh_net_module as *const u8),
+                ("adesh_std_net_module", adesh_net_module as *const u8),
+                ("adesh_dns_module", adesh_dns_module as *const u8),
+                ("adesh_std_dns_module", adesh_dns_module as *const u8),
+                ("adesh_tls_module", adesh_tls_module as *const u8),
+                ("adesh_std_tls_module", adesh_tls_module as *const u8),
+                ("adesh_http_module", adesh_http_module as *const u8),
+                ("adesh_std_http_module", adesh_http_module as *const u8),
+                ("adesh_ws_module", adesh_ws_module as *const u8),
+                ("adesh_std_ws_module", adesh_ws_module as *const u8),
+                ("adesh_url_module", adesh_url_module as *const u8),
+                ("adesh_std_url_module", adesh_url_module as *const u8),
+                ("adesh_net_construct", adesh_net_construct as *const u8),
+                ("adesh_std_net_construct", adesh_net_construct as *const u8),
+                (
+                    "adesh_net_invoke_callable",
+                    adesh_net_invoke_callable as *const u8,
+                ),
+                (
+                    "adesh_std_net_invoke_callable",
+                    adesh_net_invoke_callable as *const u8,
+                ),
+                (
+                    "adesh_net_interfaces_json",
+                    adesh_net_interfaces_json as *const u8,
+                ),
+                (
+                    "adesh_std_net_interfaces_json",
+                    adesh_net_interfaces_json as *const u8,
+                ),
+                (
+                    "adesh_dns_query_records_json",
+                    adesh_dns_query_records_json as *const u8,
+                ),
+                (
+                    "adesh_std_dns_query_records_json",
+                    adesh_dns_query_records_json as *const u8,
+                ),
+                (
+                    "adesh_dns_happy_eyeballs",
+                    adesh_dns_happy_eyeballs as *const u8,
+                ),
+                (
+                    "adesh_std_dns_happy_eyeballs",
+                    adesh_dns_happy_eyeballs as *const u8,
+                ),
+                (
+                    "adesh_tls_generate_self_signed_json",
+                    adesh_tls_generate_self_signed_json as *const u8,
+                ),
+                (
+                    "adesh_std_tls_generate_self_signed_json",
+                    adesh_tls_generate_self_signed_json as *const u8,
+                ),
+                (
+                    "adesh_http_gzip_compress",
+                    adesh_http_gzip_compress as *const u8,
+                ),
+                (
+                    "adesh_std_http_gzip_compress",
+                    adesh_http_gzip_compress as *const u8,
+                ),
             ];
             for &(name, ptr) in phase21_net_symbols {
                 symbols.insert(name.to_string(), ptr);
@@ -1588,6 +1651,11 @@ fn jit_external_string_resolver(handle: u64) -> Option<Vec<u8>> {
         crate::backends::common::builtins::RuntimeValue::String(s) => s.into_bytes(),
         other => format!("{other:?}").into_bytes(),
     })
+}
+
+fn jit_external_value_resolver(handle: u64) -> Option<adesh_runtime::RuntimeValue> {
+    crate::backends::aot::runtime_bridge::aot_get_value(handle)
+        .map(|v| crate::backends::aot::runtime_bridge::bridge_rv_to_adesh_rv(&v))
 }
 
 /// Extract UTF-8 bytes from a string handle that may live in either

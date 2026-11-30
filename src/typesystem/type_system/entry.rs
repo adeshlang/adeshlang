@@ -452,11 +452,25 @@ fn collect_custom_types_names(s: &Stmt, aliases: &mut FastMap<String, Ty>) {
         StmtKind::Class(c, _) | StmtKind::ExportDefaultClass(c) => {
             aliases.insert(c.name.clone(), Ty::Class(c.name.clone()));
         }
+        StmtKind::Struct(st, _) => {
+            aliases.insert(st.name.clone(), Ty::Class(st.name.clone()));
+        }
         StmtKind::Interface(i, _) => {
             aliases.insert(i.name.clone(), Ty::Interface(i.name.clone()));
         }
         StmtKind::Enum(e, _) => {
             aliases.insert(e.name.clone(), Ty::Enum(e.name.clone()));
+        }
+        StmtKind::Import { path, alias } | StmtKind::ImportDefault { path, alias } => {
+            register_stdlib_import_types(path, Some(alias), aliases);
+        }
+        StmtKind::ImportNames { path, names } => {
+            register_stdlib_import_types(path, None, aliases);
+            for name in names {
+                if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                    aliases.entry(name.clone()).or_insert(Ty::Any);
+                }
+            }
         }
         StmtKind::Block(bs) => {
             for b in bs {
@@ -497,5 +511,99 @@ fn collect_custom_types_names(s: &Stmt, aliases: &mut FastMap<String, Ty>) {
             collect_custom_types_names(body, aliases);
         }
         _ => {}
+    }
+}
+
+fn register_stdlib_import_types(
+    path: &str,
+    alias: Option<&str>,
+    aliases: &mut FastMap<String, Ty>,
+) {
+    let raw = path
+        .strip_prefix("std:")
+        .or_else(|| path.strip_prefix("std::"))
+        .unwrap_or(path);
+    let types: &[&str] = match raw.to_ascii_lowercase().as_str() {
+        "url" => &[
+            "URL",
+            "URLBuilder",
+            "URLPattern",
+            "URLPatternMatch",
+            "URLTemplate",
+            "URLSecurityPolicy",
+            "DataURL",
+            "URLView",
+            "URLSearchParams",
+            "QueryParams",
+        ],
+        "tls" | "crypto:tls" | "crypto::tls" => &[
+            "TLS",
+            "SecurityPolicy",
+            "TrustStore",
+            "TlsConfig",
+            "TlsSocket",
+            "TlsServer",
+            "Certificate",
+            "TlsPeerCertInfo",
+        ],
+        "websocket" | "ws" => &[
+            "WebSocket",
+            "WebSocketConnection",
+            "WebSocketServer",
+            "WebSocketMessage",
+            "WebSocketError",
+            "CloseCode",
+            "ClientConfig",
+            "ServerConfig",
+            "RoomRegistry",
+        ],
+        "http" => &[
+            "HTTP",
+            "Status",
+            "Method",
+            "HttpVersion",
+            "HttpError",
+            "ClientProfile",
+            "HttpClient",
+            "HttpRequest",
+            "HttpResponse",
+            "HttpRouter",
+            "HttpServer",
+            "ServerConfig",
+            "ClientBuilder",
+            "AsyncClient",
+            "AsyncClientBuilder",
+            "CookieJar",
+            "ResponseCache",
+            "RateLimiter",
+            "CircuitBreaker",
+            "LoadBalancer",
+            "ReverseProxy",
+            "MockClient",
+            "TestClient",
+        ],
+        "net" => &[
+            "Net",
+            "IPAddress",
+            "SocketAddress",
+            "CidrBlock",
+            "NetworkPolicy",
+            "TcpStream",
+            "TcpListener",
+            "UdpSocket",
+            "NetworkInterface",
+        ],
+        "dns" | "net:dns" | "net::dns" => &["DNS", "DnsRecord", "DnsResult"],
+        "path" => &["Path"],
+        _ => &[],
+    };
+    for &t in types {
+        aliases.entry(t.to_string()).or_insert(Ty::Any);
+    }
+    if let Some(a) = alias
+        && !types.is_empty()
+        && a.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+    {
+        aliases.entry(a.to_string()).or_insert(Ty::Any);
     }
 }

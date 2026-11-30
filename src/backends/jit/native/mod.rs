@@ -98,6 +98,7 @@ pub fn native_jit_run_with_stats_with_opt_level(
     let has_native_async = hir.functions.iter().any(|f| f.is_async)
         || hir.statements.iter().any(|s| match s {
             crate::parsing::hir::HirStmt::Import { path, .. }
+            | crate::parsing::hir::HirStmt::ImportDefault { path, .. }
             | crate::parsing::hir::HirStmt::ImportNames { path, .. } => {
                 let low = path.to_ascii_lowercase();
                 low.starts_with("std:async")
@@ -114,6 +115,12 @@ pub fn native_jit_run_with_stats_with_opt_level(
                     || low.starts_with("std::http")
                     || low.starts_with("std:websocket")
                     || low.starts_with("std::websocket")
+                    || low.starts_with("std:url")
+                    || low.starts_with("std::url")
+                    || matches!(
+                        low.as_str(),
+                        "net" | "dns" | "tls" | "http" | "websocket" | "url"
+                    )
             }
             _ => false,
         });
