@@ -1939,6 +1939,8 @@ fn match_path_pattern(pattern: &str, path: &str) -> Option<HashMap<String, Strin
     for (p, s) in pat_segs.iter().zip(path_segs.iter()) {
         if let Some(name) = p.strip_prefix(':') {
             params.insert(name.to_string(), (*s).to_string());
+        } else if let Some(name) = p.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) {
+            params.insert(name.to_string(), (*s).to_string());
         } else if p != s {
             return None;
         }

@@ -388,6 +388,11 @@ pub enum NativeStdlibModule {
     Sync,
     Channel,
     Net,
+    NetDns,
+    CryptoTls,
+    Http,
+    WebSocket,
+    NetDiagnostics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,6 +446,15 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         "sync" if has_std_prefix || path == "Sync" => Some(NativeStdlibModule::Sync),
         "channel" if has_std_prefix || path == "Channel" => Some(NativeStdlibModule::Channel),
         "net" if has_std_prefix || path == "Net" => Some(NativeStdlibModule::Net),
+        "net:dns" | "net::dns" if has_std_prefix => Some(NativeStdlibModule::NetDns),
+        "net:diagnostics" | "net::diagnostics" if has_std_prefix => {
+            Some(NativeStdlibModule::NetDiagnostics)
+        }
+        "crypto:tls" | "crypto::tls" if has_std_prefix => Some(NativeStdlibModule::CryptoTls),
+        "http" if has_std_prefix || path == "Http" => Some(NativeStdlibModule::Http),
+        "websocket" if has_std_prefix || path == "WebSocket" => {
+            Some(NativeStdlibModule::WebSocket)
+        }
         _ => None,
     };
     if matched.is_some() {
@@ -449,7 +463,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     if has_std_prefix {
         return Err(format!(
             "standard library module \"{path}\" is not supported in the native stdlib archive \
-             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net)"
+             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket)"
         ));
     }
     Ok(None)
@@ -1145,6 +1159,705 @@ fn stdlib_call_spec(
             args: &[Int],
             ret: R::Int,
         }),
+        // Phase 21: std:net extended TCP/UDP/error API
+        (NativeStdlibModule::Net, "last_error" | "lastError") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_last_error",
+            args: &[],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Net, "clear_error" | "clearError") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_clear_error",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_connect_addr" | "tcpConnectAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_connect_addr",
+            args: &[Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "tcp_listen_addr" | "tcpListenAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_listen_addr",
+            args: &[Handle, Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_server_port" | "tcpServerPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_accept_timeout" | "tcpAcceptTimeout") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_tcp_accept_timeout",
+                args: &[Int, Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Net, "tcp_read_timeout" | "tcpReadTimeout") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_read_timeout",
+            args: &[Int, Int, Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::Net, "tcp_write_timeout" | "tcpWriteTimeout") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_tcp_write_timeout",
+                args: &[Int, Handle, Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Net, "tcp_set_nodelay" | "tcpSetNodelay") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_set_nodelay",
+            args: &[Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_peer_addr" | "tcpPeerAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_peer_addr",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Net, "tcp_local_addr" | "tcpLocalAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_local_addr",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Net, "tcp_shutdown" | "tcpShutdown") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_shutdown",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "tcp_server_shutdown" | "tcpServerShutdown") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_tcp_server_shutdown",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Net, "udp_bind_addr" | "udpBindAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_bind_addr",
+            args: &[Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "udp_ep_port" | "udpEpPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_ep_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "udp_send_to" | "udpSendTo") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_send_to",
+            args: &[Int, Handle, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "udp_recv_from" | "udpRecvFrom") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_recv_from",
+            args: &[Int, Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::Net, "udp_set_broadcast" | "udpSetBroadcast") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_udp_set_broadcast",
+                args: &[Int, Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Net, "udp_ep_close" | "udpEpClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_ep_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        // Phase 21: std:net:dns
+        (NativeStdlibModule::NetDns, "lookup") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_lookup",
+            args: &[Handle],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::NetDns, "lookup_timeout" | "lookupTimeout") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_lookup_timeout",
+            args: &[Handle, Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::NetDns, "lookup_v4" | "lookupV4") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_lookup_v4",
+            args: &[Handle],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::NetDns, "lookup_v6" | "lookupV6") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_lookup_v6",
+            args: &[Handle],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::NetDns, "validate_hostname" | "validateHostname") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_dns_validate_hostname",
+                args: &[Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDns, "cache_len" | "cacheLen") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_cache_len",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDns, "cache_invalidate" | "cacheInvalidate") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_dns_cache_invalidate",
+                args: &[Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDns, "cache_clear" | "cacheClear") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_cache_clear",
+            args: &[],
+            ret: R::Int,
+        }),
+        // Phase 21: std:crypto:tls
+        (NativeStdlibModule::CryptoTls, "client_config_new" | "clientConfigNew") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_new",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_add_ca_pem" | "clientConfigAddCaPem") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_add_ca_pem",
+                args: &[Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_add_ca_file" | "clientConfigAddCaFile") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_add_ca_file",
+                args: &[Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_set_alpn" | "clientConfigSetAlpn") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_set_alpn",
+                args: &[Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_set_timeout" | "clientConfigSetTimeout") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_set_timeout",
+                args: &[Int, Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_drop" | "clientConfigDrop") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_drop",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "connect") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_connect",
+            args: &[Handle, Int, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "write") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_write",
+            args: &[Int, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "read") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_read",
+            args: &[Int, Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::CryptoTls, "alpn_protocol" | "alpnProtocol") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_alpn_protocol",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::CryptoTls, "protocol_version" | "protocolVersion") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_protocol_version",
+                args: &[Int],
+                ret: R::String,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "shutdown") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_shutdown",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::CryptoTls, "listen_pem" | "listenPem") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_listen_pem",
+            args: &[Handle, Handle, Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::CryptoTls, "listen_files" | "listenFiles") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_listen_files",
+            args: &[Handle, Handle, Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::CryptoTls, "listener_port" | "listenerPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_listener_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::CryptoTls, "accept") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_accept",
+            args: &[Int, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "listener_close" | "listenerClose") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_listener_close",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        // Phase 21: std:http (HTTP/1.1 + HTTP/2)
+        (NativeStdlibModule::Http, "client_new" | "clientNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_client_new",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "client_with_ca_pem" | "clientWithCaPem") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_with_ca_pem",
+                args: &[Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_with_ca_file" | "clientWithCaFile") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_with_ca_file",
+                args: &[Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_configured" | "clientConfigured") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_configured",
+                args: &[Int, Int, Int, Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_pool_idle" | "clientPoolIdle") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_client_pool_idle",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "client_pool_active" | "clientPoolActive") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_pool_active",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_pool_cleanup" | "clientPoolCleanup") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_pool_cleanup",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_close" | "clientClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_client_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_new" | "requestNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_new",
+            args: &[Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_header" | "requestHeader") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_header",
+            args: &[Int, Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_query" | "requestQuery") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_query",
+            args: &[Int, Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_body" | "requestBody") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_body",
+            args: &[Int, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_json" | "requestJson") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_json",
+            args: &[Int, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_timeout" | "requestTimeout") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_timeout",
+            args: &[Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_send" | "requestSend") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_send",
+            args: &[Int, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "request_send_streaming" | "requestSendStreaming") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_request_send_streaming",
+                args: &[Int, Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Http, "request_send_chunked" | "requestSendChunked") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_request_send_chunked",
+                args: &[Int, Int, Handle, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Http, "get") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_get",
+            args: &[Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "post") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_post",
+            args: &[Handle, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "post_json" | "postJson") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_post_json",
+            args: &[Handle, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "response_status" | "responseStatus") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_response_status",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "response_body" | "responseBody") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_response_body",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Http, "response_header" | "responseHeader") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_response_header",
+            args: &[Int, Handle],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Http, "response_final_url" | "responseFinalUrl") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_response_final_url",
+                args: &[Int],
+                ret: R::String,
+            })
+        }
+        (NativeStdlibModule::Http, "response_duration_ms" | "responseDurationMs") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_response_duration_ms",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "response_close" | "responseClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_response_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "stream_status" | "streamStatus") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_stream_status",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "stream_read_chunk" | "streamReadChunk") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_stream_read_chunk",
+                args: &[Int, Int, Int],
+                ret: R::FutureString,
+            })
+        }
+        (NativeStdlibModule::Http, "stream_close" | "streamClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_stream_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "server_new" | "serverNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_server_new",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "server_route_text" | "serverRouteText") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_route_text",
+                args: &[Int, Handle, Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_route_json" | "serverRouteJson") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_route_json",
+                args: &[Int, Handle, Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_route_echo" | "serverRouteEcho") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_route_echo",
+                args: &[Int, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_route_delay" | "serverRouteDelay") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_route_delay",
+                args: &[Int, Handle, Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_start" | "serverStart") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_server_start",
+            args: &[Int, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "server_start_tls_files" | "serverStartTlsFiles") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_start_tls_files",
+                args: &[Int, Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_port" | "serverPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "server_shutdown" | "serverShutdown") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_server_shutdown",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "h2_connect_h2c" | "h2ConnectH2c") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_connect_h2c",
+            args: &[Handle, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "h2_connect_tls_file" | "h2ConnectTlsFile") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_connect_tls_file",
+                args: &[Handle, Handle, Handle, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Http, "h2_request" | "h2Request") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_request",
+            args: &[Int, Handle, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "h2_request_cancel" | "h2RequestCancel") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_request_cancel",
+                args: &[Int, Handle, Handle, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Http, "h2_ping" | "h2Ping") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_ping",
+            args: &[Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "h2_close" | "h2Close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "h2_server_start_h2c" | "h2ServerStartH2c") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_server_start_h2c",
+                args: &[Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h2_server_start_tls_files" | "h2ServerStartTlsFiles") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_server_start_tls_files",
+                args: &[Int, Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h2_server_port" | "h2ServerPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "h2_server_shutdown" | "h2ServerShutdown") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_server_shutdown",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        // Phase 21: std:websocket
+        (NativeStdlibModule::WebSocket, "connect") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_connect",
+            args: &[Handle, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "connect_tls_file" | "connectTlsFile") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_ws_connect_tls_file",
+                args: &[Handle, Handle, Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::WebSocket, "send_text" | "sendText") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_send_text",
+            args: &[Int, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "send_ping" | "sendPing") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_send_ping",
+            args: &[Int, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "recv_text" | "recvText") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_recv_text",
+            args: &[Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::WebSocket, "close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_close",
+            args: &[Int, Int, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "server_bind" | "serverBind") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_server_bind",
+            args: &[Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::WebSocket, "server_bind_tls_files" | "serverBindTlsFiles") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_ws_server_bind_tls_files",
+                args: &[Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::WebSocket, "server_port" | "serverPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::WebSocket, "server_accept" | "serverAccept") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_server_accept",
+            args: &[Int, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "server_shutdown" | "serverShutdown") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_ws_server_shutdown",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        // Phase 21: std:net:diagnostics
+        (NativeStdlibModule::NetDiagnostics, "snapshot_json" | "snapshotJson") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_snapshot_json",
+                args: &[],
+                ret: R::String,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "active_connections" | "activeConnections") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_active_connections",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "open_tcp" | "openTcp") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_open_tcp",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "total_requests" | "totalRequests") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_total_requests",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "bytes_tx" | "bytesTx") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_bytes_tx",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "bytes_rx" | "bytesRx") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_bytes_rx",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "dns_hits" | "dnsHits") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_dns_hits",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "dns_misses" | "dnsMisses") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_dns_misses",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "pool_hits" | "poolHits") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_pool_hits",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "pool_misses" | "poolMisses") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_pool_misses",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "tls_handshakes" | "tlsHandshakes") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_tls_handshakes",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "active_ws" | "activeWs") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_active_ws",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "errors") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_errors",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "timeouts") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_timeouts",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "cancelled") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_cancelled",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "set_tracing" | "setTracing") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_set_tracing",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "trace_count" | "traceCount") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_trace_count",
+                args: &[],
+                ret: R::Int,
+            })
+        }
         _ => None,
     }
 }

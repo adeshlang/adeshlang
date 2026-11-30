@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::io;
+use std::sync::{Mutex, OnceLock};
 
 /// Stable public networking error categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -180,21 +181,36 @@ thread_local! {
     static LAST_NET_ERROR: RefCell<Option<NetworkError>> = const { RefCell::new(None) };
 }
 
-/// Record the last structured networking error on the current thread (for C-ABI queries).
+fn global_last_net_error() -> &'static Mutex<Option<NetworkError>> {
+    static GLOBAL: OnceLock<Mutex<Option<NetworkError>>> = OnceLock::new();
+    GLOBAL.get_or_init(|| Mutex::new(None))
+}
+
+/// Record the last structured networking error (both thread-local and global fallback
+/// so errors produced on async worker threads remain visible to `net.last_error()`).
 pub fn set_last_network_error(err: NetworkError) {
+    if let Ok(mut g) = global_last_net_error().lock() {
+        *g = Some(err.clone());
+    }
     LAST_NET_ERROR.with(|slot| {
         *slot.borrow_mut() = Some(err);
     });
 }
 
-/// Clear the thread-local last networking error.
+/// Clear both the thread-local and global last networking error slots.
 pub fn clear_last_network_error() {
+    if let Ok(mut g) = global_last_net_error().lock() {
+        *g = None;
+    }
     LAST_NET_ERROR.with(|slot| {
         *slot.borrow_mut() = None;
     });
 }
 
-/// Inspect the last structured networking error on the current thread.
+/// Inspect the last structured networking error.
 pub fn last_network_error() -> Option<NetworkError> {
-    LAST_NET_ERROR.with(|slot| slot.borrow().clone())
+    if let Some(local) = LAST_NET_ERROR.with(|slot| slot.borrow().clone()) {
+        return Some(local);
+    }
+    global_last_net_error().lock().ok().and_then(|g| g.clone())
 }

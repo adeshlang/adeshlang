@@ -23,6 +23,7 @@ pub mod json;
 pub mod math;
 pub mod path;
 pub mod phase20_async;
+pub mod phase21_net;
 pub mod registry;
 pub mod system;
 

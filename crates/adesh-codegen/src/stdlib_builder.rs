@@ -1018,6 +1018,1023 @@ const STDLIB_SPECS: &[StdlibFnSpec] = &[
             args: &[CallArgSpec::ForwardArg(0)],
         },
     },
+    // Phase 21: std:net extended TCP/UDP/error API
+    StdlibFnSpec {
+        name: "adesh_std_net_last_error",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_last_error",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_clear_error",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_clear_error",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_connect_addr",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_connect_addr",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_listen_addr",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_listen_addr",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_server_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_server_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_accept_timeout",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_accept_timeout",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_read_timeout",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_read_timeout",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_write_timeout",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_write_timeout",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_set_nodelay",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_set_nodelay",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_peer_addr",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_peer_addr",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_local_addr",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_local_addr",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_shutdown",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_shutdown",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_tcp_server_shutdown",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_tcp_server_shutdown",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_bind_addr",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_udp_bind_addr",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_ep_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_udp_ep_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_send_to",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_udp_send_to",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_recv_from",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_udp_recv_from",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_set_broadcast",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_udp_set_broadcast",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_udp_ep_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_udp_ep_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    // Phase 21: std:net:dns
+    StdlibFnSpec {
+        name: "adesh_std_dns_lookup",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_lookup",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_lookup_timeout",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_lookup_timeout",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_lookup_v4",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_lookup_v4",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_lookup_v6",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_lookup_v6",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_validate_hostname",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_validate_hostname",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_cache_len",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_cache_len",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_cache_invalidate",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_cache_invalidate",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_dns_cache_clear",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_dns_cache_clear",
+            args: &[],
+        },
+    },
+    // Phase 21: std:crypto:tls
+    StdlibFnSpec {
+        name: "adesh_std_tls_client_config_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_client_config_new",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_client_config_add_ca_pem",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_client_config_add_ca_pem",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_client_config_add_ca_file",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_client_config_add_ca_file",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_client_config_set_alpn",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_client_config_set_alpn",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_client_config_set_timeout",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_client_config_set_timeout",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_client_config_drop",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_client_config_drop",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_connect",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_connect",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_write",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_write",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_read",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_read",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_alpn_protocol",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_alpn_protocol",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_protocol_version",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_protocol_version",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_shutdown",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_shutdown",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_listen_pem",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_listen_pem",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_listen_files",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_listen_files",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_listener_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_listener_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_accept",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_accept",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_tls_listener_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_tls_listener_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    // Phase 21: std:http (HTTP/1.1 + HTTP/2)
+    StdlibFnSpec {
+        name: "adesh_std_http_client_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_client_new",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_client_with_ca_pem",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_client_with_ca_pem",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_client_with_ca_file",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_client_with_ca_file",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_client_configured",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_client_configured",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_client_pool_idle",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_client_pool_idle",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_client_pool_active",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_client_pool_active",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_client_pool_cleanup",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_client_pool_cleanup",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_client_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_client_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_new",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_header",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_header",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_query",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_query",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_body",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_body",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_json",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_json",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_timeout",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_timeout",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_send",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_send",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_send_streaming",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_send_streaming",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_request_send_chunked",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_request_send_chunked",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_get",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_get",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_post",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_post",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_post_json",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_post_json",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_response_status",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_response_status",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_response_body",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_response_body",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_response_header",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_response_header",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_response_final_url",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_response_final_url",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_response_duration_ms",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_response_duration_ms",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_response_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_response_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_stream_status",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_stream_status",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_stream_read_chunk",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_stream_read_chunk",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_stream_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_stream_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_new",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_new",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_route_text",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_route_text",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_route_json",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_route_json",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_route_echo",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_route_echo",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_route_delay",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_route_delay",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_start",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_start",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_start_tls_files",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_start_tls_files",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_http_server_shutdown",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_http_server_shutdown",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_connect_h2c",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_connect_h2c",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_connect_tls_file",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_connect_tls_file",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_request",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_request",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_request_cancel",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_request_cancel",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_ping",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_ping",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_server_start_h2c",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_server_start_h2c",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_server_start_tls_files",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_server_start_tls_files",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_server_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_server_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h2_server_shutdown",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h2_server_shutdown",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    // Phase 21: std:websocket
+    StdlibFnSpec {
+        name: "adesh_std_ws_connect",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_connect",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_connect_tls_file",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_connect_tls_file",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_send_text",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_send_text",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_send_ping",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_send_ping",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_recv_text",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_recv_text",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_close",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_server_bind",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_server_bind",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_server_bind_tls_files",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_server_bind_tls_files",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_server_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_server_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_server_accept",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_server_accept",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_ws_server_shutdown",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_ws_server_shutdown",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    // Phase 21: std:net:diagnostics
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_snapshot_json",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_snapshot_json",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_active_connections",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_active_connections",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_open_tcp",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_open_tcp",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_total_requests",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_total_requests",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_bytes_tx",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_bytes_tx",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_bytes_rx",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_bytes_rx",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_dns_hits",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_dns_hits",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_dns_misses",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_dns_misses",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_pool_hits",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_pool_hits",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_pool_misses",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_pool_misses",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_tls_handshakes",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_tls_handshakes",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_active_ws",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_active_ws",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_errors",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_errors",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_timeouts",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_timeouts",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_cancelled",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_cancelled",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_set_tracing",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_set_tracing",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_net_diag_trace_count",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_net_diag_trace_count",
+            args: &[],
+        },
+    },
 ];
 
 /// Builder for generating target-specific native precompiled standard library

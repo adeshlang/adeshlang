@@ -2113,6 +2113,20 @@ pub fn register_external_string_hooks(
     EXTERNAL_STRING_ALLOCATOR.store(allocator as *mut (), Ordering::Release);
 }
 
+/// Register only the external string resolver hook (used by in-process NJIT so
+/// `adesh_runtime` can read string handles allocated by `runtime_bridge` while
+/// newly allocated runtime strings remain visible to both `adesh_runtime` and
+/// `runtime_bridge::aot_get_value`).
+pub fn register_external_string_resolver(resolver: ExternalStringResolverFn) {
+    EXTERNAL_STRING_RESOLVER.store(resolver as *mut (), Ordering::Release);
+}
+
+/// Allocate a Rust `String` in the `adesh_runtime` handle table and return its
+/// tagged handle. Used by the Interpreter to pass strings into C-ABI functions.
+pub fn aot_store_string(s: String) -> u64 {
+    aot_store_value(RuntimeValue::String(s))
+}
+
 /// Extract UTF-8 bytes from either a runtime string handle, an optional host
 /// string handle table, or a raw C-string pointer.
 pub(crate) fn runtime_handle_to_bytes(handle: u64) -> Vec<u8> {

@@ -7,6 +7,8 @@ pub mod diagnostics;
 pub mod error;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod c_abi;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod dns;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http1;

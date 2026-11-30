@@ -891,3 +891,90 @@ pub unsafe extern "C" fn adesh_wasm_format(code_ptr: *const u8, code_len: usize)
 
     string_to_c_ptr(serde_json::to_string(&res).unwrap_or_default())
 }
+
+// ----------------------------------------------------------------------------
+// Phase 21 — WASM Host Networking Capability Bridge
+// ----------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct WasmNetCapabilityReport {
+    target: &'static str,
+    http_fetch_host_bridge: bool,
+    websocket_host_bridge: bool,
+    raw_tcp_sockets: bool,
+    raw_udp_sockets: bool,
+    raw_dns_resolver: bool,
+    custom_tls_client: bool,
+    server_listeners: bool,
+    unsupported_error_code: &'static str,
+}
+
+#[derive(Serialize)]
+struct WasmNetOpCheckResult {
+    supported: bool,
+    transport: &'static str,
+    error_code: Option<&'static str>,
+    message: String,
+}
+
+/// Return a JSON description of networking capabilities available in the
+/// browser WASM sandbox (host Fetch/WebSocket available via JS bridge;
+/// raw TCP/UDP/DNS/TLS sockets and server listeners explicitly unsupported).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_wasm_net_capabilities() -> *mut c_char {
+    let report = WasmNetCapabilityReport {
+        target: "wasm32-browser",
+        http_fetch_host_bridge: true,
+        websocket_host_bridge: true,
+        raw_tcp_sockets: false,
+        raw_udp_sockets: false,
+        raw_dns_resolver: false,
+        custom_tls_client: false,
+        server_listeners: false,
+        unsupported_error_code: "WASM-NET-E001",
+    };
+    string_to_c_ptr(serde_json::to_string(&report).unwrap_or_default())
+}
+
+/// Validate whether a networking operation (`http_fetch`, `websocket_client`,
+/// `tcp_connect`, `tcp_listen`, `udp_bind`, `dns_lookup`, `tls_connect`,
+/// `http_server`) is supported under the WASM host capability model, returning
+/// structured JSON with `WASM-NET-E001` for unsupported operations.
+///
+/// # Safety
+/// `op_ptr` must point to `op_len` readable UTF-8 bytes when `op_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn adesh_wasm_net_check_operation(
+    op_ptr: *const u8,
+    op_len: usize,
+) -> *mut c_char {
+    let op = if op_ptr.is_null() || op_len == 0 {
+        ""
+    } else {
+        let bytes = unsafe { std::slice::from_raw_parts(op_ptr, op_len) };
+        std::str::from_utf8(bytes).unwrap_or("")
+    };
+    let result = match op {
+        "http_fetch" | "http_get" | "http_post" => WasmNetOpCheckResult {
+            supported: true,
+            transport: "browser-fetch-api",
+            error_code: None,
+            message: "Supported via host Fetch API (subject to browser CORS, credentials, and browser-managed TLS policies)".to_string(),
+        },
+        "websocket_client" | "ws_connect" => WasmNetOpCheckResult {
+            supported: true,
+            transport: "browser-websocket-api",
+            error_code: None,
+            message: "Supported via host WebSocket API (subject to browser origin and TLS policies)".to_string(),
+        },
+        other => WasmNetOpCheckResult {
+            supported: false,
+            transport: "unsupported",
+            error_code: Some("WASM-NET-E001"),
+            message: format!(
+                "WASM-NET-E001: operation '{other}' requires OS sockets/TLS and is unsupported in browser/WASI Preview 1 WASM sandboxes"
+            ),
+        },
+    };
+    string_to_c_ptr(serde_json::to_string(&result).unwrap_or_default())
+}

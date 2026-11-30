@@ -4833,6 +4833,29 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     "".into(),
                 ));
             }
+            if matches!(
+                path,
+                "std:net:dns"
+                    | "std::net::dns"
+                    | "std:net:diagnostics"
+                    | "std::net::diagnostics"
+                    | "std:crypto:tls"
+                    | "std::crypto::tls"
+                    | "std:http"
+                    | "std::http"
+                    | "std:websocket"
+                    | "std::websocket"
+            ) {
+                return Err(LangError::new(
+                    ErrorKind::User,
+                    format!(
+                        "WASM-NET-E001: native networking module `{path}` requires OS sockets/TLS or a browser host Fetch/WebSocket bridge and is unsupported in standalone/WASI Preview 1 WASM modules"
+                    ),
+                    0,
+                    0,
+                    "".into(),
+                ));
+            }
         }
     }
     let uses_dates = prog.iter().any(super::dates::uses_dates);

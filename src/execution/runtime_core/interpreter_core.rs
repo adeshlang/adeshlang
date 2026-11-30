@@ -8805,7 +8805,7 @@ impl Interpreter {
                         ));
                     }
                 }
-                if path == "HTTP" || path == "std:HTTP" || path == "http" || path == "std:http" {
+                if path == "HTTP" || path == "std:HTTP" || path == "http" {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let http_val =
@@ -8823,7 +8823,6 @@ impl Interpreter {
                 if path == "WebSocket"
                     || path == "std:WebSocket"
                     || path == "websocket"
-                    || path == "std:websocket"
                 {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
@@ -9506,7 +9505,7 @@ impl Interpreter {
                         ));
                     }
                 }
-                if path == "HTTP" || path == "std:HTTP" || path == "http" || path == "std:http" {
+                if path == "HTTP" || path == "std:HTTP" || path == "http" {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let http_val =
@@ -9524,7 +9523,6 @@ impl Interpreter {
                 if path == "WebSocket"
                     || path == "std:WebSocket"
                     || path == "websocket"
-                    || path == "std:websocket"
                 {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
@@ -10377,7 +10375,7 @@ impl Interpreter {
                         ));
                     }
                 }
-                if path == "HTTP" || path == "std:HTTP" || path == "http" || path == "std:http" {
+                if path == "HTTP" || path == "std:HTTP" || path == "http" {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         let http_val =
@@ -10407,7 +10405,6 @@ impl Interpreter {
                 if path == "WebSocket"
                     || path == "std:WebSocket"
                     || path == "websocket"
-                    || path == "std:websocket"
                 {
                     #[cfg(not(target_arch = "wasm32"))]
                     {

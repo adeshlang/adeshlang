@@ -509,8 +509,8 @@ fn phase19_7_unsupported_std_module_fails_loudly() {
     let dir = unique_temp_dir("unsupported_mod");
     for (mod_name, call_src) in [
         (
-            "http",
-            "import \"std:http\" as http;\nfn main() { http.get(\"https://example.com\"); }\n",
+            "graphql",
+            "import \"std:graphql\" as gql;\nfn main() { gql.query(\"{}\"); }\n",
         ),
         (
             "json",
