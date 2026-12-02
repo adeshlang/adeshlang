@@ -42,6 +42,7 @@ use crate::net::transport::{
 };
 use crate::net::websocket::{
     WebSocketConnection, WebSocketRoomRegistry, WebSocketServer, WsConfig, WsMessage,
+    compute_websocket_accept, generate_websocket_key,
 };
 use crate::url::builder::URLBuilder;
 use crate::url::pattern::URLPattern;
@@ -228,6 +229,14 @@ fn ws_room_store() -> &'static ObjStore<Arc<WebSocketRoomRegistry>> {
     static S: OnceLock<ObjStore<Arc<WebSocketRoomRegistry>>> = OnceLock::new();
     S.get_or_init(ObjStore::new)
 }
+
+fn default_ws_room_registry() -> Arc<WebSocketRoomRegistry> {
+    static ID: OnceLock<i64> = OnceLock::new();
+    let id = *ID.get_or_init(|| ws_room_store().insert(Arc::new(WebSocketRoomRegistry::new())));
+    ws_room_store()
+        .with_ref(id, Arc::clone)
+        .expect("default WebSocket room registry")
+}
 fn url_store() -> &'static ObjStore<URL> {
     static S: OnceLock<ObjStore<URL>> = OnceLock::new();
     S.get_or_init(ObjStore::new)
@@ -289,6 +298,30 @@ fn arg_i64(args: &[RuntimeValue], idx: usize) -> i64 {
 
 fn arg_bool(args: &[RuntimeValue], idx: usize) -> bool {
     args.get(idx).is_some_and(RuntimeValue::is_truthy)
+}
+
+fn val_bytes(v: &RuntimeValue) -> Vec<u8> {
+    match v {
+        RuntimeValue::String(s) => s.as_bytes().to_vec(),
+        RuntimeValue::Array(arr) => arr
+            .iter()
+            .filter_map(|x| x.as_i64().map(|n| n as u8))
+            .collect(),
+        RuntimeValue::U8(n) => vec![*n],
+        other => other.as_string().into_bytes(),
+    }
+}
+
+fn arg_bytes(args: &[RuntimeValue], idx: usize) -> Vec<u8> {
+    args.get(idx).map(val_bytes).unwrap_or_default()
+}
+
+fn extract_net_id(v: Option<&RuntimeValue>) -> i64 {
+    match v {
+        Some(RuntimeValue::Object(m)) => m.get("__net_id").and_then(|x| x.as_i64()).unwrap_or(0),
+        Some(other) => other.as_i64().unwrap_or(0),
+        None => 0,
+    }
 }
 
 fn make_tagged(kind: &str, id: i64) -> BTreeMap<String, RuntimeValue> {
@@ -457,12 +490,31 @@ pub fn build_tls_module() -> RuntimeValue {
     );
     m.insert("wrap".to_string(), make_callable("TLS.wrap"));
     m.insert("listen".to_string(), make_callable("TLS.listen"));
+    // Legacy Interpreter / Libraries aliases
+    m.insert("bindServer".to_string(), make_callable("TLS.bindServer"));
+    m.insert("Server".to_string(), make_callable("TLS.Server"));
     m.insert("listenPem".to_string(), make_callable("TLS.listenPem"));
     m.insert("listenFiles".to_string(), make_callable("TLS.listenFiles"));
     m.insert(
         "generateSelfSigned".to_string(),
         make_callable("TLS.generateSelfSigned"),
     );
+    // Connection helpers (method-style names also available on TLS handles)
+    for name in [
+        "write",
+        "writeBytes",
+        "writeText",
+        "read",
+        "readBytes",
+        "readText",
+        "version",
+        "alpn",
+        "peerCertificates",
+        "trace",
+        "close",
+    ] {
+        m.insert(name.to_string(), make_callable(&format!("TLS.{name}")));
+    }
     RuntimeValue::Object(m)
 }
 
@@ -642,23 +694,77 @@ pub fn build_ws_module() -> RuntimeValue {
 
     for name in [
         "connect",
+        "connectAsync",
         "connectWithConfig",
         "listen",
         "server",
         "Server",
         "WebSocketServer",
         "WebSocketConnection",
+        "WebSocketError",
+        "WebSocketMessage",
+        "WebSocketFrame",
         "ClientConfig",
         "ServerConfig",
         "RoomRegistry",
         "isError",
-        "DTO",
+        "computeAcceptKey",
+        "generateKey",
+        "joinRoom",
+        "leaveRoom",
+        "broadcastRoom",
+        "broadcastRoomExcept",
     ] {
         m.insert(
             name.to_string(),
             make_callable(&format!("WebSocket.{name}")),
         );
     }
+    // DTO / Schema namespaces are interpreter-enriched; provide empty shells for AOT/NJIT.
+    m.insert(
+        "DTO".to_string(),
+        RuntimeValue::Object({
+            let mut d = BTreeMap::new();
+            d.insert(
+                "__net_module".to_string(),
+                RuntimeValue::String("WebSocket.DTO".to_string()),
+            );
+            d
+        }),
+    );
+    m.insert(
+        "Schema".to_string(),
+        RuntimeValue::Object({
+            let mut d = BTreeMap::new();
+            d.insert(
+                "__net_module".to_string(),
+                RuntimeValue::String("WebSocket.Schema".to_string()),
+            );
+            d
+        }),
+    );
+    let mut opcode = BTreeMap::new();
+    for (k, v) in [
+        ("CONTINUATION", 0),
+        ("TEXT", 1),
+        ("BINARY", 2),
+        ("CLOSE", 8),
+        ("PING", 9),
+        ("PONG", 10),
+    ] {
+        opcode.insert(k.to_string(), RuntimeValue::Int(v));
+    }
+    m.insert("Opcode".to_string(), RuntimeValue::Object(opcode));
+    let mut state = BTreeMap::new();
+    for (k, v) in [
+        ("CONNECTING", 0),
+        ("OPEN", 1),
+        ("CLOSING", 2),
+        ("CLOSED", 3),
+    ] {
+        state.insert(k.to_string(), RuntimeValue::Int(v));
+    }
+    m.insert("State".to_string(), RuntimeValue::Object(state));
     RuntimeValue::Object(m)
 }
 
@@ -1626,6 +1732,117 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 Err(e) => make_error_obj(e.kind, e.message),
             }
         }
+        "TLS.bindServer" => {
+            // STARTTLS-style: wrap an existing TCP stream as a TLS server socket.
+            let stream_id = extract_net_id(args.first());
+            let cert = arg_str(args, 1).into_bytes();
+            let key = arg_str(args, 2).into_bytes();
+            let Some(tcp_arc) = tcp_conn_store().remove(stream_id) else {
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    "invalid TCP stream for TLS.bindServer",
+                );
+            };
+            let cfg = TlsServerConfig::from_pem(cert, key);
+            let res = global_runtime().block_on(async move {
+                let tcp = Arc::try_unwrap(tcp_arc)
+                    .map(|m| m.into_inner())
+                    .map_err(|_| {
+                        NetworkError::new(NetworkErrorKind::TlsError, "TCP stream still shared")
+                    })?;
+                AsyncTlsStream::wrap_tcp_server(tcp, &cfg, None).await
+            });
+            match res {
+                Ok(tls) => {
+                    let id = tls_conn_store().insert(Arc::new(AsyncMutex::new(tls)));
+                    RuntimeValue::Object(make_tagged("TlsSocket", id))
+                }
+                Err(e) => make_error_obj(e.kind, e.message),
+            }
+        }
+        "TLS.Server" => {
+            // Prefer explicit bind address form (addr, certPem, keyPem); also accept
+            // (TcpListener-like object, certPem, keyPem) by reading listener port/addr.
+            if args.len() >= 3 {
+                if matches!(args.first(), Some(RuntimeValue::Object(m)) if m.get("__net_kind").map(val_str).as_deref() == Some("TcpListener"))
+                {
+                    let lid = extract_net_id(args.first());
+                    let addr = tcp_srv_store()
+                        .with_ref(lid, |l| {
+                            l.local_addr()
+                                .map(|a| a.to_string())
+                                .unwrap_or_else(|_| "127.0.0.1:0".to_string())
+                        })
+                        .unwrap_or_else(|| "127.0.0.1:0".to_string());
+                    let cert = arg_str(args, 1).into_bytes();
+                    let key = arg_str(args, 2).into_bytes();
+                    let Ok(sa) = addr.parse::<SocketAddr>() else {
+                        return make_error_obj(
+                            NetworkErrorKind::InvalidAddress,
+                            format!("invalid bind addr from TcpListener: {addr}"),
+                        );
+                    };
+                    let cfg = TlsServerConfig::from_pem(cert, key);
+                    return match AsyncTlsListener::bind(sa, SocketConfig::default(), 1024, &cfg) {
+                        Ok(l) => {
+                            let port = l.local_addr().map(|a| a.port() as i64).unwrap_or(0);
+                            let id = tls_srv_store().insert(Arc::new(l));
+                            let mut m = make_tagged("TlsListener", id);
+                            m.insert("port".to_string(), RuntimeValue::Int(port));
+                            RuntimeValue::Object(m)
+                        }
+                        Err(e) => make_error_obj(e.kind, e.message),
+                    };
+                }
+                return invoke_named_callable("TLS.listen", args);
+            }
+            make_error_obj(
+                NetworkErrorKind::InvalidAddress,
+                "TLS.Server requires (addr|tcpListener, certPem, keyPem)",
+            )
+        }
+        "TLS.write" | "TLS.writeText" | "TLS.writeBytes" => {
+            let id = extract_net_id(args.first());
+            let method = match name {
+                "TLS.writeBytes" => "writeBytes",
+                "TLS.writeText" => "writeText",
+                _ => "write",
+            };
+            let rest = args.get(1..).unwrap_or(&[]);
+            dispatch_tls_socket_method(id, method, rest).unwrap_or_else(|| {
+                make_error_obj(
+                    NetworkErrorKind::TlsError,
+                    "invalid TlsSocket for TLS.write",
+                )
+            })
+        }
+        "TLS.read" | "TLS.readText" | "TLS.readBytes" => {
+            let id = extract_net_id(args.first());
+            let method = if name == "TLS.readBytes" {
+                "readBytes"
+            } else {
+                "read"
+            };
+            dispatch_tls_socket_method(id, method, args.get(1..).unwrap_or(&[])).unwrap_or_else(
+                || make_error_obj(NetworkErrorKind::TlsError, "invalid TlsSocket for TLS.read"),
+            )
+        }
+        "TLS.version" | "TLS.alpn" | "TLS.peerCertificates" | "TLS.trace" | "TLS.close" => {
+            let id = extract_net_id(args.first());
+            let method = match name {
+                "TLS.version" => "version",
+                "TLS.alpn" => "alpn",
+                "TLS.peerCertificates" => "peerCertificates",
+                "TLS.trace" => "trace",
+                _ => "close",
+            };
+            dispatch_tls_socket_method(id, method, &[]).unwrap_or_else(|| {
+                make_error_obj(
+                    NetworkErrorKind::TlsError,
+                    format!("invalid TlsSocket for {name}"),
+                )
+            })
+        }
 
         // ---- HTTP ----
         "HTTP.ClientBuilder" | "HTTP.AsyncClientBuilder" => {
@@ -1837,7 +2054,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             let id = ws_room_store().insert(Arc::new(WebSocketRoomRegistry::new()));
             RuntimeValue::Object(make_tagged("WsRoomRegistry", id))
         }
-        "WebSocket.connect" | "WebSocket.connectWithConfig" => {
+        "WebSocket.connect" | "WebSocket.connectWithConfig" | "WebSocket.connectAsync" => {
             let url = arg_str(args, 0);
             let mut ws_cfg = WsConfig::default();
             if let Some(RuntimeValue::Object(opts)) = args.get(1) {
@@ -1874,6 +2091,134 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
+        }
+        "WebSocket.computeAcceptKey" => {
+            RuntimeValue::String(compute_websocket_accept(&arg_str(args, 0)))
+        }
+        "WebSocket.generateKey" => RuntimeValue::String(generate_websocket_key()),
+        "WebSocket.WebSocketError" => {
+            let kind = if args.is_empty() {
+                "Error".to_string()
+            } else {
+                arg_str(args, 0)
+            };
+            let message = arg_str(args, 1);
+            let mut m = BTreeMap::new();
+            m.insert(
+                "__net_kind".to_string(),
+                RuntimeValue::String("WebSocketError".to_string()),
+            );
+            m.insert("__is_error".to_string(), RuntimeValue::Bool(true));
+            m.insert("isError".to_string(), RuntimeValue::Bool(true));
+            m.insert("kind".to_string(), RuntimeValue::String(kind));
+            m.insert("message".to_string(), RuntimeValue::String(message));
+            if let Some(cause) = args.get(2) {
+                m.insert("cause".to_string(), cause.clone());
+            }
+            RuntimeValue::Object(m)
+        }
+        "WebSocket.WebSocketMessage" => {
+            let mut m = BTreeMap::new();
+            m.insert(
+                "__net_kind".to_string(),
+                RuntimeValue::String("WebSocketMessage".to_string()),
+            );
+            if let Some(RuntimeValue::Object(opts)) = args.first() {
+                for (k, v) in opts {
+                    m.insert(k.clone(), v.clone());
+                }
+            } else if let Some(RuntimeValue::String(s)) = args.first() {
+                m.insert("type".to_string(), RuntimeValue::String("text".to_string()));
+                m.insert("data".to_string(), RuntimeValue::String(s.clone()));
+            } else if let Some(RuntimeValue::Array(arr)) = args.first() {
+                m.insert(
+                    "type".to_string(),
+                    RuntimeValue::String("binary".to_string()),
+                );
+                m.insert("data".to_string(), RuntimeValue::Array(arr.clone()));
+            }
+            RuntimeValue::Object(m)
+        }
+        "WebSocket.WebSocketFrame" => {
+            let mut m = BTreeMap::new();
+            m.insert(
+                "__net_kind".to_string(),
+                RuntimeValue::String("WebSocketFrame".to_string()),
+            );
+            m.insert(
+                "fin".to_string(),
+                RuntimeValue::Bool(arg_bool(args, 0) || args.is_empty()),
+            );
+            m.insert("opcode".to_string(), RuntimeValue::Int(arg_i64(args, 1)));
+            m.insert(
+                "payload".to_string(),
+                args.get(2).cloned().unwrap_or(RuntimeValue::Array(vec![])),
+            );
+            if let Some(RuntimeValue::Object(opts)) = args.first() {
+                for (k, v) in opts {
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+            RuntimeValue::Object(m)
+        }
+        "WebSocket.WebSocketConnection" => {
+            // Wrap an existing TCP/TLS socket into a pending WS connection descriptor.
+            let mut m = make_tagged("WebSocketConnection", 0);
+            m.insert(
+                "state".to_string(),
+                RuntimeValue::String("CONNECTING".to_string()),
+            );
+            if let Some(sock) = args.first() {
+                m.insert("socket".to_string(), sock.clone());
+            }
+            m.insert(
+                "isClient".to_string(),
+                RuntimeValue::Bool(arg_bool(args, 1) || args.len() < 2),
+            );
+            if let Some(cfg) = args.get(2) {
+                m.insert("config".to_string(), cfg.clone());
+            }
+            RuntimeValue::Object(m)
+        }
+        "WebSocket.joinRoom" => {
+            let room = arg_str(args, 0);
+            let conn_id = extract_net_id(args.get(1)) as u64;
+            default_ws_room_registry().join_room(&room, conn_id);
+            RuntimeValue::Bool(true)
+        }
+        "WebSocket.leaveRoom" => {
+            let room = arg_str(args, 0);
+            let conn_id = extract_net_id(args.get(1)) as u64;
+            default_ws_room_registry().leave_room(&room, conn_id);
+            RuntimeValue::Bool(true)
+        }
+        "WebSocket.broadcastRoom" | "WebSocket.broadcastRoomExcept" => {
+            let room = arg_str(args, 0);
+            let (except, msg) = if name == "WebSocket.broadcastRoomExcept" {
+                (Some(extract_net_id(args.get(1)) as u64), arg_str(args, 2))
+            } else {
+                (None, arg_str(args, 1))
+            };
+            let count = default_ws_room_registry().broadcast_room(
+                &room,
+                WsMessage::Text(msg.clone()),
+                except,
+            );
+            // Also push live to open connections when present in the conn store.
+            let members = default_ws_room_registry().room_members(&room);
+            for mid in members {
+                if except == Some(mid) {
+                    continue;
+                }
+                if let Some(conn) = ws_conn_store().with_ref(mid as i64, Arc::clone) {
+                    let msg_c = msg.clone();
+                    let _ = global_runtime().block_on(async move {
+                        let mut g = conn.lock().await;
+                        g.send_text(&msg_c, None).await
+                    });
+                }
+            }
+            RuntimeValue::Int(count as i64)
         }
         "WebSocket.server"
         | "WebSocket.Server"
@@ -3289,25 +3634,12 @@ fn dispatch_tls_socket_method(
             });
             Some(RuntimeValue::String(v))
         }
-        "peerCert" => {
-            let info = global_runtime().block_on(async move {
-                let g = tls.lock().await;
-                g.peer_cert_info()
-            });
-            match info {
-                Some(c) => {
-                    let mut m = BTreeMap::new();
-                    m.insert("subject".to_string(), RuntimeValue::String(c.subject));
-                    m.insert("issuer".to_string(), RuntimeValue::String(c.issuer));
-                    m.insert("serialHex".to_string(), RuntimeValue::String(c.serial_hex));
-                    m.insert("isCa".to_string(), RuntimeValue::Bool(c.is_ca));
-                    Some(RuntimeValue::Object(m))
-                }
-                None => Some(RuntimeValue::Null),
-            }
-        }
-        "write" | "writeText" => {
-            let data = arg_str(args, 0).into_bytes();
+        "write" | "writeText" | "writeBytes" => {
+            let data = if method == "writeBytes" {
+                arg_bytes(args, 0)
+            } else {
+                arg_str(args, 0).into_bytes()
+            };
             let n_written = data.len() as i64;
             let res = global_runtime().block_on(async move {
                 let mut g = tls.lock().await;
@@ -3330,6 +3662,67 @@ fn dispatch_tls_socket_method(
                 Ok(s) => Some(RuntimeValue::String(s)),
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
             }
+        }
+        "readBytes" => {
+            let cap = arg_i64(args, 0).clamp(1, 1_048_576) as usize;
+            let res = global_runtime().block_on(async move {
+                let mut g = tls.lock().await;
+                let mut buf = vec![0u8; cap];
+                let n = read_some_stream(&mut *g, &mut buf).await?;
+                buf.truncate(n);
+                Ok::<Vec<u8>, NetworkError>(buf)
+            });
+            match res {
+                Ok(buf) => Some(RuntimeValue::Array(
+                    buf.into_iter().map(RuntimeValue::U8).collect(),
+                )),
+                Err(e) => Some(make_error_obj(e.kind, e.message)),
+            }
+        }
+        "peerCertificates" | "peerCert" => {
+            let info = global_runtime().block_on(async move {
+                let g = tls.lock().await;
+                g.peer_cert_info()
+            });
+            match info {
+                Some(c) => {
+                    let mut m = BTreeMap::new();
+                    m.insert("subject".to_string(), RuntimeValue::String(c.subject));
+                    m.insert("issuer".to_string(), RuntimeValue::String(c.issuer));
+                    m.insert("serialHex".to_string(), RuntimeValue::String(c.serial_hex));
+                    m.insert("isCa".to_string(), RuntimeValue::Bool(c.is_ca));
+                    let obj = RuntimeValue::Object(m);
+                    if method == "peerCert" {
+                        Some(obj)
+                    } else {
+                        Some(RuntimeValue::Array(vec![obj]))
+                    }
+                }
+                None => {
+                    if method == "peerCert" {
+                        Some(RuntimeValue::Null)
+                    } else {
+                        Some(RuntimeValue::Array(vec![]))
+                    }
+                }
+            }
+        }
+        "trace" => {
+            let snap = crate::net::diagnostics::global_net_metrics().snapshot();
+            let mut m = BTreeMap::new();
+            m.insert(
+                "bytesTransmitted".to_string(),
+                RuntimeValue::Int(snap.bytes_transmitted as i64),
+            );
+            m.insert(
+                "bytesReceived".to_string(),
+                RuntimeValue::Int(snap.bytes_received as i64),
+            );
+            m.insert(
+                "tlsHandshakes".to_string(),
+                RuntimeValue::Int(snap.tls_handshakes as i64),
+            );
+            Some(RuntimeValue::Object(m))
         }
         "close" | "shutdown" => {
             let _ = global_runtime().block_on(async move {

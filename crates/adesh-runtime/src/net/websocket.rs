@@ -57,7 +57,7 @@ pub fn compute_websocket_accept(key: &str) -> String {
 }
 
 /// Generate a random 16-byte Base64 `Sec-WebSocket-Key` using rustls/ring's OS CSPRNG.
-fn generate_ws_key() -> String {
+pub fn generate_websocket_key() -> String {
     let mut bytes = [0u8; 16];
     let _ = rustls::crypto::ring::default_provider()
         .secure_random
@@ -282,7 +282,7 @@ impl WebSocketConnection {
             NetStream::Plain(tcp)
         };
 
-        let key = generate_ws_key();
+        let key = generate_websocket_key();
         let expected_accept = compute_websocket_accept(&key);
 
         let mut req = format!(

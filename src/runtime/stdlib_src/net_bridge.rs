@@ -354,7 +354,82 @@ pub fn build_http_module_object() -> Value {
 }
 
 pub fn build_ws_module_object() -> Value {
-    adesh_rv_to_value(&adesh_runtime::net::obj_bridge::build_ws_module())
+    let mut base = adesh_rv_to_value(&adesh_runtime::net::obj_bridge::build_ws_module());
+    if let Value::Object(map) = &mut base {
+        let mut m = (**map).clone();
+        // Production DTO/Schema namespaces from the HTTP schema engine.
+        m.insert(
+            "DTO".to_string(),
+            crate::runtime::stdlib_src::http::api::build_dto_object(),
+        );
+        m.insert(
+            "Schema".to_string(),
+            crate::runtime::stdlib_src::http::api::build_schema_object(),
+        );
+        // Interpreter-native Promise-based connectAsync.
+        m.insert(
+            "connectAsync".to_string(),
+            Value::Function(NativeFn(Arc::new(ws_connect_async))),
+        );
+        base = Value::Object(Arc::new(m));
+    }
+    base
+}
+
+struct SendNativeEffects(Arc<std::sync::Mutex<Vec<crate::parsing::ast::NativeEffect>>>);
+unsafe impl Send for SendNativeEffects {}
+unsafe impl Sync for SendNativeEffects {}
+
+struct SendInterpValue(Value);
+unsafe impl Send for SendInterpValue {}
+unsafe impl Sync for SendInterpValue {}
+
+fn ws_connect_async(env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
+    let uri = args
+        .first()
+        .and_then(|v| match v {
+            Value::Str(s) => Some(s.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| "WebSocket.connectAsync requires a ws:// or wss:// URI".to_string())?;
+    let mut rv_args = vec![adesh_runtime::RuntimeValue::String(uri)];
+    if let Some(cfg) = args.get(1) {
+        rv_args.push(value_to_adesh_rv(cfg));
+    }
+    let side_effects = env.native_side_effects().map(SendNativeEffects);
+    let promise_val = env.create_promise_executor(Value::Null)?;
+    let promise_id = match &promise_val {
+        Value::Promise(id) => *id,
+        _ => return Ok(promise_val),
+    };
+    std::thread::spawn(move || {
+        let result =
+            adesh_runtime::net::obj_bridge::invoke_named_callable("WebSocket.connect", &rv_args);
+        let val = SendInterpValue(adesh_rv_to_value(&result));
+        if let Some(SendNativeEffects(se)) = side_effects {
+            let mut q = se.lock().unwrap();
+            let is_err = matches!(
+                &val.0,
+                Value::Object(m)
+                    if m.get("__is_error")
+                        .and_then(|v| match v {
+                            Value::Bool(b) => Some(*b),
+                            _ => None,
+                        })
+                        .unwrap_or(false)
+            );
+            if is_err {
+                q.push(crate::parsing::ast::NativeEffect::RejectPromise(
+                    promise_id, val.0,
+                ));
+            } else {
+                q.push(crate::parsing::ast::NativeEffect::ResolvePromise(
+                    promise_id, val.0,
+                ));
+            }
+        }
+    });
+    Ok(promise_val)
 }
 
 pub fn build_url_module_object() -> Value {

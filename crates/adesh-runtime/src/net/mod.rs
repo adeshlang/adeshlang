@@ -123,6 +123,7 @@ pub use transport::{
 pub use websocket::{
     DEFAULT_MAX_WS_MESSAGE_BYTES, WS_OP_BINARY, WS_OP_CLOSE, WS_OP_CONTINUATION, WS_OP_PING,
     WS_OP_PONG, WS_OP_TEXT, WebSocketConnection, WebSocketReconnector, WebSocketRoomRegistry,
-    WebSocketServer, WsConfig, WsFrame, WsMessage, compute_websocket_accept, is_valid_close_code,
-    ws_permessage_deflate_compress, ws_permessage_deflate_decompress,
+    WebSocketServer, WsConfig, WsFrame, WsMessage, compute_websocket_accept,
+    generate_websocket_key, is_valid_close_code, ws_permessage_deflate_compress,
+    ws_permessage_deflate_decompress,
 };
