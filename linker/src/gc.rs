@@ -222,7 +222,7 @@ impl GarbageCollector {
                             .relocations
                             .iter()
                             .find(|r| r.offset as usize == entry_off)
-                            .and_then(&resolve_target)
+                            .and_then(resolve_target)
                             .is_some_and(|pair| live_sections.contains(&pair));
                         if begin_live {
                             for reloc in sec.relocations.iter().filter(|r| {
@@ -279,7 +279,7 @@ impl GarbageCollector {
                         .relocations
                         .iter()
                         .find(|r| r.offset as usize == entry_off)
-                        .and_then(&resolve_target)
+                        .and_then(resolve_target)
                         .is_some_and(|pair| live_sections.contains(&pair));
                     if begin_live {
                         any_live = true;

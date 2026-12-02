@@ -229,7 +229,7 @@ impl Linker {
         let mut requested_libs = ctx.config.libraries.clone();
         if runtime_provided {
             requested_libs.retain(|name| name != "adesh_runtime");
-        } else if is_host && !requested_libs.contains(&"adesh_runtime".to_string()) {
+        } else if is_host && !requested_libs.iter().any(|s| s == "adesh_runtime") {
             // A cross link must supply its target runtime, not discover one in
             // the host's Cargo output. Nor may a second runtime fill holes in
             // an archive already supplied explicitly by the compiler.
@@ -488,9 +488,7 @@ impl Linker {
             let mut copy_bss_sec_idx: Option<usize> = None;
             let mut copy_slot_off: u64 = 0;
 
-            if is_pe
-                && !ctx.config.shared
-                && missing_symbols.contains(&"mainCRTStartup".to_string())
+            if is_pe && !ctx.config.shared && missing_symbols.iter().any(|s| s == "mainCRTStartup")
             {
                 let (bytes, relocs, syms) =
                     crate::pe::x86_64::synthesize_windows_x86_64_entry_with_pgo(
@@ -508,9 +506,7 @@ impl Linker {
                     s.value += start_off;
                     synth_symbols.push(s);
                 }
-            } else if is_elf
-                && !ctx.config.shared
-                && missing_symbols.contains(&"_start".to_string())
+            } else if is_elf && !ctx.config.shared && missing_symbols.iter().any(|s| s == "_start")
             {
                 let (bytes, relocs, syms) = match ctx.config.target.arch {
                     crate::target::Arch::X86 => {

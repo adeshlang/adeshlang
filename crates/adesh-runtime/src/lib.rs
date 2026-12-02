@@ -4396,18 +4396,21 @@ fn aot_call_method_impl(
     let target_val = unpack_aot_arg(target_handle);
 
     if method_name == "__new_date" {
-        let ms = args
-            .first()
-            .and_then(|v| {
-                if let RuntimeValue::String(s) = v {
-                    chrono::DateTime::parse_from_rfc3339(s)
-                        .ok()
-                        .map(|d| d.timestamp_millis())
-                } else {
-                    v.as_i64()
-                }
-            })
-            .unwrap_or_else(aot_date_now);
+        // Prefer an explicit match over `unwrap_or_else(aot_date_now)`:
+        // `aot_date_now` is `extern "C"` and is not a Rust `FnOnce()` closure
+        // (clippy's redundant_closure suggestion would not compile).
+        let ms = match args.first().and_then(|v| {
+            if let RuntimeValue::String(s) = v {
+                chrono::DateTime::parse_from_rfc3339(s)
+                    .ok()
+                    .map(|d| d.timestamp_millis())
+            } else {
+                v.as_i64()
+            }
+        }) {
+            Some(ms) => ms,
+            None => aot_date_now(),
+        };
         let mut map = BTreeMap::new();
         map.insert("__date_ts".to_string(), RuntimeValue::Int(ms));
         return aot_store_value(RuntimeValue::Object(map));
