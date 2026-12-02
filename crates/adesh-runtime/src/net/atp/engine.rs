@@ -212,10 +212,34 @@ impl AtpEngine {
         self.config.local_identity.clone()
     }
 
+    /// Start the ATP I/O loop on a dedicated native thread using non-blocking
+    /// UDP (same socket2/nonblocking model as Phase 20 `UdpEndpoint`).
+    ///
+    /// No Tokio — C-ABI wait APIs (`adesh_atp_poll` / recv futures) share the
+    /// Phase 20 async reactor for timers while this loop advances the protocol.
     pub fn start(self: &Arc<Self>) {
-        self.running.store(true, Ordering::SeqCst);
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let engine = self.clone();
-        std::thread::spawn(move || engine.run_loop());
+        std::thread::Builder::new()
+            .name(format!("atp-io-{}", self.engine_id))
+            .spawn(move || engine.run_loop())
+            .expect("spawn ATP I/O thread");
+    }
+
+    /// Start on the Phase 20 async executor only (no OS thread). Prefer `start`
+    /// for production; use this when the host already pumps `global_runtime`.
+    pub fn start_async(self: &Arc<Self>) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let engine = self.clone();
+        drop(
+            crate::async_rt::executor::global_runtime().spawn(async move {
+                engine.run_loop_async().await;
+            }),
+        );
     }
 
     pub fn stop(&self) {
@@ -225,29 +249,55 @@ impl AtpEngine {
         }
     }
 
+    /// Drive one poll cycle (send/recv/timers). Useful for deterministic tests
+    /// and C-ABI `adesh_atp_poll` without waiting on the background loop.
+    pub fn poll_once(&self) {
+        let mut buf = self.buffer_pool.acquire_with_capacity(UDP_RECV_BUFFER_SIZE);
+        self.process_send_requests();
+        self.process_outgoing();
+        self.process_incoming(&mut buf);
+        self.process_timers();
+    }
+
     fn run_loop(&self) {
-        if !self.is_server {
-            if self.connection_id_for_client().is_none() {
-                if let Err(e) = self.initiate_client_handshake() {
-                    self.deliver(Delivery::Error {
-                        connection_id: None,
-                        error: e,
-                    });
-                }
+        if !self.is_server && self.connection_id_for_client().is_none() {
+            if let Err(e) = self.initiate_client_handshake() {
+                self.deliver(Delivery::Error {
+                    connection_id: None,
+                    error: e,
+                });
             }
         }
-
         let mut buf = self.buffer_pool.acquire_with_capacity(UDP_RECV_BUFFER_SIZE);
         while self.running.load(Ordering::SeqCst) {
             self.process_send_requests();
             self.process_outgoing();
             self.process_incoming(&mut buf);
             self.process_timers();
-
             let sleep_dur = self.compute_sleep_duration();
             if sleep_dur > Duration::ZERO {
                 std::thread::sleep(sleep_dur);
             }
+        }
+    }
+
+    async fn run_loop_async(&self) {
+        if !self.is_server && self.connection_id_for_client().is_none() {
+            if let Err(e) = self.initiate_client_handshake() {
+                self.deliver(Delivery::Error {
+                    connection_id: None,
+                    error: e,
+                });
+            }
+        }
+        let mut buf = self.buffer_pool.acquire_with_capacity(UDP_RECV_BUFFER_SIZE);
+        while self.running.load(Ordering::SeqCst) {
+            self.process_send_requests();
+            self.process_outgoing();
+            self.process_incoming(&mut buf);
+            self.process_timers();
+            let sleep_dur = self.compute_sleep_duration().max(Duration::from_millis(1));
+            crate::async_rt::timer::sleep(sleep_dur).await;
         }
     }
 
@@ -1154,6 +1204,12 @@ impl AtpEngine {
             Err(_) => return Vec::new(),
         };
         guard.drain(..).collect()
+    }
+
+    /// Bound local socket address (actual port after `:0` bind).
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        let guard = self.socket.lock().ok()?;
+        guard.as_ref()?.local_addr().ok()
     }
 
     pub fn submit_request(&self, req: SendRequest) {

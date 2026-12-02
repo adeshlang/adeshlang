@@ -1382,6 +1382,88 @@ impl StandardHostSymbolResolver {
                     "adesh_std_h2_server_shutdown",
                     adesh_h2_server_shutdown as *const u8,
                 ),
+                // std:http HTTP/3
+                ("adesh_h3_alpn", adesh_h3_alpn as *const u8),
+                ("adesh_std_h3_alpn", adesh_h3_alpn as *const u8),
+                (
+                    "adesh_h3_qpack_static_only",
+                    adesh_h3_qpack_static_only as *const u8,
+                ),
+                (
+                    "adesh_std_h3_qpack_static_only",
+                    adesh_h3_qpack_static_only as *const u8,
+                ),
+                ("adesh_h3_request", adesh_h3_request as *const u8),
+                ("adesh_std_h3_request", adesh_h3_request as *const u8),
+                (
+                    "adesh_h3_server_start_tls_files",
+                    adesh_h3_server_start_tls_files as *const u8,
+                ),
+                (
+                    "adesh_std_h3_server_start_tls_files",
+                    adesh_h3_server_start_tls_files as *const u8,
+                ),
+                (
+                    "adesh_h3_server_start_tls_pem",
+                    adesh_h3_server_start_tls_pem as *const u8,
+                ),
+                (
+                    "adesh_std_h3_server_start_tls_pem",
+                    adesh_h3_server_start_tls_pem as *const u8,
+                ),
+                ("adesh_h3_server_port", adesh_h3_server_port as *const u8),
+                (
+                    "adesh_std_h3_server_port",
+                    adesh_h3_server_port as *const u8,
+                ),
+                (
+                    "adesh_h3_server_shutdown",
+                    adesh_h3_server_shutdown as *const u8,
+                ),
+                (
+                    "adesh_std_h3_server_shutdown",
+                    adesh_h3_server_shutdown as *const u8,
+                ),
+                // std:atp
+                ("adesh_atp_listen", adesh_atp_listen as *const u8),
+                ("adesh_std_atp_listen", adesh_atp_listen as *const u8),
+                (
+                    "adesh_atp_listen_host_port",
+                    adesh_atp_listen_host_port as *const u8,
+                ),
+                (
+                    "adesh_std_atp_listen_host_port",
+                    adesh_atp_listen_host_port as *const u8,
+                ),
+                ("adesh_atp_connect", adesh_atp_connect as *const u8),
+                ("adesh_std_atp_connect", adesh_atp_connect as *const u8),
+                (
+                    "adesh_atp_connect_host_port",
+                    adesh_atp_connect_host_port as *const u8,
+                ),
+                (
+                    "adesh_std_atp_connect_host_port",
+                    adesh_atp_connect_host_port as *const u8,
+                ),
+                ("adesh_atp_accept", adesh_atp_accept as *const u8),
+                ("adesh_std_atp_accept", adesh_atp_accept as *const u8),
+                ("adesh_atp_local_port", adesh_atp_local_port as *const u8),
+                (
+                    "adesh_std_atp_local_port",
+                    adesh_atp_local_port as *const u8,
+                ),
+                ("adesh_atp_send", adesh_atp_send as *const u8),
+                ("adesh_atp_send2", adesh_atp_send2 as *const u8),
+                ("adesh_std_atp_send", adesh_atp_send2 as *const u8),
+                ("adesh_std_atp_send_ex", adesh_atp_send as *const u8),
+                ("adesh_atp_recv", adesh_atp_recv as *const u8),
+                ("adesh_std_atp_recv", adesh_atp_recv as *const u8),
+                ("adesh_atp_poll", adesh_atp_poll as *const u8),
+                ("adesh_std_atp_poll", adesh_atp_poll as *const u8),
+                ("adesh_atp_close", adesh_atp_close as *const u8),
+                ("adesh_std_atp_close", adesh_atp_close as *const u8),
+                ("adesh_atp_module", adesh_atp_module as *const u8),
+                ("adesh_std_atp_module", adesh_atp_module as *const u8),
                 // std:websocket
                 ("adesh_ws_connect", adesh_ws_connect as *const u8),
                 ("adesh_std_ws_connect", adesh_ws_connect as *const u8),

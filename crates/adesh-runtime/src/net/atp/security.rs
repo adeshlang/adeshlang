@@ -18,7 +18,6 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
 };
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 use zeroize::Zeroize;
@@ -47,7 +46,10 @@ pub struct EphemeralKeyPair {
 
 impl EphemeralKeyPair {
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        // Fill with OS CSPRNG bytes compatible with x25519-dalek 3 / rand_core 0.9+.
+        let mut seed = [0u8; X25519_KEY_LEN];
+        getrandom::fill(&mut seed).expect("OS CSPRNG unavailable for ATP ephemeral key");
+        let secret = StaticSecret::from(seed);
         let public = X25519PublicKey::from(&secret);
         let mut s = [0u8; X25519_KEY_LEN];
         s.copy_from_slice(secret.as_bytes());

@@ -57,10 +57,9 @@ impl URLPattern {
         for seg in raw_segments {
             if seg == "*" {
                 segments.push(PatternSegment::Wildcard("wildcard".to_string()));
-            } else if seg.starts_with(':') {
-                let name = &seg[1..];
-                if name.ends_with('*') {
-                    segments.push(PatternSegment::Wildcard(name[..name.len() - 1].to_string()));
+            } else if let Some(name) = seg.strip_prefix(':') {
+                if let Some(base) = name.strip_suffix('*') {
+                    segments.push(PatternSegment::Wildcard(base.to_string()));
                 } else {
                     segments.push(PatternSegment::Param(name.to_string()));
                 }
@@ -78,19 +77,19 @@ impl URLPattern {
     }
 
     pub fn match_url(&self, url: &URL) -> Option<URLPatternMatch> {
-        if let Some(ref sp) = self.scheme_pattern {
-            if sp != "*" && sp != url.scheme() {
-                return None;
-            }
+        if let Some(ref sp) = self.scheme_pattern
+            && sp != "*"
+            && sp != url.scheme()
+        {
+            return None;
         }
 
         if let Some(ref hp) = self.host_pattern {
-            if let Some(h) = url.host() {
+            {
+                let h = url.host()?;
                 if hp != "*" && hp != h {
                     return None;
                 }
-            } else {
-                return None;
             }
         }
 

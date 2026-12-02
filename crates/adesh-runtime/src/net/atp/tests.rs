@@ -9,8 +9,7 @@ mod integration {
     use std::time::Duration;
 
     fn localhost_port() -> u16 {
-        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
+        0
     }
 
     #[test]
@@ -19,6 +18,8 @@ mod integration {
         let listen = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
 
         let server = AtpEngine::new_server(listen).unwrap();
+
+        let listen = server.local_addr().expect("server local addr");
         server.start();
 
         let client = AtpEngine::new_client(listen).unwrap();
@@ -55,6 +56,8 @@ mod integration {
         let listen = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
 
         let server = AtpEngine::new_server(listen).unwrap();
+
+        let listen = server.local_addr().expect("server local addr");
         server.start();
 
         let client = AtpEngine::new_client(listen).unwrap();
@@ -107,6 +110,8 @@ mod integration {
         let port = localhost_port();
         let listen = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
         let server = AtpEngine::new_server(listen).unwrap();
+
+        let listen = server.local_addr().expect("server local addr");
         server.start();
 
         let c1 = AtpEngine::new_client(listen).unwrap();
@@ -152,8 +157,7 @@ mod identity_integration {
     use std::time::Duration;
 
     fn localhost_port() -> u16 {
-        static NEXT_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(21100);
-        NEXT_PORT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        0
     }
 
     #[test]
@@ -175,6 +179,8 @@ mod identity_integration {
         client_cfg.require_peer_identity = true;
 
         let server = AtpEngine::new_server_with_config(listen, server_cfg).unwrap();
+
+        let listen = server.local_addr().expect("server local addr");
         server.start();
 
         let client = AtpEngine::new_client_with_config(listen, client_cfg).unwrap();
@@ -221,6 +227,8 @@ mod identity_integration {
         client_cfg.require_peer_identity = true;
 
         let server = AtpEngine::new_server_with_config(listen, server_cfg).unwrap();
+
+        let listen = server.local_addr().expect("server local addr");
         server.start();
 
         let client = AtpEngine::new_client_with_config(listen, client_cfg).unwrap();
@@ -293,6 +301,8 @@ mod identity_integration {
         client_cfg.require_peer_identity = true;
 
         let server = AtpEngine::new_server_with_config(listen, server_cfg).unwrap();
+
+        let listen = server.local_addr().expect("server local addr");
         server.start();
 
         let client = AtpEngine::new_client_with_config(listen, client_cfg).unwrap();
@@ -330,8 +340,7 @@ mod loss_engine_tests {
     use std::time::Duration;
 
     fn localhost_port() -> u16 {
-        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
+        0
     }
 
     #[test]
@@ -340,6 +349,8 @@ mod loss_engine_tests {
         let listen = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
 
         let server = AtpEngine::new_server(listen).unwrap();
+
+        let listen = server.local_addr().expect("server local addr");
         server.start();
 
         let client = AtpEngine::new_client(listen).unwrap();
@@ -430,8 +441,7 @@ mod adversarial {
     use std::time::{Duration, Instant};
 
     fn localhost_port() -> u16 {
-        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
+        0
     }
 
     #[test]
@@ -454,6 +464,8 @@ mod adversarial {
         client_cfg.require_peer_identity = true;
 
         let server = AtpEngine::new_server_with_config(listen, server_cfg).unwrap();
+
+        let listen = server.local_addr().expect("server local addr");
         server.start();
 
         let client = AtpEngine::new_client_with_config(listen, client_cfg).unwrap();

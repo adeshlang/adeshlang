@@ -43,8 +43,7 @@ pub fn domain_to_unicode(domain: &str) -> Result<String, String> {
     let mut unicode_parts = Vec::new();
     for label in domain.split('.') {
         let lower = label.to_lowercase();
-        if lower.starts_with(ACE_PREFIX) {
-            let puny = &lower[ACE_PREFIX.len()..];
+        if let Some(puny) = lower.strip_prefix(ACE_PREFIX) {
             let decoded = decode_punycode_label(puny)?;
             unicode_parts.push(decoded);
         } else {

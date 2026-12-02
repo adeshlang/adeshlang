@@ -1,7 +1,7 @@
 //! URI Template Expansion (RFC 6570 subset) for AdeshLang URL.
 
-use super::url_object::URL;
 use super::percent;
+use super::url_object::URL;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]

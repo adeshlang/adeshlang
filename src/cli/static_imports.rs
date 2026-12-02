@@ -97,6 +97,9 @@ fn is_virtual_module(path: &str) -> bool {
                 | "websocket"
                 | "URL"
                 | "url"
+                | "ATP"
+                | "atp"
+                | "Atp"
         )
 }
 

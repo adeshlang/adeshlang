@@ -37,8 +37,7 @@ impl<'a> URLView<'a> {
             query_start,
             query_end,
             fragment_start,
-        ) = if rest.starts_with("//") {
-            let auth_and_rest = &rest[2..];
+        ) = if let Some(auth_and_rest) = rest.strip_prefix("//") {
             let auth_start_idx = colon_pos + 1 + 2;
 
             let slash_pos = auth_and_rest.find('/').map(|p| auth_start_idx + p);

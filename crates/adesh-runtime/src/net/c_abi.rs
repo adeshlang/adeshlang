@@ -1,7 +1,8 @@
 //! Phase 21 C-ABI entry points (`adesh_net_*`, `adesh_dns_*`, `adesh_tls_*`,
-//! `adesh_http_*`, `adesh_h2_*`, `adesh_ws_*`, `adesh_net_diag_*`) linked into
-//! standalone AOT native binaries via `adeshlink`, resolved dynamically by NJIT,
-//! and called directly by the AdeshLang Interpreter.
+//! `adesh_http_*`, `adesh_h2_*`, `adesh_h3_*`, `adesh_atp_*`, `adesh_ws_*`,
+//! `adesh_net_diag_*`) linked into standalone AOT native binaries via
+//! `adeshlink`, resolved dynamically by NJIT, and called directly by the
+//! AdeshLang Interpreter.
 //!
 //! All functions enforce:
 //! - Panic containment (`std::panic::catch_unwind`) at the FFI boundary.
@@ -21,6 +22,7 @@ use crate::async_rt::c_abi::lookup_cancel_token;
 use crate::async_rt::executor::global_runtime;
 use crate::async_rt::future::register_rust_future;
 use crate::async_rt::sync::AsyncMutex;
+use crate::net::atp::{AtpEngine, ConnectionId, Delivery, SendRequest};
 use crate::net::diagnostics::global_net_metrics;
 use crate::net::dns::{global_dns_resolver, validate_hostname};
 use crate::net::error::{
@@ -32,6 +34,7 @@ use crate::net::http1::{
     HttpServerConfig, RedirectPolicy, StreamingHttpResponse,
 };
 use crate::net::http2::{Http2Client, Http2ConnectOutcome, Http2Server};
+use crate::net::http3::{H3_ALPN, Http3Client, Http3Server};
 use crate::net::tcp_udp::{TcpConnection, TcpServer, UdpEndpoint};
 use crate::net::tls::{AsyncTlsListener, AsyncTlsStream, TlsClientConfig, TlsServerConfig};
 use crate::net::transport::{Connection, SecureStream, SocketConfig};
@@ -231,6 +234,29 @@ struct RunningH2Server {
 
 fn running_h2_store() -> &'static NetHandleStore<RunningH2Server> {
     static S: OnceLock<NetHandleStore<RunningH2Server>> = OnceLock::new();
+    S.get_or_init(NetHandleStore::new)
+}
+
+struct H3ShutdownHandle {
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    cancel: crate::async_rt::scope::AsyncCancellationToken,
+}
+
+impl H3ShutdownHandle {
+    fn initiate_shutdown(&self) {
+        self.shutdown
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancel.cancel();
+    }
+}
+
+struct RunningH3Server {
+    handle: Arc<H3ShutdownHandle>,
+    port: u16,
+}
+
+fn running_h3_store() -> &'static NetHandleStore<RunningH3Server> {
+    static S: OnceLock<NetHandleStore<RunningH3Server>> = OnceLock::new();
     S.get_or_init(NetHandleStore::new)
 }
 
@@ -1949,6 +1975,201 @@ pub extern "C" fn adesh_h2_server_shutdown(running_h: i64) -> i64 {
 }
 
 // ===========================================================================
+// 5b. HTTP/3 Client & Server (`std:http` H3 APIs) — quinn-proto + Phase 20 UDP
+// ===========================================================================
+
+/// Return the HTTP/3 ALPN identifier (`h3`) as a runtime string handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_h3_alpn() -> i64 {
+    ffi_i64(|| write_str(String::from_utf8_lossy(H3_ALPN).into_owned()))
+}
+
+/// `1` when this runtime uses static-table-only QPACK (dynamic capacity = 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_h3_qpack_static_only() -> i64 {
+    ffi_i64(|| i64::from(crate::net::http3::H3_QPACK_STATIC_ONLY))
+}
+
+/// One-shot HTTP/3 request over QUIC/TLS 1.3.
+///
+/// `method_url_h` is `"METHOD https://host/path"` (space-separated) or a bare
+/// `https://...` URL (defaults to GET). `ca_pem_or_path_h` may be empty, a PEM
+/// blob containing `BEGIN CERTIFICATE`, or a filesystem path to a CA PEM.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_h3_request(
+    method_url_h: u64,
+    body_h: u64,
+    ca_pem_or_path_h: u64,
+    cancel_h: i64,
+) -> i64 {
+    ffi_i64(|| {
+        let spec = read_str(method_url_h);
+        let body = runtime_handle_to_bytes(body_h);
+        let ca = read_str(ca_pem_or_path_h);
+        let cancel = lookup_cancel_token(cancel_h);
+        spawn_net_future(async move {
+            let (method, url) = {
+                let trimmed = spec.trim();
+                if let Some((m, rest)) = trimmed.split_once(' ') {
+                    if rest.trim_start().starts_with("https://") {
+                        (m.to_string(), rest.trim_start().to_string())
+                    } else {
+                        ("GET".to_string(), trimmed.to_string())
+                    }
+                } else {
+                    ("GET".to_string(), trimmed.to_string())
+                }
+            };
+            let mut tls = TlsClientConfig::default().with_tls13_only();
+            if !ca.is_empty() {
+                if ca.contains("BEGIN CERTIFICATE") {
+                    tls = tls.with_custom_ca_pem(ca.into_bytes());
+                } else {
+                    match std::fs::read(&ca) {
+                        Ok(pem) => tls = tls.with_custom_ca_pem(pem),
+                        Err(e) => {
+                            return record_err(NetworkError::from_io(
+                                e,
+                                NetworkErrorKind::CertificateError,
+                            ));
+                        }
+                    }
+                }
+            }
+            let client = Http3Client::new(tls);
+            let mut req = HttpRequest::new(&method, url);
+            if !body.is_empty() {
+                req.body = body;
+            }
+            match client.request(&req, cancel.as_ref()).await {
+                Ok(resp) => http_resp_store().insert(resp),
+                Err(e) => record_err(e),
+            }
+        })
+    })
+}
+
+fn start_h3_server(
+    router_h: i64,
+    addr_str: &str,
+    cert_src: &str,
+    key_src: &str,
+    is_pem_text: bool,
+) -> i64 {
+    let Some(router) = http_router_store().remove(router_h) else {
+        return -1;
+    };
+    let Ok(addr) = addr_str.parse::<SocketAddr>() else {
+        return record_err(NetworkError::new(
+            NetworkErrorKind::InvalidAddress,
+            format!("invalid HTTP/3 server address: '{addr_str}'"),
+        ));
+    };
+    let cert_pem = if is_pem_text {
+        cert_src.as_bytes().to_vec()
+    } else {
+        match std::fs::read(cert_src) {
+            Ok(b) => b,
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
+        }
+    };
+    let key_pem = if is_pem_text {
+        key_src.as_bytes().to_vec()
+    } else {
+        match std::fs::read(key_src) {
+            Ok(b) => b,
+            Err(e) => {
+                return record_err(NetworkError::from_io(e, NetworkErrorKind::CertificateError));
+            }
+        }
+    };
+    let tls_cfg = TlsServerConfig::from_pem(cert_pem, key_pem);
+    let cancel = crate::async_rt::scope::AsyncCancellationToken::new();
+    let cancel_srv = cancel.clone();
+    let router = Arc::new(router);
+
+    let bound = global_runtime().block_on(async {
+        let srv = Http3Server::bind(addr, tls_cfg).await?;
+        let port = srv.local_addr()?.port();
+        Ok::<_, NetworkError>((srv, port))
+    });
+    let (srv, port) = match bound {
+        Ok(v) => v,
+        Err(e) => return record_err(e),
+    };
+
+    let handle = Arc::new(H3ShutdownHandle {
+        shutdown: srv.shutdown_flag(),
+        cancel,
+    });
+    drop(global_runtime().spawn(async move {
+        let _ = srv.serve_router(router, Some(cancel_srv)).await;
+    }));
+    running_h3_store().insert(RunningH3Server { handle, port })
+}
+
+/// Start an HTTP/3 server with a previously configured HTTP router and TLS PEM files.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_h3_server_start_tls_files(
+    router_h: i64,
+    addr_h: u64,
+    cert_path_h: u64,
+    key_path_h: u64,
+) -> i64 {
+    ffi_i64(|| {
+        start_h3_server(
+            router_h,
+            &read_str(addr_h),
+            &read_str(cert_path_h),
+            &read_str(key_path_h),
+            false,
+        )
+    })
+}
+
+/// Start an HTTP/3 server with inline PEM certificate/key material.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_h3_server_start_tls_pem(
+    router_h: i64,
+    addr_h: u64,
+    cert_pem_h: u64,
+    key_pem_h: u64,
+) -> i64 {
+    ffi_i64(|| {
+        start_h3_server(
+            router_h,
+            &read_str(addr_h),
+            &read_str(cert_pem_h),
+            &read_str(key_pem_h),
+            true,
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_h3_server_port(running_h: i64) -> i64 {
+    ffi_i64(|| {
+        running_h3_store()
+            .with_ref(running_h, |r| r.port as i64)
+            .unwrap_or(-1)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_h3_server_shutdown(running_h: i64) -> i64 {
+    ffi_i64(|| {
+        if let Some(r) = running_h3_store().remove(running_h) {
+            r.handle.initiate_shutdown();
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+// ===========================================================================
 // 6. WebSocket (`std:websocket`)
 // ===========================================================================
 
@@ -2326,10 +2547,8 @@ pub unsafe extern "C" fn adesh_net_construct(
     } else {
         unsafe { std::slice::from_raw_parts(args_ptr, args_count) }
     };
-    let args: Vec<crate::RuntimeValue> = raw_args
-        .iter()
-        .map(|&h| crate::unpack_aot_arg(h))
-        .collect();
+    let args: Vec<crate::RuntimeValue> =
+        raw_args.iter().map(|&h| crate::unpack_aot_arg(h)).collect();
     match crate::net::obj_bridge::construct_named_class(&cls_name, &args) {
         Some(v) => crate::aot_store_value(v),
         None => crate::aot_store_value(crate::RuntimeValue::Null),
@@ -2356,10 +2575,8 @@ pub unsafe extern "C" fn adesh_net_invoke_callable(
     if let crate::RuntimeValue::Object(ref map) = target_val
         && let Some(crate::RuntimeValue::String(cname)) = map.get("__net_callable")
     {
-        let args: Vec<crate::RuntimeValue> = raw_args
-            .iter()
-            .map(|&h| crate::unpack_aot_arg(h))
-            .collect();
+        let args: Vec<crate::RuntimeValue> =
+            raw_args.iter().map(|&h| crate::unpack_aot_arg(h)).collect();
         let res = crate::net::obj_bridge::invoke_named_callable(cname, &args);
         return crate::aot_store_value(res);
     }
@@ -2408,7 +2625,10 @@ pub extern "C" fn adesh_dns_query_records_json(host_h: u64, rtype_h: u64) -> i64
             return register_rust_future(async { write_str("[]".to_string()) });
         };
         spawn_net_future(async move {
-            match global_dns_resolver().query_records(&host, rtype, None).await {
+            match global_dns_resolver()
+                .query_records(&host, rtype, None)
+                .await
+            {
                 Ok(resp) => {
                     let entries: Vec<String> = resp
                         .records
@@ -2452,11 +2672,24 @@ pub extern "C" fn adesh_dns_happy_eyeballs(host_h: u64, port: i64, timeout_ms: i
 pub extern "C" fn adesh_tls_generate_self_signed_json(cn_h: u64) -> i64 {
     ffi_i64(|| {
         let cn = read_str(cn_h);
-        let cn_eff = if cn.is_empty() { "localhost".to_string() } else { cn };
-        match crate::net::tls::generate_self_signed_cert(&cn_eff, &[cn_eff.clone(), "127.0.0.1".to_string()]) {
+        let cn_eff = if cn.is_empty() {
+            "localhost".to_string()
+        } else {
+            cn
+        };
+        match crate::net::tls::generate_self_signed_cert(
+            &cn_eff,
+            &[cn_eff.clone(), "127.0.0.1".to_string()],
+        ) {
             Ok((cert, key)) => {
-                let c = String::from_utf8_lossy(&cert).replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
-                let k = String::from_utf8_lossy(&key).replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                let c = String::from_utf8_lossy(&cert)
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n");
+                let k = String::from_utf8_lossy(&key)
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n");
                 write_str(format!("{{\"cert_pem\":\"{c}\",\"key_pem\":\"{k}\"}}"))
             }
             Err(e) => record_err_str(e),
@@ -2475,3 +2708,350 @@ pub extern "C" fn adesh_http_gzip_compress(data_h: u64) -> i64 {
     })
 }
 
+// ===========================================================================
+// 10. ATP — Adesh Transport Protocol (`std:atp` / `ATP`)
+// ===========================================================================
+
+struct AtpConnRef {
+    engine: Arc<AtpEngine>,
+    conn_id: ConnectionId,
+}
+
+fn atp_engine_store() -> &'static NetHandleStore<Arc<AtpEngine>> {
+    static S: OnceLock<NetHandleStore<Arc<AtpEngine>>> = OnceLock::new();
+    S.get_or_init(NetHandleStore::new)
+}
+
+fn atp_conn_store() -> &'static NetHandleStore<AtpConnRef> {
+    static S: OnceLock<NetHandleStore<AtpConnRef>> = OnceLock::new();
+    S.get_or_init(NetHandleStore::new)
+}
+
+fn atp_record_err(msg: impl Into<String>) -> i64 {
+    record_err(NetworkError::new(NetworkErrorKind::ConnectionReset, msg))
+}
+
+fn delivery_to_json(d: &Delivery) -> String {
+    match d {
+        Delivery::Connected { connection_id } => format!(
+            "{{\"type\":\"connected\",\"connectionId\":{}}}",
+            connection_id.0
+        ),
+        Delivery::Closed {
+            connection_id,
+            reason,
+        } => {
+            let r = reason.replace('\\', "\\\\").replace('"', "\\\"");
+            format!(
+                "{{\"type\":\"closed\",\"connectionId\":{},\"reason\":\"{r}\"}}",
+                connection_id.0
+            )
+        }
+        Delivery::Message {
+            connection_id,
+            stream_id,
+            message_id,
+            data,
+        } => {
+            let text = String::from_utf8_lossy(data)
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n");
+            format!(
+                "{{\"type\":\"message\",\"connectionId\":{},\"streamId\":{},\"messageId\":{},\"text\":\"{text}\"}}",
+                connection_id.0, stream_id, message_id
+            )
+        }
+        Delivery::Datagram {
+            connection_id,
+            data,
+        } => {
+            let text = String::from_utf8_lossy(data)
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n");
+            format!(
+                "{{\"type\":\"datagram\",\"connectionId\":{},\"text\":\"{text}\"}}",
+                connection_id.0
+            )
+        }
+        Delivery::StreamOpen {
+            connection_id,
+            stream_id,
+        } => format!(
+            "{{\"type\":\"streamOpen\",\"connectionId\":{},\"streamId\":{}}}",
+            connection_id.0, stream_id
+        ),
+        Delivery::StreamClose {
+            connection_id,
+            stream_id,
+        } => format!(
+            "{{\"type\":\"streamClose\",\"connectionId\":{},\"streamId\":{}}}",
+            connection_id.0, stream_id
+        ),
+        Delivery::Error {
+            connection_id,
+            error,
+        } => {
+            let cid = connection_id.map(|c| c.0).unwrap_or(0);
+            let e = error.to_string().replace('\\', "\\\\").replace('"', "\\\"");
+            format!("{{\"type\":\"error\",\"connectionId\":{cid},\"error\":\"{e}\"}}")
+        }
+    }
+}
+
+fn atp_parse_host_port(host_h: u64, port: i64) -> Result<SocketAddr, String> {
+    let host = read_str(host_h);
+    let host = if host.is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        host
+    };
+    let port = port.clamp(0, 65_535) as u16;
+    format!("{host}:{port}")
+        .parse::<SocketAddr>()
+        .map_err(|e| format!("invalid ATP address '{host}:{port}': {e}"))
+}
+
+/// Listen for ATP connections on `host:port` (port may be 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_listen(addr_h: u64) -> i64 {
+    ffi_i64(|| {
+        let addr_str = read_str(addr_h);
+        let Ok(addr) = addr_str.parse::<SocketAddr>() else {
+            return atp_record_err(format!("invalid ATP listen address: '{addr_str}'"));
+        };
+        match AtpEngine::new_server(addr) {
+            Ok(engine) => {
+                engine.start();
+                atp_engine_store().insert(engine)
+            }
+            Err(e) => atp_record_err(e.to_string()),
+        }
+    })
+}
+
+/// Listen for ATP connections given host string + port (avoids string+int concat).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_listen_host_port(host_h: u64, port: i64) -> i64 {
+    ffi_i64(|| match atp_parse_host_port(host_h, port) {
+        Ok(addr) => match AtpEngine::new_server(addr) {
+            Ok(engine) => {
+                engine.start();
+                atp_engine_store().insert(engine)
+            }
+            Err(e) => atp_record_err(e.to_string()),
+        },
+        Err(e) => atp_record_err(e),
+    })
+}
+
+/// Connect an ATP client to `host:port`. Returns a connection handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_connect(addr_h: u64) -> i64 {
+    ffi_i64(|| {
+        let addr_str = read_str(addr_h);
+        let Ok(addr) = addr_str.parse::<SocketAddr>() else {
+            return atp_record_err(format!("invalid ATP connect address: '{addr_str}'"));
+        };
+        match AtpEngine::new_client(addr) {
+            Ok(engine) => match engine.ensure_client_handshake() {
+                Ok(conn_id) => {
+                    engine.start();
+                    let _engine_h = atp_engine_store().insert(Arc::clone(&engine));
+                    atp_conn_store().insert(AtpConnRef { engine, conn_id })
+                }
+                Err(e) => atp_record_err(e.to_string()),
+            },
+            Err(e) => atp_record_err(e.to_string()),
+        }
+    })
+}
+
+/// Connect an ATP client given host string + port (avoids string+int concat).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_connect_host_port(host_h: u64, port: i64) -> i64 {
+    ffi_i64(|| match atp_parse_host_port(host_h, port) {
+        Ok(addr) => match AtpEngine::new_client(addr) {
+            Ok(engine) => match engine.ensure_client_handshake() {
+                Ok(conn_id) => {
+                    engine.start();
+                    let _engine_h = atp_engine_store().insert(Arc::clone(&engine));
+                    atp_conn_store().insert(AtpConnRef { engine, conn_id })
+                }
+                Err(e) => atp_record_err(e.to_string()),
+            },
+            Err(e) => atp_record_err(e.to_string()),
+        },
+        Err(e) => atp_record_err(e),
+    })
+}
+
+/// Non-blocking accept: returns a new connection handle, or 0 if none ready.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_accept(engine_h: i64) -> i64 {
+    ffi_i64(|| {
+        let Some(engine) = atp_engine_store().with_ref(engine_h, Arc::clone) else {
+            return -1;
+        };
+        engine.poll_once();
+        for d in engine.poll_deliveries() {
+            if let Delivery::Connected { connection_id } = d {
+                return atp_conn_store().insert(AtpConnRef {
+                    engine: Arc::clone(&engine),
+                    conn_id: connection_id,
+                });
+            }
+        }
+        0
+    })
+}
+
+/// Local bound port for an ATP listen engine.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_local_port(engine_h: i64) -> i64 {
+    ffi_i64(|| {
+        atp_engine_store()
+            .with_ref(engine_h, |e| {
+                e.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+            })
+            .unwrap_or(-1)
+    })
+}
+
+/// Send a reliable+ordered message (2-arg convenience for NJIT / AOT).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_send2(conn_h: i64, data_h: u64) -> i64 {
+    adesh_atp_send(conn_h, data_h, -1)
+}
+
+/// Send a message on an ATP connection.
+/// `flags`: bit0 = reliable, bit1 = ordered (both default on when flags < 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_send(conn_h: i64, data_h: u64, flags: i64) -> i64 {
+    ffi_i64(|| {
+        let Some(conn) = atp_conn_store().with_ref(conn_h, |c| AtpConnRef {
+            engine: Arc::clone(&c.engine),
+            conn_id: c.conn_id,
+        }) else {
+            return -1;
+        };
+        let data = runtime_handle_to_bytes(data_h);
+        let (reliable, ordered) = if flags < 0 {
+            (true, true)
+        } else {
+            ((flags & 1) != 0, (flags & 2) != 0)
+        };
+        let stream_id = if conn.engine.is_server { 2 } else { 1 };
+        conn.engine.submit_request(SendRequest::Message {
+            connection_id: conn.conn_id,
+            stream_id,
+            data,
+            reliable,
+            ordered,
+        });
+        0
+    })
+}
+
+/// Non-blocking recv: returns a JSON delivery string handle, or empty string if none.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_recv(conn_h: i64) -> i64 {
+    ffi_i64(|| {
+        let Some(conn) = atp_conn_store().with_ref(conn_h, |c| AtpConnRef {
+            engine: Arc::clone(&c.engine),
+            conn_id: c.conn_id,
+        }) else {
+            return write_str(String::new());
+        };
+        conn.engine.poll_once();
+        let deliveries = conn.engine.poll_deliveries();
+        for d in deliveries {
+            let matched = match &d {
+                Delivery::Connected { connection_id }
+                | Delivery::Closed { connection_id, .. }
+                | Delivery::Message { connection_id, .. }
+                | Delivery::Datagram { connection_id, .. }
+                | Delivery::StreamOpen { connection_id, .. }
+                | Delivery::StreamClose { connection_id, .. } => *connection_id == conn.conn_id,
+                Delivery::Error { connection_id, .. } => {
+                    connection_id.map(|c| c == conn.conn_id).unwrap_or(true)
+                }
+            };
+            if matched {
+                return write_str(delivery_to_json(&d));
+            }
+        }
+        write_str(String::new())
+    })
+}
+
+/// Async poll: wait up to `timeout_ms` for a delivery on a connection (Phase 20 timers).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_poll(conn_h: i64, timeout_ms: i64) -> i64 {
+    ffi_i64(|| {
+        let Some(conn) = atp_conn_store().with_ref(conn_h, |c| AtpConnRef {
+            engine: Arc::clone(&c.engine),
+            conn_id: c.conn_id,
+        }) else {
+            return register_rust_future(async { write_str(String::new()) });
+        };
+        let deadline = if timeout_ms > 0 {
+            Duration::from_millis(timeout_ms as u64)
+        } else {
+            Duration::from_millis(50)
+        };
+        spawn_net_future(async move {
+            let started = std::time::Instant::now();
+            loop {
+                conn.engine.poll_once();
+                let deliveries = conn.engine.poll_deliveries();
+                for d in deliveries {
+                    let matched = match &d {
+                        Delivery::Connected { connection_id }
+                        | Delivery::Closed { connection_id, .. }
+                        | Delivery::Message { connection_id, .. }
+                        | Delivery::Datagram { connection_id, .. }
+                        | Delivery::StreamOpen { connection_id, .. }
+                        | Delivery::StreamClose { connection_id, .. } => {
+                            *connection_id == conn.conn_id
+                        }
+                        Delivery::Error { connection_id, .. } => {
+                            connection_id.map(|c| c == conn.conn_id).unwrap_or(true)
+                        }
+                    };
+                    if matched {
+                        return write_str(delivery_to_json(&d));
+                    }
+                }
+                if started.elapsed() >= deadline {
+                    return write_str(String::new());
+                }
+                crate::async_rt::timer::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    })
+}
+
+/// Close an ATP connection or listen engine handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_close(handle: i64) -> i64 {
+    ffi_i64(|| {
+        if let Some(conn) = atp_conn_store().remove(handle) {
+            conn.engine.submit_request(SendRequest::Close {
+                connection_id: conn.conn_id,
+            });
+            return 0;
+        }
+        if let Some(engine) = atp_engine_store().remove(handle) {
+            engine.stop();
+            return 0;
+        }
+        -1
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_atp_module() -> u64 {
+    crate::aot_store_value(crate::net::obj_bridge::build_atp_module())
+}

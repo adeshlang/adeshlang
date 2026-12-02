@@ -10,13 +10,29 @@ mod b64 {
         let mut i = 0;
         while i < input.len() {
             let b0 = input[i] as u32;
-            let b1 = if i + 1 < input.len() { input[i + 1] as u32 } else { 0 };
-            let b2 = if i + 2 < input.len() { input[i + 2] as u32 } else { 0 };
+            let b1 = if i + 1 < input.len() {
+                input[i + 1] as u32
+            } else {
+                0
+            };
+            let b2 = if i + 2 < input.len() {
+                input[i + 2] as u32
+            } else {
+                0
+            };
             let n = (b0 << 16) | (b1 << 8) | b2;
             out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
             out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-            out.push(if i + 1 < input.len() { TABLE[((n >> 6) & 0x3F) as usize] as char } else { '=' });
-            out.push(if i + 2 < input.len() { TABLE[(n & 0x3F) as usize] as char } else { '=' });
+            out.push(if i + 1 < input.len() {
+                TABLE[((n >> 6) & 0x3F) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if i + 2 < input.len() {
+                TABLE[(n & 0x3F) as usize] as char
+            } else {
+                '='
+            });
             i += 3;
         }
         out
@@ -38,7 +54,7 @@ mod b64 {
                 _ => Err(format!("Invalid base64 byte: {}", c as char)),
             }
         };
-        for chunk in clean.chunks_exact(4) {
+        for chunk in clean.as_chunks::<4>().0 {
             let a = val(chunk[0])?;
             let b = val(chunk[1])?;
             let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };

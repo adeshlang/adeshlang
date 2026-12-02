@@ -728,10 +728,12 @@ impl AsyncDnsResolver {
         nameserver: SocketAddr,
         cancel: Option<&AsyncCancellationToken>,
     ) -> NetResult<ParsedDnsResponse> {
-        let mut cfg = SocketConfig::default();
-        cfg.connect_timeout = Some(self.config.timeout);
-        cfg.read_timeout = Some(self.config.timeout);
-        cfg.write_timeout = Some(self.config.timeout);
+        let cfg = SocketConfig {
+            connect_timeout: Some(self.config.timeout),
+            read_timeout: Some(self.config.timeout),
+            write_timeout: Some(self.config.timeout),
+            ..SocketConfig::default()
+        };
         let mut conn = TcpConnection::connect_addr(nameserver, cfg, cancel).await?;
         let query = encode_dns_query_ex(
             txid,
@@ -749,7 +751,7 @@ impl AsyncDnsResolver {
         let mut hdr = [0u8; 2];
         conn.read_exact_with_cancel(&mut hdr, cancel).await?;
         let resp_len = u16::from_be_bytes(hdr) as usize;
-        if resp_len < 12 || resp_len > 65535 {
+        if !(12..=65535).contains(&resp_len) {
             return Err(NetworkError::new(
                 NetworkErrorKind::DnsError,
                 format!("invalid TCP DNS response length: {resp_len}"),
@@ -1320,7 +1322,8 @@ fn parse_dns_rr(packet: &[u8], start: usize) -> NetResult<(DnsRecord, usize)> {
                             "malformed TXT record string length",
                         ));
                     }
-                    strings.push(String::from_utf8_lossy(&rdata_slice[idx..idx + slen]).into_owned());
+                    strings
+                        .push(String::from_utf8_lossy(&rdata_slice[idx..idx + slen]).into_owned());
                     idx += slen;
                 }
                 DnsRecordData::Txt(strings)

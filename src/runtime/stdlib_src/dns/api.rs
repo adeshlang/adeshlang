@@ -194,7 +194,13 @@ fn builtin_dns_discover(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<V
     Ok(Value::Array(result_array))
 }
 
+/// Public DNS module object — backed by `adesh_runtime::net::obj_bridge`.
 pub fn build_dns_module_object() -> Value {
+    crate::runtime::stdlib_src::net_bridge::build_dns_module_object()
+}
+
+#[allow(dead_code)]
+fn build_dns_module_object_legacy() -> Value {
     let mut dns_obj = FastMap::default();
 
     dns_obj.insert(

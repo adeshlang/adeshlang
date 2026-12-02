@@ -1085,7 +1085,19 @@ pub fn builtin_url_to_data_url(
     Ok(Value::Str(data_str))
 }
 
+/// Public URL module object — backed by `adesh_runtime::net::obj_bridge`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_url_module_object() -> Value {
+    crate::runtime::stdlib_src::net_bridge::build_url_module_object()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn build_url_module_object() -> Value {
+    build_url_module_object_legacy()
+}
+
+#[allow(dead_code)]
+fn build_url_module_object_legacy() -> Value {
     let mut map = FastMap::default();
 
     map.insert(

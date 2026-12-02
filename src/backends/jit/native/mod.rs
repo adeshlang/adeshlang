@@ -117,9 +117,11 @@ pub fn native_jit_run_with_stats_with_opt_level(
                     || low.starts_with("std::websocket")
                     || low.starts_with("std:url")
                     || low.starts_with("std::url")
+                    || low.starts_with("std:atp")
+                    || low.starts_with("std::atp")
                     || matches!(
                         low.as_str(),
-                        "net" | "dns" | "tls" | "http" | "websocket" | "url"
+                        "net" | "dns" | "tls" | "http" | "websocket" | "url" | "atp"
                     )
             }
             _ => false,

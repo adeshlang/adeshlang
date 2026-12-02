@@ -25,7 +25,9 @@ pub use parser::parse_url;
 pub use pattern::{URLPattern, URLPatternMatch};
 pub use query::QueryParams;
 pub use security::{URLSecurityPolicy, security_report, url_diff};
-pub use special_urls::{DataURL, create_data_url, from_file_path, to_file_path, to_http_url, to_web_socket_url};
+pub use special_urls::{
+    DataURL, create_data_url, from_file_path, to_file_path, to_http_url, to_web_socket_url,
+};
 pub use template::URLTemplate;
 pub use url_object::URL;
 pub use view::URLView;

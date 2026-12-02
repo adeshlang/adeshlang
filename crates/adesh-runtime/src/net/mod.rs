@@ -7,6 +7,8 @@ pub mod diagnostics;
 pub mod error;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod atp;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod c_abi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dns;
@@ -62,10 +64,13 @@ pub use dnssec::{
     verify_rrsig,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use policy::{
-    CidrBlock, IpAddress, NetworkInterfaceInfo, NetworkPolicy, SocketAddress,
-    current_network_policy, global_network_policy, list_network_interfaces,
-    set_global_network_policy,
+pub use http_ecosystem::{
+    BudgetPolicy, CircuitBreaker, CircuitState, ConcurrencyGuard, ConcurrencyLimiter, CookieJar,
+    CorsConfig, CsrfConfig, HttpCookie, HttpVersionPolicy, LoadBalancer, LoadBalancerStrategy,
+    MockClient, MultipartForm, MultipartPart, ProblemDetails, RateLimiter, ResponseCache,
+    RetryPolicy, ReverseProxy, SecurityHeadersConfig, SseEvent, StaticFileHandler, TestClient,
+    UpstreamTarget, compress_deflate, compress_gzip, decompress_deflate, decompress_gzip,
+    guess_mime, maybe_decompress_response,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use http1::{
@@ -86,18 +91,18 @@ pub use http2::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use http3::{
-    H3_FRAME_CANCEL_PUSH, H3_FRAME_DATA, H3_FRAME_GOAWAY, H3_FRAME_HEADERS, H3_FRAME_MAX_PUSH_ID,
-    H3_FRAME_PUSH_PROMISE, H3_FRAME_SETTINGS, Http3Client, Http3Server, decode_h3_frame,
-    decode_qpack_headers, encode_h3_frame, encode_qpack_headers,
+    H3_ALPN, H3_ERR_NO_ERROR, H3_FRAME_CANCEL_PUSH, H3_FRAME_DATA, H3_FRAME_GOAWAY,
+    H3_FRAME_HEADERS, H3_FRAME_MAX_PUSH_ID, H3_FRAME_PUSH_PROMISE, H3_FRAME_SETTINGS,
+    H3_QPACK_STATIC_ONLY, H3_SETTINGS_MAX_FIELD_SECTION_SIZE, H3_SETTINGS_QPACK_BLOCKED_STREAMS,
+    H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, Http3Client, Http3Server, decode_h3_frame,
+    decode_h3_settings, decode_qpack_headers, encode_h3_frame, encode_h3_goaway,
+    encode_h3_settings_static_qpack, encode_qpack_headers,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use http_ecosystem::{
-    BudgetPolicy, CircuitBreaker, CircuitState, ConcurrencyGuard, ConcurrencyLimiter, CookieJar,
-    CorsConfig, CsrfConfig, HttpCookie, HttpVersionPolicy, LoadBalancer, LoadBalancerStrategy,
-    MockClient, MultipartForm, MultipartPart, ProblemDetails, RateLimiter, ResponseCache,
-    RetryPolicy, ReverseProxy, SecurityHeadersConfig, SseEvent, StaticFileHandler, TestClient,
-    UpstreamTarget, compress_deflate, compress_gzip, decompress_deflate, decompress_gzip,
-    guess_mime, maybe_decompress_response,
+pub use policy::{
+    CidrBlock, IpAddress, NetworkInterfaceInfo, NetworkPolicy, SocketAddress,
+    current_network_policy, global_network_policy, list_network_interfaces,
+    set_global_network_policy,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use pool::{CheckedOutStream, ConnectionPool, PoolConfig, PoolKey, PoolStats};

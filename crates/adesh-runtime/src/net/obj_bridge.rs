@@ -13,20 +13,22 @@ use std::time::Duration;
 use crate::async_rt::executor::global_runtime;
 use crate::async_rt::sync::AsyncMutex;
 use crate::native_abi;
+use crate::net::atp::{AtpEngine, ConnectionId, Delivery, SendRequest};
 use crate::net::dns::{
     DnsRecord, DnsRecordData, dns_type_from_str, dns_type_to_str, global_dns_resolver,
 };
 use crate::net::dnssec::{DnssecStatus, root_trust_anchors};
 use crate::net::error::{NetworkError, NetworkErrorKind, set_last_network_error};
-use crate::net::http1::{
-    HttpClient, HttpClientConfig, HttpHeaders, HttpRequest, HttpResponse, HttpRouter, HttpServer,
-    HttpServerConfig, RedirectPolicy,
-};
 use crate::net::http_ecosystem::{
     CircuitBreaker, CookieJar, HttpVersionPolicy, LoadBalancer, LoadBalancerStrategy, MockClient,
     RateLimiter, ResponseCache, TestClient, compress_deflate, compress_gzip, decompress_deflate,
     decompress_gzip,
 };
+use crate::net::http1::{
+    HttpClient, HttpClientConfig, HttpHeaders, HttpRequest, HttpResponse, HttpRouter, HttpServer,
+    HttpServerConfig, RedirectPolicy,
+};
+use crate::net::http3::Http3Client;
 use crate::net::policy::{
     CidrBlock, IpAddress, NetworkPolicy, SocketAddress, list_network_interfaces,
 };
@@ -251,6 +253,21 @@ fn url_params_store() -> &'static ObjStore<QueryParams> {
     S.get_or_init(ObjStore::new)
 }
 
+struct AtpConnObj {
+    engine: Arc<AtpEngine>,
+    conn_id: ConnectionId,
+}
+
+fn atp_engine_obj_store() -> &'static ObjStore<Arc<AtpEngine>> {
+    static S: OnceLock<ObjStore<Arc<AtpEngine>>> = OnceLock::new();
+    S.get_or_init(ObjStore::new)
+}
+
+fn atp_conn_obj_store() -> &'static ObjStore<AtpConnObj> {
+    static S: OnceLock<ObjStore<AtpConnObj>> = OnceLock::new();
+    S.get_or_init(ObjStore::new)
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -303,7 +320,10 @@ fn make_error_obj(kind: NetworkErrorKind, msg: impl Into<String>) -> RuntimeValu
     );
     m.insert("__is_error".to_string(), RuntimeValue::Bool(true));
     m.insert("isError".to_string(), RuntimeValue::Bool(true));
-    m.insert("code".to_string(), RuntimeValue::String(kind.code().to_string()));
+    m.insert(
+        "code".to_string(),
+        RuntimeValue::String(kind.code().to_string()),
+    );
     m.insert("message".to_string(), RuntimeValue::String(message));
     RuntimeValue::Object(m)
 }
@@ -403,9 +423,18 @@ pub fn build_dns_module() -> RuntimeValue {
     m.insert("resolve".to_string(), make_callable("DNS.resolve"));
     m.insert("lookup".to_string(), make_callable("DNS.lookup"));
     m.insert("query".to_string(), make_callable("DNS.query"));
-    m.insert("reverseLookup".to_string(), make_callable("DNS.reverseLookup"));
-    m.insert("verifyDnssec".to_string(), make_callable("DNS.verifyDnssec"));
-    m.insert("happyEyeballs".to_string(), make_callable("DNS.happyEyeballs"));
+    m.insert(
+        "reverseLookup".to_string(),
+        make_callable("DNS.reverseLookup"),
+    );
+    m.insert(
+        "verifyDnssec".to_string(),
+        make_callable("DNS.verifyDnssec"),
+    );
+    m.insert(
+        "happyEyeballs".to_string(),
+        make_callable("DNS.happyEyeballs"),
+    );
     RuntimeValue::Object(m)
 }
 
@@ -473,10 +502,22 @@ pub fn build_http_module() -> RuntimeValue {
     m.insert("Method".to_string(), RuntimeValue::Object(method));
 
     let mut ver = BTreeMap::new();
-    ver.insert("HTTP_1_0".to_string(), RuntimeValue::String("HTTP/1.0".to_string()));
-    ver.insert("HTTP_1_1".to_string(), RuntimeValue::String("HTTP/1.1".to_string()));
-    ver.insert("HTTP_2".to_string(), RuntimeValue::String("HTTP/2".to_string()));
-    ver.insert("HTTP_3".to_string(), RuntimeValue::String("HTTP/3".to_string()));
+    ver.insert(
+        "HTTP_1_0".to_string(),
+        RuntimeValue::String("HTTP/1.0".to_string()),
+    );
+    ver.insert(
+        "HTTP_1_1".to_string(),
+        RuntimeValue::String("HTTP/1.1".to_string()),
+    );
+    ver.insert(
+        "HTTP_2".to_string(),
+        RuntimeValue::String("HTTP/2".to_string()),
+    );
+    ver.insert(
+        "HTTP_3".to_string(),
+        RuntimeValue::String("HTTP/3".to_string()),
+    );
     m.insert("HttpVersion".to_string(), RuntimeValue::Object(ver));
 
     let mut prof = BTreeMap::new();
@@ -484,6 +525,35 @@ pub fn build_http_module() -> RuntimeValue {
         prof.insert(k.to_string(), RuntimeValue::String(k.to_string()));
     }
     m.insert("ClientProfile".to_string(), RuntimeValue::Object(prof));
+
+    let mut caps = BTreeMap::new();
+    caps.insert("http1".to_string(), RuntimeValue::Bool(true));
+    caps.insert("http2".to_string(), RuntimeValue::Bool(true));
+    caps.insert("http3".to_string(), RuntimeValue::Bool(true));
+    caps.insert(
+        "http3QpackStaticOnly".to_string(),
+        RuntimeValue::Bool(crate::net::http3::H3_QPACK_STATIC_ONLY),
+    );
+    caps.insert(
+        "http3Alpn".to_string(),
+        RuntimeValue::String("h3".to_string()),
+    );
+    m.insert("capabilities".to_string(), RuntimeValue::Object(caps));
+
+    let mut ver_policy = BTreeMap::new();
+    for k in [
+        "auto",
+        "http1Only",
+        "http2Only",
+        "http3Only",
+        "http3Preferred",
+    ] {
+        ver_policy.insert(k.to_string(), RuntimeValue::String(k.to_string()));
+    }
+    m.insert(
+        "HttpVersionPolicy".to_string(),
+        RuntimeValue::Object(ver_policy),
+    );
 
     for name in [
         "Client",
@@ -511,8 +581,38 @@ pub fn build_http_module() -> RuntimeValue {
         "request",
         "fetch",
         "serve",
+        "h3Request",
+        "h3_request",
+        "h3Alpn",
+        "h3_alpn",
     ] {
         m.insert(name.to_string(), make_callable(&format!("HTTP.{name}")));
+    }
+    RuntimeValue::Object(m)
+}
+
+pub fn build_atp_module() -> RuntimeValue {
+    let mut m = BTreeMap::new();
+    m.insert(
+        "__net_module".to_string(),
+        RuntimeValue::String("ATP".to_string()),
+    );
+    let mut priority = BTreeMap::new();
+    for k in ["Critical", "High", "Medium", "Low"] {
+        priority.insert(k.to_string(), RuntimeValue::String(k.to_ascii_lowercase()));
+    }
+    m.insert("Priority".to_string(), RuntimeValue::Object(priority));
+    for name in [
+        "listen",
+        "connect",
+        "generateIdentityKey",
+        "getPublicKey",
+        "defaultConfig",
+        "Server",
+        "Connection",
+        "Stream",
+    ] {
+        m.insert(name.to_string(), make_callable(&format!("ATP.{name}")));
     }
     RuntimeValue::Object(m)
 }
@@ -554,7 +654,10 @@ pub fn build_ws_module() -> RuntimeValue {
         "isError",
         "DTO",
     ] {
-        m.insert(name.to_string(), make_callable(&format!("WebSocket.{name}")));
+        m.insert(
+            name.to_string(),
+            make_callable(&format!("WebSocket.{name}")),
+        );
     }
     RuntimeValue::Object(m)
 }
@@ -602,7 +705,10 @@ fn ip_to_runtime_obj(ip: IpAddress) -> RuntimeValue {
     let id = ip_store().insert(ip.clone());
     let mut m = make_tagged("IPAddress", id);
     let canonical = ip.to_canonical_string();
-    m.insert("address".to_string(), RuntimeValue::String(canonical.clone()));
+    m.insert(
+        "address".to_string(),
+        RuntimeValue::String(canonical.clone()),
+    );
     m.insert("canonical".to_string(), RuntimeValue::String(canonical));
     m.insert(
         "version".to_string(),
@@ -618,7 +724,10 @@ fn ip_to_runtime_obj(ip: IpAddress) -> RuntimeValue {
     );
     m.insert("isV4".to_string(), RuntimeValue::Bool(ip.is_v4()));
     m.insert("isV6".to_string(), RuntimeValue::Bool(ip.is_v6()));
-    m.insert("isLoopback".to_string(), RuntimeValue::Bool(ip.is_loopback()));
+    m.insert(
+        "isLoopback".to_string(),
+        RuntimeValue::Bool(ip.is_loopback()),
+    );
     m.insert("isPrivate".to_string(), RuntimeValue::Bool(ip.is_private()));
     m.insert("isGlobal".to_string(), RuntimeValue::Bool(ip.is_global()));
     m.insert(
@@ -651,9 +760,18 @@ fn ip_to_runtime_obj(ip: IpAddress) -> RuntimeValue {
 fn cidr_to_runtime_obj(cidr: CidrBlock) -> RuntimeValue {
     let id = cidr_store().insert(cidr.clone());
     let mut m = make_tagged("CidrBlock", id);
-    m.insert("prefixLen".to_string(), RuntimeValue::Int(cidr.prefix_len as i64));
-    m.insert("isV4".to_string(), RuntimeValue::Bool(cidr.network.is_ipv4()));
-    m.insert("isV6".to_string(), RuntimeValue::Bool(cidr.network.is_ipv6()));
+    m.insert(
+        "prefixLen".to_string(),
+        RuntimeValue::Int(cidr.prefix_len as i64),
+    );
+    m.insert(
+        "isV4".to_string(),
+        RuntimeValue::Bool(cidr.network.is_ipv4()),
+    );
+    m.insert(
+        "isV6".to_string(),
+        RuntimeValue::Bool(cidr.network.is_ipv6()),
+    );
     m.insert(
         "network".to_string(),
         RuntimeValue::String(cidr.network.to_string()),
@@ -687,7 +805,10 @@ fn socket_addr_to_runtime_obj(sa: SocketAddress) -> RuntimeValue {
 fn url_to_runtime_obj(u: URL) -> RuntimeValue {
     let id = url_store().insert(u.clone());
     let mut m = make_tagged("URL", id);
-    m.insert("scheme".to_string(), RuntimeValue::String(u.scheme().to_string()));
+    m.insert(
+        "scheme".to_string(),
+        RuntimeValue::String(u.scheme().to_string()),
+    );
     m.insert(
         "username".to_string(),
         RuntimeValue::String(u.username().unwrap_or("").to_string()),
@@ -708,7 +829,10 @@ fn url_to_runtime_obj(u: URL) -> RuntimeValue {
         "port".to_string(),
         RuntimeValue::Int(u.effective_port().map(|p| p as i64).unwrap_or(0)),
     );
-    m.insert("path".to_string(), RuntimeValue::String(u.path().to_string()));
+    m.insert(
+        "path".to_string(),
+        RuntimeValue::String(u.path().to_string()),
+    );
     m.insert("query".to_string(), RuntimeValue::String(u.query()));
     m.insert(
         "fragment".to_string(),
@@ -779,9 +903,18 @@ fn dns_record_to_runtime_obj(rec: &DnsRecord) -> RuntimeValue {
             let joined = parts.join("");
             m.insert("data".to_string(), RuntimeValue::String(joined));
         }
-        DnsRecordData::Mx { preference, exchange } => {
-            m.insert("priority".to_string(), RuntimeValue::Int(*preference as i64));
-            m.insert("exchange".to_string(), RuntimeValue::String(exchange.clone()));
+        DnsRecordData::Mx {
+            preference,
+            exchange,
+        } => {
+            m.insert(
+                "priority".to_string(),
+                RuntimeValue::Int(*preference as i64),
+            );
+            m.insert(
+                "exchange".to_string(),
+                RuntimeValue::String(exchange.clone()),
+            );
             m.insert(
                 "data".to_string(),
                 RuntimeValue::String(format!("{preference} {exchange}")),
@@ -820,7 +953,10 @@ fn dns_record_to_runtime_obj(rec: &DnsRecord) -> RuntimeValue {
             );
         }
         other => {
-            m.insert("data".to_string(), RuntimeValue::String(format!("{other:?}")));
+            m.insert(
+                "data".to_string(),
+                RuntimeValue::String(format!("{other:?}")),
+            );
         }
     }
     RuntimeValue::Object(m)
@@ -869,7 +1005,10 @@ fn ws_msg_to_runtime_obj(msg: WsMessage) -> RuntimeValue {
         }
         WsMessage::Close(opt) => {
             let (code, reason) = opt.unwrap_or((1000, String::new()));
-            m.insert("type".to_string(), RuntimeValue::String("close".to_string()));
+            m.insert(
+                "type".to_string(),
+                RuntimeValue::String("close".to_string()),
+            );
             m.insert("code".to_string(), RuntimeValue::Int(code as i64));
             m.insert("reason".to_string(), RuntimeValue::String(reason.clone()));
             m.insert("payload".to_string(), RuntimeValue::String(reason));
@@ -935,10 +1074,10 @@ fn client_config_from_builder_map(map: &BTreeMap<String, RuntimeValue>) -> HttpC
     {
         cfg.default_timeout = Some(Duration::from_millis(ms as u64));
     }
-    if let Some(RuntimeValue::Bool(follow)) = map.get("followRedirects") {
-        if !follow {
-            cfg.redirect_policy = RedirectPolicy::None;
-        }
+    if let Some(RuntimeValue::Bool(follow)) = map.get("followRedirects")
+        && !follow
+    {
+        cfg.redirect_policy = RedirectPolicy::None;
     }
     if let Some(RuntimeValue::String(pem)) = map.get("caPem") {
         cfg.tls = cfg.tls.clone().with_custom_ca_pem(pem.as_bytes().to_vec());
@@ -960,7 +1099,13 @@ fn client_config_from_builder_map(map: &BTreeMap<String, RuntimeValue>) -> HttpC
     cfg
 }
 
-fn run_http_client_sync(client: &HttpClient, method: &str, url: &str, body: Option<Vec<u8>>, opts: Option<&RuntimeValue>) -> Result<HttpResponse, NetworkError> {
+fn run_http_client_sync(
+    client: &HttpClient,
+    method: &str,
+    url: &str,
+    body: Option<Vec<u8>>,
+    opts: Option<&RuntimeValue>,
+) -> Result<HttpResponse, NetworkError> {
     let mut req = HttpRequest::new(method, url);
     if let Some(b) = body {
         req = req.body_bytes(b);
@@ -1002,7 +1147,10 @@ fn build_router_dispatch_req(
         "__net_kind".to_string(),
         RuntimeValue::String("HttpIncomingRequest".to_string()),
     );
-    m.insert("method".to_string(), RuntimeValue::String(method.to_string()));
+    m.insert(
+        "method".to_string(),
+        RuntimeValue::String(method.to_string()),
+    );
     m.insert("path".to_string(), RuntimeValue::String(clean_path));
     m.insert("url".to_string(), RuntimeValue::String(path.to_string()));
     m.insert("query".to_string(), RuntimeValue::String(query));
@@ -1011,10 +1159,7 @@ fn build_router_dispatch_req(
         RuntimeValue::String("HTTP/1.1".to_string()),
     );
     m.insert("body".to_string(), RuntimeValue::String(body.to_string()));
-    m.insert(
-        "headers".to_string(),
-        RuntimeValue::Object(headers.clone()),
-    );
+    m.insert("headers".to_string(), RuntimeValue::Object(headers.clone()));
     RuntimeValue::Object(m)
 }
 
@@ -1025,10 +1170,7 @@ fn build_router_res_builder() -> RuntimeValue {
         RuntimeValue::String("HttpResponseBuilder".to_string()),
     );
     m.insert("status".to_string(), RuntimeValue::Int(200));
-    m.insert(
-        "headers".to_string(),
-        RuntimeValue::Object(BTreeMap::new()),
-    );
+    m.insert("headers".to_string(), RuntimeValue::Object(BTreeMap::new()));
     m.insert("body".to_string(), RuntimeValue::String(String::new()));
     RuntimeValue::Object(m)
 }
@@ -1069,10 +1211,7 @@ fn dispatch_router_request(
         .get("status")
         .and_then(|v| v.as_i64())
         .unwrap_or(200) as u16;
-    let body_str = out_obj
-        .get("body")
-        .map(val_str)
-        .unwrap_or_default();
+    let body_str = out_obj.get("body").map(val_str).unwrap_or_default();
     let mut resp = HttpResponse::new(status, body_str.into_bytes());
     if let Some(RuntimeValue::Object(hdrs)) = out_obj.get("headers") {
         for (k, v) in hdrs {
@@ -1121,7 +1260,9 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         "Net.SocketAddress" => {
             if args.len() >= 2 {
                 match IpAddress::parse(&arg_str(args, 0)) {
-                    Ok(ip) => socket_addr_to_runtime_obj(SocketAddress::new(ip, arg_i64(args, 1) as u16)),
+                    Ok(ip) => {
+                        socket_addr_to_runtime_obj(SocketAddress::new(ip, arg_i64(args, 1) as u16))
+                    }
                     Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e),
                 }
             } else {
@@ -1145,7 +1286,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     let mut m = BTreeMap::new();
                     m.insert("name".to_string(), RuntimeValue::String(iface.name));
                     m.insert("isUp".to_string(), RuntimeValue::Bool(iface.is_up));
-                    m.insert("isLoopback".to_string(), RuntimeValue::Bool(iface.is_loopback));
+                    m.insert(
+                        "isLoopback".to_string(),
+                        RuntimeValue::Bool(iface.is_loopback),
+                    );
                     m.insert(
                         "mac".to_string(),
                         RuntimeValue::String(iface.mac_address.unwrap_or_default()),
@@ -1172,7 +1316,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 arg_str(args, 0)
             };
             let Ok(sa) = addr_s.parse::<SocketAddr>() else {
-                return make_error_obj(NetworkErrorKind::InvalidAddress, format!("invalid bind address: {addr_s}"));
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    format!("invalid bind address: {addr_s}"),
+                );
             };
             match TcpServer::bind(sa, SocketConfig::default(), 1024) {
                 Ok(srv) => {
@@ -1220,7 +1367,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 arg_str(args, 0)
             };
             let Ok(sa) = addr_s.parse::<SocketAddr>() else {
-                return make_error_obj(NetworkErrorKind::InvalidAddress, format!("invalid bind address: {addr_s}"));
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    format!("invalid bind address: {addr_s}"),
+                );
             };
             match UdpEndpoint::bind(sa, SocketConfig::default()) {
                 Ok(ep) => {
@@ -1266,10 +1416,15 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 "A".to_string()
             };
             let Ok(rtype) = dns_type_from_str(&rtype_s) else {
-                return make_error_obj(NetworkErrorKind::DnsError, format!("unknown DNS record type: {rtype_s}"));
+                return make_error_obj(
+                    NetworkErrorKind::DnsError,
+                    format!("unknown DNS record type: {rtype_s}"),
+                );
             };
             let res = global_runtime().block_on(async move {
-                global_dns_resolver().query_records(&host, rtype, None).await
+                global_dns_resolver()
+                    .query_records(&host, rtype, None)
+                    .await
             });
             match res {
                 Ok(resp) => RuntimeValue::Array(
@@ -1281,14 +1436,17 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         "DNS.reverseLookup" => {
             let ip_s = arg_str(args, 0);
             let Ok(ip) = ip_s.parse::<std::net::IpAddr>() else {
-                return make_error_obj(NetworkErrorKind::InvalidAddress, format!("invalid IP: {ip_s}"));
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    format!("invalid IP: {ip_s}"),
+                );
             };
             let res = global_runtime()
                 .block_on(async move { global_dns_resolver().reverse_lookup_ptr(ip, None).await });
             match res {
-                Ok(names) => RuntimeValue::Array(
-                    names.into_iter().map(RuntimeValue::String).collect(),
-                ),
+                Ok(names) => {
+                    RuntimeValue::Array(names.into_iter().map(RuntimeValue::String).collect())
+                }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
         }
@@ -1345,7 +1503,11 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         "TLS.Certificate" => RuntimeValue::Object(make_tagged("CertificateFactory", 1)),
         "TLS.connect" | "TLS.connectWithOptions" => {
             let host = arg_str(args, 0);
-            let port = if args.len() > 1 { arg_i64(args, 1) as u16 } else { 443 };
+            let port = if args.len() > 1 {
+                arg_i64(args, 1) as u16
+            } else {
+                443
+            };
             let cfg = tls_opts_from_value(args.get(2));
             let res = global_runtime().block_on(async move {
                 let addrs = global_dns_resolver()
@@ -1376,12 +1538,17 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             let host = arg_str(args, 1);
             let cfg = tls_opts_from_value(args.get(2));
             let Some(tcp_arc) = tcp_conn_store().remove(stream_id) else {
-                return make_error_obj(NetworkErrorKind::InvalidAddress, "invalid TCP stream for TLS.wrap");
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    "invalid TCP stream for TLS.wrap",
+                );
             };
             let res = global_runtime().block_on(async move {
                 let tcp = Arc::try_unwrap(tcp_arc)
                     .map(|m| m.into_inner())
-                    .map_err(|_| NetworkError::new(NetworkErrorKind::TlsError, "TCP stream still shared"))?;
+                    .map_err(|_| {
+                        NetworkError::new(NetworkErrorKind::TlsError, "TCP stream still shared")
+                    })?;
                 AsyncTlsStream::wrap_tcp_client(tcp, &host, &cfg, None).await
             });
             match res {
@@ -1397,7 +1564,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             let cert = arg_str(args, 1).into_bytes();
             let key = arg_str(args, 2).into_bytes();
             let Ok(sa) = addr_s.parse::<SocketAddr>() else {
-                return make_error_obj(NetworkErrorKind::InvalidAddress, format!("invalid bind addr: {addr_s}"));
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    format!("invalid bind addr: {addr_s}"),
+                );
             };
             let cfg = TlsServerConfig::from_pem(cert, key);
             match AsyncTlsListener::bind(sa, SocketConfig::default(), 1024, &cfg) {
@@ -1416,7 +1586,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             let cert_path = arg_str(args, 1);
             let key_path = arg_str(args, 2);
             let Ok(sa) = addr_s.parse::<SocketAddr>() else {
-                return make_error_obj(NetworkErrorKind::InvalidAddress, format!("invalid bind addr: {addr_s}"));
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    format!("invalid bind addr: {addr_s}"),
+                );
             };
             match TlsServerConfig::from_pem_files(&cert_path, &key_path)
                 .and_then(|cfg| AsyncTlsListener::bind(sa, SocketConfig::default(), 1024, &cfg))
@@ -1487,7 +1660,8 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             RuntimeValue::Object(make_tagged("HttpTestClient", router_id))
         }
         "HTTP.MockClient" => {
-            let id = mock_client_store().insert(Arc::new(Mutex::new(NativeMockClientState::default())));
+            let id =
+                mock_client_store().insert(Arc::new(Mutex::new(NativeMockClientState::default())));
             RuntimeValue::Object(make_tagged("HttpMockClient", id))
         }
         "HTTP.CookieJar" => {
@@ -1497,7 +1671,8 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         "HTTP.ResponseCache" => {
             let cap = arg_i64(args, 0).max(64) as usize;
             let ttl = arg_i64(args, 1).max(60) as u64;
-            let id = cache_store().insert(Arc::new(ResponseCache::new(cap, Duration::from_secs(ttl))));
+            let id =
+                cache_store().insert(Arc::new(ResponseCache::new(cap, Duration::from_secs(ttl))));
             RuntimeValue::Object(make_tagged("ResponseCache", id))
         }
         "HTTP.RateLimiter" => {
@@ -1509,8 +1684,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         "HTTP.CircuitBreaker" => {
             let thresh = arg_i64(args, 0).max(1) as usize;
             let ms = arg_i64(args, 1).max(1000) as u64;
-            let id = circuit_breaker_store()
-                .insert(Arc::new(CircuitBreaker::new(thresh, Duration::from_millis(ms))));
+            let id = circuit_breaker_store().insert(Arc::new(CircuitBreaker::new(
+                thresh,
+                Duration::from_millis(ms),
+            )));
             RuntimeValue::Object(make_tagged("CircuitBreaker", id))
         }
         "HTTP.LoadBalancer" => {
@@ -1518,8 +1695,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 Some(RuntimeValue::Array(arr)) => arr.iter().map(val_str).collect(),
                 _ => Vec::new(),
             };
-            let id = load_balancer_store()
-                .insert(Arc::new(LoadBalancer::new(targets, LoadBalancerStrategy::RoundRobin)));
+            let id = load_balancer_store().insert(Arc::new(LoadBalancer::new(
+                targets,
+                LoadBalancerStrategy::RoundRobin,
+            )));
             RuntimeValue::Object(make_tagged("LoadBalancer", id))
         }
         "HTTP.Server" | "HTTP.serve" => {
@@ -1528,10 +1707,14 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             for a in args {
                 match a {
                     RuntimeValue::Object(m) => {
-                        if matches!(m.get("__net_kind"), Some(RuntimeValue::String(k)) if k == "HttpRouter") {
+                        if matches!(m.get("__net_kind"), Some(RuntimeValue::String(k)) if k == "HttpRouter")
+                        {
                             router_id = m.get("__net_id").and_then(|v| v.as_i64()).unwrap_or(0);
                         } else {
-                            let host = m.get("host").map(val_str).unwrap_or_else(|| "127.0.0.1".to_string());
+                            let host = m
+                                .get("host")
+                                .map(val_str)
+                                .unwrap_or_else(|| "127.0.0.1".to_string());
                             let port = m.get("port").and_then(|v| v.as_i64()).unwrap_or(0);
                             addr = format!("{host}:{port}");
                         }
@@ -1542,7 +1725,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 }
             }
             let Ok(sa) = addr.parse::<SocketAddr>() else {
-                return make_error_obj(NetworkErrorKind::InvalidAddress, format!("invalid HTTP server addr: {addr}"));
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    format!("invalid HTTP server addr: {addr}"),
+                );
             };
             let mut router = HttpRouter::new();
             router.any("/*", move |req| {
@@ -1555,7 +1741,8 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     _ => req.path.clone(),
                 };
                 let body_s = String::from_utf8_lossy(&req.body).into_owned();
-                let resp = dispatch_router_request(router_id, &req.method, &full_path, &body_s, &hdrs);
+                let resp =
+                    dispatch_router_request(router_id, &req.method, &full_path, &body_s, &hdrs);
                 async move { resp }
             });
             match HttpServer::bind(sa, HttpServerConfig::default(), router) {
@@ -1579,7 +1766,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             RuntimeValue::Object(m)
         }
         "HTTP.get" | "HTTP.post" | "HTTP.put" | "HTTP.delete" | "HTTP.patch" | "HTTP.head" => {
-            let method = name.strip_prefix("HTTP.").unwrap_or("get").to_ascii_uppercase();
+            let method = name
+                .strip_prefix("HTTP.")
+                .unwrap_or("get")
+                .to_ascii_uppercase();
             let url = arg_str(args, 0);
             let client = HttpClient::new(HttpClientConfig::default());
             let (body, opts) = if matches!(method.as_str(), "POST" | "PUT" | "PATCH") {
@@ -1602,9 +1792,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             let url = arg_str(args, 0);
             let opts = args.get(1).or_else(|| args.first());
             let method = match opts {
-                Some(RuntimeValue::Object(m)) => {
-                    m.get("method").map(val_str).unwrap_or_else(|| "GET".to_string())
-                }
+                Some(RuntimeValue::Object(m)) => m
+                    .get("method")
+                    .map(val_str)
+                    .unwrap_or_else(|| "GET".to_string()),
                 _ => "GET".to_string(),
             };
             let target_url = if url.starts_with("http") {
@@ -1654,10 +1845,9 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     .get("connect_timeout")
                     .or_else(|| opts.get("connectTimeout"))
                     .and_then(|v| v.as_i64())
+                    && ms > 0
                 {
-                    if ms > 0 {
-                        ws_cfg.handshake_timeout = Some(Duration::from_millis(ms as u64));
-                    }
+                    ws_cfg.handshake_timeout = Some(Duration::from_millis(ms as u64));
                 }
                 if let Some(RuntimeValue::Array(subs)) = opts.get("subprotocols") {
                     ws_cfg.subprotocols = subs.iter().map(val_str).collect();
@@ -1676,13 +1866,19 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 Ok(ws) => {
                     let id = ws_conn_store().insert(Arc::new(AsyncMutex::new(ws)));
                     let mut m = make_tagged("WebSocketConnection", id);
-                    m.insert("state".to_string(), RuntimeValue::String("OPEN".to_string()));
+                    m.insert(
+                        "state".to_string(),
+                        RuntimeValue::String("OPEN".to_string()),
+                    );
                     RuntimeValue::Object(m)
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
         }
-        "WebSocket.server" | "WebSocket.Server" | "WebSocket.WebSocketServer" | "WebSocket.listen" => {
+        "WebSocket.server"
+        | "WebSocket.Server"
+        | "WebSocket.WebSocketServer"
+        | "WebSocket.listen" => {
             let mut port = 0u16;
             let mut bind_addr = "127.0.0.1".to_string();
             let mut ws_cfg = WsConfig::default();
@@ -1739,7 +1935,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             }
             let sa_str = format!("{bind_addr}:{port}");
             let Ok(sa) = sa_str.parse::<SocketAddr>() else {
-                return make_error_obj(NetworkErrorKind::InvalidAddress, format!("invalid WS bind addr: {sa_str}"));
+                return make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    format!("invalid WS bind addr: {sa_str}"),
+                );
             };
             let srv_res = match (&cert_pem, &key_pem) {
                 (Some(c), Some(k)) => {
@@ -1855,8 +2054,14 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         "URL.DataURL" => match DataURL::parse(&arg_str(args, 0)) {
             Ok(d) => {
                 let mut m = make_tagged("DataURL", 0);
-                m.insert("mediaType".to_string(), RuntimeValue::String(d.media_type.clone()));
-                m.insert("mimeType".to_string(), RuntimeValue::String(d.media_type.clone()));
+                m.insert(
+                    "mediaType".to_string(),
+                    RuntimeValue::String(d.media_type.clone()),
+                );
+                m.insert(
+                    "mimeType".to_string(),
+                    RuntimeValue::String(d.media_type.clone()),
+                );
                 m.insert("isBase64".to_string(), RuntimeValue::Bool(d.is_base64));
                 m.insert("base64".to_string(), RuntimeValue::Bool(d.is_base64));
                 let text = d.decode_string().unwrap_or_default();
@@ -1872,7 +2077,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 Ok(v) => {
                     let mut m = make_tagged("URLView", 0);
                     m.insert("isValid".to_string(), RuntimeValue::Bool(true));
-                    m.insert("scheme".to_string(), RuntimeValue::String(v.scheme().to_string()));
+                    m.insert(
+                        "scheme".to_string(),
+                        RuntimeValue::String(v.scheme().to_string()),
+                    );
                     m.insert(
                         "host".to_string(),
                         RuntimeValue::String(v.host().unwrap_or("").to_string()),
@@ -1885,7 +2093,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                                 .unwrap_or(0),
                         ),
                     );
-                    m.insert("path".to_string(), RuntimeValue::String(v.path().to_string()));
+                    m.insert(
+                        "path".to_string(),
+                        RuntimeValue::String(v.path().to_string()),
+                    );
                     m.insert(
                         "query".to_string(),
                         RuntimeValue::String(v.query().unwrap_or("").to_string()),
@@ -1908,6 +2119,117 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             let id = url_params_store().insert(qp);
             RuntimeValue::Object(make_tagged("URLSearchParams", id))
         }
+
+        // ---- HTTP/3 helpers ----
+        "HTTP.h3Alpn" | "HTTP.h3_alpn" => RuntimeValue::String("h3".to_string()),
+        "HTTP.h3Request" | "HTTP.h3_request" => {
+            let method_url = arg_str(args, 0);
+            let body = args.get(1).map(val_str).unwrap_or_default().into_bytes();
+            let ca = arg_str(args, 2);
+            let (method, url) = {
+                let trimmed = method_url.trim();
+                if let Some((m, rest)) = trimmed.split_once(' ') {
+                    if rest.trim_start().starts_with("https://") {
+                        (m.to_string(), rest.trim_start().to_string())
+                    } else {
+                        ("GET".to_string(), trimmed.to_string())
+                    }
+                } else {
+                    ("GET".to_string(), trimmed.to_string())
+                }
+            };
+            let mut tls = TlsClientConfig::default().with_tls13_only();
+            if !ca.is_empty() {
+                if ca.contains("BEGIN CERTIFICATE") {
+                    tls = tls.with_custom_ca_pem(ca.into_bytes());
+                } else if let Ok(pem) = std::fs::read(&ca) {
+                    tls = tls.with_custom_ca_pem(pem);
+                }
+            }
+            let client = Http3Client::new(tls);
+            let mut req = HttpRequest::new(&method, url.clone());
+            if !body.is_empty() {
+                req.body = body;
+            }
+            match global_runtime().block_on(client.request(&req, None)) {
+                Ok(resp) => http_response_to_runtime_obj(&resp, &url),
+                Err(e) => make_error_obj(e.kind, e.message),
+            }
+        }
+
+        // ---- ATP ----
+        "ATP.listen" => {
+            let host = arg_str(args, 0);
+            let port = arg_i64(args, 1).clamp(0, 65_535) as u16;
+            let host = if host.is_empty() {
+                "127.0.0.1".to_string()
+            } else {
+                host
+            };
+            let addr_s = format!("{host}:{port}");
+            match addr_s.parse::<SocketAddr>() {
+                Ok(addr) => match AtpEngine::new_server(addr) {
+                    Ok(engine) => {
+                        engine.start();
+                        let id = atp_engine_obj_store().insert(engine);
+                        let mut m = make_tagged("AtpServer", id);
+                        m.insert("type".to_string(), RuntimeValue::String("AtpServer".into()));
+                        RuntimeValue::Object(m)
+                    }
+                    Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
+                },
+                Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e.to_string()),
+            }
+        }
+        "ATP.connect" => {
+            let host = arg_str(args, 0);
+            let port = arg_i64(args, 1).clamp(0, 65_535) as u16;
+            let addr_s = format!("{host}:{port}");
+            match addr_s.parse::<SocketAddr>() {
+                Ok(addr) => match AtpEngine::new_client(addr) {
+                    Ok(engine) => match engine.ensure_client_handshake() {
+                        Ok(conn_id) => {
+                            engine.start();
+                            let id = atp_conn_obj_store().insert(AtpConnObj { engine, conn_id });
+                            let mut m = make_tagged("AtpConnection", id);
+                            m.insert(
+                                "type".to_string(),
+                                RuntimeValue::String("AtpConnection".into()),
+                            );
+                            m.insert(
+                                "connectionId".to_string(),
+                                RuntimeValue::Int(conn_id.0 as i64),
+                            );
+                            RuntimeValue::Object(m)
+                        }
+                        Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
+                    },
+                    Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
+                },
+                Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e.to_string()),
+            }
+        }
+        "ATP.generateIdentityKey" => {
+            let kp = crate::net::atp::IdentityKeyPair::generate();
+            let mut m = BTreeMap::new();
+            m.insert(
+                "privateKeyHex".to_string(),
+                RuntimeValue::String(hex::encode(kp.seed_bytes())),
+            );
+            m.insert(
+                "publicKeyHex".to_string(),
+                RuntimeValue::String(hex::encode(kp.public_bytes())),
+            );
+            RuntimeValue::Object(m)
+        }
+        "ATP.defaultConfig" => {
+            let mut m = BTreeMap::new();
+            m.insert("maxPacketSize".to_string(), RuntimeValue::Int(1200));
+            m.insert("maxStreams".to_string(), RuntimeValue::Int(256));
+            m.insert("idleTimeout".to_string(), RuntimeValue::Int(30));
+            RuntimeValue::Object(m)
+        }
+
         _ => RuntimeValue::Null,
     }
 }
@@ -1931,7 +2253,9 @@ pub fn construct_named_class(cls_name: &str, args: &[RuntimeValue]) -> Option<Ru
         "UdpSocket" | "Net.UdpSocket" => "Net.UdpSocket",
         "SecurityPolicy" | "TLS.SecurityPolicy" => "TLS.SecurityPolicy",
         "TrustStore" | "TLS.TrustStore" => "TLS.TrustStore",
-        "HttpClient" | "Client" | "AsyncClient" | "HTTP.Client" | "HTTP.HttpClient" => "HTTP.Client",
+        "HttpClient" | "Client" | "AsyncClient" | "HTTP.Client" | "HTTP.HttpClient" => {
+            "HTTP.Client"
+        }
         "ClientBuilder" | "AsyncClientBuilder" | "HTTP.ClientBuilder" => "HTTP.ClientBuilder",
         "HttpRouter" | "Router" | "HTTP.Router" | "HTTP.HttpRouter" => "HTTP.Router",
         "HttpServer" | "HTTP.Server" | "HTTP.HttpServer" => "HTTP.Server",
@@ -1999,7 +2323,9 @@ pub fn dispatch_method(
         },
         "URLSearchParams" => dispatch_url_params_method(id, method, args),
         "IPAddress" => match method {
-            "toString" | "canonical" => Some(map.get("canonical").cloned().unwrap_or(RuntimeValue::Null)),
+            "toString" | "canonical" => {
+                Some(map.get("canonical").cloned().unwrap_or(RuntimeValue::Null))
+            }
             "equals" => {
                 let other = arg_str(args, 0);
                 let mine = map.get("canonical").map(val_str).unwrap_or_default();
@@ -2009,14 +2335,21 @@ pub fn dispatch_method(
         },
         "CidrBlock" => match method {
             "contains" => {
-                let target = args.first().map(|v| match v {
-                    RuntimeValue::Object(m) => m.get("canonical").map(val_str).unwrap_or_default(),
-                    other => val_str(other),
-                }).unwrap_or_default();
+                let target = args
+                    .first()
+                    .map(|v| match v {
+                        RuntimeValue::Object(m) => {
+                            m.get("canonical").map(val_str).unwrap_or_default()
+                        }
+                        other => val_str(other),
+                    })
+                    .unwrap_or_default();
                 let Ok(ip) = IpAddress::parse(&target) else {
                     return Some(RuntimeValue::Bool(false));
                 };
-                let ok = cidr_store().with_ref(id, |c| c.contains(&ip)).unwrap_or(false);
+                let ok = cidr_store()
+                    .with_ref(id, |c| c.contains(&ip))
+                    .unwrap_or(false);
                 Some(RuntimeValue::Bool(ok))
             }
             "toString" => Some(map.get("cidr").cloned().unwrap_or(RuntimeValue::Null)),
@@ -2034,16 +2367,18 @@ pub fn dispatch_method(
         "TrustStoreFactory" => Some(dispatch_trust_store_method(method, args)),
         "TlsSocket" => dispatch_tls_socket_method(id, method, args),
         "TlsListener" => dispatch_tls_listener_method(id, method, args),
-        "HttpClientBuilder" => {
-            dispatch_http_builder_method(target_handle, map, method, args)
-        }
+        "HttpClientBuilder" => dispatch_http_builder_method(target_handle, map, method, args),
         "HttpClient" => dispatch_http_client_method(id, method, args),
         "HttpRouter" => dispatch_http_router_method(target_handle, id, method, args),
         "HttpTestClient" => dispatch_http_test_client_method(id, method, args),
         "HttpMockClient" => dispatch_http_mock_client_method(id, method, args),
         "HttpServer" => dispatch_http_server_method(id, method, args),
         "HttpResponse" => match method {
-            "text" => Some(map.get("text_body").cloned().unwrap_or(RuntimeValue::String(String::new()))),
+            "text" => Some(
+                map.get("text_body")
+                    .cloned()
+                    .unwrap_or(RuntimeValue::String(String::new())),
+            ),
             "header" => {
                 let key = arg_str(args, 0).to_ascii_lowercase();
                 if let Some(RuntimeValue::Object(hdrs)) = map.get("headers") {
@@ -2055,7 +2390,11 @@ pub fn dispatch_method(
             _ => None,
         },
         "HttpIncomingRequest" => match method {
-            "text" => Some(map.get("body").cloned().unwrap_or(RuntimeValue::String(String::new()))),
+            "text" => Some(
+                map.get("body")
+                    .cloned()
+                    .unwrap_or(RuntimeValue::String(String::new())),
+            ),
             "header" => {
                 let key = arg_str(args, 0).to_ascii_lowercase();
                 if let Some(RuntimeValue::Object(hdrs)) = map.get("headers") {
@@ -2075,6 +2414,212 @@ pub fn dispatch_method(
         "WebSocketConnection" => dispatch_ws_conn_method(id, map, method, args),
         "WebSocketServer" => dispatch_ws_server_method(id, method, args),
         "WsRoomRegistry" => dispatch_ws_room_method(id, method, args),
+        "AtpServer" => dispatch_atp_server_method(id, method, args),
+        "AtpConnection" => dispatch_atp_conn_method(id, method, args),
+        _ => None,
+    }
+}
+
+fn delivery_to_runtime(d: &Delivery) -> RuntimeValue {
+    let mut m = BTreeMap::new();
+    match d {
+        Delivery::Connected { connection_id } => {
+            m.insert("type".into(), RuntimeValue::String("connected".into()));
+            m.insert(
+                "connectionId".into(),
+                RuntimeValue::Int(connection_id.0 as i64),
+            );
+        }
+        Delivery::Closed {
+            connection_id,
+            reason,
+        } => {
+            m.insert("type".into(), RuntimeValue::String("closed".into()));
+            m.insert(
+                "connectionId".into(),
+                RuntimeValue::Int(connection_id.0 as i64),
+            );
+            m.insert("reason".into(), RuntimeValue::String(reason.clone()));
+        }
+        Delivery::Message {
+            connection_id,
+            stream_id,
+            message_id,
+            data,
+        } => {
+            m.insert("type".into(), RuntimeValue::String("message".into()));
+            m.insert(
+                "connectionId".into(),
+                RuntimeValue::Int(connection_id.0 as i64),
+            );
+            m.insert("streamId".into(), RuntimeValue::Int(*stream_id as i64));
+            m.insert("messageId".into(), RuntimeValue::Int(*message_id as i64));
+            m.insert(
+                "text".into(),
+                RuntimeValue::String(String::from_utf8_lossy(data).into_owned()),
+            );
+        }
+        Delivery::Datagram {
+            connection_id,
+            data,
+        } => {
+            m.insert("type".into(), RuntimeValue::String("datagram".into()));
+            m.insert(
+                "connectionId".into(),
+                RuntimeValue::Int(connection_id.0 as i64),
+            );
+            m.insert(
+                "text".into(),
+                RuntimeValue::String(String::from_utf8_lossy(data).into_owned()),
+            );
+        }
+        Delivery::StreamOpen {
+            connection_id,
+            stream_id,
+        } => {
+            m.insert("type".into(), RuntimeValue::String("streamOpen".into()));
+            m.insert(
+                "connectionId".into(),
+                RuntimeValue::Int(connection_id.0 as i64),
+            );
+            m.insert("streamId".into(), RuntimeValue::Int(*stream_id as i64));
+        }
+        Delivery::StreamClose {
+            connection_id,
+            stream_id,
+        } => {
+            m.insert("type".into(), RuntimeValue::String("streamClose".into()));
+            m.insert(
+                "connectionId".into(),
+                RuntimeValue::Int(connection_id.0 as i64),
+            );
+            m.insert("streamId".into(), RuntimeValue::Int(*stream_id as i64));
+        }
+        Delivery::Error {
+            connection_id,
+            error,
+        } => {
+            m.insert("type".into(), RuntimeValue::String("error".into()));
+            m.insert(
+                "connectionId".into(),
+                RuntimeValue::Int(connection_id.map(|c| c.0 as i64).unwrap_or(0)),
+            );
+            m.insert("error".into(), RuntimeValue::String(error.to_string()));
+        }
+    }
+    RuntimeValue::Object(m)
+}
+
+fn dispatch_atp_server_method(
+    id: i64,
+    method: &str,
+    _args: &[RuntimeValue],
+) -> Option<RuntimeValue> {
+    match method {
+        "accept" => {
+            let Some(engine) = atp_engine_obj_store().with_ref(id, Arc::clone) else {
+                return Some(RuntimeValue::Null);
+            };
+            engine.poll_once();
+            for d in engine.poll_deliveries() {
+                if let Delivery::Connected { connection_id } = d {
+                    let cid = atp_conn_obj_store().insert(AtpConnObj {
+                        engine: Arc::clone(&engine),
+                        conn_id: connection_id,
+                    });
+                    let mut m = make_tagged("AtpConnection", cid);
+                    m.insert("type".into(), RuntimeValue::String("AtpConnection".into()));
+                    m.insert(
+                        "connectionId".into(),
+                        RuntimeValue::Int(connection_id.0 as i64),
+                    );
+                    return Some(RuntimeValue::Object(m));
+                }
+            }
+            Some(RuntimeValue::Null)
+        }
+        "close" => {
+            if let Some(e) = atp_engine_obj_store().remove(id) {
+                e.stop();
+            }
+            Some(RuntimeValue::Bool(true))
+        }
+        "port" | "localPort" => Some(RuntimeValue::Int(
+            atp_engine_obj_store()
+                .with_ref(id, |e| {
+                    e.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+                })
+                .unwrap_or(-1),
+        )),
+        _ => None,
+    }
+}
+
+fn dispatch_atp_conn_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
+    match method {
+        "send" => {
+            let Some(conn) = atp_conn_obj_store().with_ref(id, |c| AtpConnObj {
+                engine: Arc::clone(&c.engine),
+                conn_id: c.conn_id,
+            }) else {
+                return Some(RuntimeValue::Bool(false));
+            };
+            let data = arg_str(args, 0).into_bytes();
+            let stream_id = if conn.engine.is_server { 2 } else { 1 };
+            conn.engine.submit_request(SendRequest::Message {
+                connection_id: conn.conn_id,
+                stream_id,
+                data,
+                reliable: true,
+                ordered: true,
+            });
+            Some(RuntimeValue::Bool(true))
+        }
+        "receive" | "recv" => {
+            let Some(conn) = atp_conn_obj_store().with_ref(id, |c| AtpConnObj {
+                engine: Arc::clone(&c.engine),
+                conn_id: c.conn_id,
+            }) else {
+                return Some(RuntimeValue::Null);
+            };
+            conn.engine.poll_once();
+            for d in conn.engine.poll_deliveries() {
+                let matched = match &d {
+                    Delivery::Connected { connection_id }
+                    | Delivery::Closed { connection_id, .. }
+                    | Delivery::Message { connection_id, .. }
+                    | Delivery::Datagram { connection_id, .. }
+                    | Delivery::StreamOpen { connection_id, .. }
+                    | Delivery::StreamClose { connection_id, .. } => *connection_id == conn.conn_id,
+                    Delivery::Error { connection_id, .. } => {
+                        connection_id.map(|c| c == conn.conn_id).unwrap_or(true)
+                    }
+                };
+                if matched {
+                    return Some(delivery_to_runtime(&d));
+                }
+            }
+            Some(RuntimeValue::Null)
+        }
+        "close" => {
+            if let Some(conn) = atp_conn_obj_store().remove(id) {
+                conn.engine.submit_request(SendRequest::Close {
+                    connection_id: conn.conn_id,
+                });
+            }
+            Some(RuntimeValue::Bool(true))
+        }
+        "ping" => {
+            if let Some(conn) = atp_conn_obj_store().with_ref(id, |c| AtpConnObj {
+                engine: Arc::clone(&c.engine),
+                conn_id: c.conn_id,
+            }) {
+                conn.engine.submit_request(SendRequest::Ping {
+                    connection_id: conn.conn_id,
+                });
+            }
+            Some(RuntimeValue::Bool(true))
+        }
         _ => None,
     }
 }
@@ -2132,10 +2677,14 @@ fn dispatch_static_class_method(sub: &str, args: &[RuntimeValue]) -> RuntimeValu
 fn dispatch_url_obj_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
     match method {
         "toString" | "href" => Some(RuntimeValue::String(
-            url_store().with_ref(id, |u| u.to_string()).unwrap_or_default(),
+            url_store()
+                .with_ref(id, |u| u.to_string())
+                .unwrap_or_default(),
         )),
         "redacted" => Some(RuntimeValue::String(
-            url_store().with_ref(id, |u| u.redacted()).unwrap_or_default(),
+            url_store()
+                .with_ref(id, |u| u.redacted())
+                .unwrap_or_default(),
         )),
         "origin" => Some(RuntimeValue::String(
             url_store().with_ref(id, |u| u.origin()).unwrap_or_default(),
@@ -2199,7 +2748,9 @@ fn dispatch_url_obj_method(id: i64, method: &str, args: &[RuntimeValue]) -> Opti
             )
         }
         "isHttps" => Some(RuntimeValue::Bool(
-            url_store().with_ref(id, |u| u.scheme() == "https").unwrap_or(false),
+            url_store()
+                .with_ref(id, |u| u.scheme() == "https")
+                .unwrap_or(false),
         )),
         "isHttp" => Some(RuntimeValue::Bool(
             url_store()
@@ -2240,12 +2791,16 @@ fn dispatch_url_builder_method(
             url_builder_store().with_mut(id, |b| *b = b.clone().path(&arg_str(args, 0)));
             Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
         }
-        "appendPath" => {
-            url_builder_store().with_mut(id, |b| *b = b.clone().append_path_segment(&arg_str(args, 0)));
+        "appendPath" | "appendPathSegment" => {
+            url_builder_store().with_mut(id, |b| {
+                *b = b.clone().append_path_segment(&arg_str(args, 0))
+            });
             Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
         }
         "queryParam" | "query" => {
-            url_builder_store().with_mut(id, |b| *b = b.clone().query_param(&arg_str(args, 0), &arg_str(args, 1)));
+            url_builder_store().with_mut(id, |b| {
+                *b = b.clone().query_param(&arg_str(args, 0), &arg_str(args, 1))
+            });
             Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
         }
         "fragment" => {
@@ -2321,16 +2876,14 @@ fn dispatch_url_template_method(
         }
     }
     let out = url_template_store()
-        .with_ref(id, |t| t.expand(&vars).map(|u| u.to_string()).unwrap_or_default())
+        .with_ref(id, |t| {
+            t.expand(&vars).map(|u| u.to_string()).unwrap_or_default()
+        })
         .unwrap_or_default();
     Some(RuntimeValue::String(out))
 }
 
-fn dispatch_url_sec_method(
-    id: i64,
-    method: &str,
-    args: &[RuntimeValue],
-) -> Option<RuntimeValue> {
+fn dispatch_url_sec_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
     match method {
         "strict" => {
             url_sec_store().with_mut(id, |p| {
@@ -2393,7 +2946,10 @@ fn dispatch_url_params_method(
     match method {
         "get" => Some(
             url_params_store()
-                .with_ref(id, |q| q.get(&arg_str(args, 0)).map(|s| RuntimeValue::String(s.to_string())))
+                .with_ref(id, |q| {
+                    q.get(&arg_str(args, 0))
+                        .map(|s| RuntimeValue::String(s.to_string()))
+                })
                 .flatten()
                 .unwrap_or(RuntimeValue::Null),
         ),
@@ -2415,10 +2971,14 @@ fn dispatch_url_params_method(
             Some(RuntimeValue::Object(make_tagged("URLSearchParams", id)))
         }
         "toString" => Some(RuntimeValue::String(
-            url_params_store().with_ref(id, |q| q.to_string()).unwrap_or_default(),
+            url_params_store()
+                .with_ref(id, |q| q.to_string())
+                .unwrap_or_default(),
         )),
         "len" | "size" => Some(RuntimeValue::Int(
-            url_params_store().with_ref(id, |q| q.entries().len() as i64).unwrap_or(0),
+            url_params_store()
+                .with_ref(id, |q| q.entries().len() as i64)
+                .unwrap_or(0),
         )),
         _ => None,
     }
@@ -2456,19 +3016,30 @@ fn dispatch_tcp_listener_method(
     match method {
         "port" => Some(RuntimeValue::Int(
             tcp_srv_store()
-                .with_ref(id, |s| s.local_addr().map(|a| a.port() as i64).unwrap_or(-1))
+                .with_ref(id, |s| {
+                    s.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+                })
                 .unwrap_or(-1),
         )),
         "localAddr" => Some(RuntimeValue::String(
             tcp_srv_store()
-                .with_ref(id, |s| s.local_addr().map(|a| a.to_string()).unwrap_or_default())
+                .with_ref(id, |s| {
+                    s.local_addr().map(|a| a.to_string()).unwrap_or_default()
+                })
                 .unwrap_or_default(),
         )),
         "accept" | "acceptTimeout" => {
             let ms = arg_i64(args, 0);
-            let timeout = if ms > 0 { Some(Duration::from_millis(ms as u64)) } else { None };
+            let timeout = if ms > 0 {
+                Some(Duration::from_millis(ms as u64))
+            } else {
+                None
+            };
             let Some(srv) = tcp_srv_store().with_ref(id, Arc::clone) else {
-                return Some(make_error_obj(NetworkErrorKind::ReadError, "invalid TcpListener"));
+                return Some(make_error_obj(
+                    NetworkErrorKind::ReadError,
+                    "invalid TcpListener",
+                ));
             };
             let res = global_runtime().block_on(async move { srv.accept(timeout, None).await });
             match res {
@@ -2495,7 +3066,10 @@ fn dispatch_tcp_stream_method(
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
     let Some(conn) = tcp_conn_store().with_ref(id, Arc::clone) else {
-        return Some(make_error_obj(NetworkErrorKind::ReadError, "invalid TcpStream"));
+        return Some(make_error_obj(
+            NetworkErrorKind::ReadError,
+            "invalid TcpStream",
+        ));
     };
     match method {
         "write" | "writeText" => {
@@ -2503,7 +3077,9 @@ fn dispatch_tcp_stream_method(
             let n_written = data.len() as i64;
             let res = global_runtime().block_on(async move {
                 let mut g = conn.lock().await;
-                g.write_all_with_cancel(&data, None).await.map(|()| n_written)
+                g.write_all_with_cancel(&data, None)
+                    .await
+                    .map(|()| n_written)
             });
             match res {
                 Ok(n) => Some(RuntimeValue::Int(n)),
@@ -2559,7 +3135,10 @@ fn dispatch_tcp_stream_method(
 
 fn dispatch_udp_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
     let Some(ep) = udp_ep_store().with_ref(id, Arc::clone) else {
-        return Some(make_error_obj(NetworkErrorKind::ReadError, "invalid UdpSocket"));
+        return Some(make_error_obj(
+            NetworkErrorKind::ReadError,
+            "invalid UdpSocket",
+        ));
     };
     match method {
         "port" => Some(RuntimeValue::Int(
@@ -2569,10 +3148,13 @@ fn dispatch_udp_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<R
             let data = arg_str(args, 0).into_bytes();
             let addr_s = arg_str(args, 1);
             let Ok(sa) = addr_s.parse::<SocketAddr>() else {
-                return Some(make_error_obj(NetworkErrorKind::InvalidAddress, format!("invalid addr: {addr_s}")));
+                return Some(make_error_obj(
+                    NetworkErrorKind::InvalidAddress,
+                    format!("invalid addr: {addr_s}"),
+                ));
             };
-            let res = global_runtime()
-                .block_on(async move { ep.send_to(&data, sa, None, None).await });
+            let res =
+                global_runtime().block_on(async move { ep.send_to(&data, sa, None, None).await });
             match res {
                 Ok(n) => Some(RuntimeValue::Int(n as i64)),
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
@@ -2612,23 +3194,35 @@ fn dispatch_security_policy_method(method: &str, args: &[RuntimeValue]) -> Runti
         "insecure" | "dev" => {
             m.insert("verifyCertificates".to_string(), RuntimeValue::Bool(false));
             m.insert("verifyHostname".to_string(), RuntimeValue::Bool(false));
-            m.insert("minVersion".to_string(), RuntimeValue::String("TLS1.2".to_string()));
+            m.insert(
+                "minVersion".to_string(),
+                RuntimeValue::String("TLS1.2".to_string()),
+            );
         }
         "tls13Only" => {
             m.insert("verifyCertificates".to_string(), RuntimeValue::Bool(true));
             m.insert("verifyHostname".to_string(), RuntimeValue::Bool(true));
-            m.insert("minVersion".to_string(), RuntimeValue::String("TLS1.3".to_string()));
+            m.insert(
+                "minVersion".to_string(),
+                RuntimeValue::String("TLS1.3".to_string()),
+            );
         }
         "withPin" => {
             m.insert("verifyCertificates".to_string(), RuntimeValue::Bool(true));
             m.insert("verifyHostname".to_string(), RuntimeValue::Bool(true));
-            m.insert("minVersion".to_string(), RuntimeValue::String("TLS1.2".to_string()));
+            m.insert(
+                "minVersion".to_string(),
+                RuntimeValue::String("TLS1.2".to_string()),
+            );
             m.insert("pin".to_string(), RuntimeValue::String(arg_str(args, 0)));
         }
         _ => {
             m.insert("verifyCertificates".to_string(), RuntimeValue::Bool(true));
             m.insert("verifyHostname".to_string(), RuntimeValue::Bool(true));
-            m.insert("minVersion".to_string(), RuntimeValue::String("TLS1.2".to_string()));
+            m.insert(
+                "minVersion".to_string(),
+                RuntimeValue::String("TLS1.2".to_string()),
+            );
         }
     }
     RuntimeValue::Object(m)
@@ -2639,22 +3233,38 @@ fn dispatch_trust_store_method(method: &str, args: &[RuntimeValue]) -> RuntimeVa
     match method {
         "fromPem" => {
             m.insert("caPem".to_string(), RuntimeValue::String(arg_str(args, 0)));
-            m.insert("source".to_string(), RuntimeValue::String("pem".to_string()));
+            m.insert(
+                "source".to_string(),
+                RuntimeValue::String("pem".to_string()),
+            );
         }
         "fromFile" => {
             m.insert("caFile".to_string(), RuntimeValue::String(arg_str(args, 0)));
-            m.insert("source".to_string(), RuntimeValue::String("file".to_string()));
+            m.insert(
+                "source".to_string(),
+                RuntimeValue::String("file".to_string()),
+            );
         }
         _ => {
-            m.insert("source".to_string(), RuntimeValue::String("webpki".to_string()));
+            m.insert(
+                "source".to_string(),
+                RuntimeValue::String("webpki".to_string()),
+            );
         }
     }
     RuntimeValue::Object(m)
 }
 
-fn dispatch_tls_socket_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
+fn dispatch_tls_socket_method(
+    id: i64,
+    method: &str,
+    args: &[RuntimeValue],
+) -> Option<RuntimeValue> {
     let Some(tls) = tls_conn_store().with_ref(id, Arc::clone) else {
-        return Some(make_error_obj(NetworkErrorKind::TlsError, "invalid TlsSocket"));
+        return Some(make_error_obj(
+            NetworkErrorKind::TlsError,
+            "invalid TlsSocket",
+        ));
     };
     match method {
         "version" | "protocolVersion" => {
@@ -2741,14 +3351,23 @@ fn dispatch_tls_listener_method(
     match method {
         "port" => Some(RuntimeValue::Int(
             tls_srv_store()
-                .with_ref(id, |l| l.local_addr().map(|a| a.port() as i64).unwrap_or(-1))
+                .with_ref(id, |l| {
+                    l.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+                })
                 .unwrap_or(-1),
         )),
         "accept" => {
             let ms = arg_i64(args, 0);
-            let timeout = if ms > 0 { Some(Duration::from_millis(ms as u64)) } else { None };
+            let timeout = if ms > 0 {
+                Some(Duration::from_millis(ms as u64))
+            } else {
+                None
+            };
             let Some(l) = tls_srv_store().with_ref(id, Arc::clone) else {
-                return Some(make_error_obj(NetworkErrorKind::TlsError, "invalid TlsListener"));
+                return Some(make_error_obj(
+                    NetworkErrorKind::TlsError,
+                    "invalid TlsListener",
+                ));
             };
             let res = global_runtime().block_on(async move { l.accept(timeout, None).await });
             match res {
@@ -2822,12 +3441,21 @@ fn dispatch_http_client_method(
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
     let Some(client) = http_client_store().with_ref(id, Arc::clone) else {
-        return Some(make_error_obj(NetworkErrorKind::ReadError, "invalid HttpClient"));
+        return Some(make_error_obj(
+            NetworkErrorKind::ReadError,
+            "invalid HttpClient",
+        ));
     };
     match method {
         "get" | "delete" | "head" => {
             let url = arg_str(args, 0);
-            match run_http_client_sync(&client, &method.to_ascii_uppercase(), &url, None, args.get(1)) {
+            match run_http_client_sync(
+                &client,
+                &method.to_ascii_uppercase(),
+                &url,
+                None,
+                args.get(1),
+            ) {
                 Ok(resp) => Some(http_response_to_runtime_obj(&resp, &url)),
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
             }
@@ -2838,7 +3466,13 @@ fn dispatch_http_client_method(
                 RuntimeValue::Object(_) => runtime_value_to_json_string(v).into_bytes(),
                 other => val_str(other).into_bytes(),
             });
-            match run_http_client_sync(&client, &method.to_ascii_uppercase(), &url, body, args.get(2)) {
+            match run_http_client_sync(
+                &client,
+                &method.to_ascii_uppercase(),
+                &url,
+                body,
+                args.get(2),
+            ) {
                 Ok(resp) => Some(http_response_to_runtime_obj(&resp, &url)),
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
             }
@@ -2868,9 +3502,15 @@ fn dispatch_http_router_method(
     };
     if let Some(m_name) = http_method {
         let (pattern, cb) = if method == "route" {
-            (arg_str(args, 1), args.get(2).and_then(RuntimeValue::as_fn_ptr))
+            (
+                arg_str(args, 1),
+                args.get(2).and_then(RuntimeValue::as_fn_ptr),
+            )
         } else {
-            (arg_str(args, 0), args.get(1).and_then(RuntimeValue::as_fn_ptr))
+            (
+                arg_str(args, 0),
+                args.get(1).and_then(RuntimeValue::as_fn_ptr),
+            )
         };
         if let Some(fp) = cb {
             router_store().with_ref(id, |s| {
@@ -2895,7 +3535,9 @@ fn dispatch_http_router_method(
         "dispatch" | "handle" => {
             let (m, p, b) = match args.first() {
                 Some(RuntimeValue::Object(req)) => (
-                    req.get("method").map(val_str).unwrap_or_else(|| "GET".to_string()),
+                    req.get("method")
+                        .map(val_str)
+                        .unwrap_or_else(|| "GET".to_string()),
                     req.get("path")
                         .or_else(|| req.get("url"))
                         .map(val_str)
@@ -2998,7 +3640,9 @@ fn dispatch_http_server_method(
     match method {
         "port" => Some(RuntimeValue::Int(
             http_srv_store()
-                .with_ref(id, |s| s.local_addr().map(|a| a.port() as i64).unwrap_or(-1))
+                .with_ref(id, |s| {
+                    s.local_addr().map(|a| a.port() as i64).unwrap_or(-1)
+                })
                 .unwrap_or(-1),
         )),
         "url" => Some(RuntimeValue::String(
@@ -3079,7 +3723,9 @@ fn dispatch_cookie_jar_method(
 ) -> Option<RuntimeValue> {
     match method {
         "len" | "size" => Some(RuntimeValue::Int(
-            cookie_jar_store().with_ref(id, |j| j.len() as i64).unwrap_or(0),
+            cookie_jar_store()
+                .with_ref(id, |j| j.len() as i64)
+                .unwrap_or(0),
         )),
         "clear" => {
             cookie_jar_store().with_ref(id, |j| j.clear());
@@ -3089,11 +3735,7 @@ fn dispatch_cookie_jar_method(
     }
 }
 
-fn dispatch_cache_method(
-    id: i64,
-    method: &str,
-    args: &[RuntimeValue],
-) -> Option<RuntimeValue> {
+fn dispatch_cache_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
     match method {
         "get" => {
             let m = arg_str(args, 0);
@@ -3118,7 +3760,9 @@ fn dispatch_rate_limiter_method(
     if method == "allow" {
         let key = arg_str(args, 0);
         return Some(RuntimeValue::Bool(
-            rate_limiter_store().with_ref(id, |r| r.allow(&key)).unwrap_or(false),
+            rate_limiter_store()
+                .with_ref(id, |r| r.allow(&key))
+                .unwrap_or(false),
         ));
     }
     None
@@ -3164,10 +3808,17 @@ fn dispatch_ws_conn_method(
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
     let Some(ws) = ws_conn_store().with_ref(id, Arc::clone) else {
-        return Some(make_error_obj(NetworkErrorKind::WebSocketError, "invalid WebSocketConnection"));
+        return Some(make_error_obj(
+            NetworkErrorKind::WebSocketError,
+            "invalid WebSocketConnection",
+        ));
     };
     match method {
-        "getState" => Some(map.get("state").cloned().unwrap_or(RuntimeValue::String("OPEN".to_string()))),
+        "getState" => Some(
+            map.get("state")
+                .cloned()
+                .unwrap_or(RuntimeValue::String("OPEN".to_string())),
+        ),
         "isConnected" => Some(RuntimeValue::Bool(
             map.get("state").map(val_str).as_deref() == Some("OPEN"),
         )),
@@ -3191,9 +3842,10 @@ fn dispatch_ws_conn_method(
         }
         "sendBinary" => {
             let data: Vec<u8> = match args.first() {
-                Some(RuntimeValue::Array(arr)) => {
-                    arr.iter().filter_map(|v| v.as_i64().map(|n| n as u8)).collect()
-                }
+                Some(RuntimeValue::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|v| v.as_i64().map(|n| n as u8))
+                    .collect(),
                 Some(other) => val_str(other).into_bytes(),
                 None => Vec::new(),
             };
@@ -3234,21 +3886,28 @@ fn dispatch_ws_conn_method(
             });
             match res {
                 Ok(WsMessage::Text(s)) => Some(RuntimeValue::String(s)),
-                Ok(WsMessage::Binary(b)) => {
-                    Some(RuntimeValue::String(String::from_utf8_lossy(&b).into_owned()))
-                }
+                Ok(WsMessage::Binary(b)) => Some(RuntimeValue::String(
+                    String::from_utf8_lossy(&b).into_owned(),
+                )),
                 Ok(_) => Some(RuntimeValue::String(String::new())),
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
             }
         }
         "close" => {
-            let code = if args.is_empty() { 1000 } else { arg_i64(args, 0) as u16 };
+            let code = if args.is_empty() {
+                1000
+            } else {
+                arg_i64(args, 0) as u16
+            };
             let reason = arg_str(args, 1);
             let _ = global_runtime().block_on(async move {
                 let mut g = ws.lock().await;
                 g.close(code, &reason, None).await
             });
-            map.insert("state".to_string(), RuntimeValue::String("CLOSED".to_string()));
+            map.insert(
+                "state".to_string(),
+                RuntimeValue::String("CLOSED".to_string()),
+            );
             ws_conn_store().remove(id);
             Some(RuntimeValue::Null)
         }
@@ -3256,11 +3915,7 @@ fn dispatch_ws_conn_method(
     }
 }
 
-fn dispatch_ws_server_method(
-    id: i64,
-    method: &str,
-    args: &[RuntimeValue],
-) -> Option<RuntimeValue> {
+fn dispatch_ws_server_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
     match method {
         "port" => Some(RuntimeValue::Int(
             ws_srv_store()
@@ -3279,9 +3934,9 @@ fn dispatch_ws_server_method(
                 })
                 .flatten();
             if let Some(srv) = srv_opt {
-                let _ = global_runtime().spawn(async move {
+                drop(global_runtime().spawn(async move {
                     while let Ok((mut conn, _peer)) = srv.accept(None, None).await {
-                        let _ = global_runtime().spawn(async move {
+                        drop(global_runtime().spawn(async move {
                             while let Ok(msg) = conn.recv(None).await {
                                 match msg {
                                     WsMessage::Text(t) => {
@@ -3305,9 +3960,9 @@ fn dispatch_ws_server_method(
                                     WsMessage::Pong(_) => {}
                                 }
                             }
-                        });
+                        }));
                     }
-                });
+                }));
             }
             Some(RuntimeValue::Null)
         }
@@ -3316,16 +3971,26 @@ fn dispatch_ws_server_method(
                 .with_ref(id, |w| w.lock().ok().and_then(|g| g.server.clone()))
                 .flatten();
             let Some(srv) = srv_opt else {
-                return Some(make_error_obj(NetworkErrorKind::WebSocketError, "invalid WebSocketServer"));
+                return Some(make_error_obj(
+                    NetworkErrorKind::WebSocketError,
+                    "invalid WebSocketServer",
+                ));
             };
             let ms = arg_i64(args, 0);
-            let timeout = if ms > 0 { Some(Duration::from_millis(ms as u64)) } else { None };
+            let timeout = if ms > 0 {
+                Some(Duration::from_millis(ms as u64))
+            } else {
+                None
+            };
             let res = global_runtime().block_on(async move { srv.accept(timeout, None).await });
             match res {
                 Ok((conn, _)) => {
                     let cid = ws_conn_store().insert(Arc::new(AsyncMutex::new(conn)));
                     let mut m = make_tagged("WebSocketConnection", cid);
-                    m.insert("state".to_string(), RuntimeValue::String("OPEN".to_string()));
+                    m.insert(
+                        "state".to_string(),
+                        RuntimeValue::String("OPEN".to_string()),
+                    );
                     Some(RuntimeValue::Object(m))
                 }
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
@@ -3344,17 +4009,15 @@ fn dispatch_ws_server_method(
     }
 }
 
-fn dispatch_ws_room_method(
-    id: i64,
-    method: &str,
-    args: &[RuntimeValue],
-) -> Option<RuntimeValue> {
+fn dispatch_ws_room_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
     let Some(reg) = ws_room_store().with_ref(id, Arc::clone) else {
         return Some(RuntimeValue::Null);
     };
     let conn_id_from_arg = |idx: usize| -> u64 {
         match args.get(idx) {
-            Some(RuntimeValue::Object(m)) => m.get("__net_id").and_then(|v| v.as_i64()).unwrap_or(0) as u64,
+            Some(RuntimeValue::Object(m)) => {
+                m.get("__net_id").and_then(|v| v.as_i64()).unwrap_or(0) as u64
+            }
             Some(v) => v.as_i64().unwrap_or(0) as u64,
             None => 0,
         }
@@ -3369,7 +4032,8 @@ fn dispatch_ws_room_method(
             Some(RuntimeValue::Null)
         }
         "broadcast" => {
-            let count = reg.broadcast_room(&arg_str(args, 0), WsMessage::Text(arg_str(args, 1)), None);
+            let count =
+                reg.broadcast_room(&arg_str(args, 0), WsMessage::Text(arg_str(args, 1)), None);
             Some(RuntimeValue::Int(count as i64))
         }
         "members" => {
@@ -3387,7 +4051,12 @@ fn dispatch_ws_room_method(
 // Keep unused ecosystem imports reachable cleanly for future extension without warnings
 #[allow(dead_code)]
 fn _touch_unused_helpers() {
-    let _ = (compress_gzip, decompress_gzip, compress_deflate, decompress_deflate);
+    let _ = (
+        compress_gzip,
+        decompress_gzip,
+        compress_deflate,
+        decompress_deflate,
+    );
     let _ = MockClient::new;
     let _ = TestClient::new;
     let _ = std::marker::PhantomData::<(HttpHeaders, Box<dyn Connection>)>;

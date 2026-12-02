@@ -133,6 +133,7 @@ impl QueryParams {
         });
     }
 
+    #[allow(clippy::inherent_to_string)]
     pub fn to_string(&self) -> String {
         if self.entries.is_empty() {
             return String::new();

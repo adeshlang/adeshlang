@@ -191,7 +191,13 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
     );
 }
 
+/// Public TLS module object — backed by `adesh_runtime::net::obj_bridge`.
 pub fn build_tls_module_object() -> Value {
+    crate::runtime::stdlib_src::net_bridge::build_tls_module_object()
+}
+
+#[allow(dead_code)]
+fn build_tls_module_object_legacy() -> Value {
     let mut map = FastMap::default();
     map.insert(
         "connect".to_string(),

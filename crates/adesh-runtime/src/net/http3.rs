@@ -8,6 +8,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,38 @@ pub const H3_STREAM_CONTROL: u64 = 0x00;
 pub const H3_STREAM_PUSH: u64 = 0x01;
 pub const H3_STREAM_QPACK_ENCODER: u64 = 0x02;
 pub const H3_STREAM_QPACK_DECODER: u64 = 0x03;
+
+/// HTTP/3 SETTINGS identifiers (RFC 9114 §7.2.4 / RFC 9204 §5).
+pub const H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
+pub const H3_SETTINGS_MAX_FIELD_SECTION_SIZE: u64 = 0x06;
+pub const H3_SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x07;
+
+/// HTTP/3 error codes (RFC 9114 §8.1) — subset used by this stack.
+pub const H3_ERR_NO_ERROR: u64 = 0x100;
+pub const H3_ERR_GENERAL_PROTOCOL_ERROR: u64 = 0x101;
+pub const H3_ERR_INTERNAL_ERROR: u64 = 0x102;
+pub const H3_ERR_STREAM_CREATION_ERROR: u64 = 0x103;
+pub const H3_ERR_CLOSED_CRITICAL_STREAM: u64 = 0x104;
+pub const H3_ERR_FRAME_UNEXPECTED: u64 = 0x105;
+pub const H3_ERR_FRAME_ERROR: u64 = 0x106;
+pub const H3_ERR_EXCESSIVE_LOAD: u64 = 0x107;
+pub const H3_ERR_ID_ERROR: u64 = 0x108;
+pub const H3_ERR_SETTINGS_ERROR: u64 = 0x109;
+pub const H3_ERR_MISSING_SETTINGS: u64 = 0x10a;
+pub const H3_ERR_REQUEST_REJECTED: u64 = 0x10b;
+pub const H3_ERR_REQUEST_CANCELLED: u64 = 0x10c;
+pub const H3_ERR_REQUEST_INCOMPLETE: u64 = 0x10d;
+pub const H3_ERR_MESSAGE_ERROR: u64 = 0x10e;
+pub const H3_ERR_CONNECT_ERROR: u64 = 0x10f;
+pub const H3_ERR_VERSION_FALLBACK: u64 = 0x110;
+
+/// ALPN protocol identifier for HTTP/3 (RFC 9114).
+pub const H3_ALPN: &[u8] = b"h3";
+
+/// This implementation uses **static-table-only QPACK** (RFC 9204 §4.5 with
+/// Required Insert Count = 0). Dynamic table capacity is advertised as 0 via
+/// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` so peers must not emit dynamic references.
+pub const H3_QPACK_STATIC_ONLY: bool = true;
 
 /// QPACK Static Table (RFC 9204 Appendix A) — subset used for fast static indexing + full lookup.
 const QPACK_STATIC_TABLE: &[(&str, &str)] = &[
@@ -106,7 +139,10 @@ const QPACK_STATIC_TABLE: &[(&str, &str)] = &[
     ("content-type", "text/plain;charset=utf-8"),
     ("range", "bytes=0-"),
     ("strict-transport-security", "max-age=31536000"),
-    ("strict-transport-security", "max-age=31536000; includesubdomains"),
+    (
+        "strict-transport-security",
+        "max-age=31536000; includesubdomains",
+    ),
     (
         "strict-transport-security",
         "max-age=31536000; includesubdomains; preload",
@@ -202,6 +238,52 @@ pub fn encode_h3_frame(frame_type: u64, payload: &[u8]) -> NetResult<Vec<u8>> {
     Ok(out)
 }
 
+/// Encode HTTP/3 SETTINGS for static-only QPACK interoperability.
+///
+/// Advertises `QPACK_MAX_TABLE_CAPACITY=0`, `QPACK_BLOCKED_STREAMS=0`, and a
+/// generous `MAX_FIELD_SECTION_SIZE` so peers never rely on dynamic QPACK state.
+pub fn encode_h3_settings_static_qpack() -> NetResult<Vec<u8>> {
+    let mut payload = Vec::with_capacity(24);
+    encode_quic_varint(H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, &mut payload)?;
+    encode_quic_varint(0, &mut payload)?;
+    encode_quic_varint(H3_SETTINGS_QPACK_BLOCKED_STREAMS, &mut payload)?;
+    encode_quic_varint(0, &mut payload)?;
+    encode_quic_varint(H3_SETTINGS_MAX_FIELD_SECTION_SIZE, &mut payload)?;
+    encode_quic_varint(65_536, &mut payload)?;
+    encode_h3_frame(H3_FRAME_SETTINGS, &payload)
+}
+
+/// Encode an HTTP/3 GOAWAY frame carrying the largest processed push/request id.
+pub fn encode_h3_goaway(id: u64) -> NetResult<Vec<u8>> {
+    let mut payload = Vec::with_capacity(8);
+    encode_quic_varint(id, &mut payload)?;
+    encode_h3_frame(H3_FRAME_GOAWAY, &payload)
+}
+
+/// Decode SETTINGS payload into `(id, value)` pairs.
+pub fn decode_h3_settings(payload: &[u8]) -> NetResult<Vec<(u64, u64)>> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while offset < payload.len() {
+        let Some((id, n1)) = decode_quic_varint(&payload[offset..]) else {
+            return Err(NetworkError::new(
+                NetworkErrorKind::HttpProtocolError,
+                "truncated HTTP/3 SETTINGS identifier",
+            ));
+        };
+        offset += n1;
+        let Some((val, n2)) = decode_quic_varint(&payload[offset..]) else {
+            return Err(NetworkError::new(
+                NetworkErrorKind::HttpProtocolError,
+                "truncated HTTP/3 SETTINGS value",
+            ));
+        };
+        offset += n2;
+        out.push((id, val));
+    }
+    Ok(out)
+}
+
 /// Decode next HTTP/3 frame from `buf`. Returns `Ok(Some((type, payload, consumed)))` or `Ok(None)` if incomplete.
 pub fn decode_h3_frame(buf: &[u8]) -> NetResult<Option<(u64, Vec<u8>, usize)>> {
     let Some((ftype, n1)) = decode_quic_varint(buf) else {
@@ -260,11 +342,12 @@ fn decode_qpack_prefixed_int(buf: &[u8], prefix_bits: u8) -> NetResult<(usize, u
         }
         let b = buf[idx];
         idx += 1;
-        val = val
-            .checked_add(usize::from(b & 0x7F) << m)
-            .ok_or_else(|| {
-                NetworkError::new(NetworkErrorKind::HttpProtocolError, "QPACK integer overflow")
-            })?;
+        val = val.checked_add(usize::from(b & 0x7F) << m).ok_or_else(|| {
+            NetworkError::new(
+                NetworkErrorKind::HttpProtocolError,
+                "QPACK integer overflow",
+            )
+        })?;
         m += 7;
         if b & 0x80 == 0 {
             return Ok((val, idx));
@@ -519,9 +602,7 @@ impl Http3Client {
             ));
         }
 
-        let resolved = global_dns_resolver()
-            .lookup(&parsed.host, cancel)
-            .await?;
+        let resolved = global_dns_resolver().lookup(&parsed.host, cancel).await?;
         let remote_ip = resolved.addresses.first().copied().ok_or_else(|| {
             NetworkError::new(
                 NetworkErrorKind::ResolveFailed,
@@ -542,7 +623,12 @@ impl Http3Client {
         let now = Instant::now();
         let (ch, mut conn) = endpoint
             .connect(now, quinn_cfg, remote_addr, &parsed.host)
-            .map_err(|e| NetworkError::new(NetworkErrorKind::TlsError, format!("QUIC connect error: {e}")))?;
+            .map_err(|e| {
+                NetworkError::new(
+                    NetworkErrorKind::TlsError,
+                    format!("QUIC connect error: {e}"),
+                )
+            })?;
 
         let mut tx_buf = Vec::with_capacity(1500);
         let mut rx_buf = vec![0u8; 65_536];
@@ -574,11 +660,12 @@ impl Http3Client {
                 match ev {
                     QuinnEvent::Connected => {
                         connected = true;
-                        // Open client control stream (RFC 9114 §6.2.1).
+                        // Open client control stream (RFC 9114 §6.2.1) with
+                        // static-only QPACK SETTINGS (capacity = 0).
                         if let Some(ctrl) = conn.streams().open(Dir::Uni) {
                             let mut ctrl_bytes = Vec::new();
                             encode_quic_varint(H3_STREAM_CONTROL, &mut ctrl_bytes)?;
-                            ctrl_bytes.extend_from_slice(&encode_h3_frame(H3_FRAME_SETTINGS, &[])?);
+                            ctrl_bytes.extend_from_slice(&encode_h3_settings_static_qpack()?);
                             let _ = conn.send_stream(ctrl).write(&ctrl_bytes);
                         }
                         let sid = conn.streams().open(Dir::Bi).ok_or_else(|| {
@@ -825,6 +912,7 @@ fn encode_h3_response(resp: &HttpResponse) -> NetResult<Vec<u8>> {
 pub struct Http3Server {
     udp: UdpEndpoint,
     endpoint: Endpoint,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl Http3Server {
@@ -837,11 +925,29 @@ impl Http3Server {
             false,
             None,
         );
-        Ok(Self { udp, endpoint })
+        Ok(Self {
+            udp,
+            endpoint,
+            shutdown: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     pub fn local_addr(&self) -> NetResult<SocketAddr> {
         self.udp.local_addr()
+    }
+
+    /// Signal graceful shutdown: emit GOAWAY on active connections and stop accepting.
+    pub fn initiate_shutdown(&self) {
+        self.shutdown.store(true, AtomicOrdering::SeqCst);
+    }
+
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown.load(AtomicOrdering::SeqCst)
+    }
+
+    /// Shared shutdown flag for C-ABI handles that outlive `serve_*` consumption of `self`.
+    pub fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown)
     }
 
     pub async fn serve_router(
@@ -882,12 +988,33 @@ impl Http3Server {
         let mut rx_buf = vec![0u8; 65_536];
         let mut tx_buf = Vec::with_capacity(1500);
         let mut ep_resp_buf = Vec::with_capacity(1500);
+        let mut goaway_sent = false;
 
         loop {
-            if let Some(ref tok) = cancel
-                && tok.is_cancelled()
-            {
-                return Ok(());
+            let shutting_down =
+                self.is_shutdown() || cancel.as_ref().map(|t| t.is_cancelled()).unwrap_or(false);
+            if shutting_down {
+                if !goaway_sent {
+                    for conn in conns.values_mut() {
+                        if let Some(ctrl) = conn.streams().open(Dir::Uni) {
+                            let mut ctrl_bytes = Vec::new();
+                            let _ = encode_quic_varint(H3_STREAM_CONTROL, &mut ctrl_bytes);
+                            if let Ok(goaway) = encode_h3_goaway(0) {
+                                ctrl_bytes.extend_from_slice(&goaway);
+                            }
+                            let _ = conn.send_stream(ctrl).write(&ctrl_bytes);
+                        }
+                        conn.close(
+                            Instant::now(),
+                            quinn_proto::VarInt::from_u32(H3_ERR_NO_ERROR as u32),
+                            bytes::Bytes::from_static(b"adesh-h3-goaway"),
+                        );
+                    }
+                    goaway_sent = true;
+                }
+                if conns.is_empty() {
+                    return Ok(());
+                }
             }
 
             let now = Instant::now();
@@ -915,7 +1042,7 @@ impl Http3Server {
                             if let Some(ctrl) = conn.streams().open(Dir::Uni) {
                                 let mut ctrl_bytes = Vec::new();
                                 let _ = encode_quic_varint(H3_STREAM_CONTROL, &mut ctrl_bytes);
-                                if let Ok(settings) = encode_h3_frame(H3_FRAME_SETTINGS, &[]) {
+                                if let Ok(settings) = encode_h3_settings_static_qpack() {
                                     ctrl_bytes.extend_from_slice(&settings);
                                 }
                                 let _ = conn.send_stream(ctrl).write(&ctrl_bytes);
@@ -968,7 +1095,9 @@ impl Http3Server {
                                 if let Ok(mut chunks) = rs.read(true) {
                                     loop {
                                         match chunks.next(65_536) {
-                                            Ok(Some(chunk)) => entry.extend_from_slice(&chunk.bytes),
+                                            Ok(Some(chunk)) => {
+                                                entry.extend_from_slice(&chunk.bytes)
+                                            }
                                             Ok(None) => {
                                                 fin_seen = true;
                                                 let _ = chunks.finalize();
@@ -1019,7 +1148,12 @@ impl Http3Server {
             }
 
             let wait = next_timeout.max(Duration::from_millis(1));
-            match select2(self.udp.recv_from(&mut rx_buf, None, cancel.as_ref()), sleep(wait)).await {
+            match select2(
+                self.udp.recv_from(&mut rx_buf, None, cancel.as_ref()),
+                sleep(wait),
+            )
+            .await
+            {
                 Either2::First(Ok((n, src))) => {
                     let data = BytesMut::from(&rx_buf[..n]);
                     ep_resp_buf.clear();
@@ -1084,6 +1218,24 @@ mod tests {
     use crate::net::tls::generate_self_signed_cert;
 
     #[test]
+    fn settings_advertise_static_only_qpack() {
+        let frame = encode_h3_settings_static_qpack().expect("settings");
+        let (ftype, payload, used) = decode_h3_frame(&frame).expect("decode").expect("complete");
+        assert_eq!(ftype, H3_FRAME_SETTINGS);
+        assert_eq!(used, frame.len());
+        let settings = decode_h3_settings(&payload).expect("settings pairs");
+        assert!(settings.contains(&(H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, 0)));
+        assert!(settings.contains(&(H3_SETTINGS_QPACK_BLOCKED_STREAMS, 0)));
+        let goaway = encode_h3_goaway(7).expect("goaway");
+        let (gt, gp, _) = decode_h3_frame(&goaway)
+            .expect("decode goaway")
+            .expect("complete");
+        assert_eq!(gt, H3_FRAME_GOAWAY);
+        let (id, _) = decode_quic_varint(&gp).expect("goaway id");
+        assert_eq!(id, 7);
+    }
+
+    #[test]
     fn qpack_and_h3_frame_roundtrip() {
         let headers = vec![
             (":method".to_string(), "POST".to_string()),
@@ -1108,9 +1260,11 @@ mod tests {
 
     #[test]
     fn live_http3_quic_server_client_roundtrip() {
-        let (cert_pem, key_pem) =
-            generate_self_signed_cert("localhost", &["localhost".to_string(), "127.0.0.1".to_string()])
-                .expect("self signed cert");
+        let (cert_pem, key_pem) = generate_self_signed_cert(
+            "localhost",
+            &["localhost".to_string(), "127.0.0.1".to_string()],
+        )
+        .expect("self signed cert");
 
         global_runtime().block_on(async {
             let server_tls = TlsServerConfig::from_pem(cert_pem.clone(), key_pem);

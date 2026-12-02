@@ -312,7 +312,10 @@ impl JitContext {
                 match PROMISE_RUNTIME.get_state(pid) {
                     Some(PromiseState::Fulfilled(val)) => break Ok((*val).clone()),
                     Some(PromiseState::Rejected(reason)) => {
-                        break Err(format!("Unhandled promise rejection: {}", reason.as_string()));
+                        break Err(format!(
+                            "Unhandled promise rejection: {}",
+                            reason.as_string()
+                        ));
                     }
                     _ => {
                         let _ = self.process_microtasks();

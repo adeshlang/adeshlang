@@ -70,13 +70,12 @@ impl URLSecurityPolicy {
         if rule == host {
             return true;
         }
-        if let Some(suffix) = rule.strip_prefix("*.") {
-            if host.ends_with(suffix)
-                && host.len() > suffix.len()
-                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
-            {
-                return true;
-            }
+        if let Some(suffix) = rule.strip_prefix("*.")
+            && host.ends_with(suffix)
+            && host.len() > suffix.len()
+            && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+        {
+            return true;
         }
         false
     }
@@ -84,11 +83,11 @@ impl URLSecurityPolicy {
     pub fn validate(&self, url: &URL) -> Result<(), String> {
         let scheme = url.scheme();
 
-        if !self.allowed_schemes.is_empty() && !self.allowed_schemes.contains(&scheme.to_string()) {
+        if !self.allowed_schemes.is_empty() && !self.allowed_schemes.iter().any(|i| i == scheme) {
             return Err(format!("Scheme '{}' is not allowed by policy", scheme));
         }
 
-        if self.denied_schemes.contains(&scheme.to_string()) {
+        if self.denied_schemes.iter().any(|i| i == scheme) {
             return Err(format!(
                 "Scheme '{}' is explicitly denied by policy",
                 scheme
@@ -119,15 +118,14 @@ impl URLSecurityPolicy {
             }
         }
 
-        if self.deny_non_default_ports {
-            if let Some(port) = url.port() {
-                if Some(port) != url.default_port() {
-                    return Err(format!(
-                        "Non-default port {} is denied by security policy",
-                        port
-                    ));
-                }
-            }
+        if self.deny_non_default_ports
+            && let Some(port) = url.port()
+            && Some(port) != url.default_port()
+        {
+            return Err(format!(
+                "Non-default port {} is denied by security policy",
+                port
+            ));
         }
 
         if self.deny_private_networks {
@@ -227,21 +225,21 @@ pub fn security_report(url: &URL) -> Vec<String> {
     if url.has_credentials() {
         report.push("URL contains embedded plaintext user credentials".to_string());
     }
-    if let Some(h) = url.host() {
-        if idna_punycode::is_suspicious_domain(h) {
-            report.push(format!(
-                "Host '{}' contains suspicious homographs or Punycode script mixing",
-                h
-            ));
-        }
+    if let Some(h) = url.host()
+        && idna_punycode::is_suspicious_domain(h)
+    {
+        report.push(format!(
+            "Host '{}' contains suspicious homographs or Punycode script mixing",
+            h
+        ));
     }
-    if let Some(ip) = url.ip_address() {
-        if ip.is_private() || ip.is_loopback() {
-            report.push(format!(
-                "Host resolves to private or loopback IP address {}",
-                ip.to_canonical_string()
-            ));
-        }
+    if let Some(ip) = url.ip_address()
+        && (ip.is_private() || ip.is_loopback())
+    {
+        report.push(format!(
+            "Host resolves to private or loopback IP address {}",
+            ip.to_canonical_string()
+        ));
     }
     report
 }

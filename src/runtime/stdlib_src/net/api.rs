@@ -4,15 +4,12 @@
 
 use super::interface::list_network_interfaces;
 use super::ip::IPAddress;
-use super::policy::NetworkPolicy;
 use super::socket_addr::SocketAddress;
 use super::tcp::{tcp_connect, tcp_listen};
 use super::udp::udp_bind;
-use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
+use crate::parsing::ast::{BuiltinEnv, Value};
 use crate::stdlib::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap;
 use std::net::ToSocketAddrs;
-use std::sync::Arc;
 
 pub fn register_all(registry: &mut BuiltinRegistry) {
     registry.register(
@@ -222,70 +219,9 @@ fn builtin_resolve(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value,
     Ok(Value::Array(ip_values))
 }
 
+/// Public Net module object — backed by `adesh_runtime::net::obj_bridge` so
+/// Interpreter OOP behavior matches AOT/JIT. Legacy helpers below remain for
+/// registry builtins; async `std:net` stays on phase20 C-ABI.
 pub fn build_net_module_object() -> Value {
-    let mut map = FastMap::default();
-
-    map.insert(
-        "tcpConnect".to_string(),
-        Value::Function(NativeFn(Arc::new(builtin_tcp_connect))),
-    );
-    map.insert(
-        "tcpListen".to_string(),
-        Value::Function(NativeFn(Arc::new(builtin_tcp_listen))),
-    );
-    map.insert(
-        "udpBind".to_string(),
-        Value::Function(NativeFn(Arc::new(builtin_udp_bind))),
-    );
-    map.insert(
-        "resolve".to_string(),
-        Value::Function(NativeFn(Arc::new(builtin_resolve))),
-    );
-    map.insert(
-        "resolveAddress".to_string(),
-        Value::Function(NativeFn(Arc::new(builtin_resolve))),
-    );
-    map.insert(
-        "interfaces".to_string(),
-        Value::Function(NativeFn(Arc::new(builtin_interfaces))),
-    );
-
-    // IPAddress nested object namespace
-    let mut ip_obj = FastMap::default();
-    ip_obj.insert(
-        "parse".to_string(),
-        Value::Function(NativeFn(Arc::new(builtin_ip_parse))),
-    );
-    map.insert("IPAddress".to_string(), Value::Object(Arc::new(ip_obj)));
-
-    // SocketAddress nested object namespace
-    let mut sa_obj = FastMap::default();
-    sa_obj.insert(
-        "parse".to_string(),
-        Value::Function(NativeFn(Arc::new(builtin_socket_address_parse))),
-    );
-    map.insert("SocketAddress".to_string(), Value::Object(Arc::new(sa_obj)));
-
-    // NetworkPolicy constructor helper
-    map.insert(
-        "NetworkPolicy".to_string(),
-        Value::Function(NativeFn(Arc::new(|_, _| {
-            let policy = NetworkPolicy::new();
-            Ok(policy.to_value())
-        }))),
-    );
-
-    // Merge Phase 20 native async networking helpers (`tcp_listen`, `tcp_accept`,
-    // `tcp_connect`, `tcp_write`, `tcp_read`, `tcp_close`, `udp_bind`,
-    // `udp_local_port`, `udp_send`, `udp_recv_len`, `udp_close`) without
-    // overriding legacy synchronous camelCase methods.
-    if let Value::Object(async_net) =
-        crate::runtime::stdlib_src::phase20_async::build_net_namespace()
-    {
-        for (k, v) in async_net.iter() {
-            map.entry(k.clone()).or_insert_with(|| v.clone());
-        }
-    }
-
-    Value::Object(Arc::new(map))
+    crate::runtime::stdlib_src::net_bridge::build_net_module_object()
 }

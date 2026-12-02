@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::async_rt::executor::global_runtime;
@@ -1270,7 +1270,11 @@ impl HttpClient {
         cancel: Option<&AsyncCancellationToken>,
         started: Instant,
     ) -> NetResult<HttpResponse> {
-        let max_attempts = if self.config.retry_policy.is_method_retryable(&request.method) {
+        let max_attempts = if self
+            .config
+            .retry_policy
+            .is_method_retryable(&request.method)
+        {
             self.config.retry_policy.max_retries + 1
         } else {
             1
@@ -1295,10 +1299,8 @@ impl HttpClient {
                         continue;
                     }
                     if self.config.auto_decompress {
-                        resp = maybe_decompress_response(
-                            resp,
-                            self.config.limits.max_response_bytes,
-                        )?;
+                        resp =
+                            maybe_decompress_response(resp, self.config.limits.max_response_bytes)?;
                     }
                     if let Some(ref cache) = self.config.response_cache {
                         cache.put(&req_method, &cache_key_url, &resp);
@@ -1635,7 +1637,8 @@ impl HttpClient {
             )
         {
             let h3_client = Http3Client::new(self.config.tls.clone());
-            let mut h3_req = HttpRequest::new(method, url.to_url_string()).body_bytes(body.to_vec());
+            let mut h3_req =
+                HttpRequest::new(method, url.to_url_string()).body_bytes(body.to_vec());
             h3_req.headers = headers.clone();
             match h3_client.request(&h3_req, cancel).await {
                 Ok(resp) => return Ok((resp, false)),
@@ -1676,7 +1679,9 @@ impl HttpClient {
         // Explicit Http2Only path (TLS ALPN `h2` or cleartext `h2c`).
         if self.config.version_policy == HttpVersionPolicy::Http2Only {
             let addrs = if let Some(custom_dns) = &self.dns {
-                custom_dns.lookup_socket_addrs(&url.host, url.port, cancel).await?
+                custom_dns
+                    .lookup_socket_addrs(&url.host, url.port, cancel)
+                    .await?
             } else {
                 global_dns_resolver()
                     .lookup_socket_addrs(&url.host, url.port, cancel)
@@ -1944,8 +1949,7 @@ impl HttpClient {
             } else if self.config.version_policy == HttpVersionPolicy::Http1Only {
                 tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
             }
-            let tls =
-                AsyncTlsStream::connect_over_tcp(tcp, &url.host, &tls_cfg, cancel).await?;
+            let tls = AsyncTlsStream::connect_over_tcp(tcp, &url.host, &tls_cfg, cancel).await?;
             Ok(NetStream::Tls(Box::new(tls)))
         } else {
             Ok(NetStream::Plain(tcp))
@@ -2406,7 +2410,8 @@ impl HttpServer {
                         if stream.alpn_protocol().as_deref() == Some("h2") {
                             let _ = serve_h2_connection(stream, peer, router, shutdown).await;
                         } else {
-                            let _ = serve_http1_connection(stream, peer, router, cfg, shutdown).await;
+                            let _ =
+                                serve_http1_connection(stream, peer, router, cfg, shutdown).await;
                         }
                     }));
                 }

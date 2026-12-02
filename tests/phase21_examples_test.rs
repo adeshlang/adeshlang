@@ -1,4 +1,4 @@
-//! Phase 21 — Automated End-to-End Verification of All 25 Networking Examples.
+//! Phase 21 — Automated End-to-End Verification of All Networking Examples.
 //!
 //! Compiles and executes every single example under `examples/phase-21-networking/`
 //! across:
@@ -149,7 +149,7 @@ fn verify_example_wasm_rejection(src: &Path, expected_code: &str) {
 }
 
 #[test]
-fn verify_all_25_phase21_examples_end_to_end() {
+fn verify_all_phase21_networking_examples_end_to_end() {
     ensure_local_example_certs();
 
     let cases: &[(&str, &str, &str)] = &[
@@ -274,9 +274,14 @@ fn verify_all_25_phase21_examples_end_to_end() {
             "diag_status=200\ndiag_reqs_ok=true\ndiag_bytes_ok=true\ndiag_traces_ok=true\ndiag_json=ok",
             "WASM-NET-E001",
         ),
+        (
+            "26-atp-loopback",
+            "atp-server-started\natp-port-ok\natp-loopback-ok",
+            "WASM-NET-E001",
+        ),
     ];
 
-    assert_eq!(cases.len(), 25, "expected all 25 Phase 21 examples");
+    assert_eq!(cases.len(), 26, "expected all 26 Phase 21 examples");
 
     for &(dir, expected, wasm_code) in cases {
         let src = repo_root()

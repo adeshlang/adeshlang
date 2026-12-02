@@ -71,10 +71,8 @@ pub fn inspect_der_cert(der: &[u8]) -> NetResult<TlsPeerCertInfo> {
         )
     })?;
     let cert_sha = ring::digest::digest(&ring::digest::SHA256, der);
-    let spki_sha = ring::digest::digest(
-        &ring::digest::SHA256,
-        cert.tbs_certificate.subject_pki.raw,
-    );
+    let spki_sha =
+        ring::digest::digest(&ring::digest::SHA256, cert.tbs_certificate.subject_pki.raw);
 
     let mut san_dns = Vec::new();
     let mut san_ips = Vec::new();
@@ -104,7 +102,7 @@ pub fn inspect_der_cert(der: &[u8]) -> NetResult<TlsPeerCertInfo> {
     Ok(TlsPeerCertInfo {
         subject: cert.subject().to_string(),
         issuer: cert.issuer().to_string(),
-        serial_hex: to_hex_lower(&cert.raw_serial()),
+        serial_hex: to_hex_lower(cert.raw_serial()),
         not_before: cert.validity().not_before.to_string(),
         not_after: cert.validity().not_after.to_string(),
         san_dns,
@@ -1147,8 +1145,9 @@ impl ServerCertVerifier for PinnedServerCertVerifier {
             ocsp_response,
             now,
         )?;
-        let info = inspect_der_cert(end_entity.as_ref())
-            .map_err(|_| rustls::Error::General("failed to parse peer X.509 for SPKI pin".into()))?;
+        let info = inspect_der_cert(end_entity.as_ref()).map_err(|_| {
+            rustls::Error::General("failed to parse peer X.509 for SPKI pin".into())
+        })?;
         let spki_b64 = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
             hex_to_bytes(&info.spki_sha256),

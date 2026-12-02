@@ -10,8 +10,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -295,7 +295,8 @@ impl WebSocketConnection {
                 "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover; server_no_context_takeover\r\n",
             );
         }
-        if !config.subprotocols.is_empty() && extra_headers.get("sec-websocket-protocol").is_none() {
+        if !config.subprotocols.is_empty() && extra_headers.get("sec-websocket-protocol").is_none()
+        {
             req.push_str(&format!(
                 "Sec-WebSocket-Protocol: {}\r\n",
                 config.subprotocols.join(", ")
@@ -388,7 +389,11 @@ impl WebSocketConnection {
                 .is_some_and(|o| config.allowed_origins.iter().any(|a| a == o || a == "*"));
             if !origin_ok {
                 let mut inner = reader.into_inner();
-                let _ = write_all_stream(&mut inner, b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
+                let _ = write_all_stream(
+                    &mut inner,
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await;
                 return Err(NetworkError::policy_denied(
                     "WebSocket Origin header rejected by allowed_origins policy",
                 ));
@@ -496,11 +501,12 @@ impl WebSocketConnection {
             ));
         }
         let is_data = opcode == WS_OP_TEXT || opcode == WS_OP_BINARY;
-        let (rsv1, wire_payload) = if self.compression_negotiated && is_data && fin && payload.len() >= 32 {
-            (true, ws_permessage_deflate_compress(&payload)?)
-        } else {
-            (false, payload)
-        };
+        let (rsv1, wire_payload) =
+            if self.compression_negotiated && is_data && fin && payload.len() >= 32 {
+                (true, ws_permessage_deflate_compress(&payload)?)
+            } else {
+                (false, payload)
+            };
         if wire_payload.len() > self.max_message_size {
             return Err(NetworkError::resource_limit(format!(
                 "WebSocket payload {} exceeds max {}",

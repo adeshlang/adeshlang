@@ -85,9 +85,15 @@ fn ffi_i64(f: impl FnOnce() -> i64 + std::panic::UnwindSafe) -> i64 {
 /// (`url.redacted()`, `url.origin()`, `url.resolve(...)`) work in AOT/NJIT.
 pub fn url_to_runtime_object(id: i64, url: &URL) -> RuntimeValue {
     let mut map = BTreeMap::new();
-    map.insert("__net_kind".to_string(), RuntimeValue::String("URL".to_string()));
+    map.insert(
+        "__net_kind".to_string(),
+        RuntimeValue::String("URL".to_string()),
+    );
     map.insert("__net_id".to_string(), RuntimeValue::Int(id));
-    map.insert("scheme".to_string(), RuntimeValue::String(url.scheme().to_string()));
+    map.insert(
+        "scheme".to_string(),
+        RuntimeValue::String(url.scheme().to_string()),
+    );
     map.insert(
         "username".to_string(),
         RuntimeValue::String(url.username().unwrap_or("").to_string()),
@@ -108,7 +114,10 @@ pub fn url_to_runtime_object(id: i64, url: &URL) -> RuntimeValue {
         "port".to_string(),
         RuntimeValue::Int(url.effective_port().map(|p| p as i64).unwrap_or(0)),
     );
-    map.insert("path".to_string(), RuntimeValue::String(url.path().to_string()));
+    map.insert(
+        "path".to_string(),
+        RuntimeValue::String(url.path().to_string()),
+    );
     map.insert("query".to_string(), RuntimeValue::String(url.query()));
     map.insert(
         "fragment".to_string(),
@@ -119,11 +128,7 @@ pub fn url_to_runtime_object(id: i64, url: &URL) -> RuntimeValue {
     RuntimeValue::Object(map)
 }
 
-pub fn dispatch_url_method(
-    id: i64,
-    method: &str,
-    args: &[RuntimeValue],
-) -> Option<RuntimeValue> {
+pub fn dispatch_url_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
     match method {
         "toString" | "href" => {
             let s = store().with_ref(id, |u| u.to_string()).unwrap_or_default();
@@ -162,9 +167,7 @@ pub fn dispatch_url_method(
             Some(RuntimeValue::String(s))
         }
         "query" => {
-            let s = store()
-                .with_ref(id, |u| u.query())
-                .unwrap_or_default();
+            let s = store().with_ref(id, |u| u.query()).unwrap_or_default();
             Some(RuntimeValue::String(s))
         }
         "fragment" => {
@@ -191,10 +194,7 @@ pub fn dispatch_url_method(
             }
         }
         "queryGet" => {
-            let key = args
-                .first()
-                .map(|v| v.as_string())
-                .unwrap_or_default();
+            let key = args.first().map(|v| v.as_string()).unwrap_or_default();
             let val = store()
                 .with_ref(id, |u| u.query_params().get(&key).map(|s| s.to_string()))
                 .flatten();
@@ -266,7 +266,13 @@ pub extern "C" fn adesh_url_is_valid(input_h: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_url_scheme(id: i64) -> i64 {
-    ffi_i64(|| write_str(store().with_ref(id, |u| u.scheme().to_string()).unwrap_or_default()))
+    ffi_i64(|| {
+        write_str(
+            store()
+                .with_ref(id, |u| u.scheme().to_string())
+                .unwrap_or_default(),
+        )
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -291,7 +297,13 @@ pub extern "C" fn adesh_url_port(id: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_url_path(id: i64) -> i64 {
-    ffi_i64(|| write_str(store().with_ref(id, |u| u.path().to_string()).unwrap_or_default()))
+    ffi_i64(|| {
+        write_str(
+            store()
+                .with_ref(id, |u| u.path().to_string())
+                .unwrap_or_default(),
+        )
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -331,9 +343,7 @@ pub extern "C" fn adesh_url_query_get(id: i64, key_h: u64) -> i64 {
         let key = read_str(key_h);
         write_str(
             store()
-                .with_ref(id, |u| {
-                    u.query_params().get(&key).unwrap_or("").to_string()
-                })
+                .with_ref(id, |u| u.query_params().get(&key).unwrap_or("").to_string())
                 .unwrap_or_default(),
         )
     })

@@ -130,6 +130,11 @@ pub fn is_net_or_url_module_path(path: &str) -> bool {
             | "std:URL"
             | "std:net:diagnostics"
             | "std::net::diagnostics"
+            | "ATP"
+            | "atp"
+            | "std:atp"
+            | "std::atp"
+            | "std:ATP"
     )
 }
 
@@ -155,6 +160,8 @@ pub fn try_load_net_module(path: &str) -> Option<RuntimeValue> {
         adesh_runtime::net::obj_bridge::build_ws_module()
     } else if low == "url" || low == "std:url" || low == "std::url" {
         adesh_runtime::net::obj_bridge::build_url_module()
+    } else if low == "atp" || low == "std:atp" || low == "std::atp" {
+        adesh_runtime::net::obj_bridge::build_atp_module()
     } else if low == "std:net:diagnostics" || low == "std::net::diagnostics" {
         let mut m = std::collections::BTreeMap::new();
         m.insert(
@@ -280,7 +287,10 @@ pub(crate) fn runtime_new_net_class(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
-pub fn try_invoke_net_callable(target: &RuntimeValue, args: &[RuntimeValue]) -> Option<RuntimeValue> {
+pub fn try_invoke_net_callable(
+    target: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> Option<RuntimeValue> {
     let RuntimeValue::Object(map) = target else {
         return None;
     };
@@ -302,9 +312,7 @@ pub fn try_invoke_net_callable(target: &RuntimeValue, args: &[RuntimeValue]) -> 
     Some(adesh_rv_to_core_rv(&out))
 }
 
-fn spawn_cabi_int_future(
-    f: impl FnOnce() -> i64 + Send + 'static,
-) -> RuntimeValue {
+fn spawn_cabi_int_future(f: impl FnOnce() -> i64 + Send + 'static) -> RuntimeValue {
     let pid = PROMISE_RUNTIME.create_promise();
     std::thread::spawn(move || {
         let fut_handle = f();
@@ -319,9 +327,7 @@ fn spawn_cabi_int_future(
     RuntimeValue::Promise(pid)
 }
 
-fn spawn_cabi_str_future(
-    f: impl FnOnce() -> i64 + Send + 'static,
-) -> RuntimeValue {
+fn spawn_cabi_str_future(f: impl FnOnce() -> i64 + Send + 'static) -> RuntimeValue {
     let pid = PROMISE_RUNTIME.create_promise();
     std::thread::spawn(move || {
         let fut_handle = f();
@@ -405,9 +411,9 @@ fn try_dispatch_std_async_net(
         ("Net", "tcp_listen_addr" | "tcpListenAddr") => Some(RuntimeValue::Int(
             adesh_net_tcp_listen_addr(mk_s(arg_str(args, 0)), arg_i64(args, 1), arg_i64(args, 2)),
         )),
-        ("Net", "tcp_server_port" | "tcpServerPort") => {
-            Some(RuntimeValue::Int(adesh_net_tcp_server_port(arg_i64(args, 0))))
-        }
+        ("Net", "tcp_server_port" | "tcpServerPort") => Some(RuntimeValue::Int(
+            adesh_net_tcp_server_port(arg_i64(args, 0)),
+        )),
         ("Net", "tcp_local_port" | "tcpLocalPort") => Some(RuntimeValue::Int(
             async_cabi::adesh_async_tcp_local_port(arg_i64(args, 0)),
         )),
@@ -476,12 +482,15 @@ fn try_dispatch_std_async_net(
             let s = arg_i64(args, 0);
             Some(spawn_cabi_int_future(move || adesh_net_tcp_shutdown(s)))
         }
-        ("Net", "tcp_close" | "tcpClose") => {
-            Some(RuntimeValue::Int(async_cabi::adesh_async_tcp_close(arg_i64(args, 0))))
-        }
-        ("Net", "tcp_server_close" | "tcpServerClose" | "tcp_server_shutdown" | "tcpServerShutdown") => {
-            Some(RuntimeValue::Int(adesh_net_tcp_server_shutdown(arg_i64(args, 0))))
-        }
+        ("Net", "tcp_close" | "tcpClose") => Some(RuntimeValue::Int(
+            async_cabi::adesh_async_tcp_close(arg_i64(args, 0)),
+        )),
+        (
+            "Net",
+            "tcp_server_close" | "tcpServerClose" | "tcp_server_shutdown" | "tcpServerShutdown",
+        ) => Some(RuntimeValue::Int(adesh_net_tcp_server_shutdown(arg_i64(
+            args, 0,
+        )))),
         ("Net", "udp_bind" | "udpBind") => {
             let addr = if args.len() >= 2 {
                 format!("{}:{}", arg_str(args, 0), arg_i64(args, 1))
@@ -490,9 +499,9 @@ fn try_dispatch_std_async_net(
             };
             Some(RuntimeValue::Int(adesh_net_udp_bind_addr(mk_s(addr))))
         }
-        ("Net", "udp_bind_addr" | "udpBindAddr") => {
-            Some(RuntimeValue::Int(adesh_net_udp_bind_addr(mk_s(arg_str(args, 0)))))
-        }
+        ("Net", "udp_bind_addr" | "udpBindAddr") => Some(RuntimeValue::Int(
+            adesh_net_udp_bind_addr(mk_s(arg_str(args, 0))),
+        )),
         ("Net", "udp_bind_loopback" | "udpBindLoopback") => Some(RuntimeValue::Int(
             async_cabi::adesh_async_udp_bind_loopback(arg_i64(args, 0)),
         )),
@@ -538,11 +547,15 @@ fn try_dispatch_std_async_net(
         }
         ("DNS", "lookup_v4" | "lookupV4") => {
             let host = arg_str(args, 0);
-            Some(spawn_cabi_str_future(move || adesh_dns_lookup_v4(mk_s(host))))
+            Some(spawn_cabi_str_future(move || {
+                adesh_dns_lookup_v4(mk_s(host))
+            }))
         }
         ("DNS", "lookup_v6" | "lookupV6") => {
             let host = arg_str(args, 0);
-            Some(spawn_cabi_str_future(move || adesh_dns_lookup_v6(mk_s(host))))
+            Some(spawn_cabi_str_future(move || {
+                adesh_dns_lookup_v6(mk_s(host))
+            }))
         }
         ("DNS", "validate_hostname" | "validateHostname") => Some(RuntimeValue::Int(
             adesh_dns_validate_hostname(mk_s(arg_str(args, 0))),
@@ -652,11 +665,13 @@ fn try_dispatch_std_async_net(
             let l = arg_i64(args, 0);
             let timeout = arg_i64(args, 1);
             let cancel = arg_i64(args, 2);
-            Some(spawn_cabi_int_future(move || adesh_tls_accept(l, timeout, cancel)))
+            Some(spawn_cabi_int_future(move || {
+                adesh_tls_accept(l, timeout, cancel)
+            }))
         }
-        ("TLS", "listener_close" | "listenerClose") => {
-            Some(RuntimeValue::Int(adesh_tls_listener_close(arg_i64(args, 0))))
-        }
+        ("TLS", "listener_close" | "listenerClose") => Some(RuntimeValue::Int(
+            adesh_tls_listener_close(arg_i64(args, 0)),
+        )),
         ("HTTP", "client_new" | "clientNew") => Some(RuntimeValue::Int(adesh_http_client_new())),
         ("HTTP", "client_with_ca_pem" | "clientWithCaPem") => Some(RuntimeValue::Int(
             adesh_http_client_with_ca_pem(mk_s(arg_str(args, 0))),
@@ -664,14 +679,14 @@ fn try_dispatch_std_async_net(
         ("HTTP", "client_with_ca_file" | "clientWithCaFile") => Some(RuntimeValue::Int(
             adesh_http_client_with_ca_file(mk_s(arg_str(args, 0))),
         )),
-        ("HTTP", "client_configured" | "clientConfigured") => Some(RuntimeValue::Int(
-            adesh_http_client_configured(
+        ("HTTP", "client_configured" | "clientConfigured") => {
+            Some(RuntimeValue::Int(adesh_http_client_configured(
                 arg_i64(args, 0),
                 arg_i64(args, 1),
                 arg_i64(args, 2),
                 arg_i64(args, 3),
-            ),
-        )),
+            )))
+        }
         ("HTTP", "client_close" | "clientClose") => {
             Some(RuntimeValue::Int(adesh_http_client_close(arg_i64(args, 0))))
         }
@@ -679,12 +694,20 @@ fn try_dispatch_std_async_net(
             mk_s(arg_str(args, 0)),
             mk_s(arg_str(args, 1)),
         ))),
-        ("HTTP", "request_header" | "requestHeader") => Some(RuntimeValue::Int(
-            adesh_http_request_header(arg_i64(args, 0), mk_s(arg_str(args, 1)), mk_s(arg_str(args, 2))),
-        )),
-        ("HTTP", "request_query" | "requestQuery") => Some(RuntimeValue::Int(
-            adesh_http_request_query(arg_i64(args, 0), mk_s(arg_str(args, 1)), mk_s(arg_str(args, 2))),
-        )),
+        ("HTTP", "request_header" | "requestHeader") => {
+            Some(RuntimeValue::Int(adesh_http_request_header(
+                arg_i64(args, 0),
+                mk_s(arg_str(args, 1)),
+                mk_s(arg_str(args, 2)),
+            )))
+        }
+        ("HTTP", "request_query" | "requestQuery") => {
+            Some(RuntimeValue::Int(adesh_http_request_query(
+                arg_i64(args, 0),
+                mk_s(arg_str(args, 1)),
+                mk_s(arg_str(args, 2)),
+            )))
+        }
         ("HTTP", "request_body" | "requestBody") => Some(RuntimeValue::Int(
             adesh_http_request_body(arg_i64(args, 0), mk_s(arg_str(args, 1))),
         )),
@@ -720,9 +743,9 @@ fn try_dispatch_std_async_net(
                 adesh_http_post_json(mk_s(url), mk_s(json))
             }))
         }
-        ("HTTP", "response_status" | "responseStatus") => {
-            Some(RuntimeValue::Int(adesh_http_response_status(arg_i64(args, 0))))
-        }
+        ("HTTP", "response_status" | "responseStatus") => Some(RuntimeValue::Int(
+            adesh_http_response_status(arg_i64(args, 0)),
+        )),
         ("HTTP", "response_body" | "responseBody") => {
             let h = adesh_http_response_body(arg_i64(args, 0));
             Some(RuntimeValue::String(
@@ -735,9 +758,9 @@ fn try_dispatch_std_async_net(
                 adesh_runtime::aot_value_as_string(h as u64).unwrap_or_default(),
             ))
         }
-        ("HTTP", "response_close" | "responseClose") => {
-            Some(RuntimeValue::Int(adesh_http_response_close(arg_i64(args, 0))))
-        }
+        ("HTTP", "response_close" | "responseClose") => Some(RuntimeValue::Int(
+            adesh_http_response_close(arg_i64(args, 0)),
+        )),
         ("HTTP", "gzip_compress" | "gzipCompress") => {
             let h = adesh_http_gzip_compress(mk_s(arg_str(args, 0)));
             Some(RuntimeValue::String(
@@ -745,31 +768,31 @@ fn try_dispatch_std_async_net(
             ))
         }
         ("HTTP", "server_new" | "serverNew") => Some(RuntimeValue::Int(adesh_http_server_new())),
-        ("HTTP", "server_route_text" | "serverRouteText") => Some(RuntimeValue::Int(
-            adesh_http_server_route_text(
+        ("HTTP", "server_route_text" | "serverRouteText") => {
+            Some(RuntimeValue::Int(adesh_http_server_route_text(
                 arg_i64(args, 0),
                 mk_s(arg_str(args, 1)),
                 arg_i64(args, 2),
                 mk_s(arg_str(args, 3)),
-            ),
-        )),
-        ("HTTP", "server_route_json" | "serverRouteJson") => Some(RuntimeValue::Int(
-            adesh_http_server_route_json(
+            )))
+        }
+        ("HTTP", "server_route_json" | "serverRouteJson") => {
+            Some(RuntimeValue::Int(adesh_http_server_route_json(
                 arg_i64(args, 0),
                 mk_s(arg_str(args, 1)),
                 arg_i64(args, 2),
                 mk_s(arg_str(args, 3)),
-            ),
-        )),
+            )))
+        }
         ("HTTP", "server_start" | "serverStart") => Some(RuntimeValue::Int(
             adesh_http_server_start(arg_i64(args, 0), mk_s(arg_str(args, 1))),
         )),
         ("HTTP", "server_port" | "serverPort") => {
             Some(RuntimeValue::Int(adesh_http_server_port(arg_i64(args, 0))))
         }
-        ("HTTP", "server_shutdown" | "serverShutdown") => {
-            Some(RuntimeValue::Int(adesh_http_server_shutdown(arg_i64(args, 0))))
-        }
+        ("HTTP", "server_shutdown" | "serverShutdown") => Some(RuntimeValue::Int(
+            adesh_http_server_shutdown(arg_i64(args, 0)),
+        )),
         ("HTTP", "h2_connect_h2c" | "h2ConnectH2c") => {
             let addr = arg_str(args, 0);
             let auth = arg_str(args, 1);
@@ -801,9 +824,95 @@ fn try_dispatch_std_async_net(
         ("HTTP", "h2_server_port" | "h2ServerPort") => {
             Some(RuntimeValue::Int(adesh_h2_server_port(arg_i64(args, 0))))
         }
-        ("HTTP", "h2_server_shutdown" | "h2ServerShutdown") => {
-            Some(RuntimeValue::Int(adesh_h2_server_shutdown(arg_i64(args, 0))))
+        ("HTTP", "h2_server_shutdown" | "h2ServerShutdown") => Some(RuntimeValue::Int(
+            adesh_h2_server_shutdown(arg_i64(args, 0)),
+        )),
+        ("HTTP", "h3_alpn" | "h3Alpn") => {
+            let h = adesh_h3_alpn();
+            Some(RuntimeValue::String(
+                adesh_runtime::aot_value_as_string(h as u64).unwrap_or_default(),
+            ))
         }
+        ("HTTP", "h3_qpack_static_only" | "h3QpackStaticOnly") => {
+            Some(RuntimeValue::Int(adesh_h3_qpack_static_only()))
+        }
+        ("HTTP", "h3_request" | "h3Request") => {
+            let mu = arg_str(args, 0);
+            let body = arg_str(args, 1);
+            let ca = arg_str(args, 2);
+            let cancel = arg_i64(args, 3);
+            Some(spawn_cabi_int_future(move || {
+                adesh_h3_request(mk_s(mu), mk_s(body), mk_s(ca), cancel)
+            }))
+        }
+        ("HTTP", "h3_server_start_tls_files" | "h3ServerStartTlsFiles") => {
+            Some(RuntimeValue::Int(adesh_h3_server_start_tls_files(
+                arg_i64(args, 0),
+                mk_s(arg_str(args, 1)),
+                mk_s(arg_str(args, 2)),
+                mk_s(arg_str(args, 3)),
+            )))
+        }
+        ("HTTP", "h3_server_port" | "h3ServerPort") => {
+            Some(RuntimeValue::Int(adesh_h3_server_port(arg_i64(args, 0))))
+        }
+        ("HTTP", "h3_server_shutdown" | "h3ServerShutdown") => Some(RuntimeValue::Int(
+            adesh_h3_server_shutdown(arg_i64(args, 0)),
+        )),
+        ("ATP", "listen") => {
+            if args.len() >= 2 {
+                Some(RuntimeValue::Int(adesh_atp_listen_host_port(
+                    mk_s(arg_str(args, 0)),
+                    arg_i64(args, 1),
+                )))
+            } else {
+                Some(RuntimeValue::Int(adesh_atp_listen(mk_s(arg_str(args, 0)))))
+            }
+        }
+        ("ATP", "listen_host_port" | "listenHostPort") => Some(RuntimeValue::Int(
+            adesh_atp_listen_host_port(mk_s(arg_str(args, 0)), arg_i64(args, 1)),
+        )),
+        ("ATP", "connect") => {
+            if args.len() >= 2 {
+                Some(RuntimeValue::Int(adesh_atp_connect_host_port(
+                    mk_s(arg_str(args, 0)),
+                    arg_i64(args, 1),
+                )))
+            } else {
+                Some(RuntimeValue::Int(adesh_atp_connect(mk_s(arg_str(args, 0)))))
+            }
+        }
+        ("ATP", "connect_host_port" | "connectHostPort") => Some(RuntimeValue::Int(
+            adesh_atp_connect_host_port(mk_s(arg_str(args, 0)), arg_i64(args, 1)),
+        )),
+        ("ATP", "accept") => Some(RuntimeValue::Int(adesh_atp_accept(arg_i64(args, 0)))),
+        ("ATP", "local_port" | "localPort") => {
+            Some(RuntimeValue::Int(adesh_atp_local_port(arg_i64(args, 0))))
+        }
+        ("ATP", "send") => {
+            let flags = if args.len() >= 3 {
+                arg_i64(args, 2)
+            } else {
+                -1
+            };
+            Some(RuntimeValue::Int(adesh_atp_send(
+                arg_i64(args, 0),
+                mk_s(arg_str(args, 1)),
+                flags,
+            )))
+        }
+        ("ATP", "recv" | "receive") => {
+            let h = adesh_atp_recv(arg_i64(args, 0));
+            Some(RuntimeValue::String(
+                adesh_runtime::aot_value_as_string(h as u64).unwrap_or_default(),
+            ))
+        }
+        ("ATP", "poll") => {
+            let c = arg_i64(args, 0);
+            let t = arg_i64(args, 1);
+            Some(spawn_cabi_str_future(move || adesh_atp_poll(c, t)))
+        }
+        ("ATP", "close") => Some(RuntimeValue::Int(adesh_atp_close(arg_i64(args, 0)))),
         ("WebSocket", "connect") => {
             let url = arg_str(args, 0);
             let timeout = arg_i64(args, 1);
@@ -823,7 +932,9 @@ fn try_dispatch_std_async_net(
         ("WebSocket", "recv_text" | "recvText") => {
             let ws = arg_i64(args, 0);
             let cancel = arg_i64(args, 1);
-            Some(spawn_cabi_str_future(move || adesh_ws_recv_text(ws, cancel)))
+            Some(spawn_cabi_str_future(move || {
+                adesh_ws_recv_text(ws, cancel)
+            }))
         }
         ("WebSocket", "close") => {
             let ws = arg_i64(args, 0);

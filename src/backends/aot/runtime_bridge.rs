@@ -774,7 +774,12 @@ pub unsafe extern "C" fn aot_call_method(
 ) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
         return unsafe {
-            adesh_runtime::aot_call_method(obj_handle, method_name_ptr_or_handle, args_ptr, arg_count)
+            adesh_runtime::aot_call_method(
+                obj_handle,
+                method_name_ptr_or_handle,
+                args_ptr,
+                arg_count,
+            )
         };
     }
     let method_name = if let Some(s) = get_string_val(method_name_ptr_or_handle) {

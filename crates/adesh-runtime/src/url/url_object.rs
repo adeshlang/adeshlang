@@ -122,11 +122,11 @@ impl URL {
         }
 
         let mut orig = format!("{}://{}", self.scheme(), self.host().unwrap());
-        if let Some(p) = self.port() {
-            if Some(p) != self.default_port() {
-                orig.push(':');
-                orig.push_str(&p.to_string());
-            }
+        if let Some(p) = self.port()
+            && Some(p) != self.default_port()
+        {
+            orig.push(':');
+            orig.push_str(&p.to_string());
         }
         orig
     }
@@ -215,10 +215,10 @@ impl URL {
             copy.components.host = Some(ascii_host);
         }
         // Normalize default port
-        if let Some(p) = copy.components.port {
-            if Some(p) == copy.default_port() {
-                copy.components.port = None;
-            }
+        if let Some(p) = copy.components.port
+            && Some(p) == copy.default_port()
+        {
+            copy.components.port = None;
         }
         // Sort query parameters canonically
         copy.components.query.sort();
@@ -305,6 +305,7 @@ impl URL {
         builder
     }
 
+    #[allow(clippy::inherent_to_string)]
     pub fn to_string(&self) -> String {
         let mut out = String::new();
         out.push_str(self.scheme());

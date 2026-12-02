@@ -35,6 +35,7 @@ pub fn resolve_phase21_stdlib_module(path: &str) -> Option<Value> {
             "std:crypto:tls" | "std::crypto::tls" => Some(build_tls_namespace()),
             "std:http" | "std::http" => Some(build_http_namespace()),
             "std:websocket" | "std::websocket" => Some(build_websocket_namespace()),
+            "std:atp" | "std::atp" | "std:ATP" => Some(build_atp_namespace()),
             "std:net:diagnostics" | "std::net::diagnostics" => Some(build_diagnostics_namespace()),
             _ => None,
         }
@@ -649,6 +650,138 @@ pub fn build_http_namespace() -> Value {
         &["h2_server_shutdown", "h2ServerShutdown"],
         |_, args| Ok(Value::I64(adesh_h2_server_shutdown(arg_i64(&args, 0)))),
     );
+    insert_fn(&mut m, &["h3_alpn", "h3Alpn"], |_, _| {
+        Ok(handle_to_str(adesh_h3_alpn()))
+    });
+    insert_fn(
+        &mut m,
+        &["h3_qpack_static_only", "h3QpackStaticOnly"],
+        |_, _| Ok(Value::I64(adesh_h3_qpack_static_only())),
+    );
+    insert_fn(&mut m, &["h3_request", "h3Request"], |_, args| {
+        Ok(tag_int_future(adesh_h3_request(
+            str_arg(&args, 0),
+            str_arg(&args, 1),
+            str_arg(&args, 2),
+            arg_i64(&args, 3),
+        )))
+    });
+    insert_fn(
+        &mut m,
+        &["h3_server_start_tls_files", "h3ServerStartTlsFiles"],
+        |_, args| {
+            Ok(Value::I64(adesh_h3_server_start_tls_files(
+                arg_i64(&args, 0),
+                str_arg(&args, 1),
+                str_arg(&args, 2),
+                str_arg(&args, 3),
+            )))
+        },
+    );
+    insert_fn(
+        &mut m,
+        &["h3_server_start_tls_pem", "h3ServerStartTlsPem"],
+        |_, args| {
+            Ok(Value::I64(adesh_h3_server_start_tls_pem(
+                arg_i64(&args, 0),
+                str_arg(&args, 1),
+                str_arg(&args, 2),
+                str_arg(&args, 3),
+            )))
+        },
+    );
+    insert_fn(&mut m, &["h3_server_port", "h3ServerPort"], |_, args| {
+        Ok(Value::I64(adesh_h3_server_port(arg_i64(&args, 0))))
+    });
+    insert_fn(
+        &mut m,
+        &["h3_server_shutdown", "h3ServerShutdown"],
+        |_, args| Ok(Value::I64(adesh_h3_server_shutdown(arg_i64(&args, 0)))),
+    );
+    Value::Object(Arc::new(m))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_atp_namespace() -> Value {
+    use adesh_runtime::net::c_abi::*;
+    let mut m: StringMap<Value> = StringMap::default();
+    insert_fn(&mut m, &["listen"], |_, args| {
+        if args.len() >= 2 {
+            Ok(Value::I64(adesh_atp_listen_host_port(
+                str_arg(&args, 0),
+                arg_i64(&args, 1),
+            )))
+        } else {
+            Ok(Value::I64(adesh_atp_listen(str_arg(&args, 0))))
+        }
+    });
+    insert_fn(
+        &mut m,
+        &["listen_host_port", "listenHostPort"],
+        |_, args| {
+            Ok(Value::I64(adesh_atp_listen_host_port(
+                str_arg(&args, 0),
+                arg_i64(&args, 1),
+            )))
+        },
+    );
+    insert_fn(&mut m, &["connect"], |_, args| {
+        if args.len() >= 2 {
+            Ok(Value::I64(adesh_atp_connect_host_port(
+                str_arg(&args, 0),
+                arg_i64(&args, 1),
+            )))
+        } else {
+            Ok(Value::I64(adesh_atp_connect(str_arg(&args, 0))))
+        }
+    });
+    insert_fn(
+        &mut m,
+        &["connect_host_port", "connectHostPort"],
+        |_, args| {
+            Ok(Value::I64(adesh_atp_connect_host_port(
+                str_arg(&args, 0),
+                arg_i64(&args, 1),
+            )))
+        },
+    );
+    // Keep 1-arg addr forms available under explicit names too.
+    insert_fn(&mut m, &["listen_addr", "listenAddr"], |_, args| {
+        Ok(Value::I64(adesh_atp_listen(str_arg(&args, 0))))
+    });
+    insert_fn(&mut m, &["connect_addr", "connectAddr"], |_, args| {
+        Ok(Value::I64(adesh_atp_connect(str_arg(&args, 0))))
+    });
+    insert_fn(&mut m, &["accept"], |_, args| {
+        Ok(Value::I64(adesh_atp_accept(arg_i64(&args, 0))))
+    });
+    insert_fn(&mut m, &["local_port", "localPort"], |_, args| {
+        Ok(Value::I64(adesh_atp_local_port(arg_i64(&args, 0))))
+    });
+    insert_fn(&mut m, &["send"], |_, args| {
+        let flags = if args.len() >= 3 {
+            arg_i64(&args, 2)
+        } else {
+            -1
+        };
+        Ok(Value::I64(adesh_atp_send(
+            arg_i64(&args, 0),
+            str_arg(&args, 1),
+            flags,
+        )))
+    });
+    insert_fn(&mut m, &["recv", "receive"], |_, args| {
+        Ok(handle_to_str(adesh_atp_recv(arg_i64(&args, 0))))
+    });
+    insert_fn(&mut m, &["poll"], |_, args| {
+        Ok(tag_str_future(adesh_atp_poll(
+            arg_i64(&args, 0),
+            arg_i64(&args, 1),
+        )))
+    });
+    insert_fn(&mut m, &["close"], |_, args| {
+        Ok(Value::I64(adesh_atp_close(arg_i64(&args, 0))))
+    });
     Value::Object(Arc::new(m))
 }
 

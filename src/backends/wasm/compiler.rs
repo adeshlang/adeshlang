@@ -4845,6 +4845,9 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     | "std::http"
                     | "std:websocket"
                     | "std::websocket"
+                    | "std:atp"
+                    | "std::atp"
+                    | "std:ATP"
                     | "Net"
                     | "net"
                     | "DNS"
@@ -4856,6 +4859,8 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     | "http"
                     | "WebSocket"
                     | "websocket"
+                    | "ATP"
+                    | "atp"
             ) {
                 return Err(LangError::new(
                     ErrorKind::User,

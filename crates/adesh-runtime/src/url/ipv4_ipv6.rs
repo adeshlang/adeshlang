@@ -53,11 +53,10 @@ impl IPAddress {
         let s = s.trim();
         let (addr_part, zone_id) = if let Some(pos) = s.find("%25").or_else(|| s.find('%')) {
             let (addr_str, zone_str) = s.split_at(pos);
-            let zone = if zone_str.starts_with("%25") {
-                &zone_str[3..]
-            } else {
-                &zone_str[1..]
-            };
+            let zone = zone_str
+                .strip_prefix("%25")
+                .or_else(|| zone_str.strip_prefix('%'))
+                .unwrap_or(zone_str);
             (addr_str, Some(zone.to_string()))
         } else {
             (s, None)

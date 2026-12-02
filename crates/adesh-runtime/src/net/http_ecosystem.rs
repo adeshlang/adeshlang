@@ -52,10 +52,16 @@ pub enum HttpVersionPolicy {
 pub fn compress_gzip(data: &[u8]) -> NetResult<Vec<u8>> {
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
     enc.write_all(data).map_err(|e| {
-        NetworkError::new(NetworkErrorKind::HttpProtocolError, format!("gzip compress error: {e}"))
+        NetworkError::new(
+            NetworkErrorKind::HttpProtocolError,
+            format!("gzip compress error: {e}"),
+        )
     })?;
     enc.finish().map_err(|e| {
-        NetworkError::new(NetworkErrorKind::HttpProtocolError, format!("gzip finish error: {e}"))
+        NetworkError::new(
+            NetworkErrorKind::HttpProtocolError,
+            format!("gzip finish error: {e}"),
+        )
     })
 }
 
@@ -67,10 +73,16 @@ pub fn decompress_gzip(data: &[u8], max_output: usize) -> NetResult<Vec<u8>> {
 pub fn compress_deflate(data: &[u8]) -> NetResult<Vec<u8>> {
     let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
     enc.write_all(data).map_err(|e| {
-        NetworkError::new(NetworkErrorKind::HttpProtocolError, format!("deflate compress error: {e}"))
+        NetworkError::new(
+            NetworkErrorKind::HttpProtocolError,
+            format!("deflate compress error: {e}"),
+        )
     })?;
     enc.finish().map_err(|e| {
-        NetworkError::new(NetworkErrorKind::HttpProtocolError, format!("deflate finish error: {e}"))
+        NetworkError::new(
+            NetworkErrorKind::HttpProtocolError,
+            format!("deflate finish error: {e}"),
+        )
     })
 }
 
@@ -102,8 +114,15 @@ fn read_limited<R: Read>(reader: &mut R, max_output: usize, label: &str) -> NetR
     Ok(out)
 }
 
-pub fn maybe_decompress_response(mut resp: HttpResponse, max_output: usize) -> NetResult<HttpResponse> {
-    let Some(enc) = resp.headers.get("content-encoding").map(|s| s.to_ascii_lowercase()) else {
+pub fn maybe_decompress_response(
+    mut resp: HttpResponse,
+    max_output: usize,
+) -> NetResult<HttpResponse> {
+    let Some(enc) = resp
+        .headers
+        .get("content-encoding")
+        .map(|s| s.to_ascii_lowercase())
+    else {
         return Ok(resp);
     };
     let trimmed = enc.trim();
@@ -135,7 +154,11 @@ pub struct HttpCookie {
 }
 
 impl HttpCookie {
-    pub fn parse_set_cookie(header_val: &str, request_host: &str, request_path: &str) -> Option<Self> {
+    pub fn parse_set_cookie(
+        header_val: &str,
+        request_host: &str,
+        request_path: &str,
+    ) -> Option<Self> {
         let mut parts = header_val.split(';');
         let first = parts.next()?.trim();
         let (name, value) = first.split_once('=')?;
@@ -292,7 +315,10 @@ impl CookieJar {
     }
 
     pub fn clear(&self) {
-        self.cookies.write().unwrap_or_else(|e| e.into_inner()).clear();
+        self.cookies
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 }
 
@@ -779,7 +805,9 @@ impl ProblemDetails {
         }
         body.push('}');
         let mut resp = HttpResponse::new(self.status, body.into_bytes());
-        let _ = resp.headers.insert("content-type", "application/problem+json");
+        let _ = resp
+            .headers
+            .insert("content-type", "application/problem+json");
         resp
     }
 }
@@ -806,7 +834,13 @@ impl Default for CorsConfig {
     fn default() -> Self {
         Self {
             allow_origins: vec!["*".to_string()],
-            allow_methods: vec!["GET".into(), "POST".into(), "PUT".into(), "DELETE".into(), "OPTIONS".into()],
+            allow_methods: vec![
+                "GET".into(),
+                "POST".into(),
+                "PUT".into(),
+                "DELETE".into(),
+                "OPTIONS".into(),
+            ],
             allow_headers: vec!["Content-Type".into(), "Authorization".into()],
             expose_headers: Vec::new(),
             allow_credentials: false,
@@ -827,20 +861,25 @@ impl CorsConfig {
             let _ = resp.headers.insert("vary", "Origin");
         }
         if self.allow_credentials {
-            let _ = resp.headers.insert("access-control-allow-credentials", "true");
+            let _ = resp
+                .headers
+                .insert("access-control-allow-credentials", "true");
         }
         if !self.expose_headers.is_empty() {
-            let _ = resp
-                .headers
-                .insert("access-control-expose-headers", self.expose_headers.join(", "));
+            let _ = resp.headers.insert(
+                "access-control-expose-headers",
+                self.expose_headers.join(", "),
+            );
         }
         if req.method.eq_ignore_ascii_case("OPTIONS") {
-            let _ = resp
-                .headers
-                .insert("access-control-allow-methods", self.allow_methods.join(", "));
-            let _ = resp
-                .headers
-                .insert("access-control-allow-headers", self.allow_headers.join(", "));
+            let _ = resp.headers.insert(
+                "access-control-allow-methods",
+                self.allow_methods.join(", "),
+            );
+            let _ = resp.headers.insert(
+                "access-control-allow-headers",
+                self.allow_headers.join(", "),
+            );
             let _ = resp
                 .headers
                 .insert("access-control-max-age", self.max_age_secs.to_string());
@@ -875,7 +914,9 @@ impl SecurityHeadersConfig {
             .headers
             .insert("x-content-type-options", &self.content_type_options);
         let _ = resp.headers.insert("x-frame-options", &self.frame_options);
-        let _ = resp.headers.insert("referrer-policy", &self.referrer_policy);
+        let _ = resp
+            .headers
+            .insert("referrer-policy", &self.referrer_policy);
         if let Some(ref hsts) = self.hsts {
             let _ = resp.headers.insert("strict-transport-security", hsts);
         }
@@ -940,9 +981,7 @@ impl RateLimiter {
     pub fn allow(&self, key: &str) -> bool {
         let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        let entry = guard
-            .entry(key.to_string())
-            .or_insert((self.capacity, now));
+        let entry = guard.entry(key.to_string()).or_insert((self.capacity, now));
         let elapsed = now.duration_since(entry.1).as_secs_f64();
         entry.0 = (entry.0 + elapsed * self.refill_per_sec).min(self.capacity);
         entry.1 = now;
@@ -1345,14 +1384,20 @@ mod tests {
         let gz = compress_gzip(&msg).expect("gzip compress");
         assert_eq!(decompress_gzip(&gz, 65_536).expect("gzip decompress"), msg);
         let df = compress_deflate(&msg).expect("deflate compress");
-        assert_eq!(decompress_deflate(&df, 65_536).expect("deflate decompress"), msg);
+        assert_eq!(
+            decompress_deflate(&df, 65_536).expect("deflate decompress"),
+            msg
+        );
     }
 
     #[test]
     fn multipart_cookie_sse_and_security_roundtrip() {
-        let form = MultipartForm::new()
-            .text_field("user", "adesh")
-            .file_field("doc", "hello.txt", "text/plain", b"hello-world".to_vec());
+        let form = MultipartForm::new().text_field("user", "adesh").file_field(
+            "doc",
+            "hello.txt",
+            "text/plain",
+            b"hello-world".to_vec(),
+        );
         let ct = form.content_type_header();
         let body = form.encode();
         let parsed = MultipartForm::parse(&ct, &body).expect("parse multipart");

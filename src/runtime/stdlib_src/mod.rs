@@ -39,6 +39,8 @@ pub mod encoding;
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod net_bridge;
 pub mod random;
 pub mod simd;
 #[cfg(not(target_arch = "wasm32"))]

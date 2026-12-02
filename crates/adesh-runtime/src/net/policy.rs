@@ -98,8 +98,7 @@ impl IpAddress {
         match self.normalized_ip() {
             IpAddr::V4(v4) => {
                 let o = v4.octets();
-                v4.is_private()
-                    || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
+                v4.is_private() || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
             }
             IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
         }
@@ -224,7 +223,9 @@ impl CidrBlock {
                 if self.prefix_len == 0 {
                     return true;
                 }
-                let mask = u32::MAX.checked_shl(32 - self.prefix_len as u32).unwrap_or(0);
+                let mask = u32::MAX
+                    .checked_shl(32 - self.prefix_len as u32)
+                    .unwrap_or(0);
                 (u32::from(net) & mask) == (u32::from(target) & mask)
             }
             (IpAddr::V6(net), IpAddr::V6(target)) => {
@@ -528,7 +529,8 @@ impl NetworkPolicy {
                 "host '{host}' denied by network policy"
             )));
         }
-        if !self.allowed_hosts.is_empty() && !self.allowed_hosts.iter().any(|h| host_matches(&low, h))
+        if !self.allowed_hosts.is_empty()
+            && !self.allowed_hosts.iter().any(|h| host_matches(&low, h))
         {
             return Err(NetworkError::policy_denied(format!(
                 "host '{host}' not in allowed hosts list"

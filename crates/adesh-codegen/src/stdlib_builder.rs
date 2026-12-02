@@ -1808,6 +1808,153 @@ const STDLIB_SPECS: &[StdlibFnSpec] = &[
             args: &[CallArgSpec::ForwardArg(0)],
         },
     },
+    // Phase 21: HTTP/3
+    StdlibFnSpec {
+        name: "adesh_std_h3_alpn",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h3_alpn",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h3_qpack_static_only",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h3_qpack_static_only",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h3_request",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h3_request",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h3_server_start_tls_files",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h3_server_start_tls_files",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h3_server_start_tls_pem",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h3_server_start_tls_pem",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+                CallArgSpec::ForwardArg(3),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h3_server_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h3_server_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_h3_server_shutdown",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_h3_server_shutdown",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    // Phase 21: ATP
+    StdlibFnSpec {
+        name: "adesh_std_atp_listen",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_listen",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_listen_host_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_listen_host_port",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_connect",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_connect",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_connect_host_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_connect_host_port",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_accept",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_accept",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_local_port",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_local_port",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_send",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_send2",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_send_ex",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_send",
+            args: &[
+                CallArgSpec::ForwardArg(0),
+                CallArgSpec::ForwardArg(1),
+                CallArgSpec::ForwardArg(2),
+            ],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_recv",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_recv",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_poll",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_poll",
+            args: &[CallArgSpec::ForwardArg(0), CallArgSpec::ForwardArg(1)],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_close",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_close",
+            args: &[CallArgSpec::ForwardArg(0)],
+        },
+    },
     // Phase 21: std:websocket
     StdlibFnSpec {
         name: "adesh_std_ws_connect",
@@ -2061,6 +2208,13 @@ const STDLIB_SPECS: &[StdlibFnSpec] = &[
         name: "adesh_std_http_module",
         body: StdlibBody::RuntimeCall {
             callee: "adesh_http_module",
+            args: &[],
+        },
+    },
+    StdlibFnSpec {
+        name: "adesh_std_atp_module",
+        body: StdlibBody::RuntimeCall {
+            callee: "adesh_atp_module",
             args: &[],
         },
     },

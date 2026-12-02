@@ -18,6 +18,7 @@ pub mod allocator_v2;
 pub mod async_rt;
 pub mod backtrace;
 pub mod concurrency_v2;
+pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;
 pub mod net;
@@ -4406,7 +4407,7 @@ fn aot_call_method_impl(
                     v.as_i64()
                 }
             })
-            .unwrap_or_else(|| aot_date_now());
+            .unwrap_or_else(aot_date_now);
         let mut map = BTreeMap::new();
         map.insert("__date_ts".to_string(), RuntimeValue::Int(ms));
         return aot_store_value(RuntimeValue::Object(map));
@@ -4966,19 +4967,18 @@ fn aot_call_method_impl(
         },
         RuntimeValue::Object(mut map) => {
             #[cfg(not(target_arch = "wasm32"))]
-            if map.contains_key("__net_kind")
+            if (map.contains_key("__net_kind")
                 || map.contains_key("__net_module")
                 || map.contains_key("__url_kind")
-                || map.contains_key("__net_callable")
-            {
-                if let Some(res) = crate::net::obj_bridge::dispatch_method(
+                || map.contains_key("__net_callable"))
+                && let Some(res) = crate::net::obj_bridge::dispatch_method(
                     target_handle,
                     &mut map,
                     &method_name,
                     &args,
-                ) {
-                    return aot_store_value(res);
-                }
+                )
+            {
+                return aot_store_value(res);
             }
             #[cfg(target_arch = "wasm32")]
             if let Some(RuntimeValue::String(kind)) = map.get("__net_kind")
@@ -4989,56 +4989,56 @@ fn aot_call_method_impl(
                 return aot_store_value(res);
             }
             match method_name.as_str() {
-            "keys" | "values" | "entries" | "len" | "length" => {
-                map.remove(CLASS_TAG_KEY);
-                match method_name.as_str() {
-                    "keys" => aot_store_value(RuntimeValue::Array(
-                        map.keys()
-                            .map(|k| RuntimeValue::String(k.clone()))
-                            .collect(),
-                    )),
-                    "values" => {
-                        aot_store_value(RuntimeValue::Array(map.values().cloned().collect()))
+                "keys" | "values" | "entries" | "len" | "length" => {
+                    map.remove(CLASS_TAG_KEY);
+                    match method_name.as_str() {
+                        "keys" => aot_store_value(RuntimeValue::Array(
+                            map.keys()
+                                .map(|k| RuntimeValue::String(k.clone()))
+                                .collect(),
+                        )),
+                        "values" => {
+                            aot_store_value(RuntimeValue::Array(map.values().cloned().collect()))
+                        }
+                        "entries" => aot_store_value(RuntimeValue::Array(
+                            map.iter()
+                                .map(|(k, v)| {
+                                    RuntimeValue::Tuple(vec![
+                                        RuntimeValue::String(k.clone()),
+                                        v.clone(),
+                                    ])
+                                })
+                                .collect(),
+                        )),
+                        _ => aot_store_value(RuntimeValue::Int(map.len() as i64)),
                     }
-                    "entries" => aot_store_value(RuntimeValue::Array(
-                        map.iter()
-                            .map(|(k, v)| {
-                                RuntimeValue::Tuple(vec![
-                                    RuntimeValue::String(k.clone()),
-                                    v.clone(),
-                                ])
-                            })
-                            .collect(),
-                    )),
-                    _ => aot_store_value(RuntimeValue::Int(map.len() as i64)),
                 }
-            }
-            "get" => {
-                let val = if let Some(k) = args.first() {
-                    map.get(&k.as_string())
-                        .cloned()
-                        .unwrap_or(RuntimeValue::Null)
-                } else {
-                    RuntimeValue::Null
-                };
-                aot_store_value(val)
-            }
-            "set" => {
-                if let (Some(k), Some(v)) = (args.first(), args.get(1)) {
-                    map.insert(k.as_string(), v.clone());
+                "get" => {
+                    let val = if let Some(k) = args.first() {
+                        map.get(&k.as_string())
+                            .cloned()
+                            .unwrap_or(RuntimeValue::Null)
+                    } else {
+                        RuntimeValue::Null
+                    };
+                    aot_store_value(val)
                 }
-                aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-                aot_store_value(RuntimeValue::Object(map))
-            }
-            "has" | "hasOwnProperty" | "hasKey" | "containsKey" => {
-                let has = if let Some(k) = args.first() {
-                    map.contains_key(&k.as_string())
-                } else {
-                    false
-                };
-                aot_store_value(RuntimeValue::Bool(has))
-            }
-            _ => aot_store_value(RuntimeValue::Null),
+                "set" => {
+                    if let (Some(k), Some(v)) = (args.first(), args.get(1)) {
+                        map.insert(k.as_string(), v.clone());
+                    }
+                    aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
+                    aot_store_value(RuntimeValue::Object(map))
+                }
+                "has" | "hasOwnProperty" | "hasKey" | "containsKey" => {
+                    let has = if let Some(k) = args.first() {
+                        map.contains_key(&k.as_string())
+                    } else {
+                        false
+                    };
+                    aot_store_value(RuntimeValue::Bool(has))
+                }
+                _ => aot_store_value(RuntimeValue::Null),
             }
         }
         RuntimeValue::String(s) => match method_name.as_str() {

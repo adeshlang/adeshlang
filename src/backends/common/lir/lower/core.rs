@@ -361,7 +361,11 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
             _ => false,
         }
     });
-    let entry_main = create_entry_main(&mut lir, has_user_main && !top_level_calls_main, has_content)?;
+    let entry_main = create_entry_main(
+        &mut lir,
+        has_user_main && !top_level_calls_main,
+        has_content,
+    )?;
     lir.add_function(entry_main);
 
     // Run global and local LIR optimization passes

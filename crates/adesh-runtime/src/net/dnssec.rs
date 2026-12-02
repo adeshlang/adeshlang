@@ -120,7 +120,11 @@ pub fn encode_canonical_name(name: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Verify a DS record digest against an owner name + DNSKEY (RFC 4034 Section 5.1.4).
-pub fn verify_ds_matches_dnskey(owner: &str, ds: &DsRdata, dnskey: &DnskeyRdata) -> Result<bool, String> {
+pub fn verify_ds_matches_dnskey(
+    owner: &str,
+    ds: &DsRdata,
+    dnskey: &DnskeyRdata,
+) -> Result<bool, String> {
     if dnskey.key_tag() != ds.key_tag || dnskey.algorithm != ds.algorithm {
         return Ok(false);
     }
@@ -260,7 +264,10 @@ fn verify_raw_signature(
                 if public_key.len() < 3 {
                     return Err("truncated 3-byte RSA exponent length".to_string());
                 }
-                (u16::from_be_bytes([public_key[1], public_key[2]]) as usize, 3usize)
+                (
+                    u16::from_be_bytes([public_key[1], public_key[2]]) as usize,
+                    3usize,
+                )
             } else {
                 (public_key[0] as usize, 1usize)
             };
@@ -416,7 +423,15 @@ mod tests {
         msg.extend_from_slice(rr.canonical_rdata);
         rrsig.signature = kp.sign(&msg).as_ref().to_vec();
 
-        assert!(verify_rrsig(&rrsig, &dnskey, &[rr.clone()], Some(1_500_000_000)).is_ok());
+        assert!(
+            verify_rrsig(
+                &rrsig,
+                &dnskey,
+                std::slice::from_ref(&rr),
+                Some(1_500_000_000)
+            )
+            .is_ok()
+        );
         // Tampered RDATA fails
         let tampered = CanonicalRr {
             owner: "example.com",

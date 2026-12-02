@@ -85,11 +85,7 @@ pub fn parse_url_with_limits(
     }
 
     // Hierarchical schemes expect "//" after scheme
-    let authority_and_rest = if rest.starts_with("//") {
-        &rest[2..]
-    } else {
-        rest
-    };
+    let authority_and_rest = rest.strip_prefix("//").unwrap_or(rest);
 
     let (authority, path_query_frag) = match authority_and_rest.find('/') {
         Some(pos) => (&authority_and_rest[..pos], &authority_and_rest[pos..]),
@@ -150,9 +146,9 @@ fn is_valid_scheme(s: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
 }
 
-fn parse_authority(
-    auth: &str,
-) -> Result<(Option<String>, Option<String>, Option<String>, Option<u16>), String> {
+type AuthorityParts = (Option<String>, Option<String>, Option<String>, Option<u16>);
+
+fn parse_authority(auth: &str) -> Result<AuthorityParts, String> {
     if auth.is_empty() {
         return Ok((None, None, None, None));
     }
@@ -178,8 +174,7 @@ fn parse_authority(
         if let Some(close_bracket) = host_port.find(']') {
             let h = &host_port[..=close_bracket];
             let rest = &host_port[close_bracket + 1..];
-            if rest.starts_with(':') {
-                let p_str = &rest[1..];
+            if let Some(p_str) = rest.strip_prefix(':') {
                 let p = p_str
                     .parse::<u16>()
                     .map_err(|_| format!("Invalid port number '{}'", p_str))?;
@@ -264,10 +259,11 @@ pub fn resolve_relative(
     }
 
     // Check if relative input has explicit scheme
-    if let Ok(rel_parsed) = parse_url(rel_input) {
-        if !rel_parsed.scheme.is_empty() && rel_parsed.scheme != base.scheme {
-            return Ok(rel_parsed);
-        }
+    if let Ok(rel_parsed) = parse_url(rel_input)
+        && !rel_parsed.scheme.is_empty()
+        && rel_parsed.scheme != base.scheme
+    {
+        return Ok(rel_parsed);
     }
 
     let (rel_path_query_frag, rel_frag) = split_fragment(rel_input);
@@ -277,10 +273,12 @@ pub fn resolve_relative(
         .map(|s| s.to_string())
         .or_else(|| base.fragment.clone());
 
-    if rel_path_raw.is_empty() && rel_query_str.is_some() {
+    if rel_path_raw.is_empty()
+        && let Some(q) = rel_query_str
+    {
         // Query-only reference
         let mut resolved = base.clone();
-        resolved.query = QueryParams::parse(rel_query_str.unwrap());
+        resolved.query = QueryParams::parse(q);
         resolved.fragment = frag;
         return Ok(resolved);
     }

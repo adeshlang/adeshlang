@@ -394,6 +394,7 @@ pub enum NativeStdlibModule {
     WebSocket,
     NetDiagnostics,
     Url,
+    Atp,
 }
 
 fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
@@ -404,6 +405,7 @@ fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
         NativeStdlibModule::Http => Some("adesh_std_http_module"),
         NativeStdlibModule::WebSocket => Some("adesh_std_ws_module"),
         NativeStdlibModule::Url => Some("adesh_std_url_module"),
+        NativeStdlibModule::Atp => Some("adesh_std_atp_module"),
         _ => None,
     }
 }
@@ -554,6 +556,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         "url" if has_std_prefix || path == "URL" || path == "Url" || path == "url" => {
             Some(NativeStdlibModule::Url)
         }
+        "atp" | "ATP" | "Atp" => Some(NativeStdlibModule::Atp),
         _ => None,
     };
     if matched.is_some() {
@@ -562,7 +565,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     if has_std_prefix {
         return Err(format!(
             "standard library module \"{path}\" is not supported in the native stdlib archive \
-             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url)"
+             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url, std:atp)"
         ));
     }
     Ok(None)
@@ -1795,6 +1798,107 @@ fn stdlib_call_spec(
                 ret: R::Int,
             })
         }
+        (NativeStdlibModule::Http, "h3_alpn" | "h3Alpn") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h3_alpn",
+            args: &[],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Http, "h3_qpack_static_only" | "h3QpackStaticOnly") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h3_qpack_static_only",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h3_request" | "h3Request") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h3_request",
+            args: &[Handle, Handle, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "h3_server_start_tls_files" | "h3ServerStartTlsFiles") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h3_server_start_tls_files",
+                args: &[Int, Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h3_server_start_tls_pem" | "h3ServerStartTlsPem") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h3_server_start_tls_pem",
+                args: &[Int, Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h3_server_port" | "h3ServerPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h3_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "h3_server_shutdown" | "h3ServerShutdown") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h3_server_shutdown",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Atp, "listen") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_listen",
+            args: &[Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "listen_host_port" | "listenHostPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_listen_host_port",
+            args: &[Handle, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "connect") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_connect",
+            args: &[Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "connect_host_port" | "connectHostPort") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_atp_connect_host_port",
+                args: &[Handle, Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Atp, "accept") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_accept",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "local_port" | "localPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_local_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "send") => Some(StdlibCallSpec {
+            // Default 2-arg form; 3-arg `send_ex` is selected in resolve_stdlib_call_spec.
+            symbol: "adesh_std_atp_send",
+            args: &[Int, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "send_ex" | "sendEx") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_send_ex",
+            args: &[Int, Handle, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "recv" | "receive") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_recv",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Atp, "poll") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_poll",
+            args: &[Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::Atp, "close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
         // Phase 21: std:websocket
         (NativeStdlibModule::WebSocket, "connect") => Some(StdlibCallSpec {
             symbol: "adesh_std_ws_connect",
@@ -1974,14 +2078,13 @@ fn stdlib_call_spec(
             args: &[Handle, Int, Int],
             ret: R::FutureInt,
         }),
-        (
-            NativeStdlibModule::CryptoTls,
-            "generate_self_signed_json" | "generateSelfSignedJson",
-        ) => Some(StdlibCallSpec {
-            symbol: "adesh_std_tls_generate_self_signed_json",
-            args: &[Handle],
-            ret: R::String,
-        }),
+        (NativeStdlibModule::CryptoTls, "generate_self_signed_json" | "generateSelfSignedJson") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_generate_self_signed_json",
+                args: &[Handle],
+                ret: R::String,
+            })
+        }
         (NativeStdlibModule::Http, "gzip_compress" | "gzipCompress") => Some(StdlibCallSpec {
             symbol: "adesh_std_http_gzip_compress",
             args: &[Handle],
@@ -5812,6 +5915,42 @@ impl<'a> FunctionLoweringContext<'a> {
         method: &str,
         args: &[HirExpr],
     ) -> Option<StdlibCallSpec> {
+        use StdlibArgKind::{Handle, Int};
+        use StdlibRetKind as R;
+        // ATP listen/connect/send overloads by arity.
+        if module == NativeStdlibModule::Atp {
+            match (method, args.len()) {
+                ("listen" | "listen_host_port" | "listenHostPort", 2) => {
+                    return Some(StdlibCallSpec {
+                        symbol: "adesh_std_atp_listen_host_port",
+                        args: &[Handle, Int],
+                        ret: R::Int,
+                    });
+                }
+                ("connect" | "connect_host_port" | "connectHostPort", 2) => {
+                    return Some(StdlibCallSpec {
+                        symbol: "adesh_std_atp_connect_host_port",
+                        args: &[Handle, Int],
+                        ret: R::Int,
+                    });
+                }
+                ("send", 2) => {
+                    return Some(StdlibCallSpec {
+                        symbol: "adesh_std_atp_send",
+                        args: &[Int, Handle],
+                        ret: R::Int,
+                    });
+                }
+                ("send", 3) => {
+                    return Some(StdlibCallSpec {
+                        symbol: "adesh_std_atp_send_ex",
+                        args: &[Int, Handle, Int],
+                        ret: R::Int,
+                    });
+                }
+                _ => {}
+            }
+        }
         let arg0_is_float = args
             .first()
             .and_then(|a| self.infer_expr_type(a))
@@ -14963,6 +15102,17 @@ fn load_imported_module_hir(src: &str, file_path: &Path) -> Result<HirModule, St
     Ok(hir)
 }
 
+/// True when `stmt` is solely `main();` / `main()` — the common script trailer
+/// that must not be inlined into the body of `fn main` itself.
+fn is_bare_main_invocation(stmt: &HirStmt) -> bool {
+    match stmt {
+        HirStmt::Expr(HirExpr::Call(callee, args, _)) if args.is_empty() => {
+            matches!(callee.as_ref(), HirExpr::LoadVar(name) if name == "main")
+        }
+        _ => false,
+    }
+}
+
 fn resolve_hir_module_imports(
     hir: &mut HirModule,
     base_dir: Option<&Path>,
@@ -15504,10 +15654,21 @@ fn lower_hir_module_internal(
         async_functions,
     });
 
+    // Top-level statements run as prologue of `fn main`. Skip a bare
+    // `main();` call — scripts often end with that for the Interpreter, and
+    // injecting it into `main` itself would recurse until the stack overflows
+    // under the adesh native JIT / AOT entry path.
+    let main_init_stmts: Vec<HirStmt> = hir
+        .statements
+        .iter()
+        .filter(|stmt| !is_bare_main_invocation(stmt))
+        .cloned()
+        .collect();
+
     // Lower user functions
     for hir_func in &hir.functions {
         let init_stmts: &[HirStmt] = if hir_func.name == "main" {
-            &hir.statements
+            &main_init_stmts
         } else {
             &[]
         };
