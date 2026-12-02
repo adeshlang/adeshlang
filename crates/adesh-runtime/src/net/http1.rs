@@ -24,7 +24,7 @@ use crate::net::http_ecosystem::{
 };
 use crate::net::http2::{Http2Client, serve_h2_connection};
 use crate::net::http3::Http3Client;
-use crate::net::pool::{ConnectionPool, PoolConfig, PoolKey};
+use crate::net::pool::{ActiveSlotGuard, ConnectionPool, PoolConfig, PoolKey};
 use crate::net::tcp_udp::{TcpConnection, TcpServer};
 use crate::net::tls::{
     AsyncTlsListener, AsyncTlsStream, NetStream, TlsClientConfig, TlsServerConfig,
@@ -1726,8 +1726,8 @@ impl HttpClient {
 
         // Retry once if a reused pooled connection was closed concurrently by the server.
         for attempt in 0..2 {
+            let slot = ActiveSlotGuard::new(Arc::clone(&self.pool))?;
             let (mut stream, created_at, reused) = if attempt == 0 {
-                self.pool.acquire_active_slot()?;
                 if let Some(co) = self.pool.checkout(&key) {
                     (co.stream, co.created_at, true)
                 } else {
@@ -1735,18 +1735,17 @@ impl HttpClient {
                     match self.dial_stream(url, connect_timeout, cancel).await {
                         Ok(s) => (s, Instant::now(), false),
                         Err(e) => {
-                            self.pool.release_active_slot();
+                            slot.release();
                             return Err(e);
                         }
                     }
                 }
             } else {
-                self.pool.acquire_active_slot()?;
                 self.pool.record_miss(&url.host);
                 match self.dial_stream(url, connect_timeout, cancel).await {
                     Ok(s) => (s, Instant::now(), false),
                     Err(e) => {
-                        self.pool.release_active_slot();
+                        slot.release();
                         return Err(e);
                     }
                 }
@@ -1756,7 +1755,7 @@ impl HttpClient {
             if self.config.version_policy == HttpVersionPolicy::Auto
                 && stream.alpn_protocol().as_deref() == Some("h2")
             {
-                self.pool.release_active_slot();
+                slot.release();
                 let scheme = if url.is_tls() { "https" } else { "http" };
                 let h2 = Http2Client::from_stream(stream, url.host_header(), scheme).await?;
                 if let Ok(mut g) = self.h2_sessions.lock() {
@@ -1786,7 +1785,8 @@ impl HttpClient {
             );
             let write_res = write_all_stream(&mut stream, &wire).await;
             if let Err(e) = write_res {
-                self.pool.release_active_slot();
+                slot.release();
+                drop(stream);
                 if reused && attempt == 0 {
                     continue;
                 }
@@ -1801,7 +1801,8 @@ impl HttpClient {
             let head_bytes = match head_res {
                 Ok(Some(b)) => b,
                 Ok(None) => {
-                    self.pool.release_active_slot();
+                    slot.release();
+                    drop(reader);
                     if reused && attempt == 0 {
                         continue;
                     }
@@ -1811,7 +1812,8 @@ impl HttpClient {
                     ));
                 }
                 Err(e) => {
-                    self.pool.release_active_slot();
+                    slot.release();
+                    drop(reader);
                     if reused && attempt == 0 {
                         continue;
                     }
@@ -1823,7 +1825,7 @@ impl HttpClient {
                 match parse_status_and_headers(&head_bytes) {
                     Ok(v) => v,
                     Err(e) => {
-                        self.pool.release_active_slot();
+                        slot.release();
                         return Err(e);
                     }
                 };
@@ -1831,7 +1833,7 @@ impl HttpClient {
                 match determine_body_framing(&resp_headers, false, Some(status), Some(method)) {
                     Ok(f) => f,
                     Err(e) => {
-                        self.pool.release_active_slot();
+                        slot.release();
                         return Err(e);
                     }
                 };
@@ -1841,7 +1843,7 @@ impl HttpClient {
             {
                 Ok(b) => b,
                 Err(e) => {
-                    self.pool.release_active_slot();
+                    slot.release();
                     return Err(e);
                 }
             };
@@ -1851,7 +1853,7 @@ impl HttpClient {
                 && framing != BodyFraming::UntilEof
                 && reader.buffered_len() == 0;
 
-            self.pool.release_active_slot();
+            slot.release();
             if keep_alive {
                 self.pool.put_back(key, reader.into_inner(), created_at);
             }
@@ -1884,6 +1886,8 @@ impl HttpClient {
         connect_timeout: Option<Duration>,
         cancel: Option<&AsyncCancellationToken>,
     ) -> NetResult<(NetStream, Instant)> {
+        // Slot is held by the caller via StreamingHttpResponse / send_chunked_upload
+        // release paths; acquire here and only release on dial failure.
         self.pool.acquire_active_slot()?;
         if let Some(co) = self.pool.checkout(key) {
             return Ok((co.stream, co.created_at));

@@ -2762,6 +2762,7 @@ impl LayoutEngine {
                         macho_binds.push(crate::macho::dynamic::MachODataBind {
                             va: place_va,
                             symbol: crate::macho::dynamic::TLV_BOOTSTRAP.to_string(),
+                            dylib: crate::os_router::OsApiRouter::MACHO_LIBSYSTEM.to_string(),
                             addend: reloc.addend,
                         });
                         continue;
@@ -2791,15 +2792,21 @@ impl LayoutEngine {
                     if reloc.kind == RelocationKind::Absolute64 {
                         let off = reloc.offset as usize;
                         if off + 8 <= merged.data.len() {
-                            let bind_name = macho_imports
+                            let (bind_name, bind_dylib) = macho_imports
                                 .iter()
                                 .find(|imp| imp.raw_name == reloc.symbol_name)
-                                .map(|imp| imp.bind_name.clone())
-                                .unwrap_or_else(|| format!("_{}", reloc.symbol_name));
+                                .map(|imp| (imp.bind_name.clone(), imp.dylib.clone()))
+                                .unwrap_or_else(|| {
+                                    (
+                                        format!("_{}", reloc.symbol_name),
+                                        crate::os_router::OsApiRouter::MACHO_LIBSYSTEM.to_string(),
+                                    )
+                                });
                             merged.data[off..off + 8].copy_from_slice(&0u64.to_le_bytes());
                             macho_binds.push(crate::macho::dynamic::MachODataBind {
                                 va: place_va,
                                 symbol: bind_name,
+                                dylib: bind_dylib,
                                 addend: reloc.addend,
                             });
                             continue;

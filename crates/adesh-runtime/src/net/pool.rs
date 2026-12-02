@@ -8,8 +8,8 @@
 //! - Clean pool shutdown closing all idle connections and releasing metrics accurately.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::net::diagnostics::{NetTraceCategory, global_net_metrics};
@@ -238,15 +238,26 @@ impl ConnectionPool {
     }
 
     /// Close the pool and immediately drop all idle connections.
+    ///
+    /// Each idle `NetStream` is dropped here so underlying `TcpConnection`s
+    /// decrement `active_connections` / open-TCP metrics and the peer sees FIN.
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
-        if let Ok(mut buckets) = self.buckets.lock() {
+        let drained: Vec<PooledEntry> = {
+            let Ok(mut buckets) = self.buckets.lock() else {
+                return;
+            };
+            let mut out = Vec::new();
             for (_, mut queue) in buckets.drain() {
-                while queue.pop_front().is_some() {
+                while let Some(entry) = queue.pop_front() {
                     self.dec_idle();
+                    out.push(entry);
                 }
             }
-        }
+            out
+        };
+        // Drop outside the lock so peer-close side effects cannot deadlock.
+        drop(drained);
     }
 
     pub fn stats(&self) -> PoolStats {
@@ -309,5 +320,39 @@ impl ConnectionPool {
 impl Drop for ConnectionPool {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// RAII guard that releases a pool active slot on drop unless explicitly disarmed.
+/// Ensures cancelled / mid-flight dropped request futures cannot leak `active_count`.
+pub struct ActiveSlotGuard {
+    pool: Arc<ConnectionPool>,
+    released: bool,
+}
+
+impl ActiveSlotGuard {
+    pub fn new(pool: Arc<ConnectionPool>) -> NetResult<Self> {
+        pool.acquire_active_slot()?;
+        Ok(Self {
+            pool,
+            released: false,
+        })
+    }
+
+    /// Release the slot now (e.g. before returning a stream to the idle pool).
+    pub fn release(mut self) {
+        if !self.released {
+            self.released = true;
+            self.pool.release_active_slot();
+        }
+    }
+}
+
+impl Drop for ActiveSlotGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.pool.release_active_slot();
+        }
     }
 }

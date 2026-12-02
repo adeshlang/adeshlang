@@ -210,8 +210,13 @@ fn bench_phase21_all_subsystems() {
             .snapshot()
             .pool_hits
             .saturating_sub(hits_before);
+        // Close idle pooled sockets so global active_connections returns to baseline
+        // before later bench stages (and before parallel stress tests sample metrics).
+        client_pooled.shutdown();
+        drop(client_no_pool);
         http_srv.initiate_shutdown();
         let _ = http_srv_task.await;
+        sleep(Duration::from_millis(20)).await;
         println!(
             "[BENCH] HTTP/1.1 avg: unpooled={http_np_us:.1} us, pooled={http_p_us:.1} us (reuse_hits={reuse_hits}, speedup={:.2}x)",
             http_np_us / http_p_us.max(1.0)
@@ -442,10 +447,12 @@ fn stress_100_concurrent_tcp_and_http_and_cancellation_cleanup() {
             assert_eq!(err.kind, NetworkErrorKind::Cancelled);
         }
 
-        client.pool().shutdown();
+        client.shutdown();
+        drop(client);
         http_srv.initiate_shutdown();
         let _ = http_srv_task.await;
-        sleep(Duration::from_millis(50)).await;
+        // Allow fire-and-forget keep-alive handlers to observe FIN / shutdown and Drop.
+        sleep(Duration::from_millis(100)).await;
 
         let after = global_net_metrics().snapshot();
         println!(

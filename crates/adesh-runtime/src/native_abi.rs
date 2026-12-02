@@ -347,6 +347,9 @@ pub fn is_native_closure(ptr: u64) -> bool {
 /// Call a function value (native closure or raw function pointer) with up
 /// to four integer-register arguments.
 pub fn call_callable(fp: usize, args: &[i64]) -> u64 {
+    if let Some(ret) = crate::interp_callbacks::try_invoke(fp, args) {
+        return ret;
+    }
     let mut a = [0u64; 4];
     for (slot, v) in a.iter_mut().zip(args) {
         *slot = *v as u64;

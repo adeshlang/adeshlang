@@ -105,7 +105,7 @@ pub use policy::{
     set_global_network_policy,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use pool::{CheckedOutStream, ConnectionPool, PoolConfig, PoolKey, PoolStats};
+pub use pool::{ActiveSlotGuard, CheckedOutStream, ConnectionPool, PoolConfig, PoolKey, PoolStats};
 #[cfg(not(target_arch = "wasm32"))]
 pub use tcp_udp::{MAX_UDP_DATAGRAM_BYTES, TcpConnection, TcpServer, UdpEndpoint, is_private_ip};
 #[cfg(not(target_arch = "wasm32"))]

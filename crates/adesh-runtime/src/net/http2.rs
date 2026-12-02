@@ -427,7 +427,25 @@ impl HpackCodec {
     }
 
     /// Decode an RFC 7541 HPACK header block.
+    ///
+    /// On any decode error the dynamic table is rolled back so a failed /
+    /// truncated block cannot leave compression state half-updated.
     pub fn decode(&mut self, block: &[u8]) -> NetResult<Vec<(String, String)>> {
+        let snapshot_dynamic = self.dynamic.clone();
+        let snapshot_size = self.dynamic_size;
+        let snapshot_max = self.max_dynamic_size;
+        match self.decode_in_place(block) {
+            Ok(headers) => Ok(headers),
+            Err(err) => {
+                self.dynamic = snapshot_dynamic;
+                self.dynamic_size = snapshot_size;
+                self.max_dynamic_size = snapshot_max;
+                Err(err)
+            }
+        }
+    }
+
+    fn decode_in_place(&mut self, block: &[u8]) -> NetResult<Vec<(String, String)>> {
         let mut pos = 0usize;
         let mut headers = Vec::new();
         while pos < block.len() {
@@ -954,6 +972,16 @@ impl Http2Client {
                 format!("invalid HTTP/2 method: '{method}'"),
             ));
         }
+        // Fail closed before allocating a stream / mutating HPACK state when the
+        // caller already cancelled. Mid-flight cancel still goes through RST_STREAM.
+        if let Some(tok) = cancel
+            && tok.is_cancelled()
+        {
+            global_net_metrics()
+                .cancelled_requests
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(NetworkError::cancelled("http2_request"));
+        }
         let stream_id = self.next_stream_id.fetch_add(2, Ordering::SeqCst);
         let (resp_tx, resp_rx) = oneshot();
         let cmd = ClientCmd::Request {
@@ -1084,6 +1112,12 @@ async fn run_h2_client_driver(
     let mut encoder = HpackCodec::new(4096);
     let mut decoder = HpackCodec::new(4096);
     let mut streams: HashMap<u32, PendingClientStream> = HashMap::new();
+    // Header-block fragments for streams that were reset/cancelled locally before
+    // the peer's in-flight HEADERS/CONTINUATION arrived. We must still feed them
+    // through the HPACK decoder (RFC 9113 §4.3) to keep compression state synced.
+    let mut orphan_header_blocks: HashMap<u32, Vec<u8>> = HashMap::new();
+    // CancelStream that raced ahead of its Request: skip encoding that request.
+    let mut pending_cancels: HashMap<u32, ()> = HashMap::new();
     let mut pending_pings: VecDeque<OneshotSender<NetResult<[u8; 8]>>> = VecDeque::new();
     let mut peer_max_frame_size = DEFAULT_MAX_FRAME_SIZE;
     let mut peer_initial_window = DEFAULT_INITIAL_WINDOW_SIZE as i64;
@@ -1101,6 +1135,7 @@ async fn run_h2_client_driver(
                         &mut stream,
                         &mut decoder,
                         &mut streams,
+                        &mut orphan_header_blocks,
                         &mut pending_pings,
                         &mut peer_max_frame_size,
                         &mut peer_initial_window,
@@ -1156,6 +1191,12 @@ async fn run_h2_client_driver(
                 body,
                 resp_tx,
             })) => {
+                // Cancel raced ahead of this Request: do not encode/send (avoids
+                // mutating the HPACK encoder for a stream that will never exist).
+                if pending_cancels.remove(&stream_id).is_some() {
+                    let _ = resp_tx.send(Err(NetworkError::cancelled("http2_stream")));
+                    continue;
+                }
                 let mut hpack_headers = vec![
                     (":method".to_string(), method),
                     (":path".to_string(), path),
@@ -1212,17 +1253,20 @@ async fn run_h2_client_driver(
                 streams.insert(stream_id, st);
             }
             DriverEvent::Cmd(Some(ClientCmd::CancelStream(sid))) => {
-                if let Some(mut st) = streams.remove(&sid)
-                    && let Some(tx) = st.resp_tx.take()
-                {
-                    let _ = tx.send(Err(NetworkError::cancelled("http2_stream")));
+                if let Some(mut st) = streams.remove(&sid) {
+                    if let Some(tx) = st.resp_tx.take() {
+                        let _ = tx.send(Err(NetworkError::cancelled("http2_stream")));
+                    }
+                    let _ = write_all_stream(
+                        &mut stream,
+                        &Http2Frame::rst_stream(sid, H2_CANCEL).encode(),
+                    )
+                    .await;
+                    let _ = stream.flush().await;
+                } else {
+                    // Request not registered yet — remember so we skip HPACK encode.
+                    pending_cancels.insert(sid, ());
                 }
-                let _ = write_all_stream(
-                    &mut stream,
-                    &Http2Frame::rst_stream(sid, H2_CANCEL).encode(),
-                )
-                .await;
-                let _ = stream.flush().await;
             }
             DriverEvent::Cmd(Some(ClientCmd::Ping(data, tx))) => {
                 pending_pings.push_back(tx);
@@ -1277,6 +1321,7 @@ async fn handle_client_inbound_frame(
     stream: &mut NetStream,
     decoder: &mut HpackCodec,
     streams: &mut HashMap<u32, PendingClientStream>,
+    orphan_header_blocks: &mut HashMap<u32, Vec<u8>>,
     pending_pings: &mut VecDeque<OneshotSender<NetResult<[u8; 8]>>>,
     peer_max_frame_size: &mut usize,
     peer_initial_window: &mut i64,
@@ -1387,6 +1432,18 @@ async fn handle_client_inbound_frame(
                 {
                     complete_client_stream(done_st);
                 }
+            } else {
+                // Stream already gone (local RST / completed): still consume the
+                // header block so the connection HPACK decoder stays in sync with
+                // the peer encoder (RFC 9113 §4.3 / RFC 7541).
+                let buf = orphan_header_blocks.entry(frame.stream_id).or_default();
+                buf.extend_from_slice(frag);
+                if end_headers {
+                    let block = orphan_header_blocks
+                        .remove(&frame.stream_id)
+                        .unwrap_or_default();
+                    let _ = decoder.decode(&block)?;
+                }
             }
         }
         FRAME_DATA => {
@@ -1418,6 +1475,7 @@ async fn handle_client_inbound_frame(
                 frame.payload[2],
                 frame.payload[3],
             ]);
+            orphan_header_blocks.remove(&frame.stream_id);
             if let Some(mut st) = streams.remove(&frame.stream_id)
                 && let Some(tx) = st.resp_tx.take()
             {

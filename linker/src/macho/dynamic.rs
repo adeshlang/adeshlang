@@ -126,13 +126,18 @@ pub struct MachOExport {
 
 /// A non-lazy data bind the layout stage produced but the writer cannot
 /// synthesize itself: `(virtual address of the pointer slot, bind symbol,
-/// addend)`. Today this is exactly the TLV descriptor thunk fields that point
-/// at `__tlv_bootstrap`; the slot lives in `__DATA`, so the writer maps the VA
-/// to `(segment_index, offset)` when it emits the bind stream.
+/// dylib install name, addend)`. Covers TLV descriptor thunks (`__tlv_bootstrap`
+/// from libSystem) and Absolute64 imports of framework CFString constants
+/// (`kSec*`, `kCF*`, …). The slot lives in `__DATA`, so the writer maps the VA
+/// to `(segment_index, offset)` and stamps the two-level-namespace ordinal of
+/// `dylib` into the bind stream.
 #[derive(Debug, Clone)]
 pub struct MachODataBind {
     pub va: u64,
     pub symbol: String,
+    /// Absolute install name of the dylib / framework that exports `symbol`
+    /// (e.g. `/usr/lib/libSystem.B.dylib`, Security.framework).
+    pub dylib: String,
     pub addend: i64,
 }
 
