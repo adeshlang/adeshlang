@@ -1,0 +1,18 @@
+// AdeshLang-native UDP roundtrip (Phase 21.x)
+// Run: adesh test tests/adesh/net/05_udp_roundtrip.test.adesh
+
+import "std:net" as net;
+
+export async test fn test_udp_echo() {
+    let server = net.udp_bind_addr("127.0.0.1:0");
+    let port = net.udp_socket_port(server);
+    let client = net.udp_bind_addr("127.0.0.1:0");
+
+    let _ = await net.udp_send_to(client, "127.0.0.1:" + port, "udp-21x", 0);
+    let rx = await net.udp_recv_from(server, 64, 5000, 0);
+    // rx format is implementation-defined; assert payload presence
+    assert_eq(str(rx).includes("udp-21x"), true);
+
+    let _ = net.udp_close(client);
+    let _ = net.udp_close(server);
+}
