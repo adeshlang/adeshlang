@@ -32,9 +32,10 @@ jobs:
     name: Light checks
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-22.04
-    # Phase 20+21+21.x host smokes routinely exceed 25m on cold sccache.
+    # Phase 20+21+21.x host smokes routinely exceed 45m on cold sccache /
+    # busy runners (main push after #57 hit job timeout mid Phase 20).
     # CANCELLED-by-timeout must not be treated as PASS.
-    timeout-minutes: 45
+    timeout-minutes: 90
     # sccache-action exports RUSTC_WRAPPER + SCCACHE_GHA_* onto GITHUB_ENV;
     # do not set RUSTC_WRAPPER at job scope before the binary exists (that
     # caused 0% hit / write-error storms on the Mach-O gates).
@@ -102,32 +103,33 @@ jobs:
           cargo test --test native_phase19_win64_seh_test -- --nocapture --test-threads=1
 
       # Phase 20: Native async runtime, coroutine lowering, NJIT/AOT/WASM parity & diagnostics, and CLI CFG E0502 regressions.
+      # Per-suite wall clocks prevent a hung test from burning the whole Light job (CANCELLED ≠ PASS).
       - name: Host smoke (Phase 20 async E2E, parity & CLI exception CFG)
         run: |
-          cargo test --test phase20_async_e2e_test -- --nocapture --test-threads=1
-          cargo test --test phase20_backend_parity_test -- --nocapture --test-threads=1
-          cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
+          timeout 25m cargo test --test phase20_async_e2e_test -- --nocapture --test-threads=1
+          timeout 15m cargo test --test phase20_backend_parity_test -- --nocapture --test-threads=1
+          timeout 10m cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
 
       # Phase 21: Production networking runtime, backend parity (Interpreter/NJIT/AOT/WASM), and verified examples.
       - name: Host smoke (Phase 21 networking runtime & backend parity)
         run: |
-          cargo test -p adesh-runtime --test phase21_foundation_tests --test phase21_web_protocols_tests --test phase21_benchmarks_test -- --nocapture --test-threads=1
-          cargo test --test phase21_backend_parity_test -- --nocapture --test-threads=1
+          timeout 20m cargo test -p adesh-runtime --test phase21_foundation_tests --test phase21_web_protocols_tests --test phase21_benchmarks_test -- --nocapture --test-threads=1
+          timeout 15m cargo test --test phase21_backend_parity_test -- --nocapture --test-threads=1
 
       # Phase 21.x: Browser host Fetch/WebSocket bridge + WASI/WASM diagnostics.
       # CANCELLED/SKIPPED must never be treated as PASS in certification reports.
       - name: Host smoke (Phase 21.x WASM/WASI host bridge)
         run: |
-          cargo test -p adesh-runtime --lib target_caps -- --nocapture
-          cargo build --bin adesh
+          timeout 5m cargo test -p adesh-runtime --lib target_caps -- --nocapture
+          timeout 10m cargo build --bin adesh
           # Install JS deps before Rust host tests (host_selftest imports `ws`).
           cd examples/phase-21x-wasm
           npm ci
           npx playwright install --with-deps chromium
           cd ../..
-          cargo test --test phase21x_wasm_host_test -- --nocapture --test-threads=1
+          timeout 15m cargo test --test phase21x_wasm_host_test -- --nocapture --test-threads=1
           cd examples/phase-21x-wasm
-          npm test
+          timeout 10m npm test
 
       - name: Display sccache stats
         if: always()
@@ -139,10 +141,10 @@ jobs:
     name: Workspace checks
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-22.04
-    # Full `cargo test --workspace` plus Phase 20/21 suites routinely exceeds 45m
-    # when sccache is read-only (0% hit). CANCELLED-by-timeout must not be treated
-    # as PASS for Phase 21.x certification.
-    timeout-minutes: 90
+    # Full `cargo test --workspace` plus Phase 19/20/21 suites routinely exceeds
+    # 90m on cold sccache (main push after #57 CANCELLED mid integration suites).
+    # CANCELLED-by-timeout must not be treated as PASS for Phase 21.x certification.
+    timeout-minutes: 150
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

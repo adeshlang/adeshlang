@@ -1,19 +1,23 @@
 version: 2
 updates:
-  # ARO desktop (Tauri) Rust dependencies.
-  #
-  # glib is pinned to the 0.18.x stack transitively by Tauri 2.x
-  # (tauri -> muda / tao / tauri-runtime-wry / wry -> gtk 0.18).
-  # GHSA-wrw7-89jp-8q8g (unsound VariantStrIter::impl_get) is only fixed
-  # in glib 0.20.0, which is not reachable anywhere in the Tauri 2
-  # dependency graph — Dependabot therefore fails with "unknown error"
-  # when it tries to bump it. Ignore versions below 0.20 until Tauri 3
-  # (gtk4) ships; the affected GVariant string-iterator API is not used
-  # by the ARO desktop app.
+  # Root Cargo workspace (covers crates/* that inherit workspace.lints).
   - package-ecosystem: "cargo"
-    directory: "/ARO/desktop/src-tauri"
+    directory: "/"
     schedule:
       interval: "weekly"
-    ignore:
-      - dependency-name: "glib"
-        versions: ["< 0.20"]
+    open-pull-requests-limit: 5
+
+  # NOTE: Do NOT enable cargo updates for `/ARO/desktop/src-tauri`.
+  # That crate declares a nested `[workspace]` but path-depends on root
+  # workspace members (`adesh-monitor-*`) that inherit `workspace.lints`.
+  # Dependabot's isolated checkout cannot resolve those manifests
+  # (`dependency_file_not_resolvable` for cookie/glib) and posts a failing
+  # "Dependabot" check on main. Tauri/glib bumps stay manual until the
+  # desktop crate joins the root workspace (or Tauri 3/gtk4 lands glib≥0.20).
+
+  # VS Code extension npm deps (prior Dependabot failures on minimatch/glob).
+  - package-ecosystem: "npm"
+    directory: "/als-vscode"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
