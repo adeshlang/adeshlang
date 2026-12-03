@@ -172,11 +172,7 @@ fn verify_all_phase21_networking_examples_end_to_end() {
             "echo1=msg-one\necho2=msg-two",
             "WASI-NET-E001",
         ),
-        (
-            "04-udp-client",
-            "udp_sent=16\nudp_recv=ok",
-            "WASI-NET-E001",
-        ),
+        ("04-udp-client", "udp_sent=16\nudp_recv=ok", "WASI-NET-E001"),
         ("05-udp-server", "udp_server_echo=ok", "WASI-NET-E001"),
         (
             "06-dns-lookup",

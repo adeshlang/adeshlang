@@ -20,7 +20,10 @@ fn host_bridge_selftest_passes() {
             .current_dir(&wasm_dir)
             .status()
             .expect("npm must be available to install Phase 21.x host deps");
-        assert!(npm.success(), "npm ci in examples/phase-21x-wasm must succeed");
+        assert!(
+            npm.success(),
+            "npm ci in examples/phase-21x-wasm must succeed"
+        );
     }
     let status = Command::new("node")
         .arg("host_selftest.mjs")
