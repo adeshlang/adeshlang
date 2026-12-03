@@ -22,4 +22,5 @@ timeout_code=ok
 ## Configuration & Platform Notes
 
 - Uses a local delayed endpoint (`127.0.0.1:0`) with a 400 ms server delay and 50 ms client timeout.
-- Supported on Linux, macOS, and Windows across Native AOT, NJIT, and Interpreter; rejected on WASM (`WASM-NET-E001`).
+- Supported on Linux, macOS, and Windows across Native AOT, NJIT, and Interpreter.
+  Reads timeout codes via host-bridged `std:net:diagnostics.last_error` (WASM/WASI compile OK).

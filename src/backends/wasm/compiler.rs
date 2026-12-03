@@ -4855,14 +4855,16 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     "".into(),
                 ));
             }
-            // HTTP / WebSocket are host-bridged on Env and WASI (Phase 21.x).
-            // Raw TCP/UDP/DNS/TLS/ATP remain unavailable on WASM ABIs (no OS sockets).
+            // HTTP / WebSocket / net diagnostics are host-bridged on Env and WASI
+            // (Phase 21.x). Raw TCP/UDP/DNS/TLS/ATP remain unavailable (no OS sockets).
             let host_bridged_ok = matches!(
                 path,
                 "std:http"
                     | "std::http"
                     | "std:websocket"
                     | "std::websocket"
+                    | "std:net:diagnostics"
+                    | "std::net::diagnostics"
                     | "HTTP"
                     | "Http"
                     | "http"
@@ -4875,8 +4877,6 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     | "std::net"
                     | "std:net:dns"
                     | "std::net::dns"
-                    | "std:net:diagnostics"
-                    | "std::net::diagnostics"
                     | "std:crypto:tls"
                     | "std::crypto::tls"
                     | "std:atp"

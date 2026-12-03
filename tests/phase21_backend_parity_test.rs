@@ -518,12 +518,12 @@ fn wasm_rejects_phase21_os_networking_modules_with_structured_error() {
     let dir = tempdir().expect("tempdir");
     // WASI Preview 1: precise WASI-NET codes (Phase 21.x). Do not accept legacy
     // WASM-ASYNC-E001 for `std:net` — that conflated OS-async bans with sockets.
-    // Raw OS sockets/TLS remain unavailable. HTTP/WebSocket are host-bridged.
+    // Raw OS sockets/TLS remain unavailable. HTTP/WebSocket/diagnostics are
+    // host-bridged (compile succeeds below).
     for (module, expected_code) in [
         ("std:net", "WASI-NET-E001"),
         ("std:net:dns", "WASI-NET-E001"),
         ("std:crypto:tls", "WASI-NET-E001"),
-        ("std:net:diagnostics", "WASI-NET-E001"),
     ] {
         let src = format!("import \"{module}\" as m;\nfn main() {{ print(1); }}\n");
         let file = dir.path().join("prog.adesh");
@@ -550,7 +550,7 @@ fn wasm_rejects_phase21_os_networking_modules_with_structured_error() {
             "WASM error for `{module}` missing `{expected_code}`:\n{combined}"
         );
     }
-    for module in ["std:http", "std:websocket"] {
+    for module in ["std:http", "std:websocket", "std:net:diagnostics"] {
         let src = format!("import \"{module}\" as m;\nfn main() {{ print(1); }}\n");
         let file = dir.path().join("prog_ok.adesh");
         let out_wasm = dir.path().join("prog_ok.wasm");

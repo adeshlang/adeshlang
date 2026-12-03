@@ -27,7 +27,7 @@ Status legend (strictly evidence-based):
 | **WebSocket server (`std:websocket`)** | Fully supported (Verified) | Fully supported (Verified) | Fully supported (Verified) | Unsupported (`WASM-NET-E001`) |
 | **Connection pooling (`std:http`)** | Fully supported (Verified) | Fully supported (Verified) | Fully supported (Verified) | Host-dependent (browser-managed) |
 | **Cancellation & timeouts (`std:async` + `std:net`)** | Fully supported (Verified) | Fully supported (Verified) | Fully supported (Verified) | Host-dependent (`AbortController` in `adesh-wasm`) |
-| **Network diagnostics (`std:net:diagnostics`)** | Fully supported (Verified) | Fully supported (Verified) | Fully supported (Verified) | Unsupported (`WASM-NET-E001`) |
+| **Network diagnostics (`std:net:diagnostics`)** | Fully supported (Verified) | Fully supported (Verified) | Fully supported (Verified) | Host-bridged (Phase 21.x; compile OK on Env/WASI) |
 
 **Backend parity test evidence:** `tests/phase21_backend_parity_test.rs` (9/9 passing across Interpreter, NJIT, Standalone AOT, and WASM/WASI structured rejection) and `tests/phase21_examples_test.rs` (26/26 examples verified across Interpreter/NJIT/AOT + WASM rejection).
 

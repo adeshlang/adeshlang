@@ -53,6 +53,6 @@ cargo test --test phase21_examples_test
 | 21 | `21-concurrent-http-requests` | Concurrent asynchronous HTTP requests fanned out in parallel | `std:http` |
 | 22 | `22-async-networking` | Integrated `std:async` timers/channels with `std:net` + `std:http` | `std:async`, `std:net`, `std:http` |
 | 23 | `23-request-cancellation` | Cancellation tokens aborting HTTP requests with `NET-E018` | `std:async`, `std:http`, `std:net` |
-| 24 | `24-request-timeouts` | Connect, read, and HTTP request timeout handling | `std:http`, `std:net` |
+| 24 | `24-request-timeouts` | Connect, read, and HTTP request timeout handling | `std:http`, `std:net:diagnostics` |
 | 25 | `25-network-diagnostics` | Structured metrics snapshot JSON, counters, and opt-in tracing | `std:net:diagnostics`, `std:http` |
 | 26 | `26-atp-loopback` | ATP identity/handshake loopback over the native ATP stack | `ATP` / `std:atp` |
