@@ -1,5 +1,5 @@
 import "std:http" as http;
-import "std:net" as net;
+import "std:net:diagnostics" as diag;
 
 async fn main() {
     let router = http.server_new();
@@ -12,7 +12,7 @@ async fn main() {
     let req = http.request_new("GET", url);
     let _ = http.request_timeout(req, 50);
     let r = await http.request_send(cli, req, 0);
-    let err = net.last_error();
+    let err = diag.last_error();
 
     let _ = http.client_close(cli);
     let _ = http.server_shutdown(srv);

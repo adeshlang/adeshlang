@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>AdeshLang Phase 21.x — CORS diagnostic</title>
+</head>
+<body>
+  <h1>CORS failure → WASM-NET-E003</h1>
+  <div id="log">running…</div>
+  <script src="../../host/adesh_browser_net.js"></script>
+  <script>
+    (async () => {
+      const log = document.getElementById('log');
+      try {
+        // Force a CORS-like failure by stubbing fetch to throw the browser TypeError shape.
+        const realFetch = globalThis.fetch;
+        globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+        let hit = false;
+        try {
+          await AdeshBrowserNet.httpRequest({ method: 'GET', url: 'https://example.invalid/cors' });
+        } catch (e) {
+          hit = e.code === 'WASM-NET-E003';
+          log.textContent = hit ? ('BR-HTTP-07 PASS ' + e.message) : ('FAIL bad code ' + e);
+        } finally {
+          globalThis.fetch = realFetch;
+        }
+        document.title = hit ? 'PASS' : 'FAIL';
+      } catch (e) {
+        log.textContent = 'FAIL ' + e;
+        document.title = 'FAIL';
+      }
+    })();
+  </script>
+</body>
+</html>

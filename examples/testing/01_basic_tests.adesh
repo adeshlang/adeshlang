@@ -31,7 +31,8 @@ test fn test_with_message() {
 test fn test_strings() {
     let name = "Adesh";
     assert_eq(name, "Adesh");
-    assert_ne(name, "Python");
+    let other = "Adesh";
+    assert_ne(other, "Python");
 }
 
 // Test boolean operations

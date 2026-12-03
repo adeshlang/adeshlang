@@ -1,0 +1,12 @@
+// Target: Browser WASM / WASI Preview 1
+// Purpose: Prove raw TCP imports are refused with a structured diagnostic.
+//
+// Compile (must FAIL):
+//   adesh build --target wasm32-unknown-unknown examples/phase-21x-wasm/browser/unsupported-tcp/main.adesh
+// Expected diagnostic contains: WASM-NET-E001 (browser) or WASI-NET-E001 (WASI P1)
+
+import "std:net" as net;
+
+fn main() {
+    print("unreachable");
+}

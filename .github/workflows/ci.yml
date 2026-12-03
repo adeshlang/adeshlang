@@ -112,6 +112,21 @@ jobs:
           cargo test -p adesh-runtime --test phase21_foundation_tests --test phase21_web_protocols_tests --test phase21_benchmarks_test -- --nocapture --test-threads=1
           cargo test --test phase21_backend_parity_test -- --nocapture --test-threads=1
 
+      # Phase 21.x: Browser host Fetch/WebSocket bridge + WASI/WASM diagnostics.
+      # CANCELLED/SKIPPED must never be treated as PASS in certification reports.
+      - name: Host smoke (Phase 21.x WASM/WASI host bridge)
+        run: |
+          cargo test -p adesh-runtime --lib target_caps -- --nocapture
+          cargo build --bin adesh
+          # Install JS deps before Rust host tests (host_selftest imports `ws`).
+          cd examples/phase-21x-wasm
+          npm ci
+          npx playwright install --with-deps chromium
+          cd ../..
+          cargo test --test phase21x_wasm_host_test -- --nocapture --test-threads=1
+          cd examples/phase-21x-wasm
+          npm test
+
       - name: Display sccache stats
         if: always()
         run: sccache --show-stats
@@ -122,7 +137,10 @@ jobs:
     name: Workspace checks
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    # Full `cargo test --workspace` plus Phase 20/21 suites routinely exceeds 45m
+    # when sccache is read-only (0% hit). CANCELLED-by-timeout must not be treated
+    # as PASS for Phase 21.x certification.
+    timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -254,7 +272,9 @@ jobs:
     name: Mach-O dyld gate (${{ matrix.target }})
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # macos-15-intel + Phase 20/21 suites can exceed 40m on cold cache.
+    # CANCELLED-by-timeout must not be treated as PASS (Phase 21.x cert).
+    timeout-minutes: 75
     # Persist registry+target even on failure (Phase 13 used to leave the
     # next push cold). sccache-action owns RUSTC_WRAPPER via GITHUB_ENV.
     strategy:

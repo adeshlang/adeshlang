@@ -1,0 +1,24 @@
+// AdeshLang-native stdlib pack — maps / JSON (Phase 21.x)
+// Run: adesh test tests/adesh/stdlib/03_map_set_json.test.adesh
+
+export test fn test_object_has_key() {
+    let o = { "a": 1, "b": 2 };
+    assert_eq(hasKey(o, "a"), true);
+    assert_eq(hasKey(o, "missing"), false);
+}
+
+export test fn test_array_map_like() {
+    let xs: [i32] = [1, 2, 3];
+    assert_eq(xs.len(), 3);
+    assert_eq(xs[0] + xs[2], 4);
+}
+
+export test fn test_json_roundtrip() {
+    let text = `
+{"n":21,"ok":true}
+`;
+    let obj = JSON.parse(text);
+    assert_eq(hasKey(obj, "n"), true);
+    assert_eq(obj["n"], 21);
+    assert_eq(obj["ok"], true);
+}

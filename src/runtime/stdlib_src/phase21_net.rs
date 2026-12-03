@@ -869,6 +869,14 @@ pub fn build_websocket_namespace() -> Value {
 pub fn build_diagnostics_namespace() -> Value {
     use adesh_runtime::net::c_abi::*;
     let mut m: StringMap<Value> = StringMap::default();
+    // Thread-local last-error helpers (also on `std:net`) so WASM/WASI
+    // programs can read NET-E### codes without importing raw sockets.
+    insert_fn(&mut m, &["last_error", "lastError"], |_, _| {
+        Ok(handle_to_str(adesh_net_last_error()))
+    });
+    insert_fn(&mut m, &["clear_error", "clearError"], |_, _| {
+        Ok(Value::I64(adesh_net_clear_error()))
+    });
     insert_fn(&mut m, &["snapshot_json", "snapshotJson"], |_, _| {
         Ok(handle_to_str(adesh_net_diag_snapshot_json()))
     });

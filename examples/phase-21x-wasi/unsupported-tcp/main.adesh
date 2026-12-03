@@ -1,0 +1,11 @@
+// Target: WASI Preview 1
+// Purpose: raw TCP (std:net) must fail with WASI-NET-E001.
+//
+//   adesh build --target wasm32-wasi examples/phase-21x-wasi/unsupported-tcp/main.adesh
+// Expected: WASI-NET-E001
+
+import "std:net" as net;
+
+fn main() {
+    print("unreachable");
+}

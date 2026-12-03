@@ -349,6 +349,8 @@ async fn main() {
 
 #[test]
 fn wasm_rejects_os_async_modules_and_spawn_with_structured_error() {
+    // Phase 21.x: `std:net` on WASI P1 uses precise WASI-NET-E001 (not WASM-ASYNC-E001).
+    // OS async modules / spawn still use WASM-ASYNC-E001.
     let cases = [
         (
             "std:net",
@@ -358,6 +360,7 @@ async fn main() {
     let _ = net.udp_bind(0);
 }
 "#,
+            "WASI-NET-E001",
         ),
         (
             "std:async",
@@ -367,6 +370,7 @@ async fn main() {
     await rt.sleep_ms(1);
 }
 "#,
+            "WASM-ASYNC-E001",
         ),
         (
             "spawn",
@@ -376,10 +380,11 @@ async fn main() {
     let _ = spawn work();
 }
 "#,
+            "WASM-ASYNC-E001",
         ),
     ];
 
-    for (label, src) in cases {
+    for (label, src, expected_code) in cases {
         let dir = tempdir().expect("tempdir");
         let file = dir.path().join("prog.adesh");
         let wasm = dir.path().join("prog.wasm");
@@ -401,8 +406,8 @@ async fn main() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            combined.contains("WASM-ASYNC-E001"),
-            "expected structured WASM-ASYNC-E001 diagnostic for `{label}`, got:\n{combined}"
+            combined.contains(expected_code),
+            "expected structured {expected_code} diagnostic for `{label}`, got:\n{combined}"
         );
     }
 }

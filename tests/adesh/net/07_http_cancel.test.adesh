@@ -1,0 +1,14 @@
+// Cancellation / close race (Phase 21.x)
+import "std:http" as http;
+
+export async test fn test_http_response_close_is_idempotent() {
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /x", 200, "x");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let port = http.server_port(srv);
+    let resp = await http.get("http://127.0.0.1:" + port + "/x");
+    assert_eq(http.response_status(resp), 200);
+    let _ = http.response_close(resp);
+    let _ = http.response_close(resp);
+    let _ = http.server_shutdown(srv);
+}

@@ -1,0 +1,24 @@
+// AdeshLang project test entry (Phase 21.x)
+// Run: adesh test
+// Parent std:* imports are required so imported packs resolve networking modules.
+
+import "std:http" as http;
+import "std:net" as net;
+import "std:net:dns" as dns;
+import "std:websocket" as ws;
+
+import "./adesh/stdlib/01_array_basics.test.adesh" as stdlib_arrays;
+import "./adesh/stdlib/02_string_basics.test.adesh" as stdlib_strings;
+import "./adesh/stdlib/03_map_set_json.test.adesh" as stdlib_json;
+import "./adesh/stdlib/04_time_encoding.test.adesh" as stdlib_encoding;
+import "./adesh/stdlib/05_async_basics.test.adesh" as stdlib_async;
+import "./adesh/stdlib/06_collections_errors.test.adesh" as stdlib_collections;
+
+import "./adesh/net/01_http_loopback.test.adesh" as net_http;
+import "./adesh/net/02_dns_lookup.test.adesh" as net_dns;
+import "./adesh/net/03_tcp_echo.test.adesh" as net_tcp;
+import "./adesh/net/04_websocket_echo.test.adesh" as net_ws;
+import "./adesh/net/05_udp_roundtrip.test.adesh" as net_udp;
+
+import "./adesh/net_browser/01_capability_notes.test.adesh" as net_browser_caps;
+import "./adesh/net_wasi/01_capability_notes.test.adesh" as net_wasi_caps;

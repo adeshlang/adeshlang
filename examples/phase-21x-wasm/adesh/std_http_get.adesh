@@ -1,0 +1,14 @@
+// Target: Browser WASM Env
+// Purpose: std:http OOP lowered onto host ABI (http.get / response_*)
+// Test IDs: BR-HTTP-STD-01
+
+import "std:http" as http;
+
+fn main() {
+    let resp = http.get("data:text/plain,std-http-ok");
+    print("status=");
+    print(http.response_status(resp));
+    print(" body=");
+    print(http.response_body(resp));
+    let _ = http.response_close(resp);
+}

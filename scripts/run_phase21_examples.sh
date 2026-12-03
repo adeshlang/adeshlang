@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Compile and execute all 25 Phase 21 networking examples locally across
+# Compile and execute all 26 Phase 21 networking examples locally across
 # Native AOT (`adesh build` -> ADOB -> `adeshlink`), NJIT, and Interpreter.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

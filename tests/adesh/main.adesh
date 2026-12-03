@@ -1,0 +1,19 @@
+// Entry for: adesh test tests/adesh
+import "std:http" as http;
+import "std:net" as net;
+import "std:net:dns" as dns;
+import "std:websocket" as ws;
+
+import "./stdlib/01_array_basics.test.adesh" as stdlib_arrays;
+import "./stdlib/02_string_basics.test.adesh" as stdlib_strings;
+import "./stdlib/03_map_set_json.test.adesh" as stdlib_json;
+import "./stdlib/04_time_encoding.test.adesh" as stdlib_encoding;
+import "./stdlib/05_async_basics.test.adesh" as stdlib_async;
+import "./stdlib/06_collections_errors.test.adesh" as stdlib_collections;
+import "./net/01_http_loopback.test.adesh" as net_http;
+import "./net/02_dns_lookup.test.adesh" as net_dns;
+import "./net/03_tcp_echo.test.adesh" as net_tcp;
+import "./net/04_websocket_echo.test.adesh" as net_ws;
+import "./net/05_udp_roundtrip.test.adesh" as net_udp;
+import "./net_browser/01_capability_notes.test.adesh" as net_browser_caps;
+import "./net_wasi/01_capability_notes.test.adesh" as net_wasi_caps;

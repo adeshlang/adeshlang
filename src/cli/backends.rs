@@ -1040,8 +1040,8 @@ pub fn run_with_wasm(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Result<(
             Err(format!("Wasm compilation failed: {e}"))
         }
     };
-    let _ = std::fs::remove_file(&wasm_path);
-    let _ = std::fs::remove_file(&js_path);
-    let _ = std::fs::remove_dir(&temp_dir);
+    // Host bridge files (adesh_net_abi.cjs + workers) are staged beside the
+    // loader; wipe the whole temp workspace rather than file-by-file.
+    let _ = std::fs::remove_dir_all(&temp_dir);
     result
 }

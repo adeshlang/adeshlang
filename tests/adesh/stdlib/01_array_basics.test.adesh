@@ -1,0 +1,15 @@
+// AdeshLang-native stdlib pack — arrays (Phase 21.x)
+// Run: adesh test tests/adesh/stdlib/01_array_basics.test.adesh
+
+export test fn test_len_push_index() {
+    let a: [i32] = [1, 2, 3];
+    assert_eq(a.len(), 3);
+    a.push(4);
+    assert_eq(a.len(), 4);
+    assert_eq(a[3], 4);
+}
+
+export test fn test_join() {
+    let a: [i32] = [10, 20];
+    assert_eq(a.join(","), "10,20");
+}

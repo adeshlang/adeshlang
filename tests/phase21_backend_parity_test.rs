@@ -516,13 +516,14 @@ async fn main() {
 #[test]
 fn wasm_rejects_phase21_os_networking_modules_with_structured_error() {
     let dir = tempdir().expect("tempdir");
+    // WASI Preview 1: precise WASI-NET codes (Phase 21.x). Do not accept legacy
+    // WASM-ASYNC-E001 for `std:net` — that conflated OS-async bans with sockets.
+    // Raw OS sockets/TLS remain unavailable. HTTP/WebSocket/diagnostics are
+    // host-bridged (compile succeeds below).
     for (module, expected_code) in [
-        ("std:net", "WASM-ASYNC-E001"),
-        ("std:net:dns", "WASM-NET-E001"),
-        ("std:crypto:tls", "WASM-NET-E001"),
-        ("std:http", "WASM-NET-E001"),
-        ("std:websocket", "WASM-NET-E001"),
-        ("std:net:diagnostics", "WASM-NET-E001"),
+        ("std:net", "WASI-NET-E001"),
+        ("std:net:dns", "WASI-NET-E001"),
+        ("std:crypto:tls", "WASI-NET-E001"),
     ] {
         let src = format!("import \"{module}\" as m;\nfn main() {{ print(1); }}\n");
         let file = dir.path().join("prog.adesh");
@@ -549,4 +550,49 @@ fn wasm_rejects_phase21_os_networking_modules_with_structured_error() {
             "WASM error for `{module}` missing `{expected_code}`:\n{combined}"
         );
     }
+    for module in ["std:http", "std:websocket", "std:net:diagnostics"] {
+        let src = format!("import \"{module}\" as m;\nfn main() {{ print(1); }}\n");
+        let file = dir.path().join("prog_ok.adesh");
+        let out_wasm = dir.path().join("prog_ok.wasm");
+        fs::write(&file, src).expect("write wasm test source");
+        let res = Command::new(adesh_bin())
+            .args(["build", "--target", "wasm32-unknown-wasi", "--quiet"])
+            .arg(&file)
+            .arg("-o")
+            .arg(&out_wasm)
+            .output()
+            .expect("spawn adesh wasm build");
+        assert!(
+            res.status.success(),
+            "host-bridged `{module}` must compile on WASI:\n{}{}",
+            String::from_utf8_lossy(&res.stdout),
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    // Browser Env ABI: raw OS sockets still refuse with WASM-NET-E001; std:http is allowed.
+    let browser_net = dir.path().join("browser_net.adesh");
+    let browser_out = dir.path().join("browser_net.wasm");
+    fs::write(
+        &browser_net,
+        "import \"std:net\" as m;\nfn main() { print(1); }\n",
+    )
+    .expect("write");
+    let res = Command::new(adesh_bin())
+        .args(["build", "--target", "wasm32-unknown-unknown", "--quiet"])
+        .arg(&browser_net)
+        .arg("-o")
+        .arg(&browser_out)
+        .output()
+        .expect("spawn adesh browser wasm build");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&res.stdout),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(!res.status.success(), "browser Env must refuse std:net");
+    assert!(
+        combined.contains("WASM-NET-E001"),
+        "browser Env std:net must be WASM-NET-E001:\n{combined}"
+    );
 }

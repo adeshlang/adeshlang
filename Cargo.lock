@@ -301,9 +301,11 @@ dependencies = [
  "toml",
  "unicode-width 0.2.0",
  "uuid",
+ "wasm-encoder 0.236.1",
  "wasmtime",
  "webpki-roots 0.26.11",
  "windows-sys 0.52.0",
+ "wit-parser",
  "x25519-dalek",
  "x509-parser",
  "zeroize",
@@ -5199,7 +5201,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0136791f7c95b1f6dd99f9cc786b91bb81c3800b639b3478e561ddb7be95e5f1"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

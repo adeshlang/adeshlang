@@ -125,7 +125,7 @@ See `docs/phase-21/PHASE_21_PLATFORM_MATRIX.md` and `docs/phase-21/PHASE_21_NATI
 ## 15–19. Test, Security, Stress & Benchmark Results
 
 - **Unit, integration, security & regression tests:** **1,572 passed, 0 failed** on Linux x86-64 (`docs/phase-21/PHASE_21_TEST_RESULTS.md`).
-- **25/25 networking examples:** Verified across Interpreter, NJIT, Standalone AOT (`adeshlink`), and structured WASM rejection (`docs/phase-21/PHASE_21_EXAMPLE_VERIFICATION.md`).
+- **26/26 networking examples:** Verified across Interpreter, NJIT, Standalone AOT (`adeshlink`), and structured WASM rejection (includes `26-atp-loopback`; see `docs/phase-21/PHASE_21_EXAMPLE_VERIFICATION.md` and Phase 21.x host Fetch docs).
 - **Release benchmarks & 100-conn stress test:** TCP `107.7 µs`, DNS warm cache `0.20 µs` (`2,301×` speedup), TLS 1.3 `355.6 µs`, HTTP/1.1 pooled `34.3 µs` (`2.35×` speedup), HTTP/2 32 multiplexed streams `50,072 req/s`, WebSocket `34,905 msg/s`, 100 TCP + 100 HTTP + 20 cancelled with `0` leaked sockets (`docs/phase-21/PHASE_21_BENCHMARKS.md`).
 
 ---
@@ -147,5 +147,5 @@ See `docs/phase-21/PHASE_21_PLATFORM_MATRIX.md` and `docs/phase-21/PHASE_21_NATI
 
 ## 25. Final Completion Decision
 
-- **Linux x86-64 (Interpreter, NJIT, Standalone Native AOT via `adeshlink`) + WASM Structured Rejection:** **COMPLETE AND VERIFIED** (all 25 examples, 1,572 tests, benchmarks, security audit, clippy, and formatting pass with zero failures).
+- **Linux x86-64 (Interpreter, NJIT, Standalone Native AOT via `adeshlink`) + WASM Structured Refusal:** **COMPLETE AND VERIFIED** for native Phase 21 (26 examples). Browser Fetch/WebSocket host bridges are Phase 21.x (`docs/phase-21x/`) — do not treat older `adesh_wasm_fetch` doc claims as shipped symbols.
 - **Cross-Platform Full Certification (Windows x86-64 & macOS x86-64/AArch64):** **IMPLEMENTATION COMPLETE — PENDING REMOTE CI RUNNER VERIFICATION** (`windows-pe-gate` and `macho-dyld-gate` are wired and ready to run on the PR).

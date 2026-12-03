@@ -1962,6 +1962,20 @@ fn stdlib_call_spec(
             })
         }
         // Phase 21: std:net:diagnostics
+        // last_error/clear_error share the std:net thread-local so HTTP examples
+        // can read NET-E### without importing raw sockets (WASM/WASI host-bridge).
+        (NativeStdlibModule::NetDiagnostics, "last_error" | "lastError") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_last_error",
+            args: &[],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "clear_error" | "clearError") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_clear_error",
+                args: &[],
+                ret: R::Int,
+            })
+        }
         (NativeStdlibModule::NetDiagnostics, "snapshot_json" | "snapshotJson") => {
             Some(StdlibCallSpec {
                 symbol: "adesh_std_net_diag_snapshot_json",
