@@ -18,7 +18,7 @@ Cancelled and skipped must never be recorded as PASS.
 
 | ID | Capability | Native | Browser | WASI P1 | Expected |
 |----|------------|--------|---------|---------|----------|
-| CAP-01 | Raw TCP | PASS | Unsupported `WASM-NET-E001` | Unsupported `WASI-NET-E001` | PENDING browser/WASI assert tests |
+| CAP-01 | Raw TCP | PASS | Unsupported `WASM-NET-E001` (PASS assert) | Unsupported `WASI-NET-E001` | Browser assert PASS; WASI HTTP uses E003 |
 | CAP-02 | Raw UDP | PASS | `WASM-NET-E001` | `WASI-NET-E001` | PENDING |
 | CAP-03 | Custom TLS sockets | PASS | `WASM-NET-E001` (browser-managed TLS) | `WASI-NET-E001` | PENDING |
 | CAP-04 | DNS resolver | PASS | `WASM-NET-E004` / browser-managed | `WASI-NET-E001` | PENDING |
@@ -32,14 +32,14 @@ Cancelled and skipped must never be recorded as PASS.
 
 | ID | Scenario | Status |
 |----|----------|--------|
-| BR-HTTP-01 | GET text | PENDING |
-| BR-HTTP-02 | POST JSON | PENDING |
+| BR-HTTP-01 | GET text | PASS (Node host + Playwright) |
+| BR-HTTP-02 | POST JSON | PASS (Node host) |
 | BR-HTTP-03 | Custom headers | PENDING |
 | BR-HTTP-04 | Binary body | PENDING |
 | BR-HTTP-05 | AbortController cancel | PENDING |
 | BR-HTTP-06 | Timeout | PENDING |
 | BR-HTTP-07 | CORS failure diagnostic | PENDING |
-| BR-WS-01 | Connect + text echo | PENDING |
+| BR-WS-01 | Connect + text echo | PASS (Node host + Playwright) |
 | BR-WS-02 | Binary message | PENDING |
 | BR-WS-03 | Close code/reason | PENDING |
 | BR-WS-04 | Error / cleanup | PENDING |
@@ -48,7 +48,7 @@ Cancelled and skipped must never be recorded as PASS.
 
 | ID | Scenario | Status |
 |----|----------|--------|
-| WASI-HTTP-01 | Compile/import `std:http` → `WASI-NET-E001` | PENDING |
+| WASI-HTTP-01 | Compile/import `std:http` → `WASI-NET-E003` | PASS |
 | WASI-TCP-01 | Import `std:net` → `WASI-NET-E001` / `WASM-ASYNC-E001` as applicable | PENDING |
 | WASI-P1-01 | Print via `fd_write` | PASS (existing) |
 

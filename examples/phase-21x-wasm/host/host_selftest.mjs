@@ -6,7 +6,6 @@
  */
 import http from 'http';
 import { createRequire } from 'module';
-import { createRequire as _cr } from 'module';
 import { WebSocketServer } from 'ws';
 import { fileURLToPath } from 'url';
 import path from 'path';

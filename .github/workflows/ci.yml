@@ -112,6 +112,18 @@ jobs:
           cargo test -p adesh-runtime --test phase21_foundation_tests --test phase21_web_protocols_tests --test phase21_benchmarks_test -- --nocapture --test-threads=1
           cargo test --test phase21_backend_parity_test -- --nocapture --test-threads=1
 
+      # Phase 21.x: Browser host Fetch/WebSocket bridge + WASI/WASM diagnostics.
+      # CANCELLED/SKIPPED must never be treated as PASS in certification reports.
+      - name: Host smoke (Phase 21.x WASM/WASI host bridge)
+        run: |
+          cargo test -p adesh-runtime --lib target_caps -- --nocapture
+          cargo build --bin adesh
+          cargo test --test phase21x_wasm_host_test -- --nocapture --test-threads=1
+          cd examples/phase-21x-wasm
+          npm ci
+          npx playwright install --with-deps chromium
+          npm test
+
       - name: Display sccache stats
         if: always()
         run: sccache --show-stats

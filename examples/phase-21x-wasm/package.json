@@ -4,9 +4,10 @@
   "version": "0.3.0",
   "description": "Phase 21.x Browser WASM host bridge + Playwright harnesses",
   "scripts": {
-    "test:host": "node host/host_selftest.mjs",
+    "test:host": "NODE_PATH=./node_modules node host/host_selftest.mjs",
     "test:browser": "node browser/playwright_fetch_get.mjs",
-    "test": "npm run test:host && npm run test:browser"
+    "test:ws": "node browser/playwright_websocket_echo.mjs",
+    "test": "npm run test:host && npm run test:browser && npm run test:ws"
   },
   "dependencies": {
     "playwright": "^1.49.0",
