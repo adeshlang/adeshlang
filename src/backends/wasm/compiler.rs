@@ -4820,8 +4820,6 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     | "std::sync"
                     | "std:channel"
                     | "std::channel"
-                    | "std:net"
-                    | "std::net"
             ) {
                 return Err(LangError::new(
                     ErrorKind::User,
@@ -4833,18 +4831,31 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     "".into(),
                 ));
             }
-            if matches!(
+            // Browser Env ABI: std:http / std:websocket are host-bridged (Phase 21.x).
+            // WASI Preview 1: no sockets/HTTP — emit WASI-NET-E001/E003.
+            // Raw TCP/UDP/DNS/TLS/ATP remain unavailable on all WASM ABIs.
+            let browser_host_ok = matches!(
                 path,
-                "std:net:dns"
+                "std:http"
+                    | "std::http"
+                    | "std:websocket"
+                    | "std::websocket"
+                    | "HTTP"
+                    | "Http"
+                    | "http"
+                    | "WebSocket"
+                    | "websocket"
+            );
+            let raw_os_net = matches!(
+                path,
+                "std:net"
+                    | "std::net"
+                    | "std:net:dns"
                     | "std::net::dns"
                     | "std:net:diagnostics"
                     | "std::net::diagnostics"
                     | "std:crypto:tls"
                     | "std::crypto::tls"
-                    | "std:http"
-                    | "std::http"
-                    | "std:websocket"
-                    | "std::websocket"
                     | "std:atp"
                     | "std::atp"
                     | "std:ATP"
@@ -4854,23 +4865,33 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     | "dns"
                     | "TLS"
                     | "tls"
-                    | "HTTP"
-                    | "Http"
-                    | "http"
-                    | "WebSocket"
-                    | "websocket"
                     | "ATP"
                     | "atp"
-            ) {
-                return Err(LangError::new(
-                    ErrorKind::User,
+            );
+            if browser_host_ok {
+                if abi == WasmAbi::WasiPreview1 {
+                    return Err(LangError::new(
+                        ErrorKind::User,
+                        format!(
+                            "WASI-NET-E003: module `{path}` requires wasi:http / a host WebSocket interface unsupported by this toolchain's WASI Preview 1 adapter; use Browser WASM Env ABI or Native"
+                        ),
+                        0,
+                        0,
+                        "".into(),
+                    ));
+                }
+                // WasmAbi::Env — allow import; host bridge supplies Fetch/WebSocket.
+            } else if raw_os_net {
+                let msg = if abi == WasmAbi::WasiPreview1 {
                     format!(
-                        "WASM-NET-E001: native networking module `{path}` requires OS sockets/TLS or a browser host Fetch/WebSocket bridge and is unsupported in standalone/WASI Preview 1 WASM modules"
-                    ),
-                    0,
-                    0,
-                    "".into(),
-                ));
+                        "WASI-NET-E001: networking module `{path}` is unavailable in this WASI Preview 1 runtime (no sockets/TLS/ATP); use Native or Browser WASM Fetch/WebSocket"
+                    )
+                } else {
+                    format!(
+                        "WASM-NET-E001: raw OS networking module `{path}` is unavailable in browser WASM; use `std:http` (Fetch) or `std:websocket` host bridges instead"
+                    )
+                };
+                return Err(LangError::new(ErrorKind::User, msg, 0, 0, "".into()));
             }
         }
     }
@@ -6154,6 +6175,19 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
   }}
   let memory = new WebAssembly.Memory({{initial:1}});
   let heap = 2048;
+  // Phase 21.x browser/Node networking host bridge (Fetch + WebSocket).
+  let AdeshBrowserNet = null;
+  try {{
+    if (isNode) {{
+      const path = require('path');
+      const bridgePath = path.resolve(__dirname, '..', 'examples', 'phase-21x-wasm', 'host', 'adesh_browser_net.js');
+      AdeshBrowserNet = require(bridgePath);
+    }} else if (typeof globalThis !== 'undefined' && globalThis.AdeshBrowserNet) {{
+      AdeshBrowserNet = globalThis.AdeshBrowserNet;
+    }}
+  }} catch (e) {{
+    AdeshBrowserNet = null;
+  }}
   const imports = {{
     env: {{
       print_f64: (x) => {{ if (isNode) {{ process.stdout.write(String(x)); }} else {{ console.log(String(x)); }} }},
@@ -6243,6 +6277,15 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
           res = window.prompt(prompt) || "";
         }}
         return parseFloat(res) || 0;
+      }},
+      // Phase 21.x diagnostics — raw sockets always refuse.
+      adesh_net_unsupported_tcp: () => {{
+        if (!AdeshBrowserNet) throw new Error('[WASM-NET-E001] host bridge missing');
+        AdeshBrowserNet.unsupportedTcp('tcp');
+      }},
+      adesh_net_unsupported_udp: () => {{
+        if (!AdeshBrowserNet) throw new Error('[WASM-NET-E002] host bridge missing');
+        AdeshBrowserNet.unsupportedUdp('udp');
       }}
     }}
   }};

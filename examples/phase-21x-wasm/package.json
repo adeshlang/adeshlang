@@ -1,0 +1,15 @@
+{
+  "name": "adeshlang-phase-21x-wasm",
+  "private": true,
+  "version": "0.3.0",
+  "description": "Phase 21.x Browser WASM host bridge + Playwright harnesses",
+  "scripts": {
+    "test:host": "node host/host_selftest.mjs",
+    "test:browser": "node browser/playwright_fetch_get.mjs",
+    "test": "npm run test:host && npm run test:browser"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0",
+    "ws": "^8.23.1"
+  }
+}

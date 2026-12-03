@@ -918,14 +918,17 @@ struct WasmNetOpCheckResult {
 }
 
 /// Return a JSON description of networking capabilities available in the
-/// browser WASM sandbox (host Fetch/WebSocket available via JS bridge;
-/// raw TCP/UDP/DNS/TLS sockets and server listeners explicitly unsupported).
+/// browser WASM sandbox. Host Fetch/WebSocket bridges are provided by
+/// `examples/phase-21x-wasm/host/adesh_browser_net.js` (Phase 21.x). Raw
+/// TCP/UDP/DNS/custom TLS and server listeners remain unsupported.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_wasm_net_capabilities() -> *mut c_char {
+    // Prefer the shared matrix from adesh-runtime when linked; keep a local
+    // serializable mirror for the wasm32 editor crate.
     let report = WasmNetCapabilityReport {
         target: "wasm32-browser",
-        http_fetch_host_bridge: true,
-        websocket_host_bridge: true,
+        http_fetch_host_bridge: true, // Phase 21.x host bridge
+        websocket_host_bridge: true,  // Phase 21.x host bridge
         raw_tcp_sockets: false,
         raw_udp_sockets: false,
         raw_dns_resolver: false,
@@ -955,7 +958,8 @@ pub unsafe extern "C" fn adesh_wasm_net_check_operation(
         std::str::from_utf8(bytes).unwrap_or("")
     };
     let result = match op {
-        "http_fetch" | "http_get" | "http_post" => WasmNetOpCheckResult {
+        "http_fetch" | "http_get" | "http_post" | "http_put" | "http_patch" | "http_delete"
+        | "http_head" | "http_options" => WasmNetOpCheckResult {
             supported: true,
             transport: "browser-fetch-api",
             error_code: None,
@@ -967,12 +971,24 @@ pub unsafe extern "C" fn adesh_wasm_net_check_operation(
             error_code: None,
             message: "Supported via host WebSocket API (subject to browser origin and TLS policies)".to_string(),
         },
+        "udp_bind" | "udp_send" | "udp_recv" => WasmNetOpCheckResult {
+            supported: false,
+            transport: "unsupported",
+            error_code: Some("WASM-NET-E002"),
+            message: "WASM-NET-E002: raw UDP sockets are unavailable in browser WASM".to_string(),
+        },
+        "cors_probe" => WasmNetOpCheckResult {
+            supported: false,
+            transport: "browser-security",
+            error_code: Some("WASM-NET-E003"),
+            message: "WASM-NET-E003: operation blocked by browser security policy (CORS / mixed content)".to_string(),
+        },
         other => WasmNetOpCheckResult {
             supported: false,
             transport: "unsupported",
             error_code: Some("WASM-NET-E001"),
             message: format!(
-                "WASM-NET-E001: operation '{other}' requires OS sockets/TLS and is unsupported in browser/WASI Preview 1 WASM sandboxes"
+                "WASM-NET-E001: operation '{other}' requires OS sockets/TLS and is unsupported in browser WASM; for WASI Preview 1 use WASI-NET-E001"
             ),
         },
     };

@@ -1,0 +1,11 @@
+// Target: WASI Preview 1
+// Purpose: std:http must fail with WASI-NET-E003 (no wasi:http in this adapter).
+//
+//   adesh build --target wasm32-wasi examples/phase-21x-wasi/unsupported-http/main.adesh
+// Expected: WASI-NET-E003
+
+import "std:http" as http;
+
+fn main() {
+    print("unreachable");
+}

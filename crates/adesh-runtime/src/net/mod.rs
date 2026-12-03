@@ -37,7 +37,9 @@ pub mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod websocket;
 
-#[cfg(target_arch = "wasm32")]
+pub mod target_caps;
+/// Capability boundary + diagnostics for Browser WASM / WASI (available on all
+/// hosts so tooling and `adesh-wasm` can query the same matrix).
 pub mod wasm;
 
 pub use diagnostics::{

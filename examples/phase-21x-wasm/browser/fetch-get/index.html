@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>AdeshLang Phase 21.x — Browser Fetch GET</title>
+  <style>
+    :root { color-scheme: light; font-family: "IBM Plex Sans", system-ui, sans-serif; }
+    body { margin: 2rem; background: #f3f6f4; color: #14231a; }
+    #log { white-space: pre-wrap; background: #0f1c14; color: #d7ffe6; padding: 1rem; border-radius: 8px; }
+    .ok { color: #6dffb0; }
+    .err { color: #ff8f8f; }
+  </style>
+</head>
+<body>
+  <h1>AdeshLang — Browser Fetch GET</h1>
+  <p>Host bridge demo (Phase 21.x). Uses real <code>fetch()</code>, not OS sockets.</p>
+  <div id="log">running…</div>
+  <script src="../../host/adesh_browser_net.js"></script>
+  <script>
+    (async () => {
+      const log = document.getElementById('log');
+      const lines = [];
+      const say = (s, cls) => { lines.push(s); log.innerHTML = lines.map(x => `<div class="${cls||''}">${x}</div>`).join(''); };
+      try {
+        // Local relative mock via data URL to avoid needing a concurrent server in static open.
+        const dataUrl = 'data:text/plain,hello-adesh';
+        const res = await AdeshBrowserNet.httpRequest({ method: 'GET', url: dataUrl });
+        const body = new TextDecoder().decode(res.body);
+        if (res.status !== 200 || body !== 'hello-adesh') throw new Error('unexpected response');
+        say('BR-HTTP-01 PASS status=' + res.status + ' body=' + body, 'ok');
+        try { AdeshBrowserNet.unsupportedTcp('tcp connect'); }
+        catch (e) {
+          if (e.code !== 'WASM-NET-E001') throw e;
+          say('CAP-01 PASS ' + e.message, 'ok');
+        }
+        say('ALL PASS', 'ok');
+        document.title = 'PASS';
+      } catch (e) {
+        say('FAIL ' + e, 'err');
+        document.title = 'FAIL';
+      }
+    })();
+  </script>
+</body>
+</html>
