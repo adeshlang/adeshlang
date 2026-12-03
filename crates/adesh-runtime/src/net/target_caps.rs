@@ -88,10 +88,8 @@ impl NetTarget {
                 Http2 | Http3 => BrowserManaged, // opaque to Fetch
                 TcpClient | TcpServer | Udp | HttpServer | WebSocketServer | Atp => Unsupported,
             },
-            NetTarget::WasiPreview1 => match cap {
-                // Preview 1 in this toolchain only guarantees fd_write adapters.
-                _ => Unsupported,
-            },
+            // Preview 1 in this toolchain only guarantees fd_write adapters.
+            NetTarget::WasiPreview1 => Unsupported,
             NetTarget::WasiPreview2 => match cap {
                 HttpClient | TcpClient | Udp | DnsResolver => HostBridge, // when wired
                 _ => Unsupported,

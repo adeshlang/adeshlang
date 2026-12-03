@@ -4965,8 +4965,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
         }
     }
     let uses_dates = prog.iter().any(super::dates::uses_dates);
-    let uses_http_host = abi == WasmAbi::Env
-        && prog.iter().any(|s| stmt_uses_host_http(s));
+    let uses_http_host = abi == WasmAbi::Env && prog.iter().any(|s| stmt_uses_host_http(s));
     if uses_dates && abi == WasmAbi::WasiPreview1 {
         return Err(LangError::new(
             ErrorKind::User,
@@ -6242,7 +6241,6 @@ fn is_numeric_expr(e: &Expr, funcs: &FastMap<String, (u32, Vec<u8>, Option<u8>)>
     }
 }
 
-
 fn stmt_uses_host_http(s: &Stmt) -> bool {
     fn expr_uses(e: &Expr) -> bool {
         match &e.kind {
@@ -6274,9 +6272,7 @@ fn stmt_uses_host_http(s: &Stmt) -> bool {
         } => {
             expr_uses(cond)
                 || stmt_uses_host_http(then_branch)
-                || else_branch
-                    .as_ref()
-                    .is_some_and(|b| stmt_uses_host_http(b))
+                || else_branch.as_ref().is_some_and(|b| stmt_uses_host_http(b))
         }
         StmtKind::While { cond, body } => expr_uses(cond) || stmt_uses_host_http(body),
         StmtKind::ForIn { iter, body, .. } => expr_uses(iter) || stmt_uses_host_http(body),
