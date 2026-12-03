@@ -9,7 +9,7 @@
 - Honest audit / plan / test / certification matrices under `docs/phase-21x/`.
 - `NetTarget` + structured `WASM-NET-E00x` / `WASI-NET-E00x` diagnostics.
 - Real Browser host Fetch + WebSocket (`adesh_browser_net.js`) with Node + Playwright execution.
-- AdeshLang → WASM Env sync Fetch status bridge: `__host_http_get_status` → `env.adesh_http_get_status` via Worker + SharedArrayBuffer.
+- AdeshLang → WASM Env sync Fetch bridge: `__host_http_get_status` + `__host_http_get_text` → Worker + SharedArrayBuffer (`fetch()` status and body).
 - WASI Preview 1 compile-fail demos for `std:http` / `std:net`.
 - AdeshLang-native stdlib + capability test packs under `tests/adesh/`.
 - CI Light step runs Phase 21.x npm suite including AdeshLang WASM HTTP e2e.

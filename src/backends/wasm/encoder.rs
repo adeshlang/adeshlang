@@ -59,13 +59,13 @@ pub fn encode_import_section(uses_dates: bool) -> Vec<u8> {
 pub fn encode_import_section_ex(uses_dates: bool, uses_http_host: bool) -> Vec<u8> {
     let mut payload = Vec::new();
     // Import count: print_f64, print_str, alloc, concat2, file_write_str
-    // + optional date_op + optional adesh_http_get_status
+    // + optional date_op + optional adesh_http_get_status + optional adesh_http_get_text
     let mut n = 5u32;
     if uses_dates {
         n += 1;
     }
     if uses_http_host {
-        n += 1;
+        n += 2;
     }
     write_u32_leb(n, &mut payload);
     // import env.print_f64 : type 0
@@ -127,6 +127,15 @@ pub fn encode_import_section_ex(uses_dates: bool, uses_http_host: bool) -> Vec<u
         payload.extend(name);
         payload.push(0x00);
         write_u32_leb(5, &mut payload);
+        // env.adesh_http_get_text(url_ptr, url_len, out_ptr, out_cap) -> i32 body_len
+        // (type index 4 — same as concat2)
+        let name = b"adesh_http_get_text";
+        write_u32_leb(module.len() as u32, &mut payload);
+        payload.extend(module);
+        write_u32_leb(name.len() as u32, &mut payload);
+        payload.extend(name);
+        payload.push(0x00);
+        write_u32_leb(4, &mut payload);
     }
     let mut sec = Vec::new();
     sec.push(0x02);

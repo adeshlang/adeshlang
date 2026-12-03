@@ -55,7 +55,14 @@ struct CompilerContext<'a> {
     date_op_idx: Option<u32>,
     /// Optional Env import index for `adesh_http_get_status(ptr, len) -> status`.
     http_host_idx: Option<u32>,
+    /// Optional Env import index for
+    /// `adesh_http_get_text(url_ptr, url_len, out_ptr, out_cap) -> body_len`.
+    http_text_idx: Option<u32>,
 }
+
+/// Scratch region in WASM linear memory for sync Fetch body copies (1-page module).
+const HTTP_TEXT_SCRATCH: i32 = 50_000;
+const HTTP_TEXT_SCRATCH_CAP: i32 = 4_096;
 
 fn compute_wasm_layout(fields: &[(String, String)]) -> FieldLayout {
     let mut layout = FieldLayout::new();
@@ -933,6 +940,44 @@ fn gen_expr_f64(
                     out.push(0xB7); // f64.convert_i32_s
                     return Ok(None);
                 }
+                // `__host_http_get_text("url")` as expression → body length (f64).
+                // Prefer `print(__host_http_get_text(...))` which emits the body string.
+                if name == "__host_http_get_text" {
+                    let Some(text_idx) = ctx.http_text_idx else {
+                        return Err(
+                            "WASM-NET-E004: __host_http_get_text requires Browser Env host bridge"
+                                .into(),
+                        );
+                    };
+                    let url = args
+                        .first()
+                        .and_then(|a| match &a.kind {
+                            ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
+                            _ => format_static_val_for_wasm_env(a, ctx.var_values),
+                        })
+                        .ok_or_else(|| {
+                            "__host_http_get_text requires a string URL argument".to_string()
+                        })?;
+                    let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
+                        *o
+                    } else {
+                        return Err(format!(
+                            "__host_http_get_text: URL string not in data section: {url}"
+                        ));
+                    };
+                    out.push(0x41);
+                    write_i32_leb(off as i32, out);
+                    out.push(0x41);
+                    write_i32_leb(url.len() as i32, out);
+                    out.push(0x41);
+                    write_i32_leb(HTTP_TEXT_SCRATCH, out);
+                    out.push(0x41);
+                    write_i32_leb(HTTP_TEXT_SCRATCH_CAP, out);
+                    out.push(0x10);
+                    write_u32_leb(text_idx, out);
+                    out.push(0xB7); // f64.convert_i32_s — returns body length
+                    return Ok(None);
+                }
                 if let Some((fidx, params, ret_type)) = ctx.funcs.get(name) {
                     for (i, pt) in params.iter().enumerate() {
                         if let Some(a) = args.get(i) {
@@ -1607,6 +1652,41 @@ fn gen_expr_i32(
                     write_i32_leb(url.len() as i32, out);
                     out.push(0x10);
                     write_u32_leb(host_idx, out);
+                    return Ok(None);
+                }
+                if name == "__host_http_get_text" {
+                    let Some(text_idx) = ctx.http_text_idx else {
+                        return Err(
+                            "WASM-NET-E004: __host_http_get_text requires Browser Env host bridge"
+                                .into(),
+                        );
+                    };
+                    let url = args
+                        .first()
+                        .and_then(|a| match &a.kind {
+                            ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
+                            _ => format_static_val_for_wasm_env(a, ctx.var_values),
+                        })
+                        .ok_or_else(|| {
+                            "__host_http_get_text requires a string URL argument".to_string()
+                        })?;
+                    let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
+                        *o
+                    } else {
+                        return Err(format!(
+                            "__host_http_get_text: URL string not in data section: {url}"
+                        ));
+                    };
+                    out.push(0x41);
+                    write_i32_leb(off as i32, out);
+                    out.push(0x41);
+                    write_i32_leb(url.len() as i32, out);
+                    out.push(0x41);
+                    write_i32_leb(HTTP_TEXT_SCRATCH, out);
+                    out.push(0x41);
+                    write_i32_leb(HTTP_TEXT_SCRATCH_CAP, out);
+                    out.push(0x10);
+                    write_u32_leb(text_idx, out);
                     return Ok(None);
                 }
                 if let Some((fidx, params, ret_type)) = ctx.funcs.get(name) {
@@ -3565,12 +3645,50 @@ fn emit_wasm_print_arg(
             }
         }
     }
-    if let ExprKind::Call(callee, _, _) = &arg.kind {
+    if let ExprKind::Call(callee, args, _) = &arg.kind {
         if matches!(&callee.kind, ExprKind::Get(_, method) if method == "toISOString") {
             gen_expr_f64(arg, out, ctx)?;
             out.push(0xAA); // i32.trunc_f64_s: adapter returns the scratch string pointer
             out.push(0x41);
             write_i32_leb(24, out);
+            out.push(0x10);
+            write_u32_leb(ctx.print_str_idx, out);
+            return Ok(());
+        }
+        // Phase 21.x: print(__host_http_get_text("url")) → Fetch body via host bridge.
+        if matches!(&callee.kind, ExprKind::Variable(name) if name == "__host_http_get_text") {
+            let Some(text_idx) = ctx.http_text_idx else {
+                return Err(
+                    "WASM-NET-E004: __host_http_get_text requires Browser Env host bridge".into(),
+                );
+            };
+            let url = args
+                .first()
+                .and_then(|a| match &a.kind {
+                    ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
+                    _ => format_static_val_for_wasm_env(a, ctx.var_values),
+                })
+                .ok_or_else(|| "__host_http_get_text requires a string URL argument".to_string())?;
+            let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
+                *o
+            } else {
+                return Err(format!(
+                    "__host_http_get_text: URL string not in data section: {url}"
+                ));
+            };
+            // Stack: scratch_ptr, url_ptr, url_len, out_ptr, out_cap → call → [scratch, len]
+            out.push(0x41);
+            write_i32_leb(HTTP_TEXT_SCRATCH, out);
+            out.push(0x41);
+            write_i32_leb(off as i32, out);
+            out.push(0x41);
+            write_i32_leb(url.len() as i32, out);
+            out.push(0x41);
+            write_i32_leb(HTTP_TEXT_SCRATCH, out);
+            out.push(0x41);
+            write_i32_leb(HTTP_TEXT_SCRATCH_CAP, out);
+            out.push(0x10);
+            write_u32_leb(text_idx, out);
             out.push(0x10);
             write_u32_leb(ctx.print_str_idx, out);
             return Ok(());
@@ -4977,19 +5095,20 @@ pub(crate) fn compile_ast_to_file_with_abi(
     }
     let date_op_idx = (uses_dates && abi == WasmAbi::Env).then_some(5);
     // Import indices: 0 print_f64, 1 print_str, 2 alloc, 3 concat2, 4 file_write_str,
-    // optional date_op, optional adesh_http_get_status at the end.
+    // optional date_op, optional adesh_http_get_status + adesh_http_get_text at the end.
     let http_host_idx = if uses_http_host {
         Some(5u32 + if uses_dates { 1 } else { 0 })
     } else {
         None
     };
+    let http_text_idx = http_host_idx.map(|i| i + 1);
     let (print_f64_idx, print_str_idx, alloc_idx, file_write_idx, func_base) = match abi {
         WasmAbi::Env => (
             0,
             1,
             2,
             Some(4),
-            5 + if uses_dates { 1 } else { 0 } + if uses_http_host { 1 } else { 0 },
+            5 + if uses_dates { 1 } else { 0 } + if uses_http_host { 2 } else { 0 },
         ),
         WasmAbi::WasiPreview1 => (
             wasi_abi.print_f64,
@@ -6065,6 +6184,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
             file_write_idx,
             date_op_idx,
             http_host_idx,
+            http_text_idx,
         };
 
         let mut fbody: Vec<u8> = Vec::new();
@@ -6115,6 +6235,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
         file_write_idx,
         date_op_idx,
         http_host_idx,
+        http_text_idx,
     };
     for (i, s) in prog.iter().enumerate() {
         match &s.kind {
@@ -6246,7 +6367,7 @@ fn stmt_uses_host_http(s: &Stmt) -> bool {
         match &e.kind {
             ExprKind::Call(callee, args, _) => {
                 if let ExprKind::Variable(name) = &callee.kind {
-                    if name == "__host_http_get_status" {
+                    if name == "__host_http_get_status" || name == "__host_http_get_text" {
                         return true;
                     }
                 }
@@ -6418,35 +6539,53 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
         const u8 = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
         const url = new TextDecoder('utf-8').decode(u8);
         if (isNode) {{
-          const {{ Worker }} = require('worker_threads');
-          const path = require('path');
-          const sab = new SharedArrayBuffer(65536);
-          const i32 = new Int32Array(sab);
-          Atomics.store(i32, 0, 0);
-          let workerPath = path.resolve(__dirname, '..', 'examples', 'phase-21x-wasm', 'host', 'sync_http_worker.mjs');
-          try {{ require('fs').accessSync(workerPath); }}
-          catch (_) {{
-            workerPath = path.resolve(__dirname, 'sync_http_worker.mjs');
-          }}
-          const worker = new Worker(workerPath, {{ workerData: {{ sab }} }});
-          worker.postMessage({{ url, method: 'GET' }});
-          const wait = Atomics.wait(i32, 0, 0, 30000);
-          worker.terminate();
-          if (wait === 'timed-out' || Atomics.load(i32, 0) !== 1) {{
-            const errLen = Atomics.load(i32, 2) >>> 0;
-            const errBytes = new Uint8Array(sab, 16, Math.min(errLen, 1024));
-            const errMsg = new TextDecoder().decode(errBytes);
-            throw new Error('[WASM-NET-E004] sync fetch failed for ' + url + ': ' + (errMsg || wait));
-          }}
-          return Atomics.load(i32, 1) | 0;
+          const {{ status }} = syncHttpGet(url);
+          return status | 0;
         }}
         if (typeof SharedArrayBuffer !== 'undefined' && typeof Atomics !== 'undefined' && globalThis.crossOriginIsolated) {{
           throw new Error('[WASM-NET-E004] browser sync fetch SAB path not wired in classic loader; use async host bridge');
         }}
         throw new Error('[WASM-NET-E004] adesh_http_get_status requires Node Worker+SAB or cross-origin isolated browser');
+      }},
+      adesh_http_get_text: (urlPtr, urlLen, outPtr, outCap) => {{
+        const u8 = new Uint8Array(memory.buffer, urlPtr >>> 0, urlLen >>> 0);
+        const url = new TextDecoder('utf-8').decode(u8);
+        if (!isNode) {{
+          throw new Error('[WASM-NET-E004] adesh_http_get_text requires Node Worker+SAB host bridge');
+        }}
+        const {{ body }} = syncHttpGet(url);
+        const n = Math.min(body.length, outCap >>> 0);
+        new Uint8Array(memory.buffer, outPtr >>> 0, n).set(body.subarray(0, n));
+        return n | 0;
       }}
     }}
   }};
+  function syncHttpGet(url) {{
+    const {{ Worker }} = require('worker_threads');
+    const path = require('path');
+    const sab = new SharedArrayBuffer(65536);
+    const i32 = new Int32Array(sab);
+    Atomics.store(i32, 0, 0);
+    let workerPath = path.resolve(__dirname, '..', 'examples', 'phase-21x-wasm', 'host', 'sync_http_worker.mjs');
+    try {{ require('fs').accessSync(workerPath); }}
+    catch (_) {{
+      workerPath = path.resolve(__dirname, 'sync_http_worker.mjs');
+    }}
+    const worker = new Worker(workerPath, {{ workerData: {{ sab }} }});
+    worker.postMessage({{ url, method: 'GET' }});
+    const wait = Atomics.wait(i32, 0, 0, 30000);
+    worker.terminate();
+    if (wait === 'timed-out' || Atomics.load(i32, 0) !== 1) {{
+      const errLen = Atomics.load(i32, 2) >>> 0;
+      const errBytes = new Uint8Array(sab, 16, Math.min(errLen, 1024));
+      const errMsg = new TextDecoder().decode(errBytes);
+      throw new Error('[WASM-NET-E004] sync fetch failed for ' + url + ': ' + (errMsg || wait));
+    }}
+    const status = Atomics.load(i32, 1) | 0;
+    const bodyLen = Atomics.load(i32, 2) >>> 0;
+    const body = new Uint8Array(sab, 16, bodyLen).slice();
+    return {{ status, body }};
+  }}
   const {{ instance }} = await WebAssembly.instantiate(bytes, imports);
   memory = instance.exports.memory;
   instance.exports.main();

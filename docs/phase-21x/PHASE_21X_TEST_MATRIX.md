@@ -36,6 +36,8 @@ Cancelled and skipped must never be recorded as PASS.
 | BR-HTTP-07 | CORS failure diagnostic | PASS (Playwright) |
 | BR-HTTP-HOST-01 | AdeshLang `__host_http_get_status` data: URL | PASS |
 | BR-HTTP-HOST-02 | AdeshLang → live loopback HTTP | PASS |
+| BR-HTTP-HOST-03 | AdeshLang `__host_http_get_text` data: URL body | PASS |
+| BR-HTTP-HOST-04 | AdeshLang `__host_http_get_text` loopback body | PASS |
 | BR-WS-01 | Connect + text echo | PASS (Node + Playwright) |
 | BR-WS-02 | Binary message | PASS (Node host) |
 | BR-WS-03 | Close code/reason | PASS (Node host) |

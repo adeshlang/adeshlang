@@ -14,7 +14,7 @@
 | HTTP/3 / QUIC | Verified (native engine) | N/A | N/A | Native H3/ATP suites — do not claim WASM |
 | ATP | Verified | Unsupported | Unsupported | Native ATP example |
 | AdeshLang `adesh test` packs | Verified (stdlib subset) | Capability notes | Capability notes | `tests/adesh/stdlib`, `net_*` |
-| Sync WASM→Fetch bridge | N/A | Verified (Worker+SAB) | N/A | `__host_http_get_status` |
+| Sync WASM→Fetch bridge | N/A | Verified (Worker+SAB) | N/A | `__host_http_get_status` + `__host_http_get_text` (BR-HTTP-HOST-01..04) |
 
 ## Certification status (interim)
 
