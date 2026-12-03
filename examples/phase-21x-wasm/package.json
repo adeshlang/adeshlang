@@ -7,7 +7,8 @@
     "test:host": "NODE_PATH=./node_modules node host/host_selftest.mjs",
     "test:browser": "node browser/playwright_fetch_get.mjs",
     "test:ws": "node browser/playwright_websocket_echo.mjs",
-    "test": "npm run test:host && npm run test:browser && npm run test:ws"
+    "test:cors": "node browser/playwright_cors_denied.mjs",
+    "test": "npm run test:host && npm run test:browser && npm run test:ws && npm run test:cors"
   },
   "dependencies": {
     "playwright": "^1.49.0",
