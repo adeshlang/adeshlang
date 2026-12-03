@@ -1,0 +1,18 @@
+// Target: Browser WASM Env (Node host with Worker+SAB sync Fetch)
+// Purpose: AdeshLang → env.adesh_http_get_status → real fetch()
+// Capability: Host HTTP GET status via __host_http_get_status
+// Test IDs: BR-HTTP-HOST-01
+//
+// Compile:
+//   adesh build --target wasm32-unknown-unknown \
+//     examples/phase-21x-wasm/adesh/host_http_get_status.adesh \
+//     -o /tmp/host_http_get_status.wasm
+// Run:
+//   node examples/phase-21x-wasm/host/wasm_http_e2e.mjs
+// Expected stdout: status=200
+
+fn main() {
+    let status = __host_http_get_status("data:text/plain,hello-adesh");
+    print("status=");
+    print(status);
+}

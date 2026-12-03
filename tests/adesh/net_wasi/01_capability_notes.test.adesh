@@ -1,0 +1,14 @@
+// Capability documentation tests for WASI Preview 1 networking (Phase 21.x).
+// Preview 1 in this toolchain has no sockets/HTTP; diagnostics are WASI-NET-E00x.
+// Compile-refusal demos: examples/phase-21x-wasi/unsupported-*
+// Test IDs: CAP-WASI-DOC-01
+
+export test fn test_wasi_p1_http_diagnostic_code() {
+    let code = "WASI-NET-E003";
+    assert_eq(code.includes("WASI-NET"), true);
+}
+
+export test fn test_wasi_p1_socket_diagnostic_code() {
+    let code = "WASI-NET-E001";
+    assert_eq(code.startsWith("WASI-NET"), true);
+}

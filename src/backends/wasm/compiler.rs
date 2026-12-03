@@ -53,6 +53,8 @@ struct CompilerContext<'a> {
     file_write_idx: Option<u32>,
     /// Optional runtime Date adapter in the env ABI.
     date_op_idx: Option<u32>,
+    /// Optional Env import index for `adesh_http_get_status(ptr, len) -> status`.
+    http_host_idx: Option<u32>,
 }
 
 fn compute_wasm_layout(fields: &[(String, String)]) -> FieldLayout {
@@ -897,6 +899,40 @@ fn gen_expr_f64(
                     out.extend(&1.0f64.to_bits().to_le_bytes());
                     return Ok(None);
                 }
+                // Phase 21.x: Browser Env host Fetch bridge.
+                // `__host_http_get_status("url")` → env.adesh_http_get_status(ptr,len)->i32
+                if name == "__host_http_get_status" {
+                    let Some(host_idx) = ctx.http_host_idx else {
+                        return Err(
+                            "WASM-NET-E004: __host_http_get_status requires Browser Env host bridge"
+                                .into(),
+                        );
+                    };
+                    let url = args
+                        .first()
+                        .and_then(|a| match &a.kind {
+                            ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
+                            _ => format_static_val_for_wasm_env(a, ctx.var_values),
+                        })
+                        .ok_or_else(|| {
+                            "__host_http_get_status requires a string URL argument".to_string()
+                        })?;
+                    let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
+                        *o
+                    } else {
+                        return Err(format!(
+                            "__host_http_get_status: URL string not in data section: {url}"
+                        ));
+                    };
+                    out.push(0x41);
+                    write_i32_leb(off as i32, out);
+                    out.push(0x41);
+                    write_i32_leb(url.len() as i32, out);
+                    out.push(0x10);
+                    write_u32_leb(host_idx, out);
+                    out.push(0xB7); // f64.convert_i32_s
+                    return Ok(None);
+                }
                 if let Some((fidx, params, ret_type)) = ctx.funcs.get(name) {
                     for (i, pt) in params.iter().enumerate() {
                         if let Some(a) = args.get(i) {
@@ -1539,6 +1575,39 @@ fn gen_expr_i32(
                     out.push(0x41);
                     write_i32_leb(1024, out);
                     return Ok(Some("string".into()));
+                }
+                // Phase 21.x: Browser Env host Fetch bridge.
+                // `__host_http_get_status("url")` → env.adesh_http_get_status(ptr,len)->i32
+                if name == "__host_http_get_status" {
+                    let Some(host_idx) = ctx.http_host_idx else {
+                        return Err(
+                            "WASM-NET-E004: __host_http_get_status requires Browser Env host bridge"
+                                .into(),
+                        );
+                    };
+                    let url = args
+                        .first()
+                        .and_then(|a| match &a.kind {
+                            ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
+                            _ => format_static_val_for_wasm_env(a, ctx.var_values),
+                        })
+                        .ok_or_else(|| {
+                            "__host_http_get_status requires a string URL argument".to_string()
+                        })?;
+                    let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
+                        *o
+                    } else {
+                        return Err(format!(
+                            "__host_http_get_status: URL string not in data section: {url}"
+                        ));
+                    };
+                    out.push(0x41);
+                    write_i32_leb(off as i32, out);
+                    out.push(0x41);
+                    write_i32_leb(url.len() as i32, out);
+                    out.push(0x10);
+                    write_u32_leb(host_idx, out);
+                    return Ok(None);
                 }
                 if let Some((fidx, params, ret_type)) = ctx.funcs.get(name) {
                     for (i, pt) in params.iter().enumerate() {
@@ -4896,6 +4965,8 @@ pub(crate) fn compile_ast_to_file_with_abi(
         }
     }
     let uses_dates = prog.iter().any(super::dates::uses_dates);
+    let uses_http_host = abi == WasmAbi::Env
+        && prog.iter().any(|s| stmt_uses_host_http(s));
     if uses_dates && abi == WasmAbi::WasiPreview1 {
         return Err(LangError::new(
             ErrorKind::User,
@@ -4906,8 +4977,21 @@ pub(crate) fn compile_ast_to_file_with_abi(
         ));
     }
     let date_op_idx = (uses_dates && abi == WasmAbi::Env).then_some(5);
+    // Import indices: 0 print_f64, 1 print_str, 2 alloc, 3 concat2, 4 file_write_str,
+    // optional date_op, optional adesh_http_get_status at the end.
+    let http_host_idx = if uses_http_host {
+        Some(5u32 + if uses_dates { 1 } else { 0 })
+    } else {
+        None
+    };
     let (print_f64_idx, print_str_idx, alloc_idx, file_write_idx, func_base) = match abi {
-        WasmAbi::Env => (0, 1, 2, Some(4), if uses_dates { 6 } else { 5 }),
+        WasmAbi::Env => (
+            0,
+            1,
+            2,
+            Some(4),
+            5 + if uses_dates { 1 } else { 0 } + if uses_http_host { 1 } else { 0 },
+        ),
         WasmAbi::WasiPreview1 => (
             wasi_abi.print_f64,
             wasi_abi.write,
@@ -5981,6 +6065,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
             alloc_idx,
             file_write_idx,
             date_op_idx,
+            http_host_idx,
         };
 
         let mut fbody: Vec<u8> = Vec::new();
@@ -6030,6 +6115,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
         alloc_idx,
         file_write_idx,
         date_op_idx,
+        http_host_idx,
     };
     for (i, s) in prog.iter().enumerate() {
         match &s.kind {
@@ -6084,7 +6170,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
     bytes.extend(&[0x01, 0x00, 0x00, 0x00]);
     bytes.extend(encode_type_section(&func_types));
     match abi {
-        WasmAbi::Env => bytes.extend(encode_import_section(uses_dates)),
+        WasmAbi::Env => bytes.extend(encode_import_section_ex(uses_dates, uses_http_host)),
         WasmAbi::WasiPreview1 => bytes.extend(encode_wasi_import_section()),
     }
     let mut all_func_types = Vec::new();
@@ -6152,6 +6238,48 @@ fn is_numeric_expr(e: &Expr, funcs: &FastMap<String, (u32, Vec<u8>, Option<u8>)>
         ExprKind::Literal(Value::Number(_)) => true,
         ExprKind::Binary(..) | ExprKind::Unary(..) => true,
         ExprKind::Await(inner) => is_numeric_expr(inner, funcs),
+        _ => false,
+    }
+}
+
+
+fn stmt_uses_host_http(s: &Stmt) -> bool {
+    fn expr_uses(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Call(callee, args, _) => {
+                if let ExprKind::Variable(name) = &callee.kind {
+                    if name == "__host_http_get_status" {
+                        return true;
+                    }
+                }
+                expr_uses(callee) || args.iter().any(expr_uses)
+            }
+            ExprKind::Binary(a, _, b) => expr_uses(a) || expr_uses(b),
+            ExprKind::Unary(_, a) | ExprKind::Await(a) => expr_uses(a),
+            ExprKind::Get(a, _) => expr_uses(a),
+            _ => false,
+        }
+    }
+    match &s.kind {
+        StmtKind::ExprStmt(e) | StmtKind::Return(Some(e)) => expr_uses(e),
+        StmtKind::Let(_, Some(e), ..) => expr_uses(e),
+        StmtKind::Block(bs) => bs.iter().any(stmt_uses_host_http),
+        StmtKind::Function(f, _) | StmtKind::ExportDefaultFunction(f) => {
+            f.body.iter().any(stmt_uses_host_http)
+        }
+        StmtKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_uses(cond)
+                || stmt_uses_host_http(then_branch)
+                || else_branch
+                    .as_ref()
+                    .is_some_and(|b| stmt_uses_host_http(b))
+        }
+        StmtKind::While { cond, body } => expr_uses(cond) || stmt_uses_host_http(body),
+        StmtKind::ForIn { iter, body, .. } => expr_uses(iter) || stmt_uses_host_http(body),
         _ => false,
     }
 }
@@ -6286,6 +6414,40 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
       adesh_net_unsupported_udp: () => {{
         if (!AdeshBrowserNet) throw new Error('[WASM-NET-E002] host bridge missing');
         AdeshBrowserNet.unsupportedUdp('udp');
+      }},
+      // Phase 21.x sync Fetch bridge for WASM Env imports.
+      // Node: Worker + SharedArrayBuffer + Atomics.wait (does not block the event loop thread permanently;
+      // the worker performs fetch). Browser: requires crossOriginIsolated SAB or throws WASM-NET-E004.
+      adesh_http_get_status: (ptr, len) => {{
+        const u8 = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
+        const url = new TextDecoder('utf-8').decode(u8);
+        if (isNode) {{
+          const {{ Worker }} = require('worker_threads');
+          const path = require('path');
+          const sab = new SharedArrayBuffer(65536);
+          const i32 = new Int32Array(sab);
+          Atomics.store(i32, 0, 0);
+          let workerPath = path.resolve(__dirname, '..', 'examples', 'phase-21x-wasm', 'host', 'sync_http_worker.mjs');
+          try {{ require('fs').accessSync(workerPath); }}
+          catch (_) {{
+            workerPath = path.resolve(__dirname, 'sync_http_worker.mjs');
+          }}
+          const worker = new Worker(workerPath, {{ workerData: {{ sab }} }});
+          worker.postMessage({{ url, method: 'GET' }});
+          const wait = Atomics.wait(i32, 0, 0, 30000);
+          worker.terminate();
+          if (wait === 'timed-out' || Atomics.load(i32, 0) !== 1) {{
+            const errLen = Atomics.load(i32, 2) >>> 0;
+            const errBytes = new Uint8Array(sab, 16, Math.min(errLen, 1024));
+            const errMsg = new TextDecoder().decode(errBytes);
+            throw new Error('[WASM-NET-E004] sync fetch failed for ' + url + ': ' + (errMsg || wait));
+          }}
+          return Atomics.load(i32, 1) | 0;
+        }}
+        if (typeof SharedArrayBuffer !== 'undefined' && typeof Atomics !== 'undefined' && globalThis.crossOriginIsolated) {{
+          throw new Error('[WASM-NET-E004] browser sync fetch SAB path not wired in classic loader; use async host bridge');
+        }}
+        throw new Error('[WASM-NET-E004] adesh_http_get_status requires Node Worker+SAB or cross-origin isolated browser');
       }}
     }}
   }};

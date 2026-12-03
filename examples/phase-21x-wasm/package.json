@@ -8,7 +8,8 @@
     "test:browser": "node browser/playwright_fetch_get.mjs",
     "test:ws": "node browser/playwright_websocket_echo.mjs",
     "test:cors": "node browser/playwright_cors_denied.mjs",
-    "test": "npm run test:host && npm run test:browser && npm run test:ws && npm run test:cors"
+    "test:wasm-http": "node host/wasm_http_e2e.mjs",
+    "test": "npm run test:host && npm run test:browser && npm run test:ws && npm run test:cors && npm run test:wasm-http"
   },
   "dependencies": {
     "playwright": "^1.49.0",

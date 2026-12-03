@@ -55,6 +55,27 @@ fn browser_env_allows_http_import_wasi_refuses() {
 }
 
 #[test]
+fn wasm_adeshlang_host_http_e2e_passes() {
+    let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+    let adesh = repo_root().join("target/debug/adesh");
+    if !adesh.exists() {
+        eprintln!("skip: adesh binary not built");
+        return;
+    }
+    let status = Command::new("node")
+        .arg("host/wasm_http_e2e.mjs")
+        .current_dir(&wasm_dir)
+        .env("ADESH", adesh.display().to_string())
+        .env(
+            "NODE_PATH",
+            wasm_dir.join("node_modules").display().to_string(),
+        )
+        .status()
+        .expect("node must be available for Phase 21.x WASM HTTP e2e");
+    assert!(status.success(), "wasm_http_e2e.mjs must exit 0");
+}
+
+#[test]
 fn browser_env_refuses_raw_tcp_with_wasm_net_e001() {
     let adesh = repo_root().join("target/debug/adesh");
     if !adesh.exists() {

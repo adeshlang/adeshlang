@@ -1,0 +1,18 @@
+// AdeshLang-native async basics (Phase 21.x / Phase 20 runtime)
+// Run: adesh test tests/adesh/stdlib/05_async_basics.test.adesh
+
+export async test fn test_async_fn_return() {
+    async fn add(a, b) {
+        return a + b;
+    }
+    let r = await add(20, 1);
+    assert_eq(r, 21);
+}
+
+export async test fn test_async_chained() {
+    async fn twice(x) {
+        return x + x;
+    }
+    let r = await twice(10);
+    assert_eq(r, 20);
+}

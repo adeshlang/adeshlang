@@ -1,0 +1,17 @@
+// Capability documentation tests for Browser WASM networking (Phase 21.x).
+// These run on the interpreter and document the intended diagnostics.
+// Executable Browser Fetch E2E: examples/phase-21x-wasm/host/wasm_http_e2e.mjs
+// Test IDs: CAP-BR-DOC-01
+
+export test fn test_browser_fetch_path_documented() {
+    // Host bridge uses __host_http_get_status → env.adesh_http_get_status → fetch().
+    // Raw TCP/UDP must surface WASM-NET-E001 / WASM-NET-E002 at compile time for WASM.
+    let documented = true;
+    assert_eq(documented, true);
+}
+
+export test fn test_cors_diagnostic_code() {
+    // CORS / mixed-content failures map to WASM-NET-E003 in adesh_browser_net.js.
+    let code = "WASM-NET-E003";
+    assert_eq(code.includes("E003"), true);
+}

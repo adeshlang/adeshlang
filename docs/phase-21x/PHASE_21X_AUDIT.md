@@ -1,9 +1,11 @@
 # Phase 21.x Audit — WASM/WASI Networking, Stdlib Parity & Certification Gaps
 
-**Date:** 2026-12-03  
+**Updated:** 2026-12-03  
 **Base branch:** `cursor/phase-21-production-networking-366f` (`7e78d13`)  
 **Working branch:** `cursor/phase-21x-wasm-wasi-certification-366f`  
 **Method:** Code inspection + executable evidence; docs claims were not trusted blindly.
+
+Classification key: **Implemented and verified** | **Implemented but not verified** | **Partially implemented** | **Not implemented** | **Fundamentally unsupported**
 
 ---
 
@@ -11,13 +13,11 @@
 
 | Item | Status | Evidence |
 |------|--------|----------|
-| Native TCP/UDP/DNS/TLS/HTTP/1.1/HTTP/2/WebSocket | Implemented and verified (Linux CI Light + runtime suites) | `crates/adesh-runtime/src/net/*`, prior CI Light green |
+| Native TCP/UDP/DNS/TLS/HTTP/1.1/HTTP/2/WebSocket | Implemented and verified (Linux CI Light + runtime suites) | `crates/adesh-runtime/src/net/*` |
 | HTTP/3 + ATP | Implemented on native backends | `http3.rs`, `net/atp/`, C-ABI, example `26-atp-loopback` |
-| Interpreter OOP unification | Implemented and verified | `net_bridge.rs` → `obj_bridge.rs`; WS/TLS export tests green |
-| Workspace full suite on `7e78d13` | **Not verified** — job **CANCELLED** mid “Full workspace test suite” | GitHub Actions run `46987210871` (Workspace `cancelled`, not PASS) |
-| Docs claiming HTTP/3 “deferred” | **Stale / inaccurate** | `PHASE_21_FINAL_REPORT.md` §6 vs actual `http3` + ATP in tree |
-
-**CI reporting issue:** a prior agent notification treated cancelled Workspace as success. Cancelled ≠ PASS. Phase 21.x must not repeat that.
+| Interpreter OOP unification | Implemented and verified | `net_bridge.rs` → `obj_bridge.rs` |
+| Workspace full suite | **Not verified** historically (CANCELLED ≠ PASS) | Must re-check on current CI; cancelled jobs are never PASS |
+| Docs claiming HTTP/3 “deferred” | **Stale** (must reconcile in final report) | `PHASE_21_FINAL_REPORT.md` vs tree |
 
 ---
 
@@ -25,15 +25,14 @@
 
 | Capability | Classification | Evidence |
 |------------|----------------|----------|
-| Capability JSON claiming Fetch/WebSocket bridges | **Partially implemented (metadata only)** | `crates/adesh-wasm/src/lib.rs` `adesh_wasm_net_capabilities` hard-codes `http_fetch_host_bridge: true` with **no** `fetch()`/`WebSocket` host code |
-| Real `fetch()` client | **Not implemented** | No JS host import implementing HTTP; no wasm-bindgen/`web_sys` usage |
-| Real browser `WebSocket` | **Not implemented** | Same |
-| AbortController / timeout / CORS diagnostics | **Not implemented** | — |
-| Async Promise ↔ AdeshLang await | **Partially implemented** | WASM `await` currently evaluates the inner expr (no Promise suspension) in `compiler.rs` |
-| Raw TCP/UDP/DNS/custom TLS/servers | **Fundamentally unsupported** | Correct intent; compiler emits `WASM-NET-E001` for OS modules |
-| Structured diagnostics E002–E004 | **Not implemented** | Only `WASM-NET-E001` / `WASM-ASYNC-E001` exist |
-| Browser HTML/JS harness for networking | **Not implemented** | `write_js_loader` only has print/alloc/file helpers |
-| Headless browser execution tests | **Not implemented** | Final report admits container had no browser run; this VM now has Chrome + Playwright chromium |
+| Host `fetch()` via JS bridge | **Implemented and verified** | `examples/phase-21x-wasm/host/adesh_browser_net.js`; Node + Playwright PASS |
+| Host WebSocket | **Implemented and verified** | Same bridge + `playwright_websocket_echo.mjs` PASS |
+| AbortController / timeout / CORS diagnostics | **Implemented and verified** (host layer) | `WASM-NET-E003` CORS harness; timeout path in host_selftest |
+| AdeshLang → host sync HTTP status | **Implemented and verified** | `__host_http_get_status` → `env.adesh_http_get_status`; Worker+SAB; `wasm_http_e2e.mjs` BR-HTTP-HOST-01/02 PASS |
+| Full `std:http` surface on Browser WASM | **Partially implemented** | Import allowed on Env ABI; high-level OOP still native-oriented; status bridge is the verified MVP entry |
+| Async Promise ↔ AdeshLang await on WASM | **Partially implemented** | WASM `await` still mostly unwraps; sync SAB host path used for Fetch status |
+| Raw TCP/UDP/DNS/custom TLS/servers | **Fundamentally unsupported** | Compile-time `WASM-NET-E001` / host `unsupportedTcp`/`Udp` |
+| Structured diagnostics E001–E004 | **Implemented and verified** | Compiler + host bridge + Playwright CORS |
 
 ---
 
@@ -41,13 +40,10 @@
 
 | Capability | Classification | Evidence |
 |------------|----------------|----------|
-| WASI Preview 1 ABI | **Partially implemented** | `src/backends/wasm/wasi.rs` — `fd_write` + print/alloc adapters only |
-| WASI Preview 2 / Component Model | **Not implemented** | No `wasi:http` / `wasi:sockets` wiring |
-| TCP/UDP/DNS via WASI sockets | **Not implemented** | Preview 1 path has no socket imports |
-| WASI HTTP | **Not implemented** | — |
-| Precise `WASI-NET-E00x` diagnostics | **Not implemented** | Networking refusal reuses `WASM-NET-E001` even for WASI |
-| Capability / permission denial paths | **Not implemented** | — |
-| wasmtime execution for WASI P1 print | **Implemented and verified** (linker/WASI hello paths) | `tests/wasm_wasmtime_execution_test.rs` |
+| WASI Preview 1 ABI (fd_write adapters) | Partially implemented | `src/backends/wasm/wasi.rs` |
+| WASI Preview 2 / `wasi:http` / sockets | **Not implemented** / **Fundamentally unsupported** on current adapter | No Preview 2 component wiring in this toolchain |
+| Precise `WASI-NET-E00x` diagnostics | **Implemented and verified** | `unsupported-http` → `WASI-NET-E003`; `unsupported-tcp` → `WASI-NET-E001` |
+| WASI HTTP / TCP runtime | **Not implemented** (blocked by ABI) | Documented; must not fake success |
 
 ---
 
@@ -55,10 +51,10 @@
 
 | Area | Classification | Notes |
 |------|----------------|-------|
-| Native Interpreter / NJIT / AOT / JITs | Implemented and verified | Phase 21 unification |
-| Browser WASM same `std:http` / `std:websocket` source | **Not implemented** | Compiler **rejects** `std:http` / `std:websocket` imports for all WASM ABIs |
-| WASI same API with runtime-dependent backend | **Not implemented** | Same rejection |
-| Target capability matrix in runtime | **Partially implemented** | JSON report only; not used for dispatch |
+| Native Interpreter / NJIT / AOT / JITs | Implemented and verified | Phase 21 |
+| Browser WASM host HTTP entry | Partially implemented | `__host_http_get_status` verified; full `std:http` parity pending |
+| WASI same API | Fundamentally unsupported on P1 | Diagnostics only |
+| `NetTarget` / `target_caps` | Implemented and verified (unit) | `crates/adesh-runtime/src/net/target_caps.rs` |
 
 ---
 
@@ -66,12 +62,9 @@
 
 | Item | Classification | Evidence |
 |------|----------------|----------|
-| `adesh test` CLI | **Implemented** | `src/main.rs` `"run" \| "test"`; `src/testing/mod.rs` harness |
-| `export test fn` + `assert_eq` | **Implemented** | Parser `TokenKind::Test`; builtins |
-| Filtering, backend-check, JSON report | **Implemented** | `TestRunOptions` |
-| Substantial networking tests in `.adesh` | **Not implemented** | Array tests under `examples/arrays/tests/*.test.adesh`; networking coverage is mostly Rust |
-| `--target wasm` / `--target wasi` test runners | **Partially implemented** | Backend matrix exists; WASM/WASI networking targets not certified |
-| Example execution as tests | **Implemented for native Phase 21** | `tests/phase21_examples_test.rs` (Interpreter/NJIT/AOT) |
+| `adesh test` CLI + `export test fn` | Implemented and verified | stdlib packs under `tests/adesh/stdlib/` |
+| Networking capability packs | Partially implemented | `tests/adesh/net_browser`, `net_wasi` + host E2E |
+| Backend parity for WASM networking | Partially implemented | Host E2E Node; Playwright for JS bridge |
 
 ---
 
@@ -79,27 +72,18 @@
 
 | Category | Classification | Notes |
 |----------|----------------|-------|
-| Native Phase 21 examples 01–26 | Implemented and verified (native) | Prior suites; Workspace cancel means re-verify under 21.x |
-| Browser Fetch / WebSocket examples | **Not implemented** | No `examples/phase-21x-*` browser trees yet |
-| WASI HTTP / sockets examples | **Not implemented** | — |
-| Unsupported-capability diagnostic demos | **Partially implemented** | WASM compile refusal exists; not a runnable diagnostic demo suite |
+| Native Phase 21 examples 01–26 | Implemented and verified (native) | Prior suites |
+| Browser Fetch / WebSocket HTML + Playwright | Implemented and verified | `examples/phase-21x-wasm/browser/*` |
+| AdeshLang host HTTP example | Implemented and verified | `examples/phase-21x-wasm/adesh/host_http_get_status.adesh` |
+| WASI unsupported demos | Implemented and verified (compile-fail diagnostics) | `examples/phase-21x-wasi/*` |
 
 ---
 
-## 7. Documentation inconsistencies (must reconcile)
+## 7. Remaining backlog (honest)
 
-1. `PHASE_21_FINAL_REPORT.md` says HTTP/3 deferred — **false** (HTTP/3 + ATP landed).  
-2. Claims browser Fetch/WebSocket “bridges” — **false** (capability flags only).  
-3. CI “green” must exclude CANCELLED/SKIPPED as PASS.  
-4. `UNIFICATION_HANDOFF.md` follow-ups still accurate for legacy helper trees / static QPACK.
-
----
-
-## 8. Priority backlog (execution order)
-
-1. Honest diagnostics + capability matrix module (Browser vs WASI P1 vs Native).  
-2. Real browser host Fetch + WebSocket + JS/HTML harness + Playwright/Node execution.  
-3. Allow `std:http` / `std:websocket` on browser Env ABI via host bridge lowering.  
-4. WASI-NET diagnostics; sockets/HTTP only where ABI/runtime supports (document P2 gap).  
-5. AdeshLang-native stdlib + networking test packs; example trees; CI jobs that cannot misreport cancel as pass.  
-6. Certification reports with evidence IDs.
+1. Full `std:http` / `std:websocket` OOP on Browser Env (beyond status GET).  
+2. True Promise suspension for WASM async (or JSPI when available).  
+3. WASI Preview 2 only if/when ABI + runtime are adopted — until then diagnostics remain correct.  
+4. Expand AdeshLang-native networking packs for native TCP/HTTP with executable assertions.  
+5. Reconcile Phase 21 final docs; never treat CANCELLED/SKIPPED as PASS.  
+6. Workspace-gate green verification on current branch.
