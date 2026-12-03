@@ -27,7 +27,8 @@
 
 | Metric | Count / result |
 |--------|----------------|
-| AdeshLang-native tests added (stdlib + net notes) | 11 tests PASS (`adesh test`) |
+| AdeshLang-native stdlib packs | 01–06 packs PASS (`adesh test`) |
+| AdeshLang-native net packs | HTTP/DNS/TCP/WS/UDP PASS under `tests/adesh/net/` |
 | Host bridge scenarios | BR-HTTP-01..07 (+ HOST-01/02), BR-WS-01..03 PASS |
 | Examples executed (browser/WASM) | Playwright fetch/WS/CORS + `wasm_http_e2e` PASS |
 | WASI runnable networking | **0** (correctly unsupported on P1) |
