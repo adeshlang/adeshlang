@@ -1,0 +1,43 @@
+// AdeshLang-native HTTP loopback (Phase 21.x)
+// Run: adesh test tests/adesh/net/01_http_loopback.test.adesh
+// Target: Native interpreter (and applicable JIT/AOT via --runtimes)
+
+import "std:http" as http;
+
+export async test fn test_http_get_loopback() {
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /ping", 200, "pong-21x");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let port = http.server_port(srv);
+    let base = "http://127.0.0.1:" + port;
+
+    let resp = await http.get(base + "/ping");
+    let status = http.response_status(resp);
+    let body = http.response_body(resp);
+    let _ = http.response_close(resp);
+    let _ = http.server_shutdown(srv);
+
+    assert_eq(status, 200);
+    assert_eq(body, "pong-21x");
+}
+
+export async test fn test_http_post_json_loopback() {
+    let router = http.server_new();
+    let _ = http.server_route_echo(router, "POST /echo");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let port = http.server_port(srv);
+
+    let client = http.client_new();
+    let req = http.request_new("POST", "http://127.0.0.1:" + port + "/echo");
+    let _ = http.request_header(req, "content-type", "application/json");
+    let _ = http.request_body(req, "{\"ok\":true}");
+    let resp = await http.request_send(client, req, 0);
+    let status = http.response_status(resp);
+    let body = http.response_body(resp);
+    let _ = http.response_close(resp);
+    let _ = http.client_close(client);
+    let _ = http.server_shutdown(srv);
+
+    assert_eq(status, 200);
+    assert_eq(body.includes("ok"), true);
+}

@@ -1,0 +1,16 @@
+// AdeshLang-native DNS (Phase 21.x)
+// Run: adesh test tests/adesh/net/02_dns_lookup.test.adesh
+
+import "std:net:dns" as dns;
+
+export async test fn test_dns_validate_and_lookup_localhost() {
+    let _ = dns.cache_clear();
+    assert_eq(dns.validate_hostname("api.example.com"), true);
+    assert_eq(dns.validate_hostname("invalid..hostname"), false);
+
+    let ipv4 = await dns.lookup_v4("localhost");
+    assert_eq(ipv4.includes("127.0.0.1") || ipv4.includes("::1") || ipv4.len() > 0, true);
+
+    let second = await dns.lookup_timeout("localhost", 5000, 0);
+    assert_eq(second.contains("127.0.0.1") || second.contains("::1"), true);
+}
