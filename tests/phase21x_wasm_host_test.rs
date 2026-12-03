@@ -89,6 +89,19 @@ fn wasi_host_http_compiles_and_raw_net_refuses() {
 #[test]
 fn wasm_adeshlang_host_http_e2e_passes() {
     let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+    let node_modules = wasm_dir.join("node_modules");
+    // Full workspace suite may not run `npm ci` first (Light checks does).
+    if !node_modules.join("ws").exists() {
+        let npm = Command::new("npm")
+            .arg("ci")
+            .current_dir(&wasm_dir)
+            .status()
+            .expect("npm must be available to install Phase 21.x host deps");
+        assert!(
+            npm.success(),
+            "npm ci in examples/phase-21x-wasm must succeed"
+        );
+    }
     let adesh = repo_root().join("target/debug/adesh");
     if !adesh.exists() {
         eprintln!("skip: adesh binary not built");
@@ -98,10 +111,7 @@ fn wasm_adeshlang_host_http_e2e_passes() {
         .arg("host/wasm_http_e2e.mjs")
         .current_dir(&wasm_dir)
         .env("ADESH", adesh.display().to_string())
-        .env(
-            "NODE_PATH",
-            wasm_dir.join("node_modules").display().to_string(),
-        )
+        .env("NODE_PATH", node_modules.display().to_string())
         .status()
         .expect("node must be available for Phase 21.x WASM HTTP e2e");
     assert!(status.success(), "wasm_http_e2e.mjs must exit 0");

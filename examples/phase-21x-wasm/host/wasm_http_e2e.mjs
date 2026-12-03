@@ -171,6 +171,8 @@ async function main() {
   try {
     fs.unlinkSync(wsPortFile);
   } catch (_) {}
+  // `ws` lives in examples/phase-21x-wasm/node_modules (parent of host/).
+  const wsNodeModules = path.join(repoRoot, 'examples/phase-21x-wasm/node_modules');
   const wsChild = spawn(
     process.execPath,
     [
@@ -183,7 +185,11 @@ async function main() {
     wss.on('listening',()=>fs.writeFileSync(${JSON.stringify(wsPortFile)}, String(wss.address().port)));
     `,
     ],
-    { stdio: ['ignore', 'inherit', 'inherit'], cwd: hostDir }
+    {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      cwd: hostDir,
+      env: { ...process.env, NODE_PATH: wsNodeModules },
+    }
   );
   let wsPort = null;
   for (let i = 0; i < 100; i++) {
