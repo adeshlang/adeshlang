@@ -2,6 +2,7 @@ pub mod compiler;
 mod dates;
 pub mod encoder;
 pub mod instructions;
+pub mod net_host;
 pub mod standalone;
 mod static_calls;
 pub mod wasi;

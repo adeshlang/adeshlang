@@ -53,16 +53,9 @@ struct CompilerContext<'a> {
     file_write_idx: Option<u32>,
     /// Optional runtime Date adapter in the env ABI.
     date_op_idx: Option<u32>,
-    /// Optional Env import index for `adesh_http_get_status(ptr, len) -> status`.
-    http_host_idx: Option<u32>,
-    /// Optional Env import index for
-    /// `adesh_http_get_text(url_ptr, url_len, out_ptr, out_cap) -> body_len`.
-    http_text_idx: Option<u32>,
+    /// Phase 21.x host networking ABI indices (Fetch + WebSocket).
+    net: Option<super::net_host::NetHostIndices>,
 }
-
-/// Scratch region in WASM linear memory for sync Fetch body copies (1-page module).
-const HTTP_TEXT_SCRATCH: i32 = 50_000;
-const HTTP_TEXT_SCRATCH_CAP: i32 = 4_096;
 
 fn compute_wasm_layout(fields: &[(String, String)]) -> FieldLayout {
     let mut layout = FieldLayout::new();
@@ -906,76 +899,7 @@ fn gen_expr_f64(
                     out.extend(&1.0f64.to_bits().to_le_bytes());
                     return Ok(None);
                 }
-                // Phase 21.x: Browser Env host Fetch bridge.
-                // `__host_http_get_status("url")` → env.adesh_http_get_status(ptr,len)->i32
-                if name == "__host_http_get_status" {
-                    let Some(host_idx) = ctx.http_host_idx else {
-                        return Err(
-                            "WASM-NET-E004: __host_http_get_status requires Browser Env host bridge"
-                                .into(),
-                        );
-                    };
-                    let url = args
-                        .first()
-                        .and_then(|a| match &a.kind {
-                            ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
-                            _ => format_static_val_for_wasm_env(a, ctx.var_values),
-                        })
-                        .ok_or_else(|| {
-                            "__host_http_get_status requires a string URL argument".to_string()
-                        })?;
-                    let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
-                        *o
-                    } else {
-                        return Err(format!(
-                            "__host_http_get_status: URL string not in data section: {url}"
-                        ));
-                    };
-                    out.push(0x41);
-                    write_i32_leb(off as i32, out);
-                    out.push(0x41);
-                    write_i32_leb(url.len() as i32, out);
-                    out.push(0x10);
-                    write_u32_leb(host_idx, out);
-                    out.push(0xB7); // f64.convert_i32_s
-                    return Ok(None);
-                }
-                // `__host_http_get_text("url")` as expression → body length (f64).
-                // Prefer `print(__host_http_get_text(...))` which emits the body string.
-                if name == "__host_http_get_text" {
-                    let Some(text_idx) = ctx.http_text_idx else {
-                        return Err(
-                            "WASM-NET-E004: __host_http_get_text requires Browser Env host bridge"
-                                .into(),
-                        );
-                    };
-                    let url = args
-                        .first()
-                        .and_then(|a| match &a.kind {
-                            ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
-                            _ => format_static_val_for_wasm_env(a, ctx.var_values),
-                        })
-                        .ok_or_else(|| {
-                            "__host_http_get_text requires a string URL argument".to_string()
-                        })?;
-                    let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
-                        *o
-                    } else {
-                        return Err(format!(
-                            "__host_http_get_text: URL string not in data section: {url}"
-                        ));
-                    };
-                    out.push(0x41);
-                    write_i32_leb(off as i32, out);
-                    out.push(0x41);
-                    write_i32_leb(url.len() as i32, out);
-                    out.push(0x41);
-                    write_i32_leb(HTTP_TEXT_SCRATCH, out);
-                    out.push(0x41);
-                    write_i32_leb(HTTP_TEXT_SCRATCH_CAP, out);
-                    out.push(0x10);
-                    write_u32_leb(text_idx, out);
-                    out.push(0xB7); // f64.convert_i32_s — returns body length
+                if emit_host_net_expr(name, args, out, ctx, /*as_f64*/ true)? {
                     return Ok(None);
                 }
                 if let Some((fidx, params, ret_type)) = ctx.funcs.get(name) {
@@ -1621,72 +1545,7 @@ fn gen_expr_i32(
                     write_i32_leb(1024, out);
                     return Ok(Some("string".into()));
                 }
-                // Phase 21.x: Browser Env host Fetch bridge.
-                // `__host_http_get_status("url")` → env.adesh_http_get_status(ptr,len)->i32
-                if name == "__host_http_get_status" {
-                    let Some(host_idx) = ctx.http_host_idx else {
-                        return Err(
-                            "WASM-NET-E004: __host_http_get_status requires Browser Env host bridge"
-                                .into(),
-                        );
-                    };
-                    let url = args
-                        .first()
-                        .and_then(|a| match &a.kind {
-                            ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
-                            _ => format_static_val_for_wasm_env(a, ctx.var_values),
-                        })
-                        .ok_or_else(|| {
-                            "__host_http_get_status requires a string URL argument".to_string()
-                        })?;
-                    let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
-                        *o
-                    } else {
-                        return Err(format!(
-                            "__host_http_get_status: URL string not in data section: {url}"
-                        ));
-                    };
-                    out.push(0x41);
-                    write_i32_leb(off as i32, out);
-                    out.push(0x41);
-                    write_i32_leb(url.len() as i32, out);
-                    out.push(0x10);
-                    write_u32_leb(host_idx, out);
-                    return Ok(None);
-                }
-                if name == "__host_http_get_text" {
-                    let Some(text_idx) = ctx.http_text_idx else {
-                        return Err(
-                            "WASM-NET-E004: __host_http_get_text requires Browser Env host bridge"
-                                .into(),
-                        );
-                    };
-                    let url = args
-                        .first()
-                        .and_then(|a| match &a.kind {
-                            ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
-                            _ => format_static_val_for_wasm_env(a, ctx.var_values),
-                        })
-                        .ok_or_else(|| {
-                            "__host_http_get_text requires a string URL argument".to_string()
-                        })?;
-                    let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
-                        *o
-                    } else {
-                        return Err(format!(
-                            "__host_http_get_text: URL string not in data section: {url}"
-                        ));
-                    };
-                    out.push(0x41);
-                    write_i32_leb(off as i32, out);
-                    out.push(0x41);
-                    write_i32_leb(url.len() as i32, out);
-                    out.push(0x41);
-                    write_i32_leb(HTTP_TEXT_SCRATCH, out);
-                    out.push(0x41);
-                    write_i32_leb(HTTP_TEXT_SCRATCH_CAP, out);
-                    out.push(0x10);
-                    write_u32_leb(text_idx, out);
+                if emit_host_net_expr(name, args, out, ctx, /*as_f64*/ false)? {
                     return Ok(None);
                 }
                 if let Some((fidx, params, ret_type)) = ctx.funcs.get(name) {
@@ -3655,43 +3514,16 @@ fn emit_wasm_print_arg(
             write_u32_leb(ctx.print_str_idx, out);
             return Ok(());
         }
-        // Phase 21.x: print(__host_http_get_text("url")) → Fetch body via host bridge.
-        if matches!(&callee.kind, ExprKind::Variable(name) if name == "__host_http_get_text") {
-            let Some(text_idx) = ctx.http_text_idx else {
-                return Err(
-                    "WASM-NET-E004: __host_http_get_text requires Browser Env host bridge".into(),
-                );
-            };
-            let url = args
-                .first()
-                .and_then(|a| match &a.kind {
-                    ExprKind::Literal(Value::Str(s)) => Some(s.clone()),
-                    _ => format_static_val_for_wasm_env(a, ctx.var_values),
-                })
-                .ok_or_else(|| "__host_http_get_text requires a string URL argument".to_string())?;
-            let off = if let Some((_, o)) = ctx.strings.iter().find(|(s, _)| s == &url) {
-                *o
-            } else {
-                return Err(format!(
-                    "__host_http_get_text: URL string not in data section: {url}"
-                ));
-            };
-            // Stack: scratch_ptr, url_ptr, url_len, out_ptr, out_cap → call → [scratch, len]
-            out.push(0x41);
-            write_i32_leb(HTTP_TEXT_SCRATCH, out);
-            out.push(0x41);
-            write_i32_leb(off as i32, out);
-            out.push(0x41);
-            write_i32_leb(url.len() as i32, out);
-            out.push(0x41);
-            write_i32_leb(HTTP_TEXT_SCRATCH, out);
-            out.push(0x41);
-            write_i32_leb(HTTP_TEXT_SCRATCH_CAP, out);
-            out.push(0x10);
-            write_u32_leb(text_idx, out);
-            out.push(0x10);
-            write_u32_leb(ctx.print_str_idx, out);
-            return Ok(());
+        // Phase 21.x: print(__host_http_body(h)) / print(__host_http_get_text(url)) /
+        // print(__host_ws_recv(h)) → alloc + host read + print_str (no fixed scratch).
+        if let ExprKind::Variable(name) = &callee.kind {
+            if matches!(
+                name.as_str(),
+                "__host_http_get_text" | "__host_http_body" | "__host_ws_recv"
+            ) {
+                emit_host_net_print(name, args, out, ctx)?;
+                return Ok(());
+            }
         }
     }
     let is_dynamic_var = if let ExprKind::Variable(vname) = &arg.kind {
@@ -4457,8 +4289,13 @@ fn gen_stmt(
                 | ExprKind::Assign(_, _)
                 | ExprKind::AssignTuple(_, _)
                 | ExprKind::AssignObject(_, _) => {
-                    if let ExprKind::Call(callee, _, _) = &e.kind {
+                    if let ExprKind::Call(callee, args, _) = &e.kind {
                         if let ExprKind::Variable(name) = &callee.kind {
+                            // Phase 21.x host net builtins used as statements (send/free/close).
+                            if emit_host_net_expr(name, args, out, ctx, /*as_f64*/ true)? {
+                                out.push(0x1A); // drop result
+                                return Ok(());
+                            }
                             if let Some((_, _, rt)) = ctx.funcs.get(name) {
                                 if rt.is_some() {
                                     if *rt.as_ref().unwrap() == 0x7F {
@@ -5018,10 +4855,9 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     "".into(),
                 ));
             }
-            // Browser Env ABI: std:http / std:websocket are host-bridged (Phase 21.x).
-            // WASI Preview 1: no sockets/HTTP — emit WASI-NET-E001/E003.
-            // Raw TCP/UDP/DNS/TLS/ATP remain unavailable on all WASM ABIs.
-            let browser_host_ok = matches!(
+            // HTTP / WebSocket are host-bridged on Env and WASI (Phase 21.x).
+            // Raw TCP/UDP/DNS/TLS/ATP remain unavailable on WASM ABIs (no OS sockets).
+            let host_bridged_ok = matches!(
                 path,
                 "std:http"
                     | "std::http"
@@ -5055,35 +4891,23 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     | "ATP"
                     | "atp"
             );
-            if browser_host_ok {
-                if abi == WasmAbi::WasiPreview1 {
-                    return Err(LangError::new(
-                        ErrorKind::User,
-                        format!(
-                            "WASI-NET-E003: module `{path}` requires wasi:http / a host WebSocket interface unsupported by this toolchain's WASI Preview 1 adapter; use Browser WASM Env ABI or Native"
-                        ),
-                        0,
-                        0,
-                        "".into(),
-                    ));
-                }
-                // WasmAbi::Env — allow import; host bridge supplies Fetch/WebSocket.
+            if host_bridged_ok {
+                // Allow — lowered to env.* host Fetch/WebSocket imports on Env and WASI.
             } else if raw_os_net {
-                let msg = if abi == WasmAbi::WasiPreview1 {
+                return Err(LangError::new(
+                    ErrorKind::User,
                     format!(
-                        "WASI-NET-E001: networking module `{path}` is unavailable in this WASI Preview 1 runtime (no sockets/TLS/ATP); use Native or Browser WASM Fetch/WebSocket"
-                    )
-                } else {
-                    format!(
-                        "WASM-NET-E001: raw OS networking module `{path}` is unavailable in browser WASM; use `std:http` (Fetch) or `std:websocket` host bridges instead"
-                    )
-                };
-                return Err(LangError::new(ErrorKind::User, msg, 0, 0, "".into()));
+                        "WASM-NET-E001: raw OS networking module `{path}` is unavailable on WASM; use host-bridged `std:http` / `std:websocket` (Fetch/WebSocket)"
+                    ),
+                    0,
+                    0,
+                    "".into(),
+                ));
             }
         }
     }
     let uses_dates = prog.iter().any(super::dates::uses_dates);
-    let uses_http_host = abi == WasmAbi::Env && prog.iter().any(|s| stmt_uses_host_http(s));
+    let uses_http_host = prog.iter().any(|s| stmt_uses_host_http(s));
     if uses_dates && abi == WasmAbi::WasiPreview1 {
         return Err(LangError::new(
             ErrorKind::User,
@@ -5094,21 +4918,41 @@ pub(crate) fn compile_ast_to_file_with_abi(
         ));
     }
     let date_op_idx = (uses_dates && abi == WasmAbi::Env).then_some(5);
-    // Import indices: 0 print_f64, 1 print_str, 2 alloc, 3 concat2, 4 file_write_str,
-    // optional date_op, optional adesh_http_get_status + adesh_http_get_text at the end.
-    let http_host_idx = if uses_http_host {
-        Some(5u32 + if uses_dates { 1 } else { 0 })
+    // Env import indices: 0 print_f64, 1 print_str, 2 alloc, 3 concat2, 4 file_write_str,
+    // optional date_op, optional net host ABI (11 imports).
+    // WASI: 0 fd_write, optional net host at 1.., then in-module adapters.
+    let net_indices = if uses_http_host {
+        let base = match abi {
+            WasmAbi::Env => 5u32 + if uses_dates { 1 } else { 0 },
+            WasmAbi::WasiPreview1 => 1u32,
+        };
+        Some(super::net_host::NetHostIndices::from_base(base))
     } else {
         None
     };
-    let http_text_idx = http_host_idx.map(|i| i + 1);
+    let mut wasi_abi = wasi_abi;
+    if abi == WasmAbi::WasiPreview1 && uses_http_host {
+        let shift = super::net_host::NET_IMPORT_COUNT;
+        wasi_abi.write += shift;
+        wasi_abi.alloc += shift;
+        wasi_abi.print_u64 += shift;
+        wasi_abi.print_frac += shift;
+        wasi_abi.print_f64 += shift;
+        wasi_abi.func_base += shift;
+        wasi_abi.malloc += shift;
+    }
     let (print_f64_idx, print_str_idx, alloc_idx, file_write_idx, func_base) = match abi {
         WasmAbi::Env => (
             0,
             1,
             2,
             Some(4),
-            5 + if uses_dates { 1 } else { 0 } + if uses_http_host { 2 } else { 0 },
+            5 + if uses_dates { 1 } else { 0 }
+                + if uses_http_host {
+                    super::net_host::NET_IMPORT_COUNT
+                } else {
+                    0
+                },
         ),
         WasmAbi::WasiPreview1 => (
             wasi_abi.print_f64,
@@ -5558,6 +5402,14 @@ pub(crate) fn compile_ast_to_file_with_abi(
     func_types.push((vec![0x7E], None));
     // 8: runtime Date operation (timestamp, operation) -> number or string pointer.
     func_types.push((vec![0x7C, 0x7F], Some(0x7C)));
+    // 9: Phase 21.x adesh_http_request (9×i32)->i32
+    func_types.push((vec![0x7F; 9], Some(0x7F)));
+    // 10: (i32)->()
+    func_types.push((vec![0x7F], None));
+    // 11: (i32,i32)->()
+    func_types.push((vec![0x7F, 0x7F], None));
+    // 12: (i32×5)->i32 header_get
+    func_types.push((vec![0x7F; 5], Some(0x7F)));
     let mut func_type_map: FastMap<(Vec<u8>, Option<u8>), u32> = FastMap::default();
     for (i, t) in func_types.iter().enumerate() {
         func_type_map.insert((t.0.clone(), t.1), i as u32);
@@ -5802,6 +5654,16 @@ pub(crate) fn compile_ast_to_file_with_abi(
     if !strings.iter().any(|(x, _)| x == "true") {
         strings.push(("true".into(), cur_off));
         cur_off += 4;
+    }
+    if uses_http_host {
+        for lit in [
+            "", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+        ] {
+            if !strings.iter().any(|(x, _)| x == lit) {
+                strings.push((lit.to_string(), cur_off));
+                cur_off += lit.len() as u32;
+            }
+        }
     }
     if !strings.iter().any(|(x, _)| x == "false") {
         strings.push(("false".into(), cur_off));
@@ -6183,8 +6045,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
             alloc_idx,
             file_write_idx,
             date_op_idx,
-            http_host_idx,
-            http_text_idx,
+            net: net_indices,
         };
 
         let mut fbody: Vec<u8> = Vec::new();
@@ -6234,8 +6095,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
         alloc_idx,
         file_write_idx,
         date_op_idx,
-        http_host_idx,
-        http_text_idx,
+        net: net_indices,
     };
     for (i, s) in prog.iter().enumerate() {
         match &s.kind {
@@ -6291,7 +6151,8 @@ pub(crate) fn compile_ast_to_file_with_abi(
     bytes.extend(encode_type_section(&func_types));
     match abi {
         WasmAbi::Env => bytes.extend(encode_import_section_ex(uses_dates, uses_http_host)),
-        WasmAbi::WasiPreview1 => bytes.extend(encode_wasi_import_section()),
+        WasmAbi::WasiPreview1 => bytes
+            .extend(crate::backends::wasm::encoder::encode_wasi_import_section_ex(uses_http_host)),
     }
     let mut all_func_types = Vec::new();
     if abi == WasmAbi::WasiPreview1 {
@@ -6362,12 +6223,392 @@ fn is_numeric_expr(e: &Expr, funcs: &FastMap<String, (u32, Vec<u8>, Option<u8>)>
     }
 }
 
+fn wasm_str_off(ctx: &CompilerContext, s: &str, what: &str) -> Result<u32, String> {
+    ctx.strings
+        .iter()
+        .find(|(t, _)| t == s)
+        .map(|(_, o)| *o)
+        .ok_or_else(|| format!("{what}: string not in data section: {s}"))
+}
+
+fn wasm_arg_str(ctx: &CompilerContext, arg: Option<&Expr>, what: &str) -> Result<String, String> {
+    let a = arg.ok_or_else(|| format!("{what} requires a string argument"))?;
+    match &a.kind {
+        ExprKind::Literal(Value::Str(s)) => Ok(s.clone()),
+        _ => format_static_val_for_wasm_env(a, ctx.var_values)
+            .ok_or_else(|| format!("{what} requires a string literal argument")),
+    }
+}
+
+fn emit_i32_const(out: &mut Vec<u8>, v: i32) {
+    out.push(0x41);
+    write_i32_leb(v, out);
+}
+
+fn emit_call(out: &mut Vec<u8>, idx: u32) {
+    out.push(0x10);
+    write_u32_leb(idx, out);
+}
+
+fn emit_str_ptr_len(
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+    s: &str,
+    what: &str,
+) -> Result<(), String> {
+    let off = wasm_str_off(ctx, s, what)?;
+    emit_i32_const(out, off as i32);
+    emit_i32_const(out, s.len() as i32);
+    Ok(())
+}
+
+/// Emit `adesh_http_request(method, url, headers="", body="", timeout=30000)`.
+fn emit_http_request_call(
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+    method: &str,
+    url: &str,
+    headers: &str,
+    body: &str,
+    timeout_ms: i32,
+) -> Result<(), String> {
+    let net = ctx.net.ok_or_else(|| {
+        "WASM-NET-E004: host HTTP ABI requires Env/WASI net host bridge".to_string()
+    })?;
+    emit_str_ptr_len(out, ctx, method, "__host_http_request method")?;
+    emit_str_ptr_len(out, ctx, url, "__host_http_request url")?;
+    emit_str_ptr_len(out, ctx, headers, "__host_http_request headers")?;
+    emit_str_ptr_len(out, ctx, body, "__host_http_request body")?;
+    emit_i32_const(out, timeout_ms);
+    emit_call(out, net.http_request);
+    Ok(())
+}
+
+/// Slots below the string data segment for temporary host i32 values.
+const HOST_HANDLE_SLOT: i32 = 48;
+const HOST_LEN_SLOT: i32 = 52;
+const HOST_PTR_SLOT: i32 = 56;
+
+fn emit_i32_load_slot(out: &mut Vec<u8>, slot: i32) {
+    emit_i32_const(out, slot);
+    out.push(0x28); // i32.load
+    out.push(0x02);
+    out.push(0x00);
+}
+
+fn emit_i32_store_to_slot_from_stack_value(out: &mut Vec<u8>) {
+    // stack: [addr, value]
+    out.push(0x36); // i32.store
+    out.push(0x02);
+    out.push(0x00);
+}
+
+/// request → store handle at HOST_HANDLE_SLOT.
+fn emit_store_handle_from_request(
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+    method: &str,
+    url: &str,
+    headers: &str,
+    body: &str,
+) -> Result<(), String> {
+    emit_i32_const(out, HOST_HANDLE_SLOT);
+    emit_http_request_call(out, ctx, method, url, headers, body, 30_000)?;
+    emit_i32_store_to_slot_from_stack_value(out);
+    Ok(())
+}
+
+/// Lower Phase 21.x host net builtins. Returns Ok(true) if handled.
+fn emit_host_net_expr(
+    name: &str,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    as_f64: bool,
+) -> Result<bool, String> {
+    let Some(net) = ctx.net else {
+        if matches!(
+            name,
+            "__host_http_get_status"
+                | "__host_http_get_text"
+                | "__host_http_request"
+                | "__host_http_status"
+                | "__host_http_body_len"
+                | "__host_http_body"
+                | "__host_http_free"
+                | "__host_http_cancel"
+                | "__host_ws_connect"
+                | "__host_ws_send"
+                | "__host_ws_recv"
+                | "__host_ws_close"
+        ) {
+            return Err(format!(
+                "WASM-NET-E004: {name} requires the Phase 21.x host networking bridge"
+            ));
+        }
+        return Ok(false);
+    };
+
+    match name {
+        "__host_http_request" => {
+            let method = wasm_arg_str(ctx, args.first(), name)?;
+            let url = wasm_arg_str(ctx, args.get(1), name)?;
+            let body = if args.len() >= 3 {
+                wasm_arg_str(ctx, args.get(2), name)?
+            } else {
+                String::new()
+            };
+            let headers = if args.len() >= 4 {
+                wasm_arg_str(ctx, args.get(3), name)?
+            } else {
+                String::new()
+            };
+            emit_http_request_call(out, ctx, &method, &url, &headers, &body, 30_000)?;
+            if as_f64 {
+                out.push(0xB7);
+            }
+            Ok(true)
+        }
+        "__host_http_get_status" => {
+            let url = wasm_arg_str(ctx, args.first(), name)?;
+            emit_store_handle_from_request(out, ctx, "GET", &url, "", "")?;
+            emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+            emit_call(out, net.http_status);
+            emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+            emit_call(out, net.http_free);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            Ok(true)
+        }
+        "__host_http_get_text" => {
+            // Expression form returns body length after copying into an alloc'd buffer
+            // is handled by print path; as expr return body_len only.
+            let url = wasm_arg_str(ctx, args.first(), name)?;
+            emit_store_handle_from_request(out, ctx, "GET", &url, "", "")?;
+            emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+            emit_call(out, net.http_body_len);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            Ok(true)
+        }
+        "__host_http_status" => {
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_call(out, net.http_status);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            Ok(true)
+        }
+        "__host_http_body_len" => {
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_call(out, net.http_body_len);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            Ok(true)
+        }
+        "__host_http_free" | "__host_http_cancel" => {
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            let idx = if name == "__host_http_free" {
+                net.http_free
+            } else {
+                net.http_cancel
+            };
+            emit_call(out, idx);
+            if as_f64 {
+                out.push(0x44);
+                out.extend(&0f64.to_bits().to_le_bytes());
+            } else {
+                emit_i32_const(out, 0);
+            }
+            Ok(true)
+        }
+        "__host_ws_connect" => {
+            let url = wasm_arg_str(ctx, args.first(), name)?;
+            emit_str_ptr_len(out, ctx, &url, name)?;
+            emit_call(out, net.ws_connect);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            Ok(true)
+        }
+        "__host_ws_send" => {
+            let msg = wasm_arg_str(ctx, args.get(1), name)?;
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_str_ptr_len(out, ctx, &msg, name)?;
+            emit_i32_const(out, 0); // flags
+            emit_call(out, net.ws_send_text);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            Ok(true)
+        }
+        "__host_ws_close" => {
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_i32_const(out, 1000);
+            emit_call(out, net.ws_close);
+            if as_f64 {
+                out.push(0x44);
+                out.extend(&0f64.to_bits().to_le_bytes());
+            } else {
+                emit_i32_const(out, 0);
+            }
+            Ok(true)
+        }
+        "__host_http_body" | "__host_ws_recv" => {
+            // Body/recv as numeric expr → length only; use print(...) for content.
+            if name == "__host_http_body" {
+                if as_f64 {
+                    gen_expr_f64(&args[0], out, ctx)?;
+                    out.push(0xAA);
+                } else {
+                    gen_expr_i32(&args[0], out, ctx)?;
+                }
+                emit_call(out, net.http_body_len);
+            } else {
+                emit_i32_const(out, 0);
+            }
+            if as_f64 {
+                out.push(0xB7);
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn emit_host_net_print(
+    name: &str,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let net = ctx
+        .net
+        .ok_or_else(|| format!("WASM-NET-E004: {name} requires host networking bridge"))?;
+
+    match name {
+        "__host_http_get_text" => {
+            let url = wasm_arg_str(ctx, args.first(), name)?;
+            emit_store_handle_from_request(out, ctx, "GET", &url, "", "")?;
+        }
+        "__host_http_body" => {
+            // args[0] = handle (number)
+            emit_i32_const(out, HOST_HANDLE_SLOT);
+            gen_expr_f64(&args[0], out, ctx)?;
+            out.push(0xAA); // trunc to i32 handle
+            emit_i32_store_to_slot_from_stack_value(out);
+        }
+        "__host_ws_recv" => {
+            emit_i32_const(out, HOST_HANDLE_SLOT);
+            gen_expr_f64(&args[0], out, ctx)?;
+            out.push(0xAA);
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_ws_recv_print(out, ctx, net)?;
+            return Ok(());
+        }
+        other => return Err(format!("internal: emit_host_net_print unsupported {other}")),
+    }
+
+    // Common HTTP body print: handle at HOST_HANDLE_SLOT
+    // len = body_len(handle) → HOST_LEN_SLOT
+    emit_i32_const(out, HOST_LEN_SLOT);
+    emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+    emit_call(out, net.http_body_len);
+    emit_i32_store_to_slot_from_stack_value(out);
+    // ptr = alloc(len) → HOST_PTR_SLOT
+    emit_i32_const(out, HOST_PTR_SLOT);
+    emit_i32_load_slot(out, HOST_LEN_SLOT);
+    emit_call(out, ctx.alloc_idx);
+    emit_i32_store_to_slot_from_stack_value(out);
+    // read_body(handle, ptr, len, 0)
+    emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+    emit_i32_load_slot(out, HOST_PTR_SLOT);
+    emit_i32_load_slot(out, HOST_LEN_SLOT);
+    emit_i32_const(out, 0);
+    emit_call(out, net.http_read_body);
+    out.push(0x1A); // drop bytes_read
+    // print_str(ptr, len)
+    emit_i32_load_slot(out, HOST_PTR_SLOT);
+    emit_i32_load_slot(out, HOST_LEN_SLOT);
+    emit_call(out, ctx.print_str_idx);
+    // free(handle)
+    emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+    emit_call(out, net.http_free);
+    Ok(())
+}
+
+fn emit_ws_recv_print(
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+    net: super::net_host::NetHostIndices,
+) -> Result<(), String> {
+    // ptr = alloc(65536)
+    emit_i32_const(out, HOST_PTR_SLOT);
+    emit_i32_const(out, 65536);
+    emit_call(out, ctx.alloc_idx);
+    emit_i32_store_to_slot_from_stack_value(out);
+    // len = ws_recv_text(handle, ptr, 65536, 0)
+    emit_i32_const(out, HOST_LEN_SLOT);
+    emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+    emit_i32_load_slot(out, HOST_PTR_SLOT);
+    emit_i32_const(out, 65536);
+    emit_i32_const(out, 0);
+    emit_call(out, net.ws_recv_text);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_load_slot(out, HOST_PTR_SLOT);
+    emit_i32_load_slot(out, HOST_LEN_SLOT);
+    emit_call(out, ctx.print_str_idx);
+    Ok(())
+}
+
 fn stmt_uses_host_http(s: &Stmt) -> bool {
     fn expr_uses(e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Call(callee, args, _) => {
                 if let ExprKind::Variable(name) = &callee.kind {
-                    if name == "__host_http_get_status" || name == "__host_http_get_text" {
+                    if matches!(
+                        name.as_str(),
+                        "__host_http_get_status"
+                            | "__host_http_get_text"
+                            | "__host_http_request"
+                            | "__host_http_status"
+                            | "__host_http_body_len"
+                            | "__host_http_body"
+                            | "__host_http_free"
+                            | "__host_http_cancel"
+                            | "__host_ws_connect"
+                            | "__host_ws_send"
+                            | "__host_ws_recv"
+                            | "__host_ws_close"
+                    ) {
                         return true;
                     }
                 }
@@ -6532,60 +6773,24 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
         if (!AdeshBrowserNet) throw new Error('[WASM-NET-E002] host bridge missing');
         AdeshBrowserNet.unsupportedUdp('udp');
       }},
-      // Phase 21.x sync Fetch bridge for WASM Env imports.
-      // Node: Worker + SharedArrayBuffer + Atomics.wait (does not block the event loop thread permanently;
-      // the worker performs fetch). Browser: requires crossOriginIsolated SAB or throws WASM-NET-E004.
-      adesh_http_get_status: (ptr, len) => {{
-        const u8 = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
-        const url = new TextDecoder('utf-8').decode(u8);
-        if (isNode) {{
-          const {{ status }} = syncHttpGet(url);
-          return status | 0;
-        }}
-        if (typeof SharedArrayBuffer !== 'undefined' && typeof Atomics !== 'undefined' && globalThis.crossOriginIsolated) {{
-          throw new Error('[WASM-NET-E004] browser sync fetch SAB path not wired in classic loader; use async host bridge');
-        }}
-        throw new Error('[WASM-NET-E004] adesh_http_get_status requires Node Worker+SAB or cross-origin isolated browser');
-      }},
-      adesh_http_get_text: (urlPtr, urlLen, outPtr, outCap) => {{
-        const u8 = new Uint8Array(memory.buffer, urlPtr >>> 0, urlLen >>> 0);
-        const url = new TextDecoder('utf-8').decode(u8);
+      // Phase 21.x handle-based Fetch/WebSocket ABI (Worker + SAB).
+      ...(() => {{
         if (!isNode) {{
-          throw new Error('[WASM-NET-E004] adesh_http_get_text requires Node Worker+SAB host bridge');
+          const fail = () => {{ throw new Error('[WASM-NET-E004] classic browser loader needs Node host or COI async bridge'); }};
+          return {{
+            adesh_http_request: fail, adesh_http_status: fail, adesh_http_body_len: fail,
+            adesh_http_read_body: fail, adesh_http_header_get: fail, adesh_http_free: fail,
+            adesh_http_cancel: fail, adesh_ws_connect: fail, adesh_ws_send_text: fail,
+            adesh_ws_recv_text: fail, adesh_ws_close: fail,
+          }};
         }}
-        const {{ body }} = syncHttpGet(url);
-        const n = Math.min(body.length, outCap >>> 0);
-        new Uint8Array(memory.buffer, outPtr >>> 0, n).set(body.subarray(0, n));
-        return n | 0;
-      }}
+        const {{ createNetImports }} = require(
+          require('path').resolve(__dirname, '..', 'examples', 'phase-21x-wasm', 'host', 'adesh_net_abi.cjs')
+        );
+        return createNetImports(() => memory);
+      }})()
     }}
   }};
-  function syncHttpGet(url) {{
-    const {{ Worker }} = require('worker_threads');
-    const path = require('path');
-    const sab = new SharedArrayBuffer(65536);
-    const i32 = new Int32Array(sab);
-    Atomics.store(i32, 0, 0);
-    let workerPath = path.resolve(__dirname, '..', 'examples', 'phase-21x-wasm', 'host', 'sync_http_worker.mjs');
-    try {{ require('fs').accessSync(workerPath); }}
-    catch (_) {{
-      workerPath = path.resolve(__dirname, 'sync_http_worker.mjs');
-    }}
-    const worker = new Worker(workerPath, {{ workerData: {{ sab }} }});
-    worker.postMessage({{ url, method: 'GET' }});
-    const wait = Atomics.wait(i32, 0, 0, 30000);
-    worker.terminate();
-    if (wait === 'timed-out' || Atomics.load(i32, 0) !== 1) {{
-      const errLen = Atomics.load(i32, 2) >>> 0;
-      const errBytes = new Uint8Array(sab, 16, Math.min(errLen, 1024));
-      const errMsg = new TextDecoder().decode(errBytes);
-      throw new Error('[WASM-NET-E004] sync fetch failed for ' + url + ': ' + (errMsg || wait));
-    }}
-    const status = Atomics.load(i32, 1) | 0;
-    const bodyLen = Atomics.load(i32, 2) >>> 0;
-    const body = new Uint8Array(sab, 16, bodyLen).slice();
-    return {{ status, body }};
-  }}
   const {{ instance }} = await WebAssembly.instantiate(bytes, imports);
   memory = instance.exports.memory;
   instance.exports.main();

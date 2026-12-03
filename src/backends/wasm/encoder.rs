@@ -56,86 +56,63 @@ pub fn encode_import_section(uses_dates: bool) -> Vec<u8> {
     encode_import_section_ex(uses_dates, false)
 }
 
+fn push_env_import(payload: &mut Vec<u8>, name: &[u8], type_idx: u32) {
+    let module = b"env";
+    write_u32_leb(module.len() as u32, payload);
+    payload.extend(module);
+    write_u32_leb(name.len() as u32, payload);
+    payload.extend(name);
+    payload.push(0x00);
+    write_u32_leb(type_idx, payload);
+}
+
+fn push_net_host_imports(payload: &mut Vec<u8>) {
+    use super::net_host::{
+        NET_IMPORT_NAMES, TYPE_HTTP_REQUEST, TYPE_I32_I32, TYPE_I32_VOID, TYPE_I32X2_I32,
+        TYPE_I32X2_VOID, TYPE_I32X4_I32, TYPE_I32X5_I32,
+    };
+    // Order must match net_host::NET_IMPORT_NAMES / NetHostIndices::from_base.
+    let types = [
+        TYPE_HTTP_REQUEST, // request
+        TYPE_I32_I32,      // status
+        TYPE_I32_I32,      // body_len
+        TYPE_I32X4_I32,    // read_body
+        TYPE_I32X5_I32,    // header_get
+        TYPE_I32_VOID,     // free
+        TYPE_I32_VOID,     // cancel
+        TYPE_I32X2_I32,    // ws_connect
+        TYPE_I32X4_I32,    // ws_send_text (handle,ptr,len,flags)->i32 — use 4xi32
+        TYPE_I32X4_I32,    // ws_recv_text (handle,out,cap,flags)->i32
+        TYPE_I32X2_VOID,   // ws_close
+    ];
+    debug_assert_eq!(types.len(), NET_IMPORT_NAMES.len());
+    for (name, ty) in NET_IMPORT_NAMES.iter().zip(types.iter()) {
+        push_env_import(payload, name.as_bytes(), *ty);
+    }
+}
+
 pub fn encode_import_section_ex(uses_dates: bool, uses_http_host: bool) -> Vec<u8> {
     let mut payload = Vec::new();
     // Import count: print_f64, print_str, alloc, concat2, file_write_str
-    // + optional date_op + optional adesh_http_get_status + optional adesh_http_get_text
+    // + optional date_op + optional net host ABI (11 imports)
     let mut n = 5u32;
     if uses_dates {
         n += 1;
     }
     if uses_http_host {
-        n += 2;
+        n += super::net_host::NET_IMPORT_COUNT;
     }
     write_u32_leb(n, &mut payload);
-    // import env.print_f64 : type 0
-    let module = b"env";
-    let name = b"print_f64";
-    write_u32_leb(module.len() as u32, &mut payload);
-    payload.extend(module);
-    write_u32_leb(name.len() as u32, &mut payload);
-    payload.extend(name);
-    payload.push(0x00);
-    write_u32_leb(0, &mut payload);
-    // import env.print_str : type 1
-    let name2 = b"print_str";
-    write_u32_leb(module.len() as u32, &mut payload);
-    payload.extend(module);
-    write_u32_leb(name2.len() as u32, &mut payload);
-    payload.extend(name2);
-    payload.push(0x00);
-    write_u32_leb(1, &mut payload);
-    // import env.alloc : type 3 (i32)->i32
-    let name3 = b"alloc";
-    write_u32_leb(module.len() as u32, &mut payload);
-    payload.extend(module);
-    write_u32_leb(name3.len() as u32, &mut payload);
-    payload.extend(name3);
-    payload.push(0x00);
-    write_u32_leb(3, &mut payload);
-    // import env.concat2 : type 4 (i32,i32,i32,i32)->i32
-    let name4 = b"concat2";
-    write_u32_leb(module.len() as u32, &mut payload);
-    payload.extend(module);
-    write_u32_leb(name4.len() as u32, &mut payload);
-    payload.extend(name4);
-    payload.push(0x00);
-    write_u32_leb(4, &mut payload);
-    // import env.file_write_str : type 6 (i32,i32,i32,i32)->()
-    let name5 = b"file_write_str";
-    write_u32_leb(module.len() as u32, &mut payload);
-    payload.extend(module);
-    write_u32_leb(name5.len() as u32, &mut payload);
-    payload.extend(name5);
-    payload.push(0x00);
-    write_u32_leb(6, &mut payload);
+    push_env_import(&mut payload, b"print_f64", 0);
+    push_env_import(&mut payload, b"print_str", 1);
+    push_env_import(&mut payload, b"alloc", 3);
+    push_env_import(&mut payload, b"concat2", 4);
+    push_env_import(&mut payload, b"file_write_str", 6);
     if uses_dates {
-        let name = b"date_op";
-        write_u32_leb(module.len() as u32, &mut payload);
-        payload.extend(module);
-        write_u32_leb(name.len() as u32, &mut payload);
-        payload.extend(name);
-        payload.push(0x00);
-        write_u32_leb(8, &mut payload);
+        push_env_import(&mut payload, b"date_op", 8);
     }
     if uses_http_host {
-        // env.adesh_http_get_status(ptr, len) -> i32 status  (type index 5)
-        let name = b"adesh_http_get_status";
-        write_u32_leb(module.len() as u32, &mut payload);
-        payload.extend(module);
-        write_u32_leb(name.len() as u32, &mut payload);
-        payload.extend(name);
-        payload.push(0x00);
-        write_u32_leb(5, &mut payload);
-        // env.adesh_http_get_text(url_ptr, url_len, out_ptr, out_cap) -> i32 body_len
-        // (type index 4 — same as concat2)
-        let name = b"adesh_http_get_text";
-        write_u32_leb(module.len() as u32, &mut payload);
-        payload.extend(module);
-        write_u32_leb(name.len() as u32, &mut payload);
-        payload.extend(name);
-        payload.push(0x00);
-        write_u32_leb(4, &mut payload);
+        push_net_host_imports(&mut payload);
     }
     let mut sec = Vec::new();
     sec.push(0x02);
@@ -146,11 +123,22 @@ pub fn encode_import_section_ex(uses_dates: bool, uses_http_host: bool) -> Vec<u
 
 /// Import section for a module that runs on a WASI Preview 1 host.
 ///
-/// `fd_write` is the only host function the compiler needs: the in-module
-/// adapters below turn it into `write`, `alloc` and float formatting.
+/// `fd_write` is always imported. When `uses_http_host` is set, the Phase 21.x
+/// `env.*` networking ABI is imported alongside WASI so Fetch/WebSocket work
+/// under a host that provides them (Node/wasmtime test harness).
 pub fn encode_wasi_import_section() -> Vec<u8> {
+    encode_wasi_import_section_ex(false)
+}
+
+pub fn encode_wasi_import_section_ex(uses_http_host: bool) -> Vec<u8> {
     let mut payload = Vec::new();
-    write_u32_leb(1, &mut payload);
+    let n = 1u32
+        + if uses_http_host {
+            super::net_host::NET_IMPORT_COUNT
+        } else {
+            0
+        };
+    write_u32_leb(n, &mut payload);
     let module = b"wasi_snapshot_preview1";
     let name = b"fd_write";
     write_u32_leb(module.len() as u32, &mut payload);
@@ -159,6 +147,9 @@ pub fn encode_wasi_import_section() -> Vec<u8> {
     payload.extend(name);
     payload.push(0x00); // function
     write_u32_leb(4, &mut payload); // (i32,i32,i32,i32)->i32
+    if uses_http_host {
+        push_net_host_imports(&mut payload);
+    }
     let mut sec = Vec::new();
     sec.push(0x02);
     write_u32_leb(payload.len() as u32, &mut sec);
