@@ -32,7 +32,9 @@ jobs:
     name: Light checks
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    # Phase 20+21+21.x host smokes routinely exceed 25m on cold sccache.
+    # CANCELLED-by-timeout must not be treated as PASS.
+    timeout-minutes: 45
     # sccache-action exports RUSTC_WRAPPER + SCCACHE_GHA_* onto GITHUB_ENV;
     # do not set RUSTC_WRAPPER at job scope before the binary exists (that
     # caused 0% hit / write-error storms on the Mach-O gates).
