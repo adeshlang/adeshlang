@@ -272,7 +272,9 @@ jobs:
     name: Mach-O dyld gate (${{ matrix.target }})
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # macos-15-intel + Phase 20/21 suites can exceed 40m on cold cache.
+    # CANCELLED-by-timeout must not be treated as PASS (Phase 21.x cert).
+    timeout-minutes: 75
     # Persist registry+target even on failure (Phase 13 used to leave the
     # next push cold). sccache-action owns RUSTC_WRAPPER via GITHUB_ENV.
     strategy:

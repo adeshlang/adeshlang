@@ -52,6 +52,7 @@
 |-----|-----|-------|-----------|----------------|---------|
 | [47048452759](https://github.com/adeshlang/adeshlang/actions/runs/47048452759) | `6a3d9aa` | **PASS** | **CANCELLED** (45m timeout) | Mach-O / Windows / audit / low-width **PASS**; matrix **SKIPPED** | **NOT PASS** — CANCELLED ≠ PASS |
 | [47054995790](https://github.com/adeshlang/adeshlang/actions/runs/47054995790) | `b8c776d` | **PASS** | **PASS** (56m26s; 90m limit) | Mach-O / Windows / audit / low-width **PASS**; matrix **SKIPPED** (dispatch-only = NOT APPLICABLE) | **PR-gate PASS** |
+| [47062988164](https://github.com/adeshlang/adeshlang/actions/runs/47062988164) | `fc09173` | **PASS** | **PASS** | Mach-O aarch64 / Windows / audit / low-width **PASS**; Mach-O x86_64 **CANCELLED** (40m timeout) → overall run **CANCELLED** | **NOT PASS** (CANCELLED ≠ PASS); Mach-O timeout raised to 75m |
 
 - Light includes Phase 21.x npm + Rust diagnostic tests (Fetch/WS host + BR-HTTP-HOST-01..04).
 - Workspace CANCELLED must never be reported as PASS; `b8c776d` Workspace concluded **success**.

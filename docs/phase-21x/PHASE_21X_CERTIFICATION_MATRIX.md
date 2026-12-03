@@ -29,4 +29,5 @@
 | SHA | Light | Workspace | Notes |
 |-----|-------|-----------|-------|
 | `6a3d9aa` | PASS | CANCELLED | Hit `timeout-minutes: 45` — recorded as NOT PASS |
-| `b8c776d` | PASS | **PASS** | 90m timeout; run 47054995790 concluded success in 56m26s |
+| `b8c776d` | PASS | **PASS** | 90m timeout; run 47054995790 concluded success in 56m26s (full PR gates including both Mach-O arches) |
+| `fc09173` | PASS | PASS | Overall run **CANCELLED**: Mach-O x86_64 hit 40m timeout; Mach-O gate timeout raised to 75m |
