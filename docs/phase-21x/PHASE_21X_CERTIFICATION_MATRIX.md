@@ -21,4 +21,12 @@
 - Browser host Fetch/WebSocket: **certified for host bridge + AdeshLang status GET**
 - Full `std:http` OOP on Browser Env: **not certified**
 - WASI networking beyond diagnostics: **not certified** (ABI blocked)
-- Native Phase 21 stack: **prior verified**; re-confirm CI Workspace PASS on this branch
+- Native Phase 21 stack: prior suites green locally / Light; **Workspace on `6a3d9aa` was CANCELLED** (45m timeout) — **not certified** until a Workspace job concludes **success**
+- CI statuses used literally: PASS / FAIL / CANCELLED / SKIPPED / NOT APPLICABLE — never collapse CANCELLED or SKIPPED into PASS
+
+## CI evidence log
+
+| SHA | Light | Workspace | Notes |
+|-----|-------|-----------|-------|
+| `6a3d9aa` | PASS | CANCELLED | Hit `timeout-minutes: 45` during full workspace suite |
+| next (90m timeout) | pending | pending | `.github/workflows/ci.yml` workspace-gate → 90m |

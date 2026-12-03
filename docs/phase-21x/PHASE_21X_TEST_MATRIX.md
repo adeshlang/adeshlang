@@ -10,7 +10,7 @@ Cancelled and skipped must never be recorded as PASS.
 |----|-------|--------------|--------------|---------|-------|
 | INFRA-01 | `adesh test` discovery (`export test fn`) | PASS | PENDING | PENDING | `tests/adesh/stdlib/*` |
 | INFRA-02 | Backend matrix `--backend-check` | PASS (existing) | PENDING | PENDING | |
-| INFRA-03 | CI does not treat CANCELLED as PASS | PENDING (policy) | PENDING | PENDING | Documented in audit |
+| INFRA-03 | CI does not treat CANCELLED as PASS | PASS (policy enforced in cert docs) | PASS | PASS | Run `47048452759` Workspace = CANCELLED recorded as NOT PASS |
 | INFRA-04 | Headless Chrome / Playwright | N/A | PASS | N/A | npm Playwright suites |
 | INFRA-05 | wasmtime Preview 1 `fd_write` host | N/A | N/A | PASS (existing) | |
 
@@ -60,5 +60,5 @@ Cancelled and skipped must never be recorded as PASS.
 
 | ID | Suite | Status |
 |----|-------|--------|
-| NAT-01 | Light checks / phase21 runtime | Re-confirm on CI for this branch |
-| NAT-02 | Workspace full suite | Must be PASS — CANCELLED is not PASS |
+| NAT-01 | Light checks / phase21 runtime | PASS on `6a3d9aa` (run 47048452759) |
+| NAT-02 | Workspace full suite | CANCELLED on `6a3d9aa` (45m timeout) — not PASS; follow-up raises timeout to 90m |

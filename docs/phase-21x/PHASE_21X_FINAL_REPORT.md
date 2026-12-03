@@ -48,7 +48,13 @@
 
 ## 14. CI
 
+| Run | SHA | Light | Workspace | Other PR gates | Verdict |
+|-----|-----|-------|-----------|----------------|---------|
+| [47048452759](https://github.com/adeshlang/adeshlang/actions/runs/47048452759) | `6a3d9aa` | **PASS** | **CANCELLED** (45m job timeout mid-suite) | Mach-O / Windows / audit / low-width **PASS**; matrix jobs **SKIPPED** (dispatch-only) | **NOT PASS** — CANCELLED ≠ PASS |
+| follow-up (this commit) | pending | pending | timeout raised to **90m** | pending | pending |
+
 - Light job includes Phase 21.x npm + Rust diagnostic tests.
+- Subscription/notify phrasing “completed without failures” is **not** certification: a CANCELLED Workspace is incomplete evidence.
 - Workspace CANCELLED must never be reported as PASS.
 
 ## 15–16. Remaining / blocked
@@ -58,10 +64,10 @@
 | Full Browser `std:http` / `std:websocket` OOP | Partially implemented |
 | WASM Promise/`await` suspension | Partially implemented (SAB sync workaround for status) |
 | WASI P2 HTTP/sockets | Blocked by ABI / not in toolchain |
-| Native Workspace full green re-verify | Pending CI |
+| Native Workspace full green re-verify | **Not yet** — last run CANCELLED at 45m; timeout bumped to 90m |
 
 ## 17–19. Docs / PR / certification
 
 - Docs updated under `docs/phase-21x/`.
 - Certification matrix: `PHASE_21X_CERTIFICATION_MATRIX.md`.
-- **Final certification status:** Browser host Fetch/WS + AdeshLang status bridge **verified**; Phase 21.x overall **not complete**.
+- **Final certification status:** Browser host Fetch/WS + AdeshLang status GET bridge **verified**; Workspace CI on this branch **not certified** while CANCELLED; Phase 21.x overall **not complete**.
