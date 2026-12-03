@@ -62,5 +62,5 @@ Cancelled and skipped must never be recorded as PASS.
 
 | ID | Suite | Status |
 |----|-------|--------|
-| NAT-01 | Light checks / phase21 runtime | PASS on `6a3d9aa` (run 47048452759) |
-| NAT-02 | Workspace full suite | CANCELLED on `6a3d9aa` (45m timeout) — not PASS; follow-up raises timeout to 90m |
+| NAT-01 | Light checks / phase21 runtime | PASS on `b8c776d` (run 47054995790) |
+| NAT-02 | Workspace full suite | **PASS** on `b8c776d` (run 47054995790, 56m26s under 90m limit) |

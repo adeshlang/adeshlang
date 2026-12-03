@@ -18,15 +18,15 @@
 
 ## Certification status (interim)
 
-- Browser host Fetch/WebSocket: **certified for host bridge + AdeshLang status GET**
+- Browser host Fetch/WebSocket: **certified** (host bridge + AdeshLang `__host_http_get_status` / `__host_http_get_text`)
 - Full `std:http` OOP on Browser Env: **not certified**
 - WASI networking beyond diagnostics: **not certified** (ABI blocked)
-- Native Phase 21 stack: prior suites green locally / Light; **Workspace on `6a3d9aa` was CANCELLED** (45m timeout) — **not certified** until a Workspace job concludes **success**
+- Native Phase 21 + Workspace gate: **certified PASS** on `b8c776d` (run [47054995790](https://github.com/adeshlang/adeshlang/actions/runs/47054995790))
 - CI statuses used literally: PASS / FAIL / CANCELLED / SKIPPED / NOT APPLICABLE — never collapse CANCELLED or SKIPPED into PASS
 
 ## CI evidence log
 
 | SHA | Light | Workspace | Notes |
 |-----|-------|-----------|-------|
-| `6a3d9aa` | PASS | CANCELLED | Hit `timeout-minutes: 45` during full workspace suite |
-| next (90m timeout) | pending | pending | `.github/workflows/ci.yml` workspace-gate → 90m |
+| `6a3d9aa` | PASS | CANCELLED | Hit `timeout-minutes: 45` — recorded as NOT PASS |
+| `b8c776d` | PASS | **PASS** | 90m timeout; run 47054995790 concluded success in 56m26s |

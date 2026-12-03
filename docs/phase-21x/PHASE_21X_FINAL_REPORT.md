@@ -2,7 +2,7 @@
 
 **Branch:** `cursor/phase-21x-wasm-wasi-certification-366f`  
 **Date:** 2026-12-03  
-**Status:** Progress certification — **not** claiming full Phase 21.x Done until remaining items below are closed.
+**Status:** Progress certification — PR gates **PASS** on `b8c776d`; **not** claiming full Phase 21.x Done while OOP/`await`/WASI-P2 gaps remain.
 
 ## 1. Summary of changes
 
@@ -50,24 +50,25 @@
 
 | Run | SHA | Light | Workspace | Other PR gates | Verdict |
 |-----|-----|-------|-----------|----------------|---------|
-| [47048452759](https://github.com/adeshlang/adeshlang/actions/runs/47048452759) | `6a3d9aa` | **PASS** | **CANCELLED** (45m job timeout mid-suite) | Mach-O / Windows / audit / low-width **PASS**; matrix jobs **SKIPPED** (dispatch-only) | **NOT PASS** — CANCELLED ≠ PASS |
-| follow-up (this commit) | pending | pending | timeout raised to **90m** | pending | pending |
+| [47048452759](https://github.com/adeshlang/adeshlang/actions/runs/47048452759) | `6a3d9aa` | **PASS** | **CANCELLED** (45m timeout) | Mach-O / Windows / audit / low-width **PASS**; matrix **SKIPPED** | **NOT PASS** — CANCELLED ≠ PASS |
+| [47054995790](https://github.com/adeshlang/adeshlang/actions/runs/47054995790) | `b8c776d` | **PASS** | **PASS** (56m26s; 90m limit) | Mach-O / Windows / audit / low-width **PASS**; matrix **SKIPPED** (dispatch-only = NOT APPLICABLE) | **PR-gate PASS** |
 
-- Light job includes Phase 21.x npm + Rust diagnostic tests.
-- Subscription/notify phrasing “completed without failures” is **not** certification: a CANCELLED Workspace is incomplete evidence.
-- Workspace CANCELLED must never be reported as PASS.
+- Light includes Phase 21.x npm + Rust diagnostic tests (Fetch/WS host + BR-HTTP-HOST-01..04).
+- Workspace CANCELLED must never be reported as PASS; `b8c776d` Workspace concluded **success**.
+- Dispatch-only matrix jobs remain **SKIPPED** / NOT APPLICABLE — not counted as PASS.
 
 ## 15–16. Remaining / blocked
 
 | Item | Status |
 |------|--------|
-| Full Browser `std:http` / `std:websocket` OOP | Partially implemented |
-| WASM Promise/`await` suspension | Partially implemented (SAB sync workaround for status) |
+| Full Browser `std:http` / `std:websocket` OOP | Partially implemented (host Fetch/WS + sync status/text bridges verified) |
+| WASM Promise/`await` suspension | Partially implemented (SAB sync workaround for GET status/text) |
 | WASI P2 HTTP/sockets | Blocked by ABI / not in toolchain |
-| Native Workspace full green re-verify | **Not yet** — last run CANCELLED at 45m; timeout bumped to 90m |
+| Native Workspace full green re-verify | **PASS** on `b8c776d` (run 47054995790) |
 
 ## 17–19. Docs / PR / certification
 
 - Docs updated under `docs/phase-21x/`.
 - Certification matrix: `PHASE_21X_CERTIFICATION_MATRIX.md`.
-- **Final certification status:** Browser host Fetch/WS + AdeshLang status GET bridge **verified**; Workspace CI on this branch **not certified** while CANCELLED; Phase 21.x overall **not complete**.
+- **PR-gate certification:** Light + Workspace + Mach-O + Windows + audit + low-width **PASS** on `b8c776d`.
+- **Phase 21.x overall:** progress-certified for Browser host Fetch/WS + AdeshLang sync GET status/text + WASI capability diagnostics + native Phase 21 regression via Workspace; **not** claiming full `std:http` OOP / Promise await / WASI P2 completion.
