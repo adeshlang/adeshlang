@@ -1969,11 +1969,13 @@ fn stdlib_call_spec(
             args: &[],
             ret: R::String,
         }),
-        (NativeStdlibModule::NetDiagnostics, "clear_error" | "clearError") => Some(StdlibCallSpec {
-            symbol: "adesh_std_net_clear_error",
-            args: &[],
-            ret: R::Int,
-        }),
+        (NativeStdlibModule::NetDiagnostics, "clear_error" | "clearError") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_clear_error",
+                args: &[],
+                ret: R::Int,
+            })
+        }
         (NativeStdlibModule::NetDiagnostics, "snapshot_json" | "snapshotJson") => {
             Some(StdlibCallSpec {
                 symbol: "adesh_std_net_diag_snapshot_json",
