@@ -1010,6 +1010,9 @@ fn gen_expr_f64(
                 if emit_std_http_method(target, method, args, out, ctx, /*as_f64*/ true)? {
                     return Ok(None);
                 }
+                if emit_std_ws_method(target, method, args, out, ctx, /*as_f64*/ true)? {
+                    return Ok(None);
+                }
                 match method.as_str() {
                     "hasKey" | "containsKey" => {
                         let target_val = expr_to_value_env(target, ctx.var_values);
@@ -1623,6 +1626,9 @@ fn gen_expr_i32(
                 }
             } else if let ExprKind::Get(target, method) = &callee.kind {
                 if emit_std_http_method(target, method, args, out, ctx, /*as_f64*/ false)? {
+                    return Ok(None);
+                }
+                if emit_std_ws_method(target, method, args, out, ctx, /*as_f64*/ false)? {
                     return Ok(None);
                 }
                 match method.as_str() {
@@ -6904,18 +6910,108 @@ fn is_http_unsupported_server_method(method: &str) -> bool {
         method,
         "server_new"
             | "server_route_text"
+            | "server_route_json"
             | "server_route_echo"
+            | "server_route_delay"
             | "server_start"
+            | "server_start_tls_files"
             | "server_port"
             | "server_shutdown"
             | "serve"
             | "Server"
+            | "h2_server_start_h2c"
+            | "h2_server_start_tls_files"
+            | "h2_ping"
             | "pool_new"
             | "pool_close"
+            | "client_pool_idle"
+            | "client_pool_active"
+            | "client_pool_cleanup"
+            | "client_with_ca_file"
+            | "client_with_ca_pem"
+            | "client_configured"
             | "tls_config"
             | "with_tls"
             | "listen"
+            | "request_send_streaming"
+            | "request_send_chunked"
     )
+}
+
+fn is_ws_module_expr(target: &Expr) -> bool {
+    matches!(
+        &target.kind,
+        ExprKind::Variable(n) if matches!(
+            n.as_str(),
+            "ws" | "WS" | "websocket" | "WebSocket" | "std_websocket" | "stdwebsocket"
+        )
+    )
+}
+
+fn is_ws_unsupported_server_method(method: &str) -> bool {
+    matches!(
+        method,
+        "server_bind"
+            | "server_bind_tls_files"
+            | "server_port"
+            | "server_accept"
+            | "server_shutdown"
+            | "connect_tls_file"
+            | "send_ping"
+            | "send_pong"
+            | "send_binary"
+            | "recv_binary"
+    )
+}
+
+/// Lower `std:websocket` client methods onto the host ABI; refuse server/TLS.
+fn emit_std_ws_method(
+    target: &Expr,
+    method: &str,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    as_f64: bool,
+) -> Result<bool, String> {
+    if !is_ws_module_expr(target) {
+        return Ok(false);
+    }
+    if ctx.net.is_none() {
+        return Err(format!(
+            "WASM-NET-E004: ws.{method} requires the Phase 21.x host networking bridge"
+        ));
+    }
+    if is_ws_unsupported_server_method(method) {
+        return Err(format!(
+            "WASM-NET-E004: ws.{method} (server/TLS/binary) is unavailable on Browser/WASI WASM; use host WS client APIs"
+        ));
+    }
+    match method {
+        "connect" => {
+            // connect(url, ...) — only the URL is used on the host ABI.
+            let url = wasm_arg_str(ctx, args.first(), "ws.connect")?;
+            emit_host_net_expr(
+                "__host_ws_connect",
+                &[Expr {
+                    kind: ExprKind::Literal(crate::parsing::ast::Value::Str(url)),
+                    span: Span {
+                        line: 0,
+                        col: 0,
+                        line_text: String::new(),
+                    },
+                }],
+                out,
+                ctx,
+                as_f64,
+            )
+        }
+        "send_text" | "send" => emit_host_net_expr("__host_ws_send", args, out, ctx, as_f64),
+        "recv_text" | "recv" => emit_host_net_expr("__host_ws_recv", args, out, ctx, as_f64),
+        "close" => emit_host_net_expr("__host_ws_close", args, out, ctx, as_f64),
+        other => Err(format!(
+            "WASM-NET-E004: ws.{other} is not lowered on WASM host ABI"
+        )),
+    }
 }
 
 fn std_http_request_parts(
