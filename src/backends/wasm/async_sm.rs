@@ -83,12 +83,15 @@ fn stmt_await_inner(stmt: &Stmt) -> Option<&Expr> {
                 None
             }
         }
-        _ => None
+        _ => None,
     }
 }
 
 /// Analyze an async function body for await suspension points.
-pub fn plan_wasm_async(params: &[(String, Option<Expr>, Option<String>)], body: &[Stmt]) -> WasmAsyncPlan {
+pub fn plan_wasm_async(
+    params: &[(String, Option<Expr>, Option<String>)],
+    body: &[Stmt],
+) -> WasmAsyncPlan {
     let mut await_sites = Vec::new();
     for (stmt_index, stmt) in body.iter().enumerate() {
         if stmt_await_inner(stmt).is_some() || stmt_contains_nested_await(stmt) {

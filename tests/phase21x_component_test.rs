@@ -122,7 +122,10 @@ fn run_component_http_case(adesh: &std::path::Path, src: &std::path::Path) {
     let core = extract_core_module(&bytes).expect("extract core");
     let stdout = run_core_with_mock_http(&engine, &core);
     assert!(
-        stdout.contains("status=") && (stdout.contains("200") || stdout.contains("component-ok") || stdout.contains("hello")),
+        stdout.contains("status=")
+            && (stdout.contains("200")
+                || stdout.contains("component-ok")
+                || stdout.contains("hello")),
         "HTTP guest stdout unexpected: {stdout:?}"
     );
 }
@@ -162,7 +165,7 @@ fn run_core_with_mock_http(engine: &wasmtime::Engine, core: &[u8]) -> String {
                       iovs_len: i32,
                       nwritten: i32|
                       -> i32 {
-                    let mem = match memory_export.lock().unwrap().clone() {
+                    let mem = match *memory_export.lock().unwrap() {
                         Some(m) => m,
                         None => return 29,
                     };
@@ -177,10 +180,10 @@ fn run_core_with_mock_http(engine: &wasmtime::Engine, core: &[u8]) -> String {
                         let len = u32::from_le_bytes(len_buf) as usize;
                         if len > 0 && (fd == 1 || fd == 2) {
                             let mut buf = vec![0u8; len];
-                            if mem.read(&caller, ptr, &mut buf).is_ok() {
-                                if let Ok(s) = std::str::from_utf8(&buf) {
-                                    stdout_fd.lock().unwrap().push_str(s);
-                                }
+                            if mem.read(&caller, ptr, &mut buf).is_ok()
+                                && let Ok(s) = std::str::from_utf8(&buf)
+                            {
+                                stdout_fd.lock().unwrap().push_str(s);
                             }
                         }
                         written += len as u32;
@@ -207,7 +210,7 @@ fn run_core_with_mock_http(engine: &wasmtime::Engine, core: &[u8]) -> String {
               _bl: i32,
               _timeout: i32|
               -> i32 {
-            let mem = memory_export.lock().unwrap().clone().expect("memory");
+            let mem = (*memory_export.lock().unwrap()).expect("memory");
             let mut url_buf = vec![0u8; url_len.max(0) as usize];
             let _ = mem.read(&caller, url_ptr as usize, &mut url_buf);
             let url = String::from_utf8_lossy(&url_buf);
@@ -282,7 +285,7 @@ fn run_core_with_mock_http(engine: &wasmtime::Engine, core: &[u8]) -> String {
                       out_cap: i32,
                       offset: i32|
                       -> i32 {
-                    let mem = memory_export.lock().unwrap().clone().expect("memory");
+                    let mem = (*memory_export.lock().unwrap()).expect("memory");
                     let guard = handles.lock().unwrap();
                     let Some((_, body)) = guard.map.get(&h) else {
                         return -1;
@@ -315,9 +318,13 @@ fn run_core_with_mock_http(engine: &wasmtime::Engine, core: &[u8]) -> String {
         .func_wrap(
             "env",
             "adesh_http_header_get",
-            |_c: wasmtime::Caller<'_, ()>, _h: i32, _np: i32, _nl: i32, _op: i32, _oc: i32| -> i32 {
-                0
-            },
+            |_c: wasmtime::Caller<'_, ()>,
+             _h: i32,
+             _np: i32,
+             _nl: i32,
+             _op: i32,
+             _oc: i32|
+             -> i32 { 0 },
         )
         .ok();
 
@@ -338,7 +345,7 @@ fn run_core_with_mock_http(engine: &wasmtime::Engine, core: &[u8]) -> String {
                 "env",
                 "print_str",
                 move |caller: wasmtime::Caller<'_, ()>, ptr: i32, len: i32| {
-                    let mem = memory_export.lock().unwrap().clone().expect("memory");
+                    let mem = (*memory_export.lock().unwrap()).expect("memory");
                     let mut buf = vec![0u8; len.max(0) as usize];
                     let _ = mem.read(&caller, ptr as usize, &mut buf);
                     if let Ok(s) = std::str::from_utf8(&buf) {
@@ -387,10 +394,10 @@ fn run_core_with_mock_http(engine: &wasmtime::Engine, core: &[u8]) -> String {
     let instance = linker
         .instantiate(&mut store, &module)
         .expect("instantiate core");
-    if let Some(ext) = instance.get_export(&mut store, "memory") {
-        if let Some(mem) = ext.into_memory() {
-            *memory_export.lock().unwrap() = Some(mem);
-        }
+    if let Some(ext) = instance.get_export(&mut store, "memory")
+        && let Some(mem) = ext.into_memory()
+    {
+        *memory_export.lock().unwrap() = Some(mem);
     }
     if let Ok(func) = instance.get_typed_func::<(), ()>(&mut store, "main") {
         func.call(&mut store, ()).expect("call main");

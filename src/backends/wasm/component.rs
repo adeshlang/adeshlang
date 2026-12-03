@@ -24,9 +24,7 @@ pub fn is_component_binary(bytes: &[u8]) -> bool {
 
 /// Returns true when `bytes` is a core WebAssembly module (version 0x01).
 pub fn is_core_module_binary(bytes: &[u8]) -> bool {
-    bytes.len() >= 8
-        && bytes[0..4] == WASM_MAGIC
-        && bytes[4..8] == [0x01, 0x00, 0x00, 0x00]
+    bytes.len() >= 8 && bytes[0..4] == WASM_MAGIC && bytes[4..8] == [0x01, 0x00, 0x00, 0x00]
 }
 
 /// Wrap a core wasm module into a Component Model binary.
@@ -35,10 +33,7 @@ pub fn is_core_module_binary(bytes: &[u8]) -> bool {
 /// core:module section and re-exports it as `"main-module"` so hosts can
 /// extract or (with a fuller linker) instantiate it. When `wit_dir` is set,
 /// the WIT world is parsed for validation/documentation.
-pub fn wrap_core_as_component(
-    core_wasm: &[u8],
-    wit_dir: Option<&Path>,
-) -> Result<Vec<u8>, String> {
+pub fn wrap_core_as_component(core_wasm: &[u8], wit_dir: Option<&Path>) -> Result<Vec<u8>, String> {
     if !is_core_module_binary(core_wasm) {
         if is_component_binary(core_wasm) {
             return Ok(core_wasm.to_vec());
