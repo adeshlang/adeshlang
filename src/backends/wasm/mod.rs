@@ -1,4 +1,7 @@
+pub mod async_sm;
 pub mod compiler;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod component;
 mod dates;
 pub mod encoder;
 pub mod instructions;

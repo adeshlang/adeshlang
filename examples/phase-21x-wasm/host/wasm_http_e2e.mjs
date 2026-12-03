@@ -225,6 +225,15 @@ async function main() {
     JSON.stringify((await runWasm(awaitWasm, 'status=200body=await-ok')).trim())
   );
 
+  // async fn state machine: two awaits + local live across await
+  const smSrc = path.join(hostDir, '../adesh/async_fn_two_awaits.adesh');
+  const smWasm = path.join(os.tmpdir(), 'p21x_async_sm.wasm');
+  await compileWasm(adeshBin, smSrc, smWasm);
+  console.log(
+    'BR-HTTP-ASYNC-SM-01 PASS',
+    JSON.stringify((await runWasm(smWasm, 'live=21s1=200s2=200')).trim())
+  );
+
   // Streaming chunk read
   const streamSrc = path.join(hostDir, '../adesh/host_http_stream.adesh');
   const streamWasm = path.join(os.tmpdir(), 'p21x_stream.wasm');
@@ -264,12 +273,14 @@ async function main() {
         'BR-HTTP-HOST-05',
         'BR-WS-HOST-01',
         'BR-HTTP-AWAIT-01',
+        'BR-HTTP-ASYNC-SM-01',
         'BR-HTTP-STREAM-01',
         'BR-HTTP-STD-01',
         'BR-HTTP-CANCEL-01',
       ],
     })
   );
+  resetNetHandles();
 }
 
 main().catch((e) => {

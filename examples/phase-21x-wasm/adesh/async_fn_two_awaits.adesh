@@ -1,0 +1,19 @@
+// Target: Browser WASM Env
+// Purpose: async fn state machine with TWO awaits + local live across await
+// Test IDs: BR-HTTP-ASYNC-SM-01
+
+async fn fetch_pair() {
+    let live = 21;
+    let h1 = await __host_http_request_start("GET", "data:text/plain,one");
+    let h2 = await __host_http_request_start("GET", "data:text/plain,two");
+    print("live=");
+    print(live);
+    print(" s1=");
+    print(__host_http_status(h1));
+    print(" s2=");
+    print(__host_http_status(h2));
+}
+
+async fn main() {
+    await fetch_pair();
+}

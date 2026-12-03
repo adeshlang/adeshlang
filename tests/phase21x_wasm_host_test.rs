@@ -184,6 +184,53 @@ fn host_bench_and_stress_smoke() {
 }
 
 #[test]
+fn async_fn_two_awaits_state_machine_e2e() {
+    let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+    let node_modules = wasm_dir.join("node_modules");
+    if !node_modules.join("ws").exists() {
+        let npm = Command::new("npm")
+            .arg("ci")
+            .current_dir(&wasm_dir)
+            .status()
+            .expect("npm ci");
+        assert!(npm.success());
+    }
+    let adesh = repo_root().join("target/debug/adesh");
+    if !adesh.exists() {
+        eprintln!("skip: adesh binary not built");
+        return;
+    }
+    let src = wasm_dir.join("adesh/async_fn_two_awaits.adesh");
+    let out = std::env::temp_dir().join("phase21x_async_sm.wasm");
+    let compiled = Command::new(&adesh)
+        .args([
+            "build",
+            "--target",
+            "wasm32-unknown-unknown",
+            src.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("adesh build");
+    assert!(
+        compiled.status.success(),
+        "async SM compile failed:\n{}{}",
+        String::from_utf8_lossy(&compiled.stdout),
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    // Exercise via the shared e2e harness path (also covered in wasm_http_e2e).
+    let status = Command::new("node")
+        .arg("host/wasm_http_e2e.mjs")
+        .current_dir(&wasm_dir)
+        .env("ADESH", adesh.display().to_string())
+        .env("NODE_PATH", node_modules.display().to_string())
+        .status()
+        .expect("node e2e");
+    assert!(status.success(), "wasm_http_e2e (incl. async SM) must pass");
+}
+
+#[test]
 fn browser_env_refuses_raw_tcp_with_wasm_net_e001() {
     let adesh = repo_root().join("target/debug/adesh");
     if !adesh.exists() {
