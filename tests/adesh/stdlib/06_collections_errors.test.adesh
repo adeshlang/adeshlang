@@ -1,0 +1,23 @@
+// AdeshLang-native collections / error handling (Phase 21.x)
+// Run: adesh test tests/adesh/stdlib/06_collections_errors.test.adesh
+
+export test fn test_array_filter_like() {
+    let xs: [i32] = [1, 2, 3, 4];
+    let n = 0;
+    for x in xs {
+        if x % 2 == 0 {
+            n = n + 1;
+        }
+    }
+    assert_eq(n, 2);
+}
+
+export test fn test_try_catch_basic() {
+    let hit = false;
+    try {
+        throw Error("boom");
+    } catch (e) {
+        hit = true;
+    }
+    assert_eq(hit, true);
+}
