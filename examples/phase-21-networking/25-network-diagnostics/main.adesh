@@ -1,0 +1,33 @@
+import "std:http" as http;
+import "std:net:diagnostics" as diag;
+
+async fn main() {
+    let _ = diag.set_tracing(1);
+
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /metrics-test", 200, "measured");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let url = "http://127.0.0.1:" + http.server_port(srv) + "/metrics-test";
+
+    let resp = await http.get(url);
+    let status = http.response_status(resp);
+    let _ = http.response_close(resp);
+    let _ = http.server_shutdown(srv);
+
+    let total_reqs = diag.total_requests();
+    let bytes_rx = diag.bytes_rx();
+    let bytes_tx = diag.bytes_tx();
+    let traces = diag.trace_count();
+    let json = diag.snapshot_json();
+    let _ = diag.set_tracing(0);
+
+    print("diag_status=" + status);
+    print("diag_reqs_ok=" + (total_reqs >= 1));
+    print("diag_bytes_ok=" + (bytes_rx > 0 && bytes_tx > 0));
+    print("diag_traces_ok=" + (traces >= 1));
+    if json.contains("total_http_requests") && json.contains("bytes_received") {
+        print("diag_json=ok");
+    } else {
+        print("diag_json=fail");
+    }
+}

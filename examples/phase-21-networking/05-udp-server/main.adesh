@@ -1,0 +1,23 @@
+import "std:net" as net;
+
+async fn main() {
+    let server = net.udp_bind_addr("127.0.0.1:0");
+    let client = net.udp_bind_addr("127.0.0.1:0");
+    let srv_addr = "127.0.0.1:" + net.udp_ep_port(server);
+    let cli_addr = "127.0.0.1:" + net.udp_ep_port(client);
+
+    // Client sends datagram to server; server replies directly to client address.
+    let _ = await net.udp_send_to(client, srv_addr, "ping-datagram");
+    let incoming = await net.udp_recv_from(server, 512, 5000);
+    let _ = await net.udp_send_to(server, cli_addr, "echo-datagram");
+    let reply = await net.udp_recv_from(client, 512, 5000);
+
+    let _ = net.udp_ep_close(server);
+    let _ = net.udp_ep_close(client);
+
+    if incoming.contains("|ping-datagram") && reply.contains("|echo-datagram") {
+        print("udp_server_echo=ok");
+    } else {
+        print("udp_server_echo=fail");
+    }
+}

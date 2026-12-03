@@ -91,7 +91,13 @@ fn alloc_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::SeqCst)
 }
 
+/// Public WebSocket module object — backed by `adesh_runtime::net::obj_bridge`.
 pub fn build_websocket_module_object() -> Value {
+    crate::runtime::stdlib_src::net_bridge::build_ws_module_object()
+}
+
+#[allow(dead_code)]
+fn build_websocket_module_object_legacy() -> Value {
     let mut map = FastMap::default();
 
     map.insert("Opcode".to_string(), opcode_object());

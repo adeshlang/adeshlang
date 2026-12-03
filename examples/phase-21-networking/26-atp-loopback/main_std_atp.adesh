@@ -1,0 +1,69 @@
+// Phase 21 — ATP via std:atp C-ABI (Interpreter / NJIT / Tiered / Adaptive).
+// Uses host+port overloads and `.length` checks (Tiered string=="" is unreliable).
+import "std:atp" as atp;
+
+fn spin(n: int) {
+    let x = 0;
+    for (let i = 0; i < n; i = i + 1) {
+        x = x + 1;
+    }
+    return x;
+}
+
+fn main() {
+    let server = atp.listen_host_port("127.0.0.1", 0);
+    let port = atp.local_port(server);
+    print(port);
+
+    let client = atp.connect_host_port("127.0.0.1", port);
+
+    let serverConn = 0;
+    let established = 0;
+    for (let i = 0; i < 250; i = i + 1) {
+        if (serverConn <= 0) {
+            serverConn = atp.accept(server);
+        }
+        let msg = atp.recv(client);
+        if (msg.length > 0) {
+            established = 1;
+        }
+        if (serverConn > 0 && established == 1) {
+            break;
+        }
+        spin(100000);
+    }
+
+    if (serverConn <= 0 || established == 0) {
+        print("atp-handshake-failed");
+        atp.close(client);
+        atp.close(server);
+        return;
+    }
+
+    print("atp-handshake-ok");
+    atp.send(client, "phase21-atp-ping", -1);
+
+    let got = 0;
+    for (let i = 0; i < 250; i = i + 1) {
+        let m = atp.recv(serverConn);
+        if (m.length > 0) {
+            print(m);
+            got = 1;
+            break;
+        }
+        atp.recv(client);
+        spin(100000);
+    }
+
+    if (got == 1) {
+        print("atp-loopback-ok");
+    } else {
+        print("atp-loopback-failed");
+    }
+
+    atp.close(client);
+    atp.close(serverConn);
+    atp.close(server);
+}
+
+main();

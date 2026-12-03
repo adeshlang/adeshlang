@@ -335,6 +335,132 @@ impl OsApiRouter {
             return Some("bcryptprimitives.dll");
         }
 
+        // ── Exact-match: crypt32.dll — cert store / PFX / ASN.1 (rustls-native-certs, schannel) ─
+        // CSP CryptoAPI (`CryptAcquireContext*`, `CryptGenKey`, …) stays on
+        // advapi32 via the prefix rule below; these exact names + the crypt32
+        // prefix family must win first so schannel does not import them from
+        // the wrong DLL (STATUS_ENTRYPOINT_NOT_FOUND).
+        const CRYPT32_EXACT: &[&str] = &[
+            "CertOpenSystemStoreW",
+            "CertOpenSystemStoreA",
+            "CertOpenStore",
+            "CertCloseStore",
+            "CertEnumCertificatesInStore",
+            "CertFreeCertificateContext",
+            "CertDuplicateCertificateContext",
+            "CertGetEnhancedKeyUsage",
+            "CertGetCertificateContextProperty",
+            "CertSetCertificateContextProperty",
+            "CertVerifyCertificateChainPolicy",
+            "CertVerifyTimeValidity",
+            "CertGetCertificateChain",
+            "CertFreeCertificateChain",
+            "CertDuplicateCertificateChain",
+            "CertCreateCertificateContext",
+            "CertAddCertificateContextToStore",
+            "CertAddEncodedCertificateToStore",
+            "CertAddEncodedCTLToStore",
+            "CertCreateCTLEntryFromCertificateContextProperties",
+            "CertDeleteCertificateFromStore",
+            "CertDuplicateStore",
+            "CertFreeCTLContext",
+            "CryptQueryObject",
+            "CryptEncodeObject",
+            "CryptEncodeObjectEx",
+            "CryptDecodeObject",
+            "CryptDecodeObjectEx",
+            "CryptStringToBinaryA",
+            "CryptStringToBinaryW",
+            "CryptBinaryToStringA",
+            "CryptBinaryToStringW",
+            "CryptAcquireCertificatePrivateKey",
+            "CryptFindCertificateKeyProvInfo",
+            "CryptImportPublicKeyInfo",
+            "CryptImportPublicKeyInfoEx",
+            "CryptExportPublicKeyInfo",
+            "CryptExportPublicKeyInfoEx",
+            "CryptHashCertificate",
+            "CryptHashCertificate2",
+            "CryptVerifyCertificateSignature",
+            "CryptVerifyCertificateSignatureEx",
+            "CryptProtectData",
+            "CryptUnprotectData",
+            "CryptProtectMemory",
+            "CryptUnprotectMemory",
+            "CryptMemAlloc",
+            "CryptMemFree",
+            "CryptMemRealloc",
+            "CryptFormatObject",
+            "CryptFindLocalizedName",
+            "PFXImportCertStore",
+            "PFXExportCertStore",
+            "PFXExportCertStoreEx",
+            "PFXIsPFXBlob",
+            "PFXVerifyPassword",
+        ];
+        static CRYPT32_SET: LazyLock<HashSet<&'static str>> =
+            LazyLock::new(|| CRYPT32_EXACT.iter().copied().collect());
+        if in_set(&CRYPT32_SET, clean, raw) {
+            return Some("crypt32.dll");
+        }
+
+        // ── Exact-match: secur32.dll — SSPI / schannel credential & context APIs ─
+        const SECUR32_EXACT: &[&str] = &[
+            "AcquireCredentialsHandleA",
+            "AcquireCredentialsHandleW",
+            "FreeCredentialsHandle",
+            "InitializeSecurityContextA",
+            "InitializeSecurityContextW",
+            "AcceptSecurityContext",
+            "CompleteAuthToken",
+            "DeleteSecurityContext",
+            "QueryContextAttributesA",
+            "QueryContextAttributesW",
+            "QueryCredentialsAttributesA",
+            "QueryCredentialsAttributesW",
+            "FreeContextBuffer",
+            "EncryptMessage",
+            "DecryptMessage",
+            "MakeSignature",
+            "VerifySignature",
+            "ApplyControlToken",
+            "ImpersonateSecurityContext",
+            "RevertSecurityContext",
+            "ExportSecurityContext",
+            "ImportSecurityContextA",
+            "ImportSecurityContextW",
+        ];
+        static SECUR32_SET: LazyLock<HashSet<&'static str>> =
+            LazyLock::new(|| SECUR32_EXACT.iter().copied().collect());
+        if in_set(&SECUR32_SET, clean, raw) {
+            return Some("secur32.dll");
+        }
+
+        // ── Exact-match: ncrypt.dll — CNG key storage (schannel private keys) ─
+        const NCRYPT_EXACT: &[&str] = &[
+            "NCryptFreeObject",
+            "NCryptOpenStorageProvider",
+            "NCryptOpenKey",
+            "NCryptCreatePersistedKey",
+            "NCryptFinalizeKey",
+            "NCryptDeleteKey",
+            "NCryptEncrypt",
+            "NCryptDecrypt",
+            "NCryptSignHash",
+            "NCryptVerifySignature",
+            "NCryptImportKey",
+            "NCryptExportKey",
+            "NCryptSetProperty",
+            "NCryptGetProperty",
+            "NCryptIsKeyHandle",
+            "NCryptFreeBuffer",
+        ];
+        static NCRYPT_SET: LazyLock<HashSet<&'static str>> =
+            LazyLock::new(|| NCRYPT_EXACT.iter().copied().collect());
+        if in_set(&NCRYPT_SET, clean, raw) {
+            return Some("ncrypt.dll");
+        }
+
         // ── Exact-match: ws2_32.dll — socket functions ───────────────────────
         const WS2_EXACT: &[&str] = &[
             "socket",
@@ -811,6 +937,45 @@ impl OsApiRouter {
         if clean.starts_with("BCrypt") {
             return Some("bcrypt.dll");
         }
+        // Cert*/PFX* and crypt32 `Crypt*` families (ASN.1 encode/decode, string
+        // conversion, cert private-key helpers, CryptMsg*, DPAPI) live in
+        // crypt32. Must be checked before the broad `Crypt*` → advapi32 CSP
+        // rule below so schannel imports resolve correctly.
+        if clean.starts_with("Cert") || clean.starts_with("PFX") {
+            return Some("crypt32.dll");
+        }
+        if clean.starts_with("CryptEncode")
+            || clean.starts_with("CryptDecode")
+            || clean.starts_with("CryptString")
+            || clean.starts_with("CryptBinary")
+            || clean.starts_with("CryptMsg")
+            || clean.starts_with("CryptProtect")
+            || clean.starts_with("CryptUnprotect")
+            || clean.starts_with("CryptAcquireCertificate")
+            || clean.starts_with("CryptFindCertificate")
+            || clean.starts_with("CryptImportPublicKey")
+            || clean.starts_with("CryptExportPublicKey")
+            || clean.starts_with("CryptHashCertificate")
+            || clean.starts_with("CryptVerifyCertificate")
+            || clean.starts_with("CryptMem")
+            || clean.starts_with("CryptFormat")
+            || clean.starts_with("CryptFindLocalized")
+            || clean.starts_with("CryptQuery")
+            || clean.starts_with("CryptSIP")
+            || clean.starts_with("CryptRegisterOID")
+            || clean.starts_with("CryptUnregisterOID")
+            || clean.starts_with("CryptEnumOID")
+            || clean.starts_with("CryptGetOID")
+            || clean.starts_with("CryptFindOID")
+            || clean.starts_with("CryptInitOID")
+        {
+            return Some("crypt32.dll");
+        }
+        if clean.starts_with("NCrypt") {
+            return Some("ncrypt.dll");
+        }
+        // Remaining `Crypt*` are CryptoAPI CSP entry points on advapi32
+        // (`CryptAcquireContext*`, `CryptGenKey`, `CryptEncrypt`, …).
         if clean.starts_with("Reg")
             || clean.starts_with("Crypt")
             || clean.starts_with("SystemFunction")
@@ -1461,6 +1626,11 @@ impl OsApiRouter {
             "inet_pton",
             "inet_addr",
             "inet_ntoa",
+            // Interface enumeration (BSD / Darwin libSystem; also glibc)
+            "getifaddrs",
+            "freeifaddrs",
+            "if_nametoindex",
+            "if_indextoname",
             "poll",
             "ppoll",
             "select",
@@ -1482,6 +1652,12 @@ impl OsApiRouter {
             "inotify_init1",
             "inotify_add_watch",
             "inotify_rm_watch",
+            // Darwin libSystem pattern fills (miniz_oxide / clang)
+            "memset_pattern4",
+            "memset_pattern8",
+            "memset_pattern16",
+            // stdio helpers referenced by security-framework on Darwin
+            "fileno",
             // File timestamp & modern Linux syscalls
             "utimensat",
             "futimens",
@@ -1551,6 +1727,7 @@ impl OsApiRouter {
             "flock",
             "mkfifo",
             "realpath",
+            "sendfile",
             "sendfile64",
             "gethostname",
             "getpwuid_r",
@@ -1605,6 +1782,7 @@ impl OsApiRouter {
             || clean.starts_with("CCRandom")
             || clean.starts_with("CC_")
             || clean.starts_with("sysctl")
+            || clean.starts_with("memset_pattern")
             || clean.contains("$DARWIN_")
             || matches!(
                 clean,
@@ -1736,19 +1914,36 @@ impl OsApiRouter {
     /// not a libSystem export. Prefixes mirror the AOT driver's
     /// `-framework CoreFoundation/Security/SystemConfiguration` set.
     fn macho_framework_for(clean: &str) -> Option<&'static str> {
-        // CoreFoundation: CFRelease, CFString*, CFAllocator*, CFDictionary*, …
-        if clean.starts_with("CF") {
+        // CoreFoundation: CFRelease, CFString*, kCFAllocatorDefault, …
+        if clean.starts_with("CF") || clean.starts_with("kCF") {
             return Some(Self::MACHO_COREFOUNDATION);
         }
-        // Security.framework: SecRandomCopyBytes, SecKeychain*, SecItem*, …
-        if clean.starts_with("Sec") {
+        // Security.framework: SecRandomCopyBytes, SecKeychain*, SecTrust*, kSec*,
+        // AuthorizationCreate / AuthorizationExecuteWithPrivileges (security-framework crate), …
+        if clean.starts_with("Sec")
+            || clean.starts_with("kSec")
+            || clean.starts_with("Authorization")
+            || clean.starts_with("kAuthorization")
+        {
             return Some(Self::MACHO_SECURITY);
         }
-        // SystemConfiguration: SCDynamicStoreCopyProxies, SCNetworkReachability*, …
-        if clean.starts_with("SC") {
+        // SystemConfiguration: SCDynamicStoreCopyProxies, SCNetworkReachability*,
+        // kSC* CFString constants, …
+        if clean.starts_with("SC") || clean.starts_with("kSC") {
             return Some(Self::MACHO_SYSTEMCONFIGURATION);
         }
         None
+    }
+
+    /// Apple CFString / framework data constants use a leading `k` plus a
+    /// capital letter (`kSec*`, `kCF*`, `kSC*`, `kAuthorization*`, …). Function
+    /// exports (`Sec*`, `CF*`, `SC*`, `Authorization*`) are not data.
+    fn macho_is_framework_data_constant(logical: &str) -> bool {
+        let mut chars = logical.chars();
+        matches!(
+            (chars.next(), chars.next()),
+            (Some('k'), Some(c)) if c.is_ascii_uppercase()
+        )
     }
 
     /// Strip Darwin versioned-symbol suffixes (`$NOCANCEL`, `$INODE64`,
@@ -1820,12 +2015,13 @@ impl OsApiRouter {
 
         // Apple frameworks the Rust std / Adesh runtime pull in (mirrors the
         // AOT `-framework` set). Checked before the libSystem allow-list so
-        // CFRelease et al. are not rejected as undefined.
+        // CFRelease et al. are not rejected as undefined. CFString constants
+        // (`kSec*`, `kCF*`, `kSC*`, …) are data binds; function exports are not.
         if let Some(dll) = Self::macho_framework_for(logical) {
             return SymbolRoute::DllImport {
                 dll,
                 name,
-                is_data: false,
+                is_data: Self::macho_is_framework_data_constant(logical),
             };
         }
 
@@ -1933,6 +2129,51 @@ mod macho_framework_routing_tests {
     }
 
     #[test]
+    fn routes_ksec_constants_to_security_as_data() {
+        let target = macho_target();
+        for sym in [
+            "kSecKeyAlgorithmRSASignatureMessagePSSSHA512",
+            "kSecClass",
+            "kSecMatchLimit",
+            "kSecAttrKeyType",
+        ] {
+            let route = OsApiRouter::classify(sym, &target);
+            assert_eq!(
+                route,
+                SymbolRoute::DllImport {
+                    dll: OsApiRouter::MACHO_SECURITY,
+                    name: format!("_{sym}"),
+                    is_data: true,
+                },
+                "{sym} must be a Security.framework data bind (not libSystem / not a stub)"
+            );
+        }
+    }
+
+    #[test]
+    fn routes_kcf_and_ksc_constants_as_framework_data() {
+        let target = macho_target();
+        let route = OsApiRouter::classify("kCFAllocatorDefault", &target);
+        assert_eq!(
+            route,
+            SymbolRoute::DllImport {
+                dll: OsApiRouter::MACHO_COREFOUNDATION,
+                name: "_kCFAllocatorDefault".to_string(),
+                is_data: true,
+            }
+        );
+        let route = OsApiRouter::classify("kSCPropNetProxiesHTTPEnable", &target);
+        assert_eq!(
+            route,
+            SymbolRoute::DllImport {
+                dll: OsApiRouter::MACHO_SYSTEMCONFIGURATION,
+                name: "_kSCPropNetProxiesHTTPEnable".to_string(),
+                is_data: true,
+            }
+        );
+    }
+
+    #[test]
     fn routes_sc_dynamic_store_to_systemconfiguration() {
         let route = OsApiRouter::classify("SCDynamicStoreCopyProxies", &macho_target());
         assert_eq!(
@@ -2015,5 +2256,149 @@ mod macho_framework_routing_tests {
                 "{sym} must route to libSystem __tlv_atexit"
             );
         }
+    }
+
+    #[test]
+    fn routes_authorization_apis_to_security_framework() {
+        let target = macho_target();
+        // Object reader strips the ABI underscore; classify sees the logical
+        // C name and re-adds exactly one `_` for the dyld bind name.
+        for sym in [
+            "AuthorizationCreate",
+            "AuthorizationCreateFromExternalForm",
+            "AuthorizationExecuteWithPrivileges",
+            "AuthorizationMakeExternalForm",
+        ] {
+            let route = OsApiRouter::classify(sym, &target);
+            assert_eq!(
+                route,
+                SymbolRoute::DllImport {
+                    dll: OsApiRouter::MACHO_SECURITY,
+                    name: format!("_{sym}"),
+                    is_data: false,
+                },
+                "{sym} must route to Security.framework"
+            );
+        }
+    }
+
+    #[test]
+    fn routes_ifaddrs_and_memset_pattern_to_libsystem() {
+        let target = macho_target();
+        for sym in [
+            "getifaddrs",
+            "freeifaddrs",
+            "if_nametoindex",
+            "if_indextoname",
+            "memset_pattern4",
+            "memset_pattern8",
+            "memset_pattern16",
+            "fileno",
+        ] {
+            let route = OsApiRouter::classify(sym, &target);
+            assert_eq!(
+                route,
+                SymbolRoute::DllImport {
+                    dll: OsApiRouter::MACHO_LIBSYSTEM,
+                    name: format!("_{sym}"),
+                    is_data: false,
+                },
+                "{sym} must route to libSystem"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod windows_schannel_and_gs_routing_tests {
+    use super::*;
+    use crate::target::Target;
+
+    fn pe_target() -> Target {
+        Target::from_triple("x86_64-pc-windows-msvc").expect("windows target")
+    }
+
+    #[test]
+    fn routes_schannel_imports_to_secur32_crypt32_ncrypt() {
+        for (sym, dll) in [
+            ("AcquireCredentialsHandleA", "secur32.dll"),
+            ("__imp_AcquireCredentialsHandleA", "secur32.dll"),
+            ("InitializeSecurityContextW", "secur32.dll"),
+            ("__imp_InitializeSecurityContextW", "secur32.dll"),
+            ("DeleteSecurityContext", "secur32.dll"),
+            ("FreeContextBuffer", "secur32.dll"),
+            ("FreeCredentialsHandle", "secur32.dll"),
+            ("QueryContextAttributesW", "secur32.dll"),
+            ("CertCreateCertificateContext", "crypt32.dll"),
+            ("__imp_CertAddCertificateContextToStore", "crypt32.dll"),
+            ("CertSetCertificateContextProperty", "crypt32.dll"),
+            ("CertVerifyTimeValidity", "crypt32.dll"),
+            ("PFXImportCertStore", "crypt32.dll"),
+            ("__imp_PFXExportCertStore", "crypt32.dll"),
+            ("CryptEncodeObjectEx", "crypt32.dll"),
+            ("CryptDecodeObjectEx", "crypt32.dll"),
+            ("CryptStringToBinaryA", "crypt32.dll"),
+            ("CryptStringToBinaryW", "crypt32.dll"),
+            ("CryptBinaryToStringW", "crypt32.dll"),
+            ("CryptAcquireCertificatePrivateKey", "crypt32.dll"),
+            ("CryptFindCertificateKeyProvInfo", "crypt32.dll"),
+            ("__imp_CryptAcquireCertificatePrivateKey", "crypt32.dll"),
+            ("CryptAcquireContextA", "advapi32.dll"),
+            ("CryptAcquireContextW", "advapi32.dll"),
+            ("CryptGenKey", "advapi32.dll"),
+            ("CryptReleaseContext", "advapi32.dll"),
+            ("NCryptFreeObject", "ncrypt.dll"),
+            ("__imp_NCryptFreeObject", "ncrypt.dll"),
+            ("NCryptOpenKey", "ncrypt.dll"),
+        ] {
+            assert_eq!(
+                OsApiRouter::windows_dll_for(sym),
+                Some(dll),
+                "{sym} must route to {dll}"
+            );
+            let route = OsApiRouter::classify(sym, &pe_target());
+            match route {
+                SymbolRoute::DllImport {
+                    dll: got,
+                    is_data: false,
+                    ..
+                } => assert_eq!(got, dll, "{sym}"),
+                other => panic!("{sym} expected DllImport({dll}), got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn routes_gs_symbols_as_intrinsics() {
+        let target = pe_target();
+        for sym in [
+            "__GSHandlerCheck",
+            "__security_cookie",
+            "__security_check_cookie",
+        ] {
+            assert!(
+                crate::intrinsics::IntrinsicsEngine::is_intrinsic(sym),
+                "{sym} must be a synthesizable intrinsic"
+            );
+            assert_eq!(
+                OsApiRouter::classify(sym, &target),
+                SymbolRoute::Intrinsic,
+                "{sym}"
+            );
+        }
+
+        let gs =
+            crate::intrinsics::IntrinsicsEngine::emit_intrinsic_code("__GSHandlerCheck", &target);
+        assert_eq!(gs, vec![0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]);
+
+        let cookie =
+            crate::intrinsics::IntrinsicsEngine::emit_intrinsic_code("__security_cookie", &target);
+        assert_eq!(cookie, vec![0x32, 0xa2, 0xdf, 0x2d, 0x99, 0x2b, 0x00, 0x00]);
+
+        let check = crate::intrinsics::IntrinsicsEngine::emit_intrinsic_code(
+            "__security_check_cookie",
+            &target,
+        );
+        assert_eq!(check, vec![0xc3]);
     }
 }

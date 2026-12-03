@@ -1,32 +1,15 @@
 //! ATP — Adesh Transport Protocol
-
-pub mod ack;
-pub mod config;
-pub mod congestion;
-pub mod connection;
-pub mod engine;
-pub mod errors;
-pub mod flow;
-pub mod handshake;
-pub mod id;
-pub mod identity;
-pub mod loss_sim;
-pub mod memory;
-pub mod message;
-pub mod path;
-pub mod reliability;
-pub mod router;
-pub mod scheduler;
-pub mod security;
-pub mod stream;
-pub mod timer;
-pub mod token;
-pub mod wire;
+//!
+//! Protocol engine lives in `adesh_runtime::net::atp` so Interpreter, NJIT,
+//! Cranelift/Tiered/Adaptive JIT, and Native AOT share one implementation.
+//! This module keeps the AdeshLang `Value` API surface (`api.rs`).
 
 pub mod api;
-pub mod fuzz;
-pub mod tests;
 
+pub use adesh_runtime::net::atp::{
+    AtpConfig, AtpEngine, AtpError, AtpResult, ConnectionHandle, ConnectionId, Delivery,
+    IdentityKeyPair, Priority, SendRequest, ack, config, congestion, connection, engine, errors,
+    flow, handshake, id, identity, loss_sim, memory, message, path, reliability, router, scheduler,
+    security, stream, timer, token, wire,
+};
 pub use api::{build_atp_module_object, register_all};
-pub use errors::{AtpError, AtpResult};
-pub use id::{ConnectionHandle, ConnectionId};

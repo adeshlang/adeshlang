@@ -1,0 +1,73 @@
+// Phase 21 — ATP OOP loopback (Interpreter / NJIT / Tiered / Adaptive).
+// Avoids bool locals and `!= null` / `!= ""` checks that Tiered mishandles.
+import ATP;
+
+fn delaySpins(n: int) {
+    let x = 0;
+    for (let i = 0; i < n; i = i + 1) {
+        x = x + 1;
+    }
+    return x;
+}
+
+fn main() {
+    let server = ATP.listen("127.0.0.1", 0);
+    print("atp-server-started");
+    let port = server.localPort();
+    if (port > 0) {
+        print("atp-port-ok");
+    } else {
+        print("atp-port-failed");
+        server.close();
+        return;
+    }
+
+    let client = ATP.connect("127.0.0.1", port);
+
+    let established = 0;
+    let serverConn = null;
+    for (let i = 0; i < 250; i = i + 1) {
+        if (typeof serverConn != "object") {
+            serverConn = server.accept();
+        }
+        let msg = client.receive();
+        if (typeof msg == "object") {
+            established = 1;
+        }
+        if (established == 1 && typeof serverConn == "object") {
+            break;
+        }
+        delaySpins(100000);
+    }
+
+    if (established == 0 || typeof serverConn != "object") {
+        print("atp-handshake-failed");
+        client.close();
+        server.close();
+        return;
+    }
+
+    client.send("phase21-atp-ping");
+    let got = 0;
+    for (let i = 0; i < 250; i = i + 1) {
+        let m = serverConn.receive();
+        if (typeof m == "object" && m.type == "message" && m.text == "phase21-atp-ping") {
+            got = 1;
+            break;
+        }
+        client.receive();
+        delaySpins(100000);
+    }
+
+    if (got == 1) {
+        print("atp-loopback-ok");
+    } else {
+        print("atp-loopback-failed");
+    }
+
+    client.close();
+    serverConn.close();
+    server.close();
+}
+
+main();

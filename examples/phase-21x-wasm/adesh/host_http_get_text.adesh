@@ -1,0 +1,17 @@
+// Target: Browser WASM Env (Node host with Worker+SAB sync Fetch)
+// Purpose: AdeshLang → env.adesh_http_get_text → real fetch() body
+// Capability: Host HTTP GET text via __host_http_get_text
+// Test IDs: BR-HTTP-HOST-03
+//
+// Compile:
+//   adesh build --target wasm32-unknown-unknown \
+//     examples/phase-21x-wasm/adesh/host_http_get_text.adesh \
+//     -o /tmp/host_http_get_text.wasm
+// Run:
+//   node examples/phase-21x-wasm/host/wasm_http_e2e.mjs
+// Expected stdout: body=hello-adesh
+
+fn main() {
+    print("body=");
+    print(__host_http_get_text("data:text/plain,hello-adesh"));
+}

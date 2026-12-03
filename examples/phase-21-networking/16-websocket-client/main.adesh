@@ -1,0 +1,40 @@
+import "std:websocket" as ws;
+
+async fn main() {
+    let cert = "examples/phase-21-networking/.certs/localhost.crt";
+    let key = "examples/phase-21-networking/.certs/localhost.key";
+
+    // 1. Plain ws:// client with text + ping/pong + close handshake
+    let srv = ws.server_bind("127.0.0.1:0");
+    let port = ws.server_port(srv);
+    let acc = ws.server_accept(srv, 5000, 0);
+    let cli = await ws.connect("ws://127.0.0.1:" + port + "/ws", 5000, 0);
+    let sconn = await acc;
+
+    let _ = await ws.send_text(cli, "hello-ws", 0);
+    let srv_rx = await ws.recv_text(sconn, 0);
+    let _ = await ws.send_text(sconn, "ack:" + srv_rx, 0);
+    let cli_rx = await ws.recv_text(cli, 0);
+    let _ = await ws.send_ping(cli, "hb", 0);
+    let _ = await ws.close(cli, 1000, "normal");
+    let _ = await ws.close(sconn, 1000, "normal");
+    let _ = ws.server_shutdown(srv);
+
+    // 2. Secure wss:// client with verified custom CA
+    let ssrv = ws.server_bind_tls_files("127.0.0.1:0", cert, key);
+    let sport = ws.server_port(ssrv);
+    let sacc = ws.server_accept(ssrv, 5000, 0);
+    let scli = await ws.connect_tls_file("wss://localhost:" + sport + "/wss", cert, 5000, 0);
+    let ssconn = await sacc;
+
+    let _ = await ws.send_text(scli, "hello-wss", 0);
+    let ssrv_rx = await ws.recv_text(ssconn, 0);
+    let _ = await ws.send_text(ssconn, "sec-ack:" + ssrv_rx, 0);
+    let scli_rx = await ws.recv_text(scli, 0);
+    let _ = await ws.close(scli, 1000, "done");
+    let _ = await ws.close(ssconn, 1000, "done");
+    let _ = ws.server_shutdown(ssrv);
+
+    print("ws=" + cli_rx);
+    print("wss=" + scli_rx);
+}

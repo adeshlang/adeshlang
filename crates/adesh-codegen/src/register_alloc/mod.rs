@@ -2694,12 +2694,22 @@ impl<'a> LinearScanAllocator<'a> {
             }
             let original_len = block.instructions.len();
             let mut edge_copybacks = Vec::new();
+            let block_live_out = liveness.live_out.get(&block.id);
             for ((split_block, _), split_events) in &events {
                 let exits_split_region = block.successors.iter().any(|successor| {
                     *successor == *split_block || !dominators.dominates(*split_block, *successor)
                 });
                 if dominators.dominates(*split_block, block.id) && exits_split_region {
-                    edge_copybacks.extend(split_events.iter().copied());
+                    for event in split_events {
+                        // Only copy back and refresh the snapshot slot when `event.vreg`
+                        // is actually live leaving this block; otherwise its spill slot
+                        // may already have been reused by a later non-overlapping split.
+                        if block_live_out
+                            .is_some_and(|out| out.contains(&MachineRegister::Virtual(event.vreg)))
+                        {
+                            edge_copybacks.push(*event);
+                        }
+                    }
                 }
             }
             let edge_copyback_index = block

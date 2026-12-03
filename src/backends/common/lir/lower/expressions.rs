@@ -1079,9 +1079,17 @@ pub(super) fn lower_expr(
                         arg_vals
                     };
 
+                    let target_name = if name == "main"
+                        && lir.functions.iter().any(|f| f.name == "__user_main")
+                    {
+                        "__user_main".to_string()
+                    } else {
+                        name.clone()
+                    };
+
                     func.push_to_block(
                         ctx.current_block,
-                        LirInst::Call(result, name.clone(), final_args),
+                        LirInst::Call(result, target_name, final_args),
                     );
                     insert_exception_check(func, ctx);
                 }
@@ -1136,7 +1144,8 @@ pub(super) fn lower_expr(
                         // modules are compiled into the same module as `main`, so the
                         // function name resolves directly with no interpreter fallback.
                         let is_module_call = matches!(target.as_ref(), HirExpr::LoadVar(name)
-                            if lir.imports.contains_key(name));
+                            if lir.imports.contains_key(name))
+                            && lir.functions.iter().any(|f| f.name == *method);
                         if is_module_call {
                             func.push_to_block(
                                 ctx.current_block,
@@ -1899,11 +1908,16 @@ pub(super) fn lower_expr(
                 args.iter().map(|a| lower_expr(lir, func, ctx, a)).collect();
             let arg_vals = arg_vals?;
 
+            let is_net_builtin = !lir.exports.classes.contains_key(class_name)
+                && crate::backends::common::builtins::net_bridge::is_net_or_url_class_name(
+                    class_name,
+                );
+
             // Add the class name as first argument
             let class_name_val = func.alloc_value();
 
-            // For Date, we don't need the class object, and loading 'Date' might fail if it's not defined
-            if class_name == "Date" {
+            // For Date and built-in net/URL classes, emit the class name string directly
+            if class_name == "Date" || is_net_builtin {
                 func.push_to_block(
                     ctx.current_block,
                     LirInst::ConstString(class_name_val, class_name.clone()),
@@ -1923,6 +1937,8 @@ pub(super) fn lower_expr(
             // Try specific constructor first (like __new_Date), fall back to generic
             let builtin_name = if class_name == "Date" {
                 "__new_Date".to_string()
+            } else if is_net_builtin {
+                "__new_net_class".to_string()
             } else {
                 "__new_class".to_string()
             };

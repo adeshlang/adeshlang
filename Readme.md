@@ -97,10 +97,16 @@ Fourteen modules in [`src/stdlib/`](src/stdlib/): **HTTP**, **TLS**, **WebSocket
 **Env**, **Random**, **System**, **Time**. HTTP is a synchronous and async
 request/response client over an injected transport (`get`/`post`/`put`/`patch`/
 `head`/`options` + `*Async` variants); TLS provides client `connect`/`wrap` and
-server `bindServer`/`Server` with certificate and policy handling. The
-`HttpVersion` class declares `HTTP/2.0` and `HTTP/3.0` constants but implements no
-frame layer — there is no HPACK and no QUIC, so **HTTP/1.1 is the only protocol
-actually negotiated today**.
+server `bindServer`/`Server` with certificate and policy handling. Phase 21
+unifies OOP libraries and async `std:*` networking onto
+[`crates/adesh-runtime/src/net/`](crates/adesh-runtime/src/net/) with production
+**HTTP/1.1**, **HTTP/2** (HPACK/ALPN), **HTTP/3** (QUIC sans-IO via `quinn-proto`),
+WebSocket, TLS, DNS, URL, and **ATP** (Adesh Transport Protocol). Interpreter,
+NJIT, Cranelift/Tiered/Adaptive JIT, and Native AOT share that engine; WASM
+refuses OS networking with structured diagnostics. See
+[`docs/phase-21/`](docs/phase-21/),
+[`examples/phase-21-networking/`](examples/phase-21-networking/) (including
+`26-atp-loopback`), and [`examples/Libraries/`](examples/Libraries/).
 
 ### Ecosystem & tooling
 - **`adl`** — the ADL package manager (`adl add`, `adl run`, `adl build`, `adl test`).

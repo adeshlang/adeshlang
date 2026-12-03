@@ -94,6 +94,14 @@ fn cancel_store() -> &'static HandleStore<AsyncCancellationToken> {
     S.get_or_init(HandleStore::new)
 }
 
+/// Look up a Phase 20 cancellation token handle for Phase 21 networking operations.
+pub(crate) fn lookup_cancel_token(id: i64) -> Option<AsyncCancellationToken> {
+    if id <= 0 {
+        return None;
+    }
+    cancel_store().with_ref(id, Clone::clone)
+}
+
 struct ScopeEntry {
     token: AsyncCancellationToken,
     children: Mutex<Vec<i64>>,

@@ -85,6 +85,21 @@ fn is_virtual_module(path: &str) -> bool {
                 | "concurrency"
                 | "fs"
                 | "FS"
+                | "Net"
+                | "net"
+                | "DNS"
+                | "dns"
+                | "TLS"
+                | "tls"
+                | "HTTP"
+                | "http"
+                | "WebSocket"
+                | "websocket"
+                | "URL"
+                | "url"
+                | "ATP"
+                | "atp"
+                | "Atp"
         )
 }
 

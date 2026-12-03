@@ -896,13 +896,7 @@ impl Parser {
         // Check for 'readonly' after type annotation (for array types: let arr: [u8] readonly = ...)
         let final_readonly = is_readonly || self.matchk(&[TokenKind::Readonly]);
         let mut init = if self.matchk(&[TokenKind::Equal]) {
-            let old_allow = self.allow_struct_literal;
-            if type_ann.is_some() {
-                self.allow_struct_literal = false;
-            }
-            let res = self.expr()?;
-            self.allow_struct_literal = old_allow;
-            Some(res)
+            Some(self.expr()?)
         } else {
             None
         };
@@ -932,13 +926,7 @@ impl Parser {
                 };
                 let next_readonly = is_readonly || self.matchk(&[TokenKind::Readonly]);
                 let mut next_init = if self.matchk(&[TokenKind::Equal]) {
-                    let old_allow = self.allow_struct_literal;
-                    if next_type.is_some() {
-                        self.allow_struct_literal = false;
-                    }
-                    let res = self.expr()?;
-                    self.allow_struct_literal = old_allow;
-                    Some(res)
+                    Some(self.expr()?)
                 } else {
                     None
                 };

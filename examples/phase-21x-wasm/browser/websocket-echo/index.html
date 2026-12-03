@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>AdeshLang Phase 21.x — Browser WebSocket</title>
+  <style>
+    body { font-family: "IBM Plex Sans", system-ui, sans-serif; margin: 2rem; background: #f4f1f8; color: #1a1224; }
+    #log { white-space: pre-wrap; background: #1a1224; color: #f2e9ff; padding: 1rem; border-radius: 8px; }
+    .ok { color: #b8ff9a; } .err { color: #ff9a9a; }
+  </style>
+</head>
+<body>
+  <h1>Browser WebSocket echo</h1>
+  <p>Requires a local echo server injected by the Playwright runner.</p>
+  <div id="log">waiting for harness…</div>
+  <script src="../../host/adesh_browser_net.js"></script>
+  <script>
+    window.__adeshRunWs = async (wsUrl) => {
+      const log = document.getElementById('log');
+      const say = (s, cls) => { log.innerHTML += `<div class="${cls||''}">${s}</div>`; };
+      try {
+        const sock = new AdeshBrowserNet.AdeshWebSocket(wsUrl);
+        await sock.waitOpen();
+        sock.sendText('ws-21x');
+        const msg = await sock.receive();
+        if (msg.kind !== 'text' || msg.data !== 'ws-21x') throw new Error('bad echo');
+        sock.close(1000, 'done');
+        await sock.waitClose();
+        say('BR-WS-01 PASS', 'ok');
+        document.title = 'PASS';
+      } catch (e) {
+        say('FAIL ' + e, 'err');
+        document.title = 'FAIL';
+      }
+    };
+  </script>
+</body>
+</html>

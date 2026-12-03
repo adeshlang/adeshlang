@@ -1,0 +1,32 @@
+import "std:crypto:tls" as tls;
+
+async fn main() {
+    let cert = "examples/phase-21-networking/.certs/localhost.crt";
+    let key = "examples/phase-21-networking/.certs/localhost.key";
+
+    let listener = tls.listen_files("127.0.0.1:0", cert, key, "http/1.1");
+    let port = tls.listener_port(listener);
+
+    let cfg = tls.client_config_new();
+    let _ = tls.client_config_add_ca_file(cfg, cert);
+    let _ = tls.client_config_set_alpn(cfg, "http/1.1");
+
+    let acc = tls.accept(listener, 5000, 0);
+    let cli = await tls.connect("localhost", port, cfg, 0);
+    let srv = await acc;
+
+    let proto = tls.alpn_protocol(srv);
+    let _ = await tls.write(cli, "hello-tls-server", 5000);
+    let incoming = await tls.read(srv, 128, 5000);
+    let _ = await tls.write(srv, "encrypted-ack:" + incoming, 5000);
+    let reply = await tls.read(cli, 128, 5000);
+
+    let _ = await tls.shutdown(cli);
+    let _ = await tls.shutdown(srv);
+    let _ = tls.client_config_drop(cfg);
+    let close_rc = tls.listener_close(listener);
+
+    print("tls_srv_alpn=" + proto);
+    print("tls_srv_reply=" + reply);
+    print("tls_srv_close=" + close_rc);
+}

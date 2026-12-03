@@ -57,6 +57,8 @@ pub struct AdaptiveJitContext {
     arc_weak_counts: FastMap<u64, std::sync::Arc<std::sync::atomic::AtomicUsize>>,
     /// Next ARC ID
     next_arc_id: AtomicU64,
+    /// Import aliases -> module paths
+    import_aliases: FastMap<String, String>,
 }
 
 /// Statistics for adaptive JIT
@@ -106,6 +108,7 @@ impl AdaptiveJitContext {
             arc_strong_counts: FastMap::default(),
             arc_weak_counts: FastMap::default(),
             next_arc_id: AtomicU64::new(1),
+            import_aliases: FastMap::default(),
         }
     }
 
@@ -118,6 +121,14 @@ impl AdaptiveJitContext {
 
     /// Load an LIR module
     pub fn load_module(&mut self, module: &LirModule) {
+        for (alias, path) in &module.imports {
+            self.import_aliases.insert(alias.clone(), path.clone());
+            if let Some(net_val) =
+                crate::backends::common::builtins::net_bridge::resolve_net_import(alias, path)
+            {
+                self.globals.insert(alias.clone(), net_val);
+            }
+        }
         for func in &module.functions {
             self.profiles
                 .insert(func.name.clone(), FunctionProfile::new());
@@ -184,6 +195,28 @@ impl AdaptiveJitContext {
                     _ => exc.as_string(),
                 };
                 Err(format!("Unhandled exception: {}", msg))
+            } else if let RuntimeValue::Promise(pid) = result {
+                use crate::backends::builtins::{PROMISE_RUNTIME, PromiseState};
+                let mut spins = 0u32;
+                loop {
+                    match PROMISE_RUNTIME.get_state(pid) {
+                        Some(PromiseState::Fulfilled(val)) => break Ok((*val).clone()),
+                        Some(PromiseState::Rejected(reason)) => {
+                            break Err(format!(
+                                "Unhandled promise rejection: {}",
+                                reason.as_string()
+                            ));
+                        }
+                        _ => {
+                            let _ = self.process_microtasks();
+                            if spins > 10000 {
+                                break Ok(RuntimeValue::Promise(pid));
+                            }
+                            spins += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                    }
+                }
             } else {
                 Ok(result)
             }
@@ -714,9 +747,17 @@ impl AdaptiveJitContext {
                 Ok(ControlFlow::Next)
             }
 
-            LirInst::LoadModule(_dst, _alias) => {
-                // Module loading not yet supported in adaptive JIT - return null
-                // TODO: Implement module loading
+            LirInst::LoadModule(dst, alias) => {
+                let path = self
+                    .import_aliases
+                    .get(alias)
+                    .cloned()
+                    .unwrap_or_else(|| alias.clone());
+                let namespace =
+                    crate::backends::common::builtins::net_bridge::resolve_net_import(alias, &path)
+                        .unwrap_or_else(|| RuntimeValue::Object(FastMap::default()));
+                frame.set_value(*dst, namespace.clone());
+                self.globals.insert(alias.clone(), namespace);
                 Ok(ControlFlow::Next)
             }
 

@@ -1145,7 +1145,7 @@ impl AsyncRuntime {
     /// Drive a root future to completion on the calling thread using real Condvar parking
     /// (zero busy-waiting). In `CurrentThread` mode, also drains spawned tasks cooperatively.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        let mut pinned = Box::pin(future);
+        let mut pinned = std::pin::pin!(future);
         let parker = ThreadParker::new();
         let waker = parker.waker();
         let mut cx = Context::from_waker(&waker);
@@ -1419,7 +1419,7 @@ impl AsyncExecutor {
 
     /// Block on a single future until completion using real Condvar parking (no busy-spin).
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        let mut pin = Box::pin(future);
+        let mut pin = std::pin::pin!(future);
         let waker = self.parker.waker();
         let mut cx = Context::from_waker(&waker);
 

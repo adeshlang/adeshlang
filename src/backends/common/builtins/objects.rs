@@ -440,6 +440,10 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
     }
 
     if let RuntimeValue::Object(m) = obj {
+        if let Some(res) = super::net_bridge::try_dispatch_net_method(obj, &method_name, &args[2..])
+        {
+            return res;
+        }
         if let Some(RuntimeValue::String(ty)) = m.get("__type") {
             match ty.as_str() {
                 "Regex" => match method_name.as_str() {

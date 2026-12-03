@@ -2762,6 +2762,7 @@ impl LayoutEngine {
                         macho_binds.push(crate::macho::dynamic::MachODataBind {
                             va: place_va,
                             symbol: crate::macho::dynamic::TLV_BOOTSTRAP.to_string(),
+                            dylib: crate::os_router::OsApiRouter::MACHO_LIBSYSTEM.to_string(),
                             addend: reloc.addend,
                         });
                         continue;
@@ -2791,15 +2792,21 @@ impl LayoutEngine {
                     if reloc.kind == RelocationKind::Absolute64 {
                         let off = reloc.offset as usize;
                         if off + 8 <= merged.data.len() {
-                            let bind_name = macho_imports
+                            let (bind_name, bind_dylib) = macho_imports
                                 .iter()
                                 .find(|imp| imp.raw_name == reloc.symbol_name)
-                                .map(|imp| imp.bind_name.clone())
-                                .unwrap_or_else(|| format!("_{}", reloc.symbol_name));
+                                .map(|imp| (imp.bind_name.clone(), imp.dylib.clone()))
+                                .unwrap_or_else(|| {
+                                    (
+                                        format!("_{}", reloc.symbol_name),
+                                        crate::os_router::OsApiRouter::MACHO_LIBSYSTEM.to_string(),
+                                    )
+                                });
                             merged.data[off..off + 8].copy_from_slice(&0u64.to_le_bytes());
                             macho_binds.push(crate::macho::dynamic::MachODataBind {
                                 va: place_va,
                                 symbol: bind_name,
+                                dylib: bind_dylib,
                                 addend: reloc.addend,
                             });
                             continue;
@@ -3627,9 +3634,15 @@ impl LayoutEngine {
                                 }
                                 // Variant II (x86 / x86-64): TP points past the TLS block.
                                 // On i686 (`Arch::X86`), our static TLS prologue aligns the TP
-                                // span to `align_to(memsz, align)`; x86-64 static local-exec
-                                // uses `tls_memsz` directly to match `__tls_end`.
+                                // span to `align_to(memsz, align)`. On dynamic x86-64 ELF images,
+                                // ld-linux (`_dl_allocate_tls_init`) likewise places the main
+                                // executable's static TLS block at `TP - align_to(p_memsz, p_align)`.
+                                // Static x86-64 local-exec uses `tls_memsz` directly to match `__tls_end`.
                                 crate::target::Arch::X86 => {
+                                    let span = tls_sec_tp_span.unwrap_or(tls_memsz);
+                                    (sym_va as i64 - tls_start as i64) - span as i64
+                                }
+                                crate::target::Arch::X86_64 if elf_dynamic => {
                                     let span = tls_sec_tp_span.unwrap_or(tls_memsz);
                                     (sym_va as i64 - tls_start as i64) - span as i64
                                 }
@@ -3767,7 +3780,9 @@ impl LayoutEngine {
                                     ),
                                 ));
                             }
-                            let span = if target.arch == crate::target::Arch::X86 {
+                            let span = if target.arch == crate::target::Arch::X86
+                                || (target.arch == crate::target::Arch::X86_64 && elf_dynamic)
+                            {
                                 tls_sec_tp_span.unwrap_or(tls_memsz)
                             } else {
                                 tls_memsz
@@ -4090,6 +4105,10 @@ impl LayoutEngine {
                             sym_va as i64 - tls_start as i64
                         }
                         crate::target::Arch::X86 => {
+                            let span = tls_sec_tp_span.unwrap_or(tls_memsz);
+                            (sym_va as i64 - tls_start as i64) - span as i64
+                        }
+                        crate::target::Arch::X86_64 if elf_dynamic => {
                             let span = tls_sec_tp_span.unwrap_or(tls_memsz);
                             (sym_va as i64 - tls_start as i64) - span as i64
                         }

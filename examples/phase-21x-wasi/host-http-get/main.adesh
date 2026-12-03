@@ -1,0 +1,17 @@
+// Target: WASI Preview 1 + host Fetch bridge (env.* net ABI alongside fd_write)
+// Purpose: Real HTTP GET via __host_http_* (not a stub / not a refuse)
+// Capability: Host HTTP
+//
+// Compile:
+//   adesh build --target wasm32-wasi examples/phase-21x-wasi/host-http-get/main.adesh \
+//     -o /tmp/wasi_host_http.wasm
+// Run (Node harness providing env net imports + wasi fd_write):
+//   node examples/phase-21x-wasm/host/wasi_http_e2e.mjs
+// Expected: status=200 body=hello-adesh
+
+fn main() {
+    print("status=");
+    print(__host_http_get_status("data:text/plain,hello-adesh"));
+    print(" body=");
+    print(__host_http_get_text("data:text/plain,hello-adesh"));
+}

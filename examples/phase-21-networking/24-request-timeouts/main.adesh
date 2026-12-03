@@ -1,0 +1,26 @@
+import "std:http" as http;
+import "std:net:diagnostics" as diag;
+
+async fn main() {
+    let router = http.server_new();
+    let _ = http.server_route_delay(router, "GET /slow", 400, "too-late");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let url = "http://127.0.0.1:" + http.server_port(srv) + "/slow";
+
+    // Apply a tight 50 ms per-request timeout against a 400 ms server endpoint.
+    let cli = http.client_new();
+    let req = http.request_new("GET", url);
+    let _ = http.request_timeout(req, 50);
+    let r = await http.request_send(cli, req, 0);
+    let err = diag.last_error();
+
+    let _ = http.client_close(cli);
+    let _ = http.server_shutdown(srv);
+
+    print("timeout_failed=" + (r < 0));
+    if err.contains("NET-E007") || err.contains("NET-E008") {
+        print("timeout_code=ok");
+    } else {
+        print("timeout_code=unexpected:" + err);
+    }
+}

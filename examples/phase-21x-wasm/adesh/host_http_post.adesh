@@ -1,0 +1,12 @@
+// Target: Browser WASM Env
+// Purpose: POST via __host_http_request
+// Test IDs: BR-HTTP-HOST-05 (also covered by wasm_http_e2e live server)
+
+fn main() {
+    let h = __host_http_request("POST", "data:text/plain,ignored", "ping-body");
+    print("status=");
+    print(__host_http_status(h));
+    print(" len=");
+    print(__host_http_body_len(h));
+    __host_http_free(h);
+}

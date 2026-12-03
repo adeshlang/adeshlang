@@ -1,0 +1,11 @@
+// Target: Browser WASM Env
+// Purpose: True await via request_start + poll (not unwrap-only)
+// Test IDs: BR-HTTP-AWAIT-01
+
+async fn main() {
+    let h = await __host_http_request_start("GET", "data:text/plain,await-ok");
+    print("status=");
+    print(__host_http_status(h));
+    print(" body=");
+    print(__host_http_body(h));
+}

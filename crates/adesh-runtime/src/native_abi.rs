@@ -347,6 +347,9 @@ pub fn is_native_closure(ptr: u64) -> bool {
 /// Call a function value (native closure or raw function pointer) with up
 /// to four integer-register arguments.
 pub fn call_callable(fp: usize, args: &[i64]) -> u64 {
+    if let Some(ret) = crate::interp_callbacks::try_invoke(fp, args) {
+        return ret;
+    }
     let mut a = [0u64; 4];
     for (slot, v) in a.iter_mut().zip(args) {
         *slot = *v as u64;
@@ -728,27 +731,6 @@ pub extern "C" fn aot_free(ptr: *mut core::ffi::c_void) {
 pub extern "C" fn aot_release_handle(handle: u64) {
     if handle > 0 {
         crate::aot_remove_value(handle);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alloc_free_roundtrip_across_sizes() {
-        for size in [1i64, 8, 24, 256, 4096, 1 << 20] {
-            let p = aot_alloc(size) as *mut u8;
-            assert!(!p.is_null(), "size {size}");
-            unsafe {
-                p.write(0xAB);
-                p.add(size as usize - 1).write(0xCD);
-            }
-            aot_free(p as *mut core::ffi::c_void);
-        }
-        assert!(aot_alloc(0).is_null());
-        assert!(aot_alloc(-5).is_null());
-        aot_free(core::ptr::null_mut());
     }
 }
 
@@ -1417,4 +1399,25 @@ fn image_base() -> Option<usize> {
 #[cfg(not(windows))]
 fn image_base() -> Option<usize> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alloc_free_roundtrip_across_sizes() {
+        for size in [1i64, 8, 24, 256, 4096, 1 << 20] {
+            let p = aot_alloc(size) as *mut u8;
+            assert!(!p.is_null(), "size {size}");
+            unsafe {
+                p.write(0xAB);
+                p.add(size as usize - 1).write(0xCD);
+            }
+            aot_free(p as *mut core::ffi::c_void);
+        }
+        assert!(aot_alloc(0).is_null());
+        assert!(aot_alloc(-5).is_null());
+        aot_free(core::ptr::null_mut());
+    }
 }

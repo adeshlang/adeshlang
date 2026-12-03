@@ -388,6 +388,105 @@ pub enum NativeStdlibModule {
     Sync,
     Channel,
     Net,
+    NetDns,
+    CryptoTls,
+    Http,
+    WebSocket,
+    NetDiagnostics,
+    Url,
+    Atp,
+}
+
+fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
+    match m {
+        NativeStdlibModule::Net => Some("adesh_std_net_module"),
+        NativeStdlibModule::NetDns => Some("adesh_std_dns_module"),
+        NativeStdlibModule::CryptoTls => Some("adesh_std_tls_module"),
+        NativeStdlibModule::Http => Some("adesh_std_http_module"),
+        NativeStdlibModule::WebSocket => Some("adesh_std_ws_module"),
+        NativeStdlibModule::Url => Some("adesh_std_url_module"),
+        NativeStdlibModule::Atp => Some("adesh_std_atp_module"),
+        _ => None,
+    }
+}
+
+fn is_builtin_net_or_url_class(cls_name: &str) -> bool {
+    matches!(
+        cls_name,
+        "URL"
+            | "URL.URL"
+            | "URLBuilder"
+            | "URL.URLBuilder"
+            | "URLPattern"
+            | "URL.URLPattern"
+            | "URLTemplate"
+            | "URL.URLTemplate"
+            | "URLSecurityPolicy"
+            | "URL.URLSecurityPolicy"
+            | "DataURL"
+            | "URL.DataURL"
+            | "URLView"
+            | "URL.URLView"
+            | "URLSearchParams"
+            | "URL.URLSearchParams"
+            | "IPAddress"
+            | "Net.IPAddress"
+            | "CidrBlock"
+            | "Net.CidrBlock"
+            | "SocketAddress"
+            | "Net.SocketAddress"
+            | "NetworkPolicy"
+            | "Net.NetworkPolicy"
+            | "TcpListener"
+            | "Net.TcpListener"
+            | "TcpStream"
+            | "Net.TcpStream"
+            | "UdpSocket"
+            | "Net.UdpSocket"
+            | "SecurityPolicy"
+            | "TLS.SecurityPolicy"
+            | "TrustStore"
+            | "TLS.TrustStore"
+            | "HttpClient"
+            | "HTTP.Client"
+            | "HTTP.HttpClient"
+            | "ClientBuilder"
+            | "AsyncClient"
+            | "AsyncClientBuilder"
+            | "HTTP.ClientBuilder"
+            | "HttpRouter"
+            | "Router"
+            | "HTTP.Router"
+            | "HTTP.HttpRouter"
+            | "HttpServer"
+            | "HTTP.Server"
+            | "HTTP.HttpServer"
+            | "TestClient"
+            | "HTTP.TestClient"
+            | "MockClient"
+            | "HTTP.MockClient"
+            | "CookieJar"
+            | "HTTP.CookieJar"
+            | "ResponseCache"
+            | "HTTP.ResponseCache"
+            | "RateLimiter"
+            | "HTTP.RateLimiter"
+            | "CircuitBreaker"
+            | "HTTP.CircuitBreaker"
+            | "LoadBalancer"
+            | "HTTP.LoadBalancer"
+            | "WebSocketServer"
+            | "WebSocket.Server"
+            | "WebSocket.WebSocketServer"
+            | "WebSocketConnection"
+            | "WebSocket.WebSocketConnection"
+            | "ClientConfig"
+            | "WebSocket.ClientConfig"
+            | "ServerConfig"
+            | "WebSocket.ServerConfig"
+            | "RoomRegistry"
+            | "WebSocket.RoomRegistry"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,7 +539,24 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         "async" if has_std_prefix || path == "Async" => Some(NativeStdlibModule::Async),
         "sync" if has_std_prefix || path == "Sync" => Some(NativeStdlibModule::Sync),
         "channel" if has_std_prefix || path == "Channel" => Some(NativeStdlibModule::Channel),
-        "net" if has_std_prefix || path == "Net" => Some(NativeStdlibModule::Net),
+        "net" if has_std_prefix || path == "Net" || path == "net" => Some(NativeStdlibModule::Net),
+        "dns" if path == "DNS" || path == "dns" => Some(NativeStdlibModule::NetDns),
+        "net:dns" | "net::dns" if has_std_prefix => Some(NativeStdlibModule::NetDns),
+        "net:diagnostics" | "net::diagnostics" if has_std_prefix => {
+            Some(NativeStdlibModule::NetDiagnostics)
+        }
+        "tls" if path == "TLS" || path == "tls" => Some(NativeStdlibModule::CryptoTls),
+        "crypto:tls" | "crypto::tls" if has_std_prefix => Some(NativeStdlibModule::CryptoTls),
+        "http" if has_std_prefix || path == "Http" || path == "HTTP" || path == "http" => {
+            Some(NativeStdlibModule::Http)
+        }
+        "websocket" if has_std_prefix || path == "WebSocket" || path == "websocket" => {
+            Some(NativeStdlibModule::WebSocket)
+        }
+        "url" if has_std_prefix || path == "URL" || path == "Url" || path == "url" => {
+            Some(NativeStdlibModule::Url)
+        }
+        "atp" | "ATP" | "Atp" => Some(NativeStdlibModule::Atp),
         _ => None,
     };
     if matched.is_some() {
@@ -449,7 +565,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     if has_std_prefix {
         return Err(format!(
             "standard library module \"{path}\" is not supported in the native stdlib archive \
-             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net)"
+             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url, std:atp)"
         ));
     }
     Ok(None)
@@ -1145,6 +1261,849 @@ fn stdlib_call_spec(
             args: &[Int],
             ret: R::Int,
         }),
+        // Phase 21: std:net extended TCP/UDP/error API
+        (NativeStdlibModule::Net, "last_error" | "lastError") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_last_error",
+            args: &[],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Net, "clear_error" | "clearError") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_clear_error",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_connect_addr" | "tcpConnectAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_connect_addr",
+            args: &[Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "tcp_listen_addr" | "tcpListenAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_listen_addr",
+            args: &[Handle, Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_server_port" | "tcpServerPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_accept_timeout" | "tcpAcceptTimeout") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_tcp_accept_timeout",
+                args: &[Int, Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Net, "tcp_read_timeout" | "tcpReadTimeout") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_read_timeout",
+            args: &[Int, Int, Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::Net, "tcp_write_timeout" | "tcpWriteTimeout") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_tcp_write_timeout",
+                args: &[Int, Handle, Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Net, "tcp_set_nodelay" | "tcpSetNodelay") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_set_nodelay",
+            args: &[Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "tcp_peer_addr" | "tcpPeerAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_peer_addr",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Net, "tcp_local_addr" | "tcpLocalAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_local_addr",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Net, "tcp_shutdown" | "tcpShutdown") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_tcp_shutdown",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "tcp_server_shutdown" | "tcpServerShutdown") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_tcp_server_shutdown",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Net, "udp_bind_addr" | "udpBindAddr") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_bind_addr",
+            args: &[Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "udp_ep_port" | "udpEpPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_ep_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Net, "udp_send_to" | "udpSendTo") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_send_to",
+            args: &[Int, Handle, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Net, "udp_recv_from" | "udpRecvFrom") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_recv_from",
+            args: &[Int, Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::Net, "udp_set_broadcast" | "udpSetBroadcast") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_udp_set_broadcast",
+                args: &[Int, Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Net, "udp_ep_close" | "udpEpClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_udp_ep_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        // Phase 21: std:net:dns
+        (NativeStdlibModule::NetDns, "lookup") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_lookup",
+            args: &[Handle],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::NetDns, "lookup_timeout" | "lookupTimeout") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_lookup_timeout",
+            args: &[Handle, Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::NetDns, "lookup_v4" | "lookupV4") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_lookup_v4",
+            args: &[Handle],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::NetDns, "lookup_v6" | "lookupV6") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_lookup_v6",
+            args: &[Handle],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::NetDns, "validate_hostname" | "validateHostname") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_dns_validate_hostname",
+                args: &[Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDns, "cache_len" | "cacheLen") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_cache_len",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDns, "cache_invalidate" | "cacheInvalidate") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_dns_cache_invalidate",
+                args: &[Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDns, "cache_clear" | "cacheClear") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_cache_clear",
+            args: &[],
+            ret: R::Int,
+        }),
+        // Phase 21: std:crypto:tls
+        (NativeStdlibModule::CryptoTls, "client_config_new" | "clientConfigNew") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_new",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_add_ca_pem" | "clientConfigAddCaPem") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_add_ca_pem",
+                args: &[Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_add_ca_file" | "clientConfigAddCaFile") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_add_ca_file",
+                args: &[Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_set_alpn" | "clientConfigSetAlpn") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_set_alpn",
+                args: &[Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_set_timeout" | "clientConfigSetTimeout") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_set_timeout",
+                args: &[Int, Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "client_config_drop" | "clientConfigDrop") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_client_config_drop",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "connect") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_connect",
+            args: &[Handle, Int, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "write") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_write",
+            args: &[Int, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "read") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_read",
+            args: &[Int, Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::CryptoTls, "alpn_protocol" | "alpnProtocol") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_alpn_protocol",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::CryptoTls, "protocol_version" | "protocolVersion") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_protocol_version",
+                args: &[Int],
+                ret: R::String,
+            })
+        }
+        (NativeStdlibModule::CryptoTls, "shutdown") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_shutdown",
+            args: &[Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::CryptoTls, "listen_pem" | "listenPem") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_listen_pem",
+            args: &[Handle, Handle, Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::CryptoTls, "listen_files" | "listenFiles") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_listen_files",
+            args: &[Handle, Handle, Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::CryptoTls, "listener_port" | "listenerPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_listener_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::CryptoTls, "accept") => Some(StdlibCallSpec {
+            symbol: "adesh_std_tls_accept",
+            args: &[Int, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "listener_close" | "listenerClose") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_listener_close",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        // Phase 21: std:http (HTTP/1.1 + HTTP/2)
+        (NativeStdlibModule::Http, "client_new" | "clientNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_client_new",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "client_with_ca_pem" | "clientWithCaPem") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_with_ca_pem",
+                args: &[Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_with_ca_file" | "clientWithCaFile") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_with_ca_file",
+                args: &[Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_configured" | "clientConfigured") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_configured",
+                args: &[Int, Int, Int, Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_pool_idle" | "clientPoolIdle") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_client_pool_idle",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "client_pool_active" | "clientPoolActive") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_pool_active",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_pool_cleanup" | "clientPoolCleanup") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_client_pool_cleanup",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "client_close" | "clientClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_client_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_new" | "requestNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_new",
+            args: &[Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_header" | "requestHeader") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_header",
+            args: &[Int, Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_query" | "requestQuery") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_query",
+            args: &[Int, Handle, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_body" | "requestBody") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_body",
+            args: &[Int, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_json" | "requestJson") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_json",
+            args: &[Int, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_timeout" | "requestTimeout") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_timeout",
+            args: &[Int, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "request_send" | "requestSend") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_request_send",
+            args: &[Int, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "request_send_streaming" | "requestSendStreaming") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_request_send_streaming",
+                args: &[Int, Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Http, "request_send_chunked" | "requestSendChunked") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_request_send_chunked",
+                args: &[Int, Int, Handle, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Http, "get") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_get",
+            args: &[Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "post") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_post",
+            args: &[Handle, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "post_json" | "postJson") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_post_json",
+            args: &[Handle, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "response_status" | "responseStatus") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_response_status",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "response_body" | "responseBody") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_response_body",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Http, "response_header" | "responseHeader") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_response_header",
+            args: &[Int, Handle],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Http, "response_final_url" | "responseFinalUrl") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_response_final_url",
+                args: &[Int],
+                ret: R::String,
+            })
+        }
+        (NativeStdlibModule::Http, "response_duration_ms" | "responseDurationMs") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_response_duration_ms",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "response_close" | "responseClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_response_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "stream_status" | "streamStatus") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_stream_status",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "stream_read_chunk" | "streamReadChunk") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_stream_read_chunk",
+                args: &[Int, Int, Int],
+                ret: R::FutureString,
+            })
+        }
+        (NativeStdlibModule::Http, "stream_close" | "streamClose") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_stream_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "server_new" | "serverNew") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_server_new",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "server_route_text" | "serverRouteText") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_route_text",
+                args: &[Int, Handle, Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_route_json" | "serverRouteJson") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_route_json",
+                args: &[Int, Handle, Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_route_echo" | "serverRouteEcho") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_route_echo",
+                args: &[Int, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_route_delay" | "serverRouteDelay") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_route_delay",
+                args: &[Int, Handle, Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_start" | "serverStart") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_server_start",
+            args: &[Int, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "server_start_tls_files" | "serverStartTlsFiles") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_http_server_start_tls_files",
+                args: &[Int, Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "server_port" | "serverPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "server_shutdown" | "serverShutdown") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_server_shutdown",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "h2_connect_h2c" | "h2ConnectH2c") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_connect_h2c",
+            args: &[Handle, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "h2_connect_tls_file" | "h2ConnectTlsFile") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_connect_tls_file",
+                args: &[Handle, Handle, Handle, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Http, "h2_request" | "h2Request") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_request",
+            args: &[Int, Handle, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "h2_request_cancel" | "h2RequestCancel") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_request_cancel",
+                args: &[Int, Handle, Handle, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::Http, "h2_ping" | "h2Ping") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_ping",
+            args: &[Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "h2_close" | "h2Close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "h2_server_start_h2c" | "h2ServerStartH2c") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_server_start_h2c",
+                args: &[Int, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h2_server_start_tls_files" | "h2ServerStartTlsFiles") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_server_start_tls_files",
+                args: &[Int, Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h2_server_port" | "h2ServerPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h2_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "h2_server_shutdown" | "h2ServerShutdown") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h2_server_shutdown",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h3_alpn" | "h3Alpn") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h3_alpn",
+            args: &[],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Http, "h3_qpack_static_only" | "h3QpackStaticOnly") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h3_qpack_static_only",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h3_request" | "h3Request") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h3_request",
+            args: &[Handle, Handle, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::Http, "h3_server_start_tls_files" | "h3ServerStartTlsFiles") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h3_server_start_tls_files",
+                args: &[Int, Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h3_server_start_tls_pem" | "h3ServerStartTlsPem") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h3_server_start_tls_pem",
+                args: &[Int, Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Http, "h3_server_port" | "h3ServerPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_h3_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Http, "h3_server_shutdown" | "h3ServerShutdown") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_h3_server_shutdown",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Atp, "listen") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_listen",
+            args: &[Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "listen_host_port" | "listenHostPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_listen_host_port",
+            args: &[Handle, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "connect") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_connect",
+            args: &[Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "connect_host_port" | "connectHostPort") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_atp_connect_host_port",
+                args: &[Handle, Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Atp, "accept") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_accept",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "local_port" | "localPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_local_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "send") => Some(StdlibCallSpec {
+            // Default 2-arg form; 3-arg `send_ex` is selected in resolve_stdlib_call_spec.
+            symbol: "adesh_std_atp_send",
+            args: &[Int, Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "send_ex" | "sendEx") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_send_ex",
+            args: &[Int, Handle, Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Atp, "recv" | "receive") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_recv",
+            args: &[Int],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::Atp, "poll") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_poll",
+            args: &[Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::Atp, "close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_atp_close",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        // Phase 21: std:websocket
+        (NativeStdlibModule::WebSocket, "connect") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_connect",
+            args: &[Handle, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "connect_tls_file" | "connectTlsFile") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_ws_connect_tls_file",
+                args: &[Handle, Handle, Int, Int],
+                ret: R::FutureInt,
+            })
+        }
+        (NativeStdlibModule::WebSocket, "send_text" | "sendText") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_send_text",
+            args: &[Int, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "send_ping" | "sendPing") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_send_ping",
+            args: &[Int, Handle, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "recv_text" | "recvText") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_recv_text",
+            args: &[Int, Int],
+            ret: R::FutureString,
+        }),
+        (NativeStdlibModule::WebSocket, "close") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_close",
+            args: &[Int, Int, Handle],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "server_bind" | "serverBind") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_server_bind",
+            args: &[Handle],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::WebSocket, "server_bind_tls_files" | "serverBindTlsFiles") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_ws_server_bind_tls_files",
+                args: &[Handle, Handle, Handle],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::WebSocket, "server_port" | "serverPort") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_server_port",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::WebSocket, "server_accept" | "serverAccept") => Some(StdlibCallSpec {
+            symbol: "adesh_std_ws_server_accept",
+            args: &[Int, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::WebSocket, "server_shutdown" | "serverShutdown") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_ws_server_shutdown",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        // Phase 21: std:net:diagnostics
+        // last_error/clear_error share the std:net thread-local so HTTP examples
+        // can read NET-E### without importing raw sockets (WASM/WASI host-bridge).
+        (NativeStdlibModule::NetDiagnostics, "last_error" | "lastError") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_last_error",
+            args: &[],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "clear_error" | "clearError") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_clear_error",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "snapshot_json" | "snapshotJson") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_snapshot_json",
+                args: &[],
+                ret: R::String,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "active_connections" | "activeConnections") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_active_connections",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "open_tcp" | "openTcp") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_open_tcp",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "total_requests" | "totalRequests") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_total_requests",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "bytes_tx" | "bytesTx") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_bytes_tx",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "bytes_rx" | "bytesRx") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_bytes_rx",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "dns_hits" | "dnsHits") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_dns_hits",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "dns_misses" | "dnsMisses") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_dns_misses",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "pool_hits" | "poolHits") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_pool_hits",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "pool_misses" | "poolMisses") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_pool_misses",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "tls_handshakes" | "tlsHandshakes") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_tls_handshakes",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "active_ws" | "activeWs") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_active_ws",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "errors") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_errors",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "timeouts") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_timeouts",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "cancelled") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_diag_cancelled",
+            args: &[],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::NetDiagnostics, "set_tracing" | "setTracing") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_set_tracing",
+                args: &[Int],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::NetDiagnostics, "trace_count" | "traceCount") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_net_diag_trace_count",
+                args: &[],
+                ret: R::Int,
+            })
+        }
+        (NativeStdlibModule::Net, "interfaces_json" | "interfacesJson") => Some(StdlibCallSpec {
+            symbol: "adesh_std_net_interfaces_json",
+            args: &[],
+            ret: R::String,
+        }),
+        (NativeStdlibModule::NetDns, "query_records_json" | "queryRecordsJson") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_dns_query_records_json",
+                args: &[Handle, Handle, Int],
+                ret: R::FutureString,
+            })
+        }
+        (NativeStdlibModule::NetDns, "happy_eyeballs" | "happyEyeballs") => Some(StdlibCallSpec {
+            symbol: "adesh_std_dns_happy_eyeballs",
+            args: &[Handle, Int, Int],
+            ret: R::FutureInt,
+        }),
+        (NativeStdlibModule::CryptoTls, "generate_self_signed_json" | "generateSelfSignedJson") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_tls_generate_self_signed_json",
+                args: &[Handle],
+                ret: R::String,
+            })
+        }
+        (NativeStdlibModule::Http, "gzip_compress" | "gzipCompress") => Some(StdlibCallSpec {
+            symbol: "adesh_std_http_gzip_compress",
+            args: &[Handle],
+            ret: R::String,
+        }),
         _ => None,
     }
 }
@@ -1182,8 +2141,12 @@ pub struct ModuleScope {
     pub enable_native_unwind: bool,
     /// Imported virtual native stdlib aliases (`import "std:math" as math;` -> `Math`).
     pub stdlib_aliases: HashMap<String, NativeStdlibModule>,
+    /// Aliases imported with explicit `std:` / `std::` prefix (Phase 21 async C-ABI surface).
+    pub async_stdlib_aliases: HashSet<String>,
     /// Named imports from virtual native stdlib modules (`import { sqrt } from "std:math";`).
     pub stdlib_named_fns: HashMap<String, (NativeStdlibModule, String)>,
+    /// Named OOP imports from unified net/URL modules (`import { SecurityPolicy } from TLS;`).
+    pub oop_named_members: HashMap<String, (NativeStdlibModule, String)>,
     /// Phase 20: names of `async fn` definitions in this module.
     pub async_functions: HashSet<String>,
 }
@@ -2520,6 +3483,66 @@ impl<'a> FunctionLoweringContext<'a> {
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
         out
+    }
+
+    fn emit_net_pack_and_call(
+        &mut self,
+        symbol: &str,
+        first_handle: VirtualRegister,
+        args: &[HirExpr],
+        unbox_result: bool,
+    ) -> VirtualRegister {
+        let mut handles = Vec::with_capacity(args.len());
+        for arg in args {
+            handles.push(self.lower_to_handle(arg));
+        }
+        let count = handles.len() as i32;
+        let size = count.max(1) * 8;
+        let slot = self.alloc_stack_slot(size);
+        let base_off = -(slot + size);
+        let fp_reg = self.frame_pointer_reg();
+        for (i, h) in handles.iter().enumerate() {
+            self.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Physical(fp_reg),
+                    offset: base_off + (i as i32 * 8),
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(*h)),
+                size: 8,
+            });
+        }
+        let ptr_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
+        });
+        self.emit(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Immediate((slot + size) as i64),
+        });
+        let count_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+            src: MachineOperand::Immediate(count as i64),
+        });
+        self.emit_call_with_args(symbol, &[first_handle, ptr_reg, count_reg]);
+        let boxed = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        if unbox_result {
+            self.emit_call_with_args("aot_unbox", &[boxed]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            out
+        } else {
+            boxed
+        }
     }
 
     /// Floats round-trip through a stack slot because memory loads and
@@ -4906,6 +5929,42 @@ impl<'a> FunctionLoweringContext<'a> {
         method: &str,
         args: &[HirExpr],
     ) -> Option<StdlibCallSpec> {
+        use StdlibArgKind::{Handle, Int};
+        use StdlibRetKind as R;
+        // ATP listen/connect/send overloads by arity.
+        if module == NativeStdlibModule::Atp {
+            match (method, args.len()) {
+                ("listen" | "listen_host_port" | "listenHostPort", 2) => {
+                    return Some(StdlibCallSpec {
+                        symbol: "adesh_std_atp_listen_host_port",
+                        args: &[Handle, Int],
+                        ret: R::Int,
+                    });
+                }
+                ("connect" | "connect_host_port" | "connectHostPort", 2) => {
+                    return Some(StdlibCallSpec {
+                        symbol: "adesh_std_atp_connect_host_port",
+                        args: &[Handle, Int],
+                        ret: R::Int,
+                    });
+                }
+                ("send", 2) => {
+                    return Some(StdlibCallSpec {
+                        symbol: "adesh_std_atp_send",
+                        args: &[Int, Handle],
+                        ret: R::Int,
+                    });
+                }
+                ("send", 3) => {
+                    return Some(StdlibCallSpec {
+                        symbol: "adesh_std_atp_send_ex",
+                        args: &[Int, Handle, Int],
+                        ret: R::Int,
+                    });
+                }
+                _ => {}
+            }
+        }
         let arg0_is_float = args
             .first()
             .and_then(|a| self.infer_expr_type(a))
@@ -4971,7 +6030,7 @@ impl<'a> FunctionLoweringContext<'a> {
     pub fn infer_expr_type(&self, expr: &HirExpr) -> Option<HirType> {
         match expr {
             HirExpr::LoadVar(name) => self.var_type(name),
-            HirExpr::MethodCall(target, method, args) if matches!(&**target, HirExpr::LoadVar(name) if self.scope.stdlib_aliases.contains_key(name)) =>
+            HirExpr::MethodCall(target, method, args) if matches!(&**target, HirExpr::LoadVar(name) if self.scope.async_stdlib_aliases.contains(name)) =>
             {
                 if let HirExpr::LoadVar(alias) = &**target
                     && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(alias)
@@ -5030,6 +6089,7 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Call(callee, args, _) => {
                 if let HirExpr::MemberAccess(target, method) = &**callee
                     && let HirExpr::LoadVar(alias) = &**target
+                    && self.scope.async_stdlib_aliases.contains(alias)
                     && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(alias)
                     && let Some(spec) = self.resolve_stdlib_call_spec(stdlib_mod, method, args)
                 {
@@ -7726,6 +8786,44 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit_call_with_args("aot_register_closure", &[closure_reg]);
                     }
                     return closure_reg;
+                } else if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name)
+                    && let Some(init_sym) = stdlib_module_init_symbol(stdlib_mod)
+                {
+                    self.emit_call_with_args(init_sym, &[]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
+                } else if let Some((stdlib_mod, member_name)) =
+                    self.scope.oop_named_members.get(name).cloned()
+                    && let Some(init_sym) = stdlib_module_init_symbol(stdlib_mod)
+                {
+                    self.emit_call_with_args(init_sym, &[]);
+                    let mod_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(mod_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    let str_idx = self.module.add_string(&member_name);
+                    let sym_name = format!("__str_{}", str_idx);
+                    let str_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(str_reg)),
+                        src: MachineOperand::Symbol(sym_name),
+                    });
+                    self.emit_call_with_args("aot_get_field_str", &[mod_reg, str_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
                 } else {
                     // Silently reading 0 for undeclared variables hid real
                     // bugs; abort loudly instead.
@@ -8313,7 +9411,37 @@ impl<'a> FunctionLoweringContext<'a> {
                 let out_reg = self.func.alloc_vreg();
                 if let HirExpr::LoadVar(name) = &**target {
                     if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
-                        if let Some(spec) =
+                        let is_async_ns = self.scope.async_stdlib_aliases.contains(name);
+                        if is_async_ns {
+                            if let Some(spec) =
+                                self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
+                            {
+                                return self.emit_stdlib_call(spec, args);
+                            }
+                            if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                                let target_handle = self.lower_to_handle(target);
+                                let handles = args
+                                    .iter()
+                                    .map(|a| self.lower_to_handle(a))
+                                    .collect::<Vec<_>>();
+                                return self.emit_runtime_method_call(
+                                    target_handle,
+                                    method_name,
+                                    &handles,
+                                );
+                            }
+                        } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                            let target_handle = self.lower_to_handle(target);
+                            let handles = args
+                                .iter()
+                                .map(|a| self.lower_to_handle(a))
+                                .collect::<Vec<_>>();
+                            return self.emit_runtime_method_call(
+                                target_handle,
+                                method_name,
+                                &handles,
+                            );
+                        } else if let Some(spec) =
                             self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
                         {
                             return self.emit_stdlib_call(spec, args);
@@ -9796,7 +10924,37 @@ impl<'a> FunctionLoweringContext<'a> {
                 if let HirExpr::MemberAccess(target, method_name) = &**callee {
                     if let HirExpr::LoadVar(name) = &**target {
                         if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
-                            if let Some(spec) =
+                            let is_async_ns = self.scope.async_stdlib_aliases.contains(name);
+                            if is_async_ns {
+                                if let Some(spec) =
+                                    self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
+                                {
+                                    return self.emit_stdlib_call(spec, args);
+                                }
+                                if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                                    let target_handle = self.lower_to_handle(target);
+                                    let handles = args
+                                        .iter()
+                                        .map(|a| self.lower_to_handle(a))
+                                        .collect::<Vec<_>>();
+                                    return self.emit_runtime_method_call(
+                                        target_handle,
+                                        method_name,
+                                        &handles,
+                                    );
+                                }
+                            } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                                let target_handle = self.lower_to_handle(target);
+                                let handles = args
+                                    .iter()
+                                    .map(|a| self.lower_to_handle(a))
+                                    .collect::<Vec<_>>();
+                                return self.emit_runtime_method_call(
+                                    target_handle,
+                                    method_name,
+                                    &handles,
+                                );
+                            } else if let Some(spec) =
                                 self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
                             {
                                 return self.emit_stdlib_call(spec, args);
@@ -9845,6 +11003,27 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Immediate(0),
                         });
                         return out_reg;
+                    }
+                    let is_shadowed_by_user = self.local_vars.contains_key(fn_name)
+                        || self.captured_vars.contains_key(fn_name)
+                        || self.global_for(fn_name).is_some()
+                        || self.module.functions.iter().any(|f| f.name == *fn_name);
+                    if !is_shadowed_by_user
+                        && (self.scope.oop_named_members.contains_key(fn_name)
+                            || self
+                                .scope
+                                .stdlib_aliases
+                                .get(fn_name)
+                                .and_then(|m| stdlib_module_init_symbol(*m))
+                                .is_some())
+                    {
+                        let target_h = self.lower_to_handle(callee);
+                        return self.emit_net_pack_and_call(
+                            "adesh_std_net_invoke_callable",
+                            target_h,
+                            args,
+                            true,
+                        );
                     }
                     // Phase 18: `atomic_fetch_add(counter, n)` on an `atomic let`
                     // stack slot → MachineIR AtomicFetchAdd (`lock xadd`).
@@ -11056,6 +12235,30 @@ impl<'a> FunctionLoweringContext<'a> {
                         .collect::<Vec<_>>();
                     let target = self.lower_to_handle(&HirExpr::Literal(HirLiteral::Null));
                     return self.emit_runtime_method_call(target, "__new_date", &handles);
+                }
+                let has_user_class = self.scope.class_parents.contains_key(cls_name)
+                    || self.module.functions.iter().any(|f| {
+                        f.name == format!("{cls_name}_init")
+                            || f.name == format!("{cls_name}_constructor")
+                            || f.name == format!("{cls_name}___ctor__")
+                            || f.name == format!("{cls_name}_{cls_name}")
+                    });
+                if !has_user_class && is_builtin_net_or_url_class(cls_name) {
+                    let str_reg = self.lower_literal(&HirLiteral::String(cls_name.clone()));
+                    let cls_handle = self.func.alloc_vreg();
+                    self.emit_call_with_args("aot_make_string", &[str_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(cls_handle)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return self.emit_net_pack_and_call(
+                        "adesh_std_net_construct",
+                        cls_handle,
+                        args,
+                        false,
+                    );
                 }
                 let zero_vreg = self.func.alloc_vreg();
                 self.emit(MachineInstruction::Move {
@@ -13913,12 +15116,25 @@ fn load_imported_module_hir(src: &str, file_path: &Path) -> Result<HirModule, St
     Ok(hir)
 }
 
+/// True when `stmt` is solely `main();` / `main()` — the common script trailer
+/// that must not be inlined into the body of `fn main` itself.
+fn is_bare_main_invocation(stmt: &HirStmt) -> bool {
+    match stmt {
+        HirStmt::Expr(HirExpr::Call(callee, args, _)) if args.is_empty() => {
+            matches!(callee.as_ref(), HirExpr::LoadVar(name) if name == "main")
+        }
+        _ => false,
+    }
+}
+
 fn resolve_hir_module_imports(
     hir: &mut HirModule,
     base_dir: Option<&Path>,
     module_aliases: &mut HashSet<String>,
     stdlib_aliases: &mut HashMap<String, NativeStdlibModule>,
+    async_stdlib_aliases: &mut HashSet<String>,
     stdlib_named_fns: &mut HashMap<String, (NativeStdlibModule, String)>,
+    oop_named_members: &mut HashMap<String, (NativeStdlibModule, String)>,
     diagnostics: &Diagnostics,
     visited: &mut HashSet<PathBuf>,
 ) {
@@ -13938,6 +15154,9 @@ fn resolve_hir_module_imports(
                 match classify_stdlib_module(path) {
                     Ok(Some(stdlib_mod)) => {
                         stdlib_aliases.insert(alias.clone(), stdlib_mod);
+                        if path.starts_with("std:") || path.starts_with("std::") {
+                            async_stdlib_aliases.insert(alias.clone());
+                        }
                         continue;
                     }
                     Err(msg) => {
@@ -13965,7 +15184,9 @@ fn resolve_hir_module_imports(
                                     file_path.parent(),
                                     module_aliases,
                                     stdlib_aliases,
+                                    async_stdlib_aliases,
                                     stdlib_named_fns,
+                                    oop_named_members,
                                     diagnostics,
                                     visited,
                                 );
@@ -13994,8 +15215,16 @@ fn resolve_hir_module_imports(
             } => {
                 match classify_stdlib_module(path) {
                     Ok(Some(stdlib_mod)) => {
+                        let is_std = path.starts_with("std:") || path.starts_with("std::");
                         for name in names {
-                            if stdlib_call_spec(stdlib_mod, name, None).is_some() {
+                            if is_std
+                                && stdlib_mod != NativeStdlibModule::Url
+                                && stdlib_call_spec(stdlib_mod, name, None).is_some()
+                            {
+                                stdlib_named_fns.insert(name.clone(), (stdlib_mod, name.clone()));
+                            } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                                oop_named_members.insert(name.clone(), (stdlib_mod, name.clone()));
+                            } else if stdlib_call_spec(stdlib_mod, name, None).is_some() {
                                 stdlib_named_fns.insert(name.clone(), (stdlib_mod, name.clone()));
                             } else {
                                 diagnostics.borrow_mut().push(format!(
@@ -14029,7 +15258,9 @@ fn resolve_hir_module_imports(
                                     file_path.parent(),
                                     module_aliases,
                                     stdlib_aliases,
+                                    async_stdlib_aliases,
                                     stdlib_named_fns,
+                                    oop_named_members,
                                     diagnostics,
                                     visited,
                                 );
@@ -14094,7 +15325,9 @@ fn lower_hir_module_internal(
     let diagnostics = Diagnostics::default();
     let mut module_aliases = HashSet::new();
     let mut stdlib_aliases = HashMap::new();
+    let mut async_stdlib_aliases = HashSet::new();
     let mut stdlib_named_fns = HashMap::new();
+    let mut oop_named_members = HashMap::new();
     let mut visited = HashSet::new();
 
     let mut resolved_hir = hir.clone();
@@ -14103,7 +15336,9 @@ fn lower_hir_module_internal(
         base_dir,
         &mut module_aliases,
         &mut stdlib_aliases,
+        &mut async_stdlib_aliases,
         &mut stdlib_named_fns,
+        &mut oop_named_members,
         &diagnostics,
         &mut visited,
     );
@@ -14427,14 +15662,27 @@ fn lower_hir_module_internal(
         method_owners,
         enable_native_unwind,
         stdlib_aliases,
+        async_stdlib_aliases,
         stdlib_named_fns,
+        oop_named_members,
         async_functions,
     });
+
+    // Top-level statements run as prologue of `fn main`. Skip a bare
+    // `main();` call — scripts often end with that for the Interpreter, and
+    // injecting it into `main` itself would recurse until the stack overflows
+    // under the adesh native JIT / AOT entry path.
+    let main_init_stmts: Vec<HirStmt> = hir
+        .statements
+        .iter()
+        .filter(|stmt| !is_bare_main_invocation(stmt))
+        .cloned()
+        .collect();
 
     // Lower user functions
     for hir_func in &hir.functions {
         let init_stmts: &[HirStmt] = if hir_func.name == "main" {
-            &hir.statements
+            &main_init_stmts
         } else {
             &[]
         };

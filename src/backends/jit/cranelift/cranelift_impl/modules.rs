@@ -83,6 +83,12 @@ impl JitContext {
             .ok_or_else(|| format!("Import alias '{}' not found", alias))?
             .clone();
 
+        if let Some(net_mod) =
+            crate::backends::common::builtins::net_bridge::resolve_net_import(alias, &path)
+        {
+            return Ok(net_mod);
+        }
+
         if path == "fs"
             || path == "std:fs"
             || path == "FS"

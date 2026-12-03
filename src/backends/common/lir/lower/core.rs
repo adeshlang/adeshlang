@@ -343,8 +343,29 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     }
 
     // Create a new "main" entry point that calls __user_main then __top_level_wrapper (if exists)
-    // This provides C/C++/Rust-style automatic main() execution
-    let entry_main = create_entry_main(&mut lir, has_user_main, has_content)?;
+    // This provides C/C++/Rust-style automatic main() execution, unless top-level already calls main().
+    let top_level_calls_main = hir.statements.iter().any(|stmt| {
+        fn expr_calls_main(e: &crate::parsing::hir::HirExpr) -> bool {
+            use crate::parsing::hir::HirExpr;
+            match e {
+                HirExpr::Call(callee, _, _) => {
+                    matches!(callee.as_ref(), HirExpr::LoadVar(name) if name == "main")
+                }
+                HirExpr::Await(inner) => expr_calls_main(inner),
+                _ => false,
+            }
+        }
+        match stmt {
+            HirStmt::Expr(e) => expr_calls_main(e),
+            HirStmt::Let { init: Some(e), .. } => expr_calls_main(e),
+            _ => false,
+        }
+    });
+    let entry_main = create_entry_main(
+        &mut lir,
+        has_user_main && !top_level_calls_main,
+        has_content,
+    )?;
     lir.add_function(entry_main);
 
     // Run global and local LIR optimization passes

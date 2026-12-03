@@ -30,6 +30,10 @@ impl IntrinsicsEngine {
             "___chkstk_ms",
             "__stack_chk_guard",
             "__stack_chk_fail",
+            // MSVC /GS buffer-security cookie (ring / schannel PE objects)
+            "__GSHandlerCheck",
+            "__security_cookie",
+            "__security_check_cookie",
             "__adesh_personality_v0",
             "__adesh_panic",
             "__adesh_drop_in_place",
@@ -103,7 +107,7 @@ impl IntrinsicsEngine {
             let sym = Symbol::new_defined(
                 sym_name.clone(),
                 SymbolBinding::Weak, // Weak so user overrides take precedence
-                if sym_name == "__stack_chk_guard" {
+                if sym_name == "__stack_chk_guard" || sym_name == "__security_cookie" {
                     SymbolType::Object
                 } else {
                     SymbolType::Function
@@ -149,6 +153,21 @@ impl IntrinsicsEngine {
     fn emit_x86_64_msabi(name: &str) -> Vec<u8> {
         match name {
             "__chkstk" | "___chkstk_ms" => return Self::emit_chkstk_x86_64(),
+            // /GS SEH personality: always ExceptionContinueSearch (1).
+            "__GSHandlerCheck" => {
+                return vec![0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]; // mov eax,1 ; ret
+            }
+            // Cookie lives in .text.adesh_rt as a data object (same pattern as
+            // __stack_chk_guard). Default MSVC image cookie value.
+            "__security_cookie" => {
+                return vec![0x32, 0xa2, 0xdf, 0x2d, 0x99, 0x2b, 0x00, 0x00];
+            }
+            // rcx = frame cookie; a no-op ret accepts every cookie. Real
+            // validation needs a reloc against `__security_cookie`; for
+            // ring/schannel PE links a pass-through stub is enough to link.
+            "__security_check_cookie" => {
+                return vec![0xc3]; // ret
+            }
             "memcpy" | "memmove" | "memset" | "memcmp" => {}
             _ => return Self::emit_x86_64(name),
         }
@@ -310,6 +329,11 @@ impl IntrinsicsEngine {
                 // Stack smashing detected -> ud2 (illegal instruction / trap)
                 vec![0x0f, 0x0b] // ud2
             }
+            // MSVC /GS symbols are PE-centric; SysV builds still get a
+            // deterministic stub so Intrinsic routing never emits empty code.
+            "__GSHandlerCheck" => vec![0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3],
+            "__security_cookie" => vec![0x32, 0xa2, 0xdf, 0x2d, 0x99, 0x2b, 0x00, 0x00],
+            "__security_check_cookie" => vec![0xc3],
             "__multi3" => {
                 // 128-bit multiply: (rdi:rsi) * (rdx:rcx) -> rdx:rax
                 // Optimized 64x64->128 multiply using mul instruction

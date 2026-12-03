@@ -642,37 +642,30 @@ mod tests {
         let module_val = build_websocket_module_object();
         assert!(matches!(module_val, Value::Object(_)));
         if let Value::Object(map) = &module_val {
-            assert!(matches!(map.get("ClientConfig"), Some(Value::Function(_))));
-            assert!(matches!(map.get("ServerConfig"), Some(Value::Function(_))));
-            assert!(matches!(
-                map.get("WebSocketError"),
-                Some(Value::Function(_))
-            ));
-            assert!(matches!(
-                map.get("WebSocketMessage"),
-                Some(Value::Function(_))
-            ));
-            assert!(matches!(
-                map.get("WebSocketFrame"),
-                Some(Value::Function(_))
-            ));
-            assert!(matches!(
-                map.get("WebSocketConnection"),
-                Some(Value::Function(_))
-            ));
-            assert!(matches!(
-                map.get("WebSocketServer"),
-                Some(Value::Function(_))
-            ));
-            assert!(matches!(map.get("connect"), Some(Value::Function(_))));
-            assert!(matches!(map.get("connectAsync"), Some(Value::Function(_))));
-            assert!(matches!(map.get("server"), Some(Value::Function(_))));
-            assert!(matches!(map.get("isError"), Some(Value::Function(_))));
-            assert!(matches!(
-                map.get("computeAcceptKey"),
-                Some(Value::Function(_))
-            ));
-            assert!(matches!(map.get("generateKey"), Some(Value::Function(_))));
+            let is_callable = |k: &str| match map.get(k) {
+                Some(Value::Function(_)) => true,
+                Some(Value::Object(m)) => {
+                    matches!(m.get("__net_callable"), Some(Value::Str(_)))
+                }
+                _ => false,
+            };
+            for k in [
+                "ClientConfig",
+                "ServerConfig",
+                "WebSocketError",
+                "WebSocketMessage",
+                "WebSocketFrame",
+                "WebSocketConnection",
+                "WebSocketServer",
+                "connect",
+                "connectAsync",
+                "server",
+                "isError",
+                "computeAcceptKey",
+                "generateKey",
+            ] {
+                assert!(is_callable(k), "missing callable export {k}");
+            }
             assert!(matches!(map.get("CloseCode"), Some(Value::Object(_))));
             assert!(matches!(map.get("Opcode"), Some(Value::Object(_))));
             assert!(matches!(map.get("State"), Some(Value::Object(_))));

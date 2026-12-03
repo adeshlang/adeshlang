@@ -159,9 +159,14 @@ impl JitContext {
 
     /// Load an LIR module into the JIT context
     pub fn load_module(&mut self, module: &LirModule) {
-        // Store import aliases from the module
+        // Store import aliases from the module and pre-bind unified Net/URL modules
         for (alias, path) in &module.imports {
             self.import_aliases.insert(alias.clone(), path.clone());
+            if let Some(net_val) =
+                crate::backends::common::builtins::net_bridge::resolve_net_import(alias, path)
+            {
+                self.globals.insert(alias.clone(), net_val);
+            }
         }
 
         // Prepare recursion optimizations (analysis)
@@ -300,6 +305,28 @@ impl JitContext {
                 _ => exc.as_string(),
             };
             Err(format!("Unhandled exception: {}", msg))
+        } else if let RuntimeValue::Promise(pid) = result {
+            let mut spins = 0u32;
+            loop {
+                use crate::backends::builtins::PromiseState;
+                match PROMISE_RUNTIME.get_state(pid) {
+                    Some(PromiseState::Fulfilled(val)) => break Ok((*val).clone()),
+                    Some(PromiseState::Rejected(reason)) => {
+                        break Err(format!(
+                            "Unhandled promise rejection: {}",
+                            reason.as_string()
+                        ));
+                    }
+                    _ => {
+                        let _ = self.process_microtasks();
+                        if spins > 10000 {
+                            break Ok(RuntimeValue::Promise(pid));
+                        }
+                        spins += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }
+            }
         } else {
             Ok(result)
         }

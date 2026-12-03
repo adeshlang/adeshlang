@@ -14,6 +14,7 @@ mod datetime;
 mod environment;
 mod json;
 mod math;
+pub mod net_bridge;
 pub(crate) mod objects;
 mod promises;
 mod regex;
@@ -872,6 +873,7 @@ impl BuiltinRegistry {
 
         // Indirect function call (for calling functions stored in variables)
         self.register("call_indirect", runtime_call_indirect);
+        self.register("__new_net_class", net_bridge::runtime_new_net_class);
 
         // Timer builtins for async
         self.register("setTimeout", runtime_set_timeout);

@@ -1,0 +1,25 @@
+import "std:http" as http;
+
+async fn main() {
+    let cert = "examples/phase-21-networking/.certs/localhost.crt";
+    let key = "examples/phase-21-networking/.certs/localhost.key";
+
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /status", 200, "https-ok");
+    let srv = http.server_start_tls_files(router, "127.0.0.1:0", cert, key);
+    let port = http.server_port(srv);
+
+    let client = http.client_with_ca_file(cert);
+    let req = http.request_new("GET", "https://localhost:" + port + "/status");
+    let resp = await http.request_send(client, req, 0);
+
+    let status = http.response_status(resp);
+    let body = http.response_body(resp);
+
+    let _ = http.response_close(resp);
+    let _ = http.client_close(client);
+    let _ = http.server_shutdown(srv);
+
+    print("https_status=" + status);
+    print("https_body=" + body);
+}

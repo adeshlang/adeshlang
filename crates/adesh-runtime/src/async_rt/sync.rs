@@ -258,6 +258,10 @@ impl<T> AsyncMutex<T> {
         }
     }
 
+    pub fn into_inner(self) -> T {
+        self.data.into_inner()
+    }
+
     pub fn try_lock(&self) -> Option<AsyncMutexGuard<'_, T>> {
         let permit = self.sem.try_acquire(1)?;
         Some(AsyncMutexGuard {

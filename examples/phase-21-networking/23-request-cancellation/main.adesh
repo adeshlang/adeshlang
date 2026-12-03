@@ -1,0 +1,30 @@
+import "std:async" as a;
+import "std:http" as http;
+import "std:net" as net;
+
+async fn main() {
+    let router = http.server_new();
+    let _ = http.server_route_delay(router, "GET /slow", 500, "delayed");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let url = "http://127.0.0.1:" + http.server_port(srv) + "/slow";
+
+    // Create a Phase 20 cancellation token and cancel it before sending the request.
+    let tok = a.cancel_token_new();
+    let _ = a.cancel_token_cancel(tok);
+
+    let cli = http.client_new();
+    let req = http.request_new("GET", url);
+    let res = await http.request_send(cli, req, tok);
+    let err = net.last_error();
+
+    let _ = a.cancel_token_drop(tok);
+    let _ = http.client_close(cli);
+    let _ = http.server_shutdown(srv);
+
+    print("cancel_failed=" + (res < 0));
+    if err.contains("NET-E018") {
+        print("cancel_code=NET-E018");
+    } else {
+        print("cancel_code=unexpected:" + err);
+    }
+}

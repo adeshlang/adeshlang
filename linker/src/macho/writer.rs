@@ -438,6 +438,15 @@ impl MachOWriter {
                 all_libs.push(imp.dylib.clone());
             }
         }
+        // Non-lazy data binds (TLV bootstrap, kSec*/kCF* CFString constants)
+        // may reference frameworks that never appear as function imports.
+        if let Some(info) = dynamic {
+            for b in &info.binds {
+                if !all_libs.contains(&b.dylib) {
+                    all_libs.push(b.dylib.clone());
+                }
+            }
+        }
 
         for lib_path in &all_libs {
             let mut str_bytes = lib_path.as_bytes().to_vec();
@@ -974,7 +983,7 @@ impl MachOWriter {
                     segment_index,
                     offset,
                     bind_type: BIND_TYPE_POINTER,
-                    ordinal: LIBSYSTEM_ORDINAL,
+                    ordinal: dylib_ordinal(&b.dylib),
                     symbol: b.symbol.clone(),
                     addend: b.addend,
                 });

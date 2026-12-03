@@ -1,9 +1,9 @@
 //! Digital Signatures (Ed25519, ECDSA P-256/P-384/P-521, RSA-PSS/PKCS1v1.5) & RSA Encryption.
 
 use ed25519_dalek::{
-    Signature as EdSignature, Signer, SigningKey as EdSigningKey, Verifier,
-    VerifyingKey as EdVerifyingKey,
+    Signature as EdSignature, SigningKey as EdSigningKey, VerifyingKey as EdVerifyingKey,
 };
+use p256::ecdsa::signature::{Signer as EcdsaSigner, Verifier as EcdsaVerifier};
 use p256::ecdsa::{
     Signature as P256Signature, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey,
 };
@@ -17,8 +17,10 @@ pub struct Ed25519KeyPair {
 }
 
 pub fn ed25519_generate() -> Ed25519KeyPair {
-    let mut csprng = OsRng;
-    let signing_key = EdSigningKey::generate(&mut csprng);
+    // Avoid rand 0.8 OsRng vs ed25519-dalek 3 / rand_core 0.9 CryptoRng mismatch.
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).expect("OS CSPRNG unavailable for Ed25519 keygen");
+    let signing_key = EdSigningKey::from_bytes(&seed);
     let verifying_key = signing_key.verifying_key();
     Ed25519KeyPair {
         private_bytes: signing_key.to_bytes().to_vec(),
@@ -33,7 +35,7 @@ pub fn ed25519_sign(private_bytes: &[u8], message: &[u8]) -> Result<Vec<u8>, Str
     let mut key_arr = [0u8; 32];
     key_arr.copy_from_slice(private_bytes);
     let signing_key = EdSigningKey::from_bytes(&key_arr);
-    let sig = signing_key.sign(message);
+    let sig = ed25519_dalek::Signer::sign(&signing_key, message);
     Ok(sig.to_bytes().to_vec())
 }
 
@@ -51,7 +53,7 @@ pub fn ed25519_verify(public_bytes: &[u8], message: &[u8], signature_bytes: &[u8
     let mut sig_arr = [0u8; 64];
     sig_arr.copy_from_slice(signature_bytes);
     let signature = EdSignature::from_bytes(&sig_arr);
-    verifying_key.verify(message, &signature).is_ok()
+    ed25519_dalek::Verifier::verify(&verifying_key, message, &signature).is_ok()
 }
 
 pub fn p256_generate() -> Result<(Vec<u8>, Vec<u8>), String> {
@@ -66,7 +68,7 @@ pub fn p256_generate() -> Result<(Vec<u8>, Vec<u8>), String> {
 pub fn p256_sign(private_bytes: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
     let signing_key = P256SigningKey::from_slice(private_bytes)
         .map_err(|e| format!("Invalid P-256 private key: {}", e))?;
-    let sig: P256Signature = signing_key.sign(message);
+    let sig: P256Signature = EcdsaSigner::sign(&signing_key, message);
     Ok(sig.to_der().as_bytes().to_vec())
 }
 
@@ -79,7 +81,7 @@ pub fn p256_verify(public_bytes: &[u8], message: &[u8], signature_der: &[u8]) ->
         Ok(s) => s,
         Err(_) => return false,
     };
-    verifying_key.verify(message, &signature).is_ok()
+    EcdsaVerifier::verify(&verifying_key, message, &signature).is_ok()
 }
 
 pub fn rsa_generate(bits: usize) -> Result<(PrivateKey, PublicKey), String> {

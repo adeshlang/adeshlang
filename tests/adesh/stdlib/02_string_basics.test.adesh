@@ -1,0 +1,15 @@
+// AdeshLang-native stdlib pack — strings (Phase 21.x)
+// Run: adesh test tests/adesh/stdlib/02_string_basics.test.adesh
+
+export test fn test_string_len_concat() {
+    let a = "adesh";
+    let b = "lang";
+    assert_eq(a.len(), 5);
+    let c = a + b;
+    assert_eq(c, "adeshlang");
+}
+
+export test fn test_string_contains() {
+    let s = "phase-21x";
+    assert_eq(s.includes("21"), true);
+}

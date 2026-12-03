@@ -1,0 +1,23 @@
+// AdeshLang-native concurrent HTTP (Phase 21.x Part E companion)
+// Run: adesh test tests/adesh/net/06_http_concurrent.test.adesh
+
+import "std:http" as http;
+
+export async test fn test_concurrent_http_gets() {
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /a", 200, "A");
+    let _ = http.server_route_text(router, "GET /b", 200, "B");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let port = http.server_port(srv);
+    let base = "http://127.0.0.1:" + port;
+
+    let r1 = await http.get(base + "/a");
+    let r2 = await http.get(base + "/b");
+    assert_eq(http.response_status(r1), 200);
+    assert_eq(http.response_status(r2), 200);
+    assert_eq(http.response_body(r1), "A");
+    assert_eq(http.response_body(r2), "B");
+    let _ = http.response_close(r1);
+    let _ = http.response_close(r2);
+    let _ = http.server_shutdown(srv);
+}

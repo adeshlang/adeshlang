@@ -1,0 +1,22 @@
+// AdeshLang-native WebSocket echo (Phase 21.x)
+// Run: adesh test tests/adesh/net/04_websocket_echo.test.adesh
+
+import "std:websocket" as ws;
+
+export async test fn test_websocket_text_echo() {
+    let srv = ws.server_bind("127.0.0.1:0");
+    let port = ws.server_port(srv);
+    let acc = ws.server_accept(srv, 5000, 0);
+    let cli = await ws.connect("ws://127.0.0.1:" + port + "/ws", 5000, 0);
+    let sconn = await acc;
+
+    let _ = await ws.send_text(cli, "hello-ws-21x", 0);
+    let srv_rx = await ws.recv_text(sconn, 0);
+    let _ = await ws.send_text(sconn, "ack:" + srv_rx, 0);
+    let cli_rx = await ws.recv_text(cli, 0);
+    let _ = await ws.close(cli, 1000, "normal");
+    let _ = await ws.close(sconn, 1000, "normal");
+    let _ = ws.server_shutdown(srv);
+
+    assert_eq(cli_rx, "ack:hello-ws-21x");
+}

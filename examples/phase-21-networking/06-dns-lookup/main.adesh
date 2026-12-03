@@ -1,0 +1,25 @@
+import "std:net:dns" as dns;
+
+async fn main() {
+    let _ = dns.cache_clear();
+
+    let ok_host = dns.validate_hostname("api.example.com");
+    let bad_host = dns.validate_hostname("invalid..hostname");
+
+    let ipv4 = await dns.lookup_v4("localhost");
+    let cached_after = dns.cache_len();
+    let second = await dns.lookup_timeout("localhost", 5000, 0);
+    let _ = dns.cache_invalidate("localhost");
+    let cached_cleared = dns.cache_len();
+
+    print("dns_valid=" + ok_host);
+    print("dns_invalid=" + bad_host);
+    print("dns_ipv4=" + ipv4);
+    print("dns_cache_populated=" + (cached_after >= 1));
+    print("dns_cache_cleared=" + cached_cleared);
+    if second.contains("127.0.0.1") || second.contains("::1") {
+        print("dns_lookup=ok");
+    } else {
+        print("dns_lookup=fail");
+    }
+}

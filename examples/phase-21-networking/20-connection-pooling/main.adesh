@@ -1,0 +1,39 @@
+import "std:http" as http;
+import "std:net:diagnostics" as diag;
+
+async fn main() {
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /ping", 200, "pong");
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let url = "http://127.0.0.1:" + http.server_port(srv) + "/ping";
+
+    // Configure an HTTP/1.1 connection pool: max_idle_per_host=4, max_idle_total=16.
+    let client = http.client_configured(4, 16, 32, 5);
+    let hits_before = diag.pool_hits();
+
+    // First request opens a fresh connection; subsequent requests reuse it from the pool.
+    let q1 = http.request_new("GET", url);
+    let r1 = await http.request_send(client, q1, 0);
+    let s1 = http.response_status(r1);
+    let _ = http.response_close(r1);
+
+    let q2 = http.request_new("GET", url);
+    let r2 = await http.request_send(client, q2, 0);
+    let s2 = http.response_status(r2);
+    let _ = http.response_close(r2);
+
+    let q3 = http.request_new("GET", url);
+    let r3 = await http.request_send(client, q3, 0);
+    let s3 = http.response_status(r3);
+    let _ = http.response_close(r3);
+
+    let hits_after = diag.pool_hits();
+    let idle = http.client_pool_idle(client);
+
+    let _ = http.client_close(client);
+    let _ = http.server_shutdown(srv);
+
+    print("pool_statuses=" + s1 + "," + s2 + "," + s3);
+    print("pool_reused=" + (hits_after > hits_before));
+    print("pool_idle_valid=" + (idle >= 0));
+}

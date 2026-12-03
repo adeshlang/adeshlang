@@ -6082,6 +6082,22 @@ impl Interpreter {
         // Process each statement once: functions go to global, others to local env
         // This eliminates double iteration and unnecessary vector allocations
         if parent == self.global {
+            let top_level_calls_main = stmts.iter().any(|s| {
+                fn expr_calls_main(e: &Expr) -> bool {
+                    match &e.kind {
+                        ExprKind::Call(callee, _, _) => {
+                            matches!(&callee.kind, ExprKind::Variable(name) if name == "main")
+                        }
+                        ExprKind::Await(inner) => expr_calls_main(inner),
+                        _ => false,
+                    }
+                }
+                match &s.kind {
+                    StmtKind::ExprStmt(e) => expr_calls_main(e),
+                    StmtKind::Let(_, Some(e), _, _, _, _) => expr_calls_main(e),
+                    _ => false,
+                }
+            });
             // Single-pass: register functions and execute other statements inline
             for s in stmts {
                 match &s.kind {
@@ -6116,9 +6132,9 @@ impl Interpreter {
                 }
             }
 
-            // Call main() after variables are initialized (skip if in test mode)
+            // Call main() after variables are initialized (skip if in test mode or already called at top level)
             // Look for main in global scope (where it was registered)
-            if !self.skip_main_on_module_load {
+            if !self.skip_main_on_module_load && !top_level_calls_main {
                 if let Some(Value::UserFunction(main_func)) =
                     self.envs[self.global].values.get("main")
                 {
@@ -8740,106 +8756,53 @@ impl Interpreter {
                         ));
                     }
                 }
+                // OOP Net/DNS/TLS/HTTP/WebSocket/URL — unified obj_bridge builders.
+                // Async `std:net` / `std:http` / … fall through to phase20/phase21.
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(mod_val) =
+                    crate::runtime::stdlib_src::net_bridge::resolve_oop_net_import(alias, path)
+                {
+                    if path == "WebSocket" || path == "std:WebSocket" || path == "websocket" {
+                        loader
+                            .cache
+                            .insert("std:WebSocket".to_string(), mod_val.clone());
+                    }
+                    self.define_at(env, alias.clone(), mod_val, None);
+                    return Ok(Flow::Next);
+                }
+                #[cfg(target_arch = "wasm32")]
                 if path == "URL" || path == "std:URL" || path == "url" || path == "std:url" {
                     let url_val = crate::runtime::stdlib_src::url::api::build_url_module_object();
                     self.define_at(env, alias.clone(), url_val, None);
                     return Ok(Flow::Next);
                 }
-                if path == "Net" || path == "std:Net" || path == "net" || path == "std:net" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let net_val =
-                            crate::runtime::stdlib_src::net::api::build_net_module_object();
-                        self.define_at(env, alias.clone(), net_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "Net module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "ATP" || path == "std:ATP" || path == "atp" || path == "std:atp" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let atp_val =
-                            crate::runtime::stdlib_src::atp::api::build_atp_module_object();
-                        self.define_at(env, alias.clone(), atp_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "ATP module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "DNS" || path == "std:DNS" || path == "dns" || path == "std:dns" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let dns_val =
-                            crate::runtime::stdlib_src::dns::api::build_dns_module_object();
-                        self.define_at(env, alias.clone(), dns_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "DNS module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "TLS" || path == "std:TLS" || path == "tls" || path == "std:tls" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let tls_val =
-                            crate::runtime::stdlib_src::tls::api::build_tls_module_object();
-                        self.define_at(env, alias.clone(), tls_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "TLS module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "HTTP" || path == "std:HTTP" || path == "http" || path == "std:http" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let http_val =
-                            crate::runtime::stdlib_src::http::api::build_http_module_object();
-                        self.define_at(env, alias.clone(), http_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "HTTP module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "WebSocket"
-                    || path == "std:WebSocket"
-                    || path == "websocket"
-                    || path == "std:websocket"
-                {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let ws_val = crate::runtime::stdlib_src::http::websocket::api::build_websocket_module_object();
-                        loader
-                            .cache
-                            .insert("std:WebSocket".to_string(), ws_val.clone());
-                        self.define_at(env, alias.clone(), ws_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "WebSocket module is not available in WebAssembly".to_string(),
-                        ));
-                    }
+                #[cfg(target_arch = "wasm32")]
+                if matches!(
+                    path,
+                    "Net"
+                        | "std:Net"
+                        | "DNS"
+                        | "std:DNS"
+                        | "dns"
+                        | "std:dns"
+                        | "TLS"
+                        | "std:TLS"
+                        | "tls"
+                        | "std:tls"
+                        | "HTTP"
+                        | "std:HTTP"
+                        | "http"
+                        | "WebSocket"
+                        | "std:WebSocket"
+                        | "websocket"
+                        | "ATP"
+                        | "std:ATP"
+                        | "atp"
+                        | "std:atp"
+                ) {
+                    return Err(RunErr::Msg(format!(
+                        "[WASM-NET-E001] {path} module is not available in the WASM sandbox"
+                    )));
                 }
                 if path == "Collections"
                     || path == "std:Collections"
@@ -9441,106 +9404,53 @@ impl Interpreter {
                     self.define_at(env, alias.clone(), rand_val, None);
                     return Ok(Flow::Next);
                 }
+                // OOP Net/DNS/TLS/HTTP/WebSocket/URL — unified obj_bridge builders.
+                // Async `std:net` / `std:http` / … fall through to phase20/phase21.
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(mod_val) =
+                    crate::runtime::stdlib_src::net_bridge::resolve_oop_net_import(alias, path)
+                {
+                    if path == "WebSocket" || path == "std:WebSocket" || path == "websocket" {
+                        loader
+                            .cache
+                            .insert("std:WebSocket".to_string(), mod_val.clone());
+                    }
+                    self.define_at(env, alias.clone(), mod_val, None);
+                    return Ok(Flow::Next);
+                }
+                #[cfg(target_arch = "wasm32")]
                 if path == "URL" || path == "std:URL" || path == "url" || path == "std:url" {
                     let url_val = crate::runtime::stdlib_src::url::api::build_url_module_object();
                     self.define_at(env, alias.clone(), url_val, None);
                     return Ok(Flow::Next);
                 }
-                if path == "Net" || path == "std:Net" || path == "net" || path == "std:net" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let net_val =
-                            crate::runtime::stdlib_src::net::api::build_net_module_object();
-                        self.define_at(env, alias.clone(), net_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "Net module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "ATP" || path == "std:ATP" || path == "atp" || path == "std:atp" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let atp_val =
-                            crate::runtime::stdlib_src::atp::api::build_atp_module_object();
-                        self.define_at(env, alias.clone(), atp_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "ATP module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "DNS" || path == "std:DNS" || path == "dns" || path == "std:dns" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let dns_val =
-                            crate::runtime::stdlib_src::dns::api::build_dns_module_object();
-                        self.define_at(env, alias.clone(), dns_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "DNS module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "TLS" || path == "std:TLS" || path == "tls" || path == "std:tls" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let tls_val =
-                            crate::runtime::stdlib_src::tls::api::build_tls_module_object();
-                        self.define_at(env, alias.clone(), tls_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "TLS module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "HTTP" || path == "std:HTTP" || path == "http" || path == "std:http" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let http_val =
-                            crate::runtime::stdlib_src::http::api::build_http_module_object();
-                        self.define_at(env, alias.clone(), http_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "HTTP module is not available in WebAssembly".to_string(),
-                        ));
-                    }
-                }
-                if path == "WebSocket"
-                    || path == "std:WebSocket"
-                    || path == "websocket"
-                    || path == "std:websocket"
-                {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let ws_val = crate::runtime::stdlib_src::http::websocket::api::build_websocket_module_object();
-                        loader
-                            .cache
-                            .insert("std:WebSocket".to_string(), ws_val.clone());
-                        self.define_at(env, alias.clone(), ws_val, None);
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "WebSocket module is not available in WebAssembly".to_string(),
-                        ));
-                    }
+                #[cfg(target_arch = "wasm32")]
+                if matches!(
+                    path,
+                    "Net"
+                        | "std:Net"
+                        | "DNS"
+                        | "std:DNS"
+                        | "dns"
+                        | "std:dns"
+                        | "TLS"
+                        | "std:TLS"
+                        | "tls"
+                        | "std:tls"
+                        | "HTTP"
+                        | "std:HTTP"
+                        | "http"
+                        | "WebSocket"
+                        | "std:WebSocket"
+                        | "websocket"
+                        | "ATP"
+                        | "std:ATP"
+                        | "atp"
+                        | "std:atp"
+                ) {
+                    return Err(RunErr::Msg(format!(
+                        "[WASM-NET-E001] {path} module is not available in the WASM sandbox"
+                    )));
                 }
                 if path == "Compression"
                     || path == "std:Compression"
@@ -10253,6 +10163,28 @@ impl Interpreter {
                     }
                     return Ok(Flow::Next);
                 }
+                // OOP Net/DNS/TLS/HTTP/WebSocket/URL — unified obj_bridge builders.
+                // Async `std:net` / `std:http` / … fall through to phase20/phase21.
+                #[cfg(not(target_arch = "wasm32"))]
+                if crate::runtime::stdlib_src::net_bridge::is_oop_net_or_url_path(path) {
+                    let mod_val =
+                        crate::runtime::stdlib_src::net_bridge::try_load_oop_net_module(path)
+                            .expect("oop net path");
+                    if let Value::Object(map) = mod_val {
+                        for name in names {
+                            if let Some(val) = map.get(name) {
+                                self.define_at(env, name.clone(), val.clone(), None);
+                            } else {
+                                return Err(RunErr::Msg(format!(
+                                    "Name '{}' not exported by {} module",
+                                    name, path
+                                )));
+                            }
+                        }
+                    }
+                    return Ok(Flow::Next);
+                }
+                #[cfg(target_arch = "wasm32")]
                 if path == "URL" || path == "std:URL" || path == "url" || path == "std:url" {
                     let url_val = crate::runtime::stdlib_src::url::api::build_url_module_object();
                     if let Value::Object(map) = url_val {
@@ -10269,167 +10201,33 @@ impl Interpreter {
                     }
                     return Ok(Flow::Next);
                 }
-                if path == "Net" || path == "std:Net" || path == "net" || path == "std:net" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let net_val =
-                            crate::runtime::stdlib_src::net::api::build_net_module_object();
-                        if let Value::Object(map) = net_val {
-                            for name in names {
-                                if let Some(val) = map.get(name) {
-                                    self.define_at(env, name.clone(), val.clone(), None);
-                                } else {
-                                    return Err(RunErr::Msg(format!(
-                                        "Name '{}' not exported by Net module",
-                                        name
-                                    )));
-                                }
-                            }
-                        }
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "Net module is not available in the WebAssembly browser environment"
-                                .to_string(),
-                        ));
-                    }
-                }
-                if path == "ATP" || path == "std:ATP" || path == "atp" || path == "std:atp" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let atp_val =
-                            crate::runtime::stdlib_src::atp::api::build_atp_module_object();
-                        if let Value::Object(map) = atp_val {
-                            for name in names {
-                                if let Some(val) = map.get(name) {
-                                    self.define_at(env, name.clone(), val.clone(), None);
-                                } else {
-                                    return Err(RunErr::Msg(format!(
-                                        "Name '{}' not exported by ATP module",
-                                        name
-                                    )));
-                                }
-                            }
-                        }
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "ATP module is not available in the WebAssembly browser environment"
-                                .to_string(),
-                        ));
-                    }
-                }
-                if path == "DNS" || path == "std:DNS" || path == "dns" || path == "std:dns" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let dns_val =
-                            crate::runtime::stdlib_src::dns::api::build_dns_module_object();
-                        if let Value::Object(map) = dns_val {
-                            for name in names {
-                                if let Some(val) = map.get(name) {
-                                    self.define_at(env, name.clone(), val.clone(), None);
-                                } else {
-                                    return Err(RunErr::Msg(format!(
-                                        "Name '{}' not exported by DNS module",
-                                        name
-                                    )));
-                                }
-                            }
-                        }
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "DNS module is not available in the WebAssembly browser environment"
-                                .to_string(),
-                        ));
-                    }
-                }
-                if path == "TLS" || path == "std:TLS" || path == "tls" || path == "std:tls" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let tls_val =
-                            crate::runtime::stdlib_src::tls::api::build_tls_module_object();
-                        if let Value::Object(map) = tls_val {
-                            for name in names {
-                                if let Some(val) = map.get(name) {
-                                    self.define_at(env, name.clone(), val.clone(), None);
-                                } else {
-                                    return Err(RunErr::Msg(format!(
-                                        "Name '{}' not exported by TLS module",
-                                        name
-                                    )));
-                                }
-                            }
-                        }
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "TLS module is not available in the WebAssembly browser environment"
-                                .to_string(),
-                        ));
-                    }
-                }
-                if path == "HTTP" || path == "std:HTTP" || path == "http" || path == "std:http" {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let http_val =
-                            crate::runtime::stdlib_src::http::api::build_http_module_object();
-                        if let Value::Object(map) = http_val {
-                            for name in names {
-                                if let Some(val) = map.get(name) {
-                                    self.define_at(env, name.clone(), val.clone(), None);
-                                } else {
-                                    return Err(RunErr::Msg(format!(
-                                        "Name '{}' not exported by HTTP module",
-                                        name
-                                    )));
-                                }
-                            }
-                        }
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg(
-                            "HTTP module is not available in the WebAssembly browser environment"
-                                .to_string(),
-                        ));
-                    }
-                }
-                if path == "WebSocket"
-                    || path == "std:WebSocket"
-                    || path == "websocket"
-                    || path == "std:websocket"
-                {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let ws_val = crate::runtime::stdlib_src::http::websocket::api::build_websocket_module_object();
-                        if let Value::Object(map) = ws_val {
-                            for name in names {
-                                if let Some(val) = map.get(name) {
-                                    self.define_at(env, name.clone(), val.clone(), None);
-                                } else {
-                                    return Err(RunErr::Msg(format!(
-                                        "Name '{}' not exported by WebSocket module",
-                                        name
-                                    )));
-                                }
-                            }
-                        }
-                        return Ok(Flow::Next);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        return Err(RunErr::Msg("WebSocket module is not available in the WebAssembly browser environment".to_string()));
-                    }
+                #[cfg(target_arch = "wasm32")]
+                if matches!(
+                    path,
+                    "Net"
+                        | "std:Net"
+                        | "DNS"
+                        | "std:DNS"
+                        | "dns"
+                        | "std:dns"
+                        | "TLS"
+                        | "std:TLS"
+                        | "tls"
+                        | "std:tls"
+                        | "HTTP"
+                        | "std:HTTP"
+                        | "http"
+                        | "WebSocket"
+                        | "std:WebSocket"
+                        | "websocket"
+                        | "ATP"
+                        | "std:ATP"
+                        | "atp"
+                        | "std:atp"
+                ) {
+                    return Err(RunErr::Msg(format!(
+                        "[WASM-NET-E001] {path} module is not available in the WASM sandbox"
+                    )));
                 }
                 if path == "Crypto"
                     || path == "std:Crypto"
@@ -15476,6 +15274,19 @@ impl Interpreter {
                         Ok(Value::Object(m.into()))
                     }
 
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Value::Object(_) => {
+                        if let Some(res) =
+                            crate::runtime::stdlib_src::net_bridge::try_invoke_net_callable(
+                                &cal, &av,
+                            )
+                        {
+                            res
+                        } else {
+                            Err(err("type 'object' is not callable"))
+                        }
+                    }
+
                     _ => {
                         let span = if callee.span.line != 0 {
                             &callee.span
@@ -16383,6 +16194,16 @@ impl Interpreter {
         args: &[Value],
         env: usize,
     ) -> Result<Value, String> {
+        // Unified obj_bridge net/URL method dispatch (href(), redacted(), Router.get(), …)
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(res) = crate::runtime::stdlib_src::net_bridge::try_dispatch_net_method(
+            self,
+            obj,
+            method_name,
+            args,
+        ) {
+            return res;
+        }
         if method_name == "length" || method_name == "len" {
             match obj {
                 Value::Array(a) => return Ok(Value::Number(a.len() as f64)),
@@ -21890,6 +21711,15 @@ impl ExecLegacy {
         method_name: &str,
         args: &[Value],
     ) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(res) = crate::runtime::stdlib_src::net_bridge::try_dispatch_net_method(
+            self,
+            obj,
+            method_name,
+            args,
+        ) {
+            return res;
+        }
         if method_name == "length" || method_name == "len" {
             match obj {
                 Value::Array(a) => return Ok(Value::Number(a.len() as f64)),

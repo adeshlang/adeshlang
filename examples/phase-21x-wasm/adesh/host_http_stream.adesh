@@ -1,0 +1,10 @@
+// Target: Browser WASM Env
+// Purpose: Chunked body read via __host_http_read_chunk
+// Test IDs: BR-HTTP-STREAM-01
+
+fn main() {
+    let h = __host_http_request("GET", "data:text/plain,chunk-one-chunk-two");
+    print("n=");
+    print(__host_http_read_chunk(h));
+    __host_http_free(h);
+}

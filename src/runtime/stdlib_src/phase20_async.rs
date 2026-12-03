@@ -36,15 +36,15 @@ pub fn await_native_future_promise(pid: u64) -> Value {
     }
 }
 
-fn tag_int_future(handle: i64) -> Value {
+pub(crate) fn tag_int_future(handle: i64) -> Value {
     Value::Promise(NATIVE_INT_FUTURE_TAG | ((handle as u64) & !NATIVE_FUTURE_MASK))
 }
 
-fn tag_str_future(handle: i64) -> Value {
+pub(crate) fn tag_str_future(handle: i64) -> Value {
     Value::Promise(NATIVE_STR_FUTURE_TAG | ((handle as u64) & !NATIVE_FUTURE_MASK))
 }
 
-fn arg_i64(args: &[Value], idx: usize) -> i64 {
+pub(crate) fn arg_i64(args: &[Value], idx: usize) -> i64 {
     match args.get(idx) {
         Some(Value::I64(n)) => *n,
         Some(Value::I32(n)) => *n as i64,
@@ -63,7 +63,7 @@ fn arg_i64(args: &[Value], idx: usize) -> i64 {
     }
 }
 
-fn arg_string(args: &[Value], idx: usize) -> String {
+pub(crate) fn arg_string(args: &[Value], idx: usize) -> String {
     match args.get(idx) {
         Some(Value::Str(s)) => s.clone(),
         Some(v) => format!("{v:?}"),
@@ -71,7 +71,7 @@ fn arg_string(args: &[Value], idx: usize) -> String {
     }
 }
 
-fn insert_fn(
+pub(crate) fn insert_fn(
     map: &mut StringMap<Value>,
     names: &[&str],
     f: fn(&mut dyn BuiltinEnv, Vec<Value>) -> Result<Value, String>,
@@ -82,15 +82,16 @@ fn insert_fn(
     }
 }
 
-/// Resolve a virtual `std:async`, `std:sync`, `std:channel`, or `std:net`
-/// import path into its namespace object. Returns `None` for other paths.
+/// Resolve a virtual `std:async`, `std:sync`, `std:channel`, `std:net`,
+/// `std:net:dns`, `std:crypto:tls`, `std:http`, `std:websocket`, or
+/// `std:net:diagnostics` import path into its namespace object.
 pub fn resolve_phase20_stdlib_module(path: &str) -> Option<Value> {
     match path {
         "async" | "std:async" | "std::async" => Some(build_async_namespace()),
         "sync" | "std:sync" | "std::sync" => Some(build_sync_namespace()),
         "channel" | "std:channel" | "std::channel" => Some(build_channel_namespace()),
         "net" | "std:net" | "std::net" => Some(build_net_namespace()),
-        _ => None,
+        _ => super::phase21_net::resolve_phase21_stdlib_module(path),
     }
 }
 
@@ -377,5 +378,6 @@ pub fn build_net_namespace() -> Value {
     insert_fn(&mut m, &["udp_close", "udpClose"], |_, args| {
         Ok(Value::I64(adesh_async_udp_close(arg_i64(&args, 0))))
     });
+    super::phase21_net::extend_net_namespace(&mut m);
     Value::Object(Arc::new(m))
 }

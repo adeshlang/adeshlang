@@ -1,0 +1,8 @@
+// Mirror of examples/phase-21x-wasi/wit/world.wit for toolchain reference.
+// See that file for the honesty note on host-adapted vs component-encoded P2.
+
+package adesh:http@0.1.0;
+
+world http-client {
+  import wasi:http/outgoing-handler@0.2.0;
+}

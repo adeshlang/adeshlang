@@ -1185,14 +1185,21 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
         }
 
         ExprKind::New(class_expr, args) => {
-            // Extract class name from expression if it's a variable
-            let class_name = if let ExprKind::Variable(name) = &class_expr.kind {
-                name.clone()
-            } else {
-                // For complex expressions, use a placeholder
-                // Dynamic class instantiation is limited in JIT
-                "__dynamic_class__".to_string()
-            };
+            fn extract_new_class_name(expr: &Expr) -> String {
+                match &expr.kind {
+                    ExprKind::Variable(name) => name.clone(),
+                    ExprKind::Get(obj, field) => {
+                        let base = extract_new_class_name(obj);
+                        if base == "__dynamic_class__" {
+                            base
+                        } else {
+                            format!("{base}.{field}")
+                        }
+                    }
+                    _ => "__dynamic_class__".to_string(),
+                }
+            }
+            let class_name = extract_new_class_name(class_expr);
 
             let struct_fields_opt =
                 KNOWN_STRUCTS.with(|cell| cell.borrow().get(&class_name).cloned());

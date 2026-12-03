@@ -96,6 +96,13 @@ impl JitContext {
             return Ok(RuntimeValue::Null);
         }
 
+        if let Some(res) = crate::backends::common::builtins::net_bridge::try_invoke_net_callable(
+            &args[0],
+            &args[1..],
+        ) {
+            return Ok(res);
+        }
+
         let func = match &args[0] {
             RuntimeValue::Function(f) => f.clone(),
             _ => return Ok(RuntimeValue::Null),

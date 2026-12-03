@@ -1,0 +1,32 @@
+import "std:http" as http;
+
+async fn main() {
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /users/{id}", 200, "user={id}");
+    let _ = http.server_route_text(router, "GET /items/:sku", 200, "sku={sku}");
+    let _ = http.server_route_text(router, "GET /static/*", 200, "static-asset");
+
+    let srv = http.server_start(router, "127.0.0.1:0");
+    let base = "http://127.0.0.1:" + http.server_port(srv);
+
+    let r1 = await http.get(base + "/users/42");
+    let r2 = await http.get(base + "/items/widget-9");
+    let r3 = await http.get(base + "/static/css/app.css");
+    let r4 = await http.get(base + "/missing/route");
+
+    let b1 = http.response_body(r1);
+    let b2 = http.response_body(r2);
+    let b3 = http.response_body(r3);
+    let s4 = http.response_status(r4);
+
+    let _ = http.response_close(r1);
+    let _ = http.response_close(r2);
+    let _ = http.response_close(r3);
+    let _ = http.response_close(r4);
+    let _ = http.server_shutdown(srv);
+
+    print("route_brace=" + b1);
+    print("route_colon=" + b2);
+    print("route_wild=" + b3);
+    print("route_404=" + s4);
+}

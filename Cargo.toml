@@ -119,8 +119,8 @@ pbkdf2 = "0.12"
 scrypt = "0.11"
 aes-gcm = "0.10"
 chacha20poly1305 = "0.10"
-ed25519-dalek = { version = "2.1", features = ["rand_core"] }
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+ed25519-dalek = { version = "3.0", features = ["rand_core"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 rsa = { version = "0.10", default-features = true }
 p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8"] }
 p384 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
@@ -189,6 +189,9 @@ cranelift-native = "0.110"
 target-lexicon = "0.12"
 # Stay on wasmtime 36.x; 36.0.21+ clears critical Cranelift/WASI advisories.
 wasmtime = "36.0.21"
+# Component Model encoding — pin to the wasm-tools line wasmtime 36 vendors (0.236).
+wasm-encoder = { version = "0.236.1", default-features = true }
+wit-parser = "0.236.1"
 
 [target.'cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))'.dependencies]
 libffi = "5.2"

@@ -445,6 +445,7 @@ fn build_server_object(handle: u64, engine: Arc<AtpEngine>) -> Value {
     map.insert(
         "accept".to_string(),
         Value::Function(NativeFn(Arc::new(move |_, _| {
+            e1.poll_once();
             let deliveries = e1.poll_deliveries();
             for d in deliveries {
                 if let Delivery::Connected { connection_id } = d {
@@ -464,6 +465,18 @@ fn build_server_object(handle: u64, engine: Arc<AtpEngine>) -> Value {
             Ok(Value::Bool(true))
         }))),
     );
+
+    let make_port_fn = || {
+        let e_port = engine.clone();
+        Value::Function(NativeFn(Arc::new(move |_, _| {
+            Ok(Value::Number(
+                e_port.local_addr().map(|a| a.port() as f64).unwrap_or(-1.0),
+            ))
+        })))
+    };
+    map.insert("port".to_string(), make_port_fn());
+    map.insert("localPort".to_string(), make_port_fn());
+    map.insert("local_port".to_string(), make_port_fn());
 
     let e3 = engine.clone();
     map.insert(
@@ -689,6 +702,7 @@ fn poll_connection_delivery(
     engine: &Arc<AtpEngine>,
     conn_id: ConnectionId,
 ) -> Result<Value, String> {
+    engine.poll_once();
     let deliveries = engine.poll_deliveries();
     for d in deliveries {
         match d {

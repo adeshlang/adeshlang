@@ -60,9 +60,89 @@ pub fn aot_store_value(value: RuntimeValue) -> u64 {
     handle
 }
 
+pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeValue {
+    match v {
+        adesh_runtime::RuntimeValue::Int(n) => RuntimeValue::Int(*n),
+        adesh_runtime::RuntimeValue::Float(f) => RuntimeValue::Float(*f),
+        adesh_runtime::RuntimeValue::Bool(b) => RuntimeValue::Bool(*b),
+        adesh_runtime::RuntimeValue::Char(c) => RuntimeValue::Char(*c),
+        adesh_runtime::RuntimeValue::String(s) => RuntimeValue::String(s.clone()),
+        adesh_runtime::RuntimeValue::Array(arr) => {
+            RuntimeValue::Array(arr.iter().map(adesh_rv_to_bridge_rv).collect())
+        }
+        adesh_runtime::RuntimeValue::Set(arr) => {
+            RuntimeValue::Set(arr.iter().map(adesh_rv_to_bridge_rv).collect())
+        }
+        adesh_runtime::RuntimeValue::Tuple(arr) => {
+            RuntimeValue::Tuple(arr.iter().map(adesh_rv_to_bridge_rv).collect())
+        }
+        adesh_runtime::RuntimeValue::Object(map) => {
+            let mut out = FastMap::default();
+            for (k, val) in map {
+                out.insert(k.clone(), adesh_rv_to_bridge_rv(val));
+            }
+            RuntimeValue::Object(out)
+        }
+        adesh_runtime::RuntimeValue::Function(fp) => RuntimeValue::Int(*fp as i64),
+        adesh_runtime::RuntimeValue::U8(n) => RuntimeValue::U8(*n),
+        adesh_runtime::RuntimeValue::U16(n) => RuntimeValue::U16(*n),
+        adesh_runtime::RuntimeValue::U32(n) => RuntimeValue::U32(*n),
+        adesh_runtime::RuntimeValue::U64(n) => RuntimeValue::U64(*n),
+        adesh_runtime::RuntimeValue::I8(n) => RuntimeValue::I8(*n),
+        adesh_runtime::RuntimeValue::I16(n) => RuntimeValue::I16(*n),
+        adesh_runtime::RuntimeValue::I32(n) => RuntimeValue::I32(*n),
+        adesh_runtime::RuntimeValue::I64(n) => RuntimeValue::I64(*n),
+        adesh_runtime::RuntimeValue::F32(n) => RuntimeValue::F32(*n),
+        adesh_runtime::RuntimeValue::F64(n) => RuntimeValue::F64(*n),
+        _ => RuntimeValue::Null,
+    }
+}
+
+pub(crate) fn bridge_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
+    match v {
+        RuntimeValue::Int(n) => adesh_runtime::RuntimeValue::Int(*n),
+        RuntimeValue::Float(f) => adesh_runtime::RuntimeValue::Float(*f),
+        RuntimeValue::Bool(b) => adesh_runtime::RuntimeValue::Bool(*b),
+        RuntimeValue::Char(c) => adesh_runtime::RuntimeValue::Char(*c),
+        RuntimeValue::String(s) => adesh_runtime::RuntimeValue::String(s.clone()),
+        RuntimeValue::Array(arr)
+        | RuntimeValue::RawArray(_, arr)
+        | RuntimeValue::DynArray { data: arr, .. } => {
+            adesh_runtime::RuntimeValue::Array(arr.iter().map(bridge_rv_to_adesh_rv).collect())
+        }
+        RuntimeValue::Set(arr) => {
+            adesh_runtime::RuntimeValue::Set(arr.iter().map(bridge_rv_to_adesh_rv).collect())
+        }
+        RuntimeValue::Tuple(arr) => {
+            adesh_runtime::RuntimeValue::Tuple(arr.iter().map(bridge_rv_to_adesh_rv).collect())
+        }
+        RuntimeValue::Object(map) => {
+            let mut out = std::collections::BTreeMap::new();
+            for (k, val) in map {
+                out.insert(k.clone(), bridge_rv_to_adesh_rv(val));
+            }
+            adesh_runtime::RuntimeValue::Object(out)
+        }
+        RuntimeValue::U8(n) => adesh_runtime::RuntimeValue::U8(*n),
+        RuntimeValue::U16(n) => adesh_runtime::RuntimeValue::U16(*n),
+        RuntimeValue::U32(n) => adesh_runtime::RuntimeValue::U32(*n),
+        RuntimeValue::U64(n) => adesh_runtime::RuntimeValue::U64(*n),
+        RuntimeValue::I8(n) => adesh_runtime::RuntimeValue::I8(*n),
+        RuntimeValue::I16(n) => adesh_runtime::RuntimeValue::I16(*n),
+        RuntimeValue::I32(n) => adesh_runtime::RuntimeValue::I32(*n),
+        RuntimeValue::I64(n) => adesh_runtime::RuntimeValue::I64(*n),
+        RuntimeValue::F32(n) => adesh_runtime::RuntimeValue::F32(*n),
+        RuntimeValue::F64(n) => adesh_runtime::RuntimeValue::F64(*n),
+        _ => adesh_runtime::RuntimeValue::Null,
+    }
+}
+
 pub fn aot_get_value(handle: u64) -> Option<RuntimeValue> {
     if !adesh_runtime::is_handle_tagged(handle) {
         return None;
+    }
+    if adesh_runtime::is_adesh_runtime_handle(handle) {
+        return adesh_runtime::aot_get_value(handle).map(|v| adesh_rv_to_bridge_rv(&v));
     }
     if let Some(v) = AOT_RUNTIME_VALUES.with(|values| values.borrow().get(&handle).cloned()) {
         return Some(v);
@@ -385,6 +465,9 @@ pub extern "C" fn aot_set_field_str(
     field_ptr: *const std::ffi::c_char,
     val_handle: u64,
 ) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
+        return adesh_runtime::aot_set_field_str(obj_handle, field_ptr, val_handle);
+    }
     if field_ptr.is_null() {
         return 0;
     }
@@ -404,6 +487,9 @@ pub extern "C" fn aot_set_field_str(
 }
 
 pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const std::ffi::c_char) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
+        return adesh_runtime::aot_get_field_str(obj_handle, field_ptr);
+    }
     if field_ptr.is_null() {
         return aot_store_value(RuntimeValue::Null);
     }
@@ -495,6 +581,9 @@ pub extern "C" fn aot_null_coalesce(left: u64, right: u64) -> u64 {
 
 /// Expects handles: object, field-name string, value.
 pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: u64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
+        return adesh_runtime::aot_set_field(obj_handle, field_handle, val_handle);
+    }
     let field_name = match get_string_value(field_handle) {
         Some(s) => s,
         None => return 0,
@@ -513,6 +602,9 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
 
 /// Get an object field and return it as a value handle.
 pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
+        return adesh_runtime::aot_get_field(obj_handle, field_handle);
+    }
     let field_name = match get_string_val(field_handle) {
         Some(s) => s,
         None => return aot_store_value(RuntimeValue::Null),
@@ -680,6 +772,16 @@ pub unsafe extern "C" fn aot_call_method(
     args_ptr: *const u64,
     arg_count: usize,
 ) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
+        return unsafe {
+            adesh_runtime::aot_call_method(
+                obj_handle,
+                method_name_ptr_or_handle,
+                args_ptr,
+                arg_count,
+            )
+        };
+    }
     let method_name = if let Some(s) = get_string_val(method_name_ptr_or_handle) {
         s
     } else {
@@ -837,7 +939,7 @@ pub unsafe extern "C" fn aot_array_for_each(target_handle: u64, cb_ptr: u64) -> 
 }
 
 pub extern "C" fn aot_register_closure(closure_ptr: u64) -> u64 {
-    closure_ptr
+    adesh_runtime::native_abi::aot_register_closure(closure_ptr)
 }
 
 pub unsafe extern "C" fn aot_set_index(
@@ -845,6 +947,9 @@ pub unsafe extern "C" fn aot_set_index(
     index_handle: u64,
     val_handle: u64,
 ) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(container_handle) {
+        return unsafe { adesh_runtime::aot_set_index(container_handle, index_handle, val_handle) };
+    }
     let container = unpack_aot_arg(container_handle);
     let index = unpack_aot_arg(index_handle);
     let val = unpack_aot_arg(val_handle);
@@ -854,6 +959,9 @@ pub unsafe extern "C" fn aot_set_index(
 }
 
 pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(container_handle) {
+        return unsafe { adesh_runtime::aot_get_index(container_handle, index_handle) };
+    }
     let container = unpack_aot_arg(container_handle);
     let index = unpack_aot_arg(index_handle);
     let res = crate::backends::common::builtins::arrays::runtime_get_index(&[container, index]);
@@ -861,6 +969,9 @@ pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64)
 }
 
 pub extern "C" fn aot_len(handle: u64) -> i64 {
+    if adesh_runtime::is_adesh_runtime_handle(handle) {
+        return adesh_runtime::aot_len(handle);
+    }
     let val = unpack_aot_arg(handle);
     match val {
         RuntimeValue::Array(v) => v.len() as i64,

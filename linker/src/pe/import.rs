@@ -54,119 +54,17 @@ pub fn is_valid_windows_api_symbol(sym: &str) -> bool {
 }
 
 /// Classify a symbol to its corresponding Windows system/CRT DLL.
+///
+/// Delegates to [`crate::os_router::OsApiRouter::windows_dll_for`] so PE
+/// import classification stays in lockstep with the OS router (crypt32 vs
+/// advapi32 CSP `Crypt*`, secur32, ncrypt, …). Falls back to `msvcrt.dll`
+/// only for unrecognized CRT-shaped names — callers that need a hard reject
+/// should use `windows_dll_for` directly.
 pub fn classify_windows_dll(sym_name: &str) -> &'static str {
-    let clean = sym_name
-        .strip_prefix("__imp_")
-        .or_else(|| sym_name.strip_prefix("_imp_"))
-        .unwrap_or(sym_name)
-        .trim_start_matches('_');
-
-    // Winsock2 symbols
-    if clean.starts_with("WSA")
-        || matches!(
-            clean,
-            "socket"
-                | "connect"
-                | "bind"
-                | "listen"
-                | "accept"
-                | "send"
-                | "recv"
-                | "sendto"
-                | "recvfrom"
-                | "closesocket"
-                | "shutdown"
-                | "getaddrinfo"
-                | "freeaddrinfo"
-                | "getnameinfo"
-                | "getpeername"
-                | "getsockname"
-                | "select"
-                | "ioctlsocket"
-                | "setsockopt"
-                | "getsockopt"
-                | "htons"
-                | "ntohs"
-                | "htonl"
-                | "ntohl"
-                | "inet_ntop"
-                | "inet_pton"
-        )
-    {
-        "ws2_32.dll"
-    } else if clean.starts_with("Reg")
-        || clean.starts_with("SystemFunction")
-        || clean.starts_with("Crypt")
-        || clean.starts_with("OpenProcessToken")
-        || clean.starts_with("GetTokenInformation")
-        || clean == "ReleaseMutex"
-        || clean == "UnlockFile"
-        || clean == "LockFileEx"
-        || clean == "ProcessPrng"
-    {
-        "advapi32.dll"
-    } else if clean.starts_with("MessageBox")
-        || clean.starts_with("GetDesktopWindow")
-        || clean.starts_with("ShowWindow")
-        || clean.starts_with("PeekMessage")
-        || clean.starts_with("DispatchMessage")
-        || clean == "lstrlenW"
-    {
-        "user32.dll"
-    } else if clean.starts_with("BCrypt") {
-        "bcrypt.dll"
-    } else if clean.starts_with("Nt") || clean.starts_with("Zw") || clean.starts_with("RtlNtStatus")
-    {
-        "ntdll.dll"
-    } else if clean == "WaitOnAddress"
-        || clean == "WakeByAddressAll"
-        || clean == "WakeByAddressSingle"
-        // WaitOnAddress lives in KERNEL32.dll on Windows 8+ (not synchronization.dll)
-        || clean == "CompareStringOrdinal"
-        || clean == "UpdateProcThreadAttribute"
-        || clean == "CopyFileExW"
-        || clean == "ExitProcess"
-        || clean.starts_with("Get")
-        || clean.starts_with("Set")
-        || clean.starts_with("Create")
-        || clean.starts_with("Close")
-        || clean.starts_with("Read")
-        || clean.starts_with("Write")
-        || clean.starts_with("Delete")
-        || clean.starts_with("Move")
-        || clean.starts_with("Find")
-        || clean.starts_with("Virtual")
-        || clean.starts_with("Heap")
-        || clean.starts_with("Local")
-        || clean.starts_with("Global")
-        || clean.starts_with("Load")
-        || clean.starts_with("Free")
-        || clean.starts_with("Sleep")
-        || clean.starts_with("Switch")
-        || clean.starts_with("Query")
-        || clean.starts_with("Rtl")
-        || clean.starts_with("Tls")
-        || clean.starts_with("Add")
-        || clean.starts_with("Remove")
-        || clean.starts_with("Duplicate")
-        || clean.starts_with("Flush")
-        || clean.starts_with("WaitFor")
-        || clean.starts_with("Terminate")
-        || clean.starts_with("FormatMessage")
-        || clean.starts_with("WideChar")
-        || clean.starts_with("MultiByte")
-        || clean.starts_with("SystemTime")
-        || clean.starts_with("FileTime")
-        || clean.starts_with("DeviceIoControl")
-        || clean.starts_with("CancelIo")
-        || clean.starts_with("Initialize")
-        || clean.starts_with("Enter")
-        || clean.starts_with("Leave")
-    {
-        "KERNEL32.dll"
-    } else {
-        "msvcrt.dll"
+    if let Some(dll) = crate::os_router::OsApiRouter::windows_dll_for(sym_name) {
+        return dll;
     }
+    "msvcrt.dll"
 }
 
 /// Helper to generate `.idata` section data for PE binaries.

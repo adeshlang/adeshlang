@@ -1,0 +1,38 @@
+import "std:http" as http;
+
+async fn main() {
+    let cert = "examples/phase-21-networking/.certs/localhost.crt";
+    let key = "examples/phase-21-networking/.certs/localhost.key";
+
+    let router = http.server_new();
+    let _ = http.server_route_text(router, "GET /stream/{id}", 200, "h2-item-{id}");
+    let srv = http.h2_server_start_tls_files(router, "127.0.0.1:0", cert, key);
+    let port = http.h2_server_port(srv);
+
+    let h2 = await http.h2_connect_tls_file("127.0.0.1:" + port, "localhost", cert, 0);
+    let ping_ok = await http.h2_ping(h2, 5000);
+
+    // Multiplex three concurrent HTTP/2 streams over a single TLS connection.
+    let f1 = http.h2_request(h2, "GET /stream/1", "", 5000);
+    let f2 = http.h2_request(h2, "GET /stream/2", "", 5000);
+    let f3 = http.h2_request(h2, "GET /stream/3", "", 5000);
+
+    let r1 = await f1;
+    let r2 = await f2;
+    let r3 = await f3;
+
+    let b1 = http.response_body(r1);
+    let b2 = http.response_body(r2);
+    let b3 = http.response_body(r3);
+
+    let _ = http.response_close(r1);
+    let _ = http.response_close(r2);
+    let _ = http.response_close(r3);
+    let _ = http.h2_close(h2);
+    let _ = http.h2_server_shutdown(srv);
+
+    print("h2_ping=" + ping_ok);
+    print("h2_s1=" + b1);
+    print("h2_s2=" + b2);
+    print("h2_s3=" + b3);
+}

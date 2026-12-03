@@ -115,6 +115,13 @@ impl TieredJitContext {
             &mut self.profiles,
             &mut self.import_aliases,
         );
+        for (alias, path) in &module.imports {
+            if let Some(net_val) =
+                crate::backends::common::builtins::net_bridge::resolve_net_import(alias, path)
+            {
+                self.globals.insert(alias.clone(), net_val);
+            }
+        }
     }
 
     /// Load a VIR module into the JIT context using the bridge adapter
@@ -195,6 +202,28 @@ impl TieredJitContext {
                     _ => exc.as_string(),
                 };
                 Err(format!("Unhandled exception: {}", msg))
+            } else if let RuntimeValue::Promise(pid) = result {
+                use crate::backends::builtins::{PROMISE_RUNTIME, PromiseState};
+                let mut spins = 0u32;
+                loop {
+                    match PROMISE_RUNTIME.get_state(pid) {
+                        Some(PromiseState::Fulfilled(val)) => break Ok((*val).clone()),
+                        Some(PromiseState::Rejected(reason)) => {
+                            break Err(format!(
+                                "Unhandled promise rejection: {}",
+                                reason.as_string()
+                            ));
+                        }
+                        _ => {
+                            let _ = self.process_microtasks();
+                            if spins > 10000 {
+                                break Ok(RuntimeValue::Promise(pid));
+                            }
+                            spins += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                    }
+                }
             } else {
                 Ok(result)
             }

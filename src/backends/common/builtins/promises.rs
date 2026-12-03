@@ -896,6 +896,10 @@ pub(crate) fn runtime_call_indirect(args: &[RuntimeValue]) -> RuntimeValue {
         return RuntimeValue::Null;
     }
 
+    if let Some(res) = super::net_bridge::try_invoke_net_callable(&args[0], &args[1..]) {
+        return res;
+    }
+
     let func = match &args[0] {
         RuntimeValue::Function(f) => f,
         // If not a function, return null
