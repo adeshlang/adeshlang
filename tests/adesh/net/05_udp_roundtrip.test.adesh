@@ -4,15 +4,16 @@
 import "std:net" as net;
 
 export async test fn test_udp_echo() {
-    let server = net.udp_bind_addr("127.0.0.1:0");
-    let port = net.udp_socket_port(server);
-    let client = net.udp_bind_addr("127.0.0.1:0");
+    let receiver = net.udp_bind_addr("127.0.0.1:0");
+    let sender = net.udp_bind_addr("127.0.0.1:0");
+    let rx_port = net.udp_ep_port(receiver);
+    let target = "127.0.0.1:" + rx_port;
 
-    let _ = await net.udp_send_to(client, "127.0.0.1:" + port, "udp-21x", 0);
-    let rx = await net.udp_recv_from(server, 64, 5000, 0);
-    // rx format is implementation-defined; assert payload presence
-    assert_eq(str(rx).includes("udp-21x"), true);
+    let _ = await net.udp_send_to(sender, target, "udp-21x");
+    let packet = await net.udp_recv_from(receiver, 512, 5000);
 
-    let _ = net.udp_close(client);
-    let _ = net.udp_close(server);
+    let _ = net.udp_ep_close(receiver);
+    let _ = net.udp_ep_close(sender);
+
+    assert(str(packet).includes("udp-21x"));
 }

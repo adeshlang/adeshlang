@@ -1,12 +1,12 @@
 # AdeshLang Phase 21 — Production Networking Examples
 
-This directory contains 25 self-contained, production-style AdeshLang networking examples covering TCP, UDP, async DNS, TLS 1.2/1.3, HTTP/1.1, HTTPS, HTTP/2, WebSocket (`ws://` and `wss://`), connection pooling, concurrency, cancellation, timeouts, and observability diagnostics.
+This directory contains 26 self-contained, production-style AdeshLang networking examples covering TCP, UDP, async DNS, TLS 1.2/1.3, HTTP/1.1, HTTPS, HTTP/2, WebSocket (`ws://` and `wss://`), connection pooling, concurrency, cancellation, timeouts, observability diagnostics, and ATP loopback.
 
 Every example compiles and executes through AdeshLang's native toolchain:
 - **Native AOT**: `adesh build examples/phase-21-networking/<dir>/main.adesh -o /tmp/example && /tmp/example` (AdeshLang Lexer/Parser → AST/HIR → Machine IR → `adesh-codegen` → ADOB → `adeshlink` → standalone binary)
 - **Native JIT (NJIT)**: `adesh run --njit examples/phase-21-networking/<dir>/main.adesh`
 - **Interpreter**: `adesh run --interpreter examples/phase-21-networking/<dir>/main.adesh`
-- **WASM / WASI**: Native OS socket modules (`std:net`, `std:net:dns`, `std:crypto:tls`, `std:http`, `std:websocket`, `std:net:diagnostics`) are intentionally rejected with structured `WASM-ASYNC-E001` / `WASM-NET-E001` capability diagnostics rather than faking socket behavior.
+- **WASM / WASI**: Raw OS sockets (`std:net`, DNS, TLS, ATP, …) are refused with `WASM-NET-E001` / `WASI-NET-E001`. Browser Env allows host Fetch/WebSocket bridges (Phase 21.x); WASI Preview 1 refuses `std:http`/`std:websocket` with `WASI-NET-E003`. See `examples/phase-21x-wasm/` and `docs/phase-21x/`.
 
 ## TLS Local Test Certificates
 
@@ -18,7 +18,7 @@ Examples that use TLS (`07-https-get`, `14-http2-client`, `15-http2-server`, `16
 
 ## Automated Verification
 
-Run all 25 examples across Native AOT, NJIT, and Interpreter locally:
+Run all 26 examples across Native AOT, NJIT, and Interpreter locally:
 
 ```bash
 ./scripts/run_phase21_examples.sh
@@ -55,3 +55,4 @@ cargo test --test phase21_examples_test
 | 23 | `23-request-cancellation` | Cancellation tokens aborting HTTP requests with `NET-E018` | `std:async`, `std:http`, `std:net` |
 | 24 | `24-request-timeouts` | Connect, read, and HTTP request timeout handling | `std:http`, `std:net` |
 | 25 | `25-network-diagnostics` | Structured metrics snapshot JSON, counters, and opt-in tracing | `std:net:diagnostics`, `std:http` |
+| 26 | `26-atp-loopback` | ATP identity/handshake loopback over the native ATP stack | `ATP` / `std:atp` |

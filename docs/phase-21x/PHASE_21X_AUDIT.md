@@ -5,6 +5,8 @@
 **Working branch:** `cursor/phase-21x-wasm-wasi-certification-366f`  
 **Method:** Code inspection + executable evidence; docs claims were not trusted blindly.
 
+> Note: Early audit subagents that concluded “Fetch/WebSocket are capability metadata only” and “no AdeshLang-native net tests” are **stale** relative to this branch. Prefer the tables below and `PHASE_21X_CERTIFICATION_MATRIX.md`.
+
 Classification key: **Implemented and verified** | **Implemented but not verified** | **Partially implemented** | **Not implemented** | **Fundamentally unsupported**
 
 ---
