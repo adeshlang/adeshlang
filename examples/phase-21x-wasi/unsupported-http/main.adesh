@@ -1,10 +1,13 @@
 // Target: WASI Preview 1
-// Purpose: std:http must fail with WASI-NET-E003 (no wasi:http in this adapter).
+// Purpose: Raw OS sockets remain unavailable; HTTP is host-bridged instead.
+// Prefer examples/phase-21x-wasi/host-http-get for working Fetch.
+//
+// This file keeps a TCP refuse diagnostic for capability documentation.
 //
 //   adesh build --target wasm32-wasi examples/phase-21x-wasi/unsupported-http/main.adesh
-// Expected: WASI-NET-E003
+// Expected: WASI-NET-E001 (std:net)
 
-import "std:http" as http;
+import "std:net" as net;
 
 fn main() {
     print("unreachable");

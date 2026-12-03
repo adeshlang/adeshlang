@@ -20,7 +20,7 @@ Cancelled and skipped must never be recorded as PASS.
 |----|------------|--------|---------|---------|--------|
 | CAP-01 | Raw TCP | PASS | `WASM-NET-E001` PASS | `WASI-NET-E001` PASS | Verified |
 | CAP-02 | Raw UDP | PASS | `WASM-NET-E002` (host) | `WASI-NET-E001` | Host diagnostic PASS |
-| CAP-05 | HTTP client | PASS | Host Fetch PASS | `WASI-NET-E003` PASS | Verified |
+| CAP-05 | HTTP client | PASS | Host Fetch ABI PASS | Host-bridged PASS | Verified |
 | CAP-06 | WebSocket client | PASS | Host WS PASS | Unsupported | Verified (browser/native) |
 
 ## Browser Fetch / WebSocket (executable)
@@ -46,7 +46,7 @@ Cancelled and skipped must never be recorded as PASS.
 
 | ID | Scenario | Status |
 |----|----------|--------|
-| WASI-HTTP-01 | Import `std:http` → `WASI-NET-E003` | PASS |
+| WASI-HTTP-01 | Host-bridged `__host_http_*` on WASI | PASS |
 | WASI-TCP-01 | Import `std:net` → `WASI-NET-E001` | PASS |
 | WASI-P1-01 | Print via `fd_write` | PASS (existing) |
 

@@ -4894,15 +4894,16 @@ pub(crate) fn compile_ast_to_file_with_abi(
             if host_bridged_ok {
                 // Allow — lowered to env.* host Fetch/WebSocket imports on Env and WASI.
             } else if raw_os_net {
-                return Err(LangError::new(
-                    ErrorKind::User,
+                let msg = if abi == WasmAbi::WasiPreview1 {
                     format!(
-                        "WASM-NET-E001: raw OS networking module `{path}` is unavailable on WASM; use host-bridged `std:http` / `std:websocket` (Fetch/WebSocket)"
-                    ),
-                    0,
-                    0,
-                    "".into(),
-                ));
+                        "WASI-NET-E001: raw OS networking module `{path}` is unavailable in this WASI runtime (no sockets/TLS/ATP); use host-bridged `std:http` / `std:websocket`"
+                    )
+                } else {
+                    format!(
+                        "WASM-NET-E001: raw OS networking module `{path}` is unavailable in browser WASM; use host-bridged `std:http` / `std:websocket`"
+                    )
+                };
+                return Err(LangError::new(ErrorKind::User, msg, 0, 0, "".into()));
             }
         }
     }

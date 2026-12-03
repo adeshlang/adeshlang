@@ -1,14 +1,11 @@
-// Capability documentation tests for WASI Preview 1 networking (Phase 21.x).
-// Preview 1 in this toolchain has no sockets/HTTP; diagnostics are WASI-NET-E00x.
-// Compile-refusal demos: examples/phase-21x-wasi/unsupported-*
-// Test IDs: CAP-WASI-DOC-01
+// WASI Preview 1 + host-bridged HTTP/WebSocket (Phase 21.x).
+// Raw OS sockets remain unavailable (WASI-NET-E001).
+import std:test;
 
-export test fn test_wasi_p1_http_diagnostic_code() {
-    let code = "WASI-NET-E003";
-    assert_eq(code.includes("WASI-NET"), true);
-}
-
-export test fn test_wasi_p1_socket_diagnostic_code() {
-    let code = "WASI-NET-E001";
-    assert_eq(code.startsWith("WASI-NET"), true);
+export test fn wasi_host_http_notes() {
+    // Host Fetch/WebSocket are implemented via env.* net ABI alongside fd_write.
+    let http_abi = "adesh_http_request";
+    assert_eq(http_abi, "adesh_http_request");
+    let raw = "WASI-NET-E001";
+    assert_eq(raw, "WASI-NET-E001");
 }

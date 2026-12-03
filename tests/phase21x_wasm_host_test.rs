@@ -35,31 +35,54 @@ fn host_bridge_selftest_passes() {
 }
 
 #[test]
-fn browser_env_allows_http_import_wasi_refuses() {
+fn wasi_host_http_compiles_and_raw_net_refuses() {
     let adesh = repo_root().join("target/debug/adesh");
     if !adesh.exists() {
         eprintln!("skip: adesh binary not built");
         return;
     }
-    let src = repo_root().join("examples/phase-21x-wasi/unsupported-http/main.adesh");
-    let out = std::env::temp_dir().join("phase21x_http_wasi.wasm");
-    let output = Command::new(&adesh)
+    // Host-bridged HTTP must compile on WASI.
+    let http_src = repo_root().join("examples/phase-21x-wasi/host-http-get/main.adesh");
+    let http_out = std::env::temp_dir().join("phase21x_wasi_host_http.wasm");
+    let http = Command::new(&adesh)
         .args([
             "build",
             "--target",
             "wasm32-wasi",
-            src.to_str().unwrap(),
+            http_src.to_str().unwrap(),
             "-o",
-            out.to_str().unwrap(),
+            http_out.to_str().unwrap(),
         ])
         .output()
         .expect("adesh build");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let combined = format!("{stdout}{stderr}");
     assert!(
-        combined.contains("WASI-NET-E003"),
-        "expected WASI-NET-E003, got:\n{combined}"
+        http.status.success(),
+        "WASI host HTTP must compile:\n{}{}",
+        String::from_utf8_lossy(&http.stdout),
+        String::from_utf8_lossy(&http.stderr)
+    );
+    // Raw std:net still refuses with WASI-NET-E001.
+    let net_src = repo_root().join("examples/phase-21x-wasi/unsupported-http/main.adesh");
+    let net_out = std::env::temp_dir().join("phase21x_wasi_net.wasm");
+    let net = Command::new(&adesh)
+        .args([
+            "build",
+            "--target",
+            "wasm32-wasi",
+            net_src.to_str().unwrap(),
+            "-o",
+            net_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("adesh build");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&net.stdout),
+        String::from_utf8_lossy(&net.stderr)
+    );
+    assert!(
+        !net.status.success() && combined.contains("WASI-NET-E001"),
+        "expected WASI-NET-E001 for std:net, got:\n{combined}"
     );
 }
 

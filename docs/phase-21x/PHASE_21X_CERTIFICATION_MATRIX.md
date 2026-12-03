@@ -4,7 +4,7 @@
 
 | Feature | Native | Browser WASM | WASI P1 | Evidence |
 |---------|--------|--------------|---------|----------|
-| HTTP client | Verified | Verified (host Fetch) | Unsupported (`WASI-NET-E003`) | Native phase21 suites; `host_selftest` BR-HTTP-*; `wasm_http_e2e` BR-HTTP-HOST-*; WASI compile-fail |
+| HTTP client | Verified | Verified (host Fetch ABI) | Verified (host-bridged `env.*` + WASI) | Native suites; `wasm_http_e2e` BR-HTTP-HOST-01..05; WASI `host-http-get` |
 | WebSocket | Verified | Verified (host WS) | Unsupported | `host_selftest` BR-WS-*; Playwright WS |
 | TCP | Verified | Unsupported (`WASM-NET-E001`) | Unsupported (`WASI-NET-E001`) | Compile-fail demos + host diagnostic |
 | UDP | Verified | Unsupported (`WASM-NET-E002`) | Unsupported | Host `unsupportedUdp` |

@@ -44,7 +44,7 @@ Classification key: **Implemented and verified** | **Implemented but not verifie
 |------------|----------------|----------|
 | WASI Preview 1 ABI (fd_write adapters) | Partially implemented | `src/backends/wasm/wasi.rs` |
 | WASI Preview 2 / `wasi:http` / sockets | **Not implemented** / **Fundamentally unsupported** on current adapter | No Preview 2 component wiring in this toolchain |
-| Precise `WASI-NET-E00x` diagnostics | **Implemented and verified** | `unsupported-http` → `WASI-NET-E003`; `unsupported-tcp` → `WASI-NET-E001` |
+| Precise `WASI-NET-E00x` diagnostics | **Implemented and verified** | Raw `std:net` → `WASI-NET-E001`; HTTP/WS host-bridged |
 | WASI HTTP / TCP runtime | **Not implemented** (blocked by ABI) | Documented; must not fake success |
 
 ---

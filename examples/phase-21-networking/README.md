@@ -6,7 +6,7 @@ Every example compiles and executes through AdeshLang's native toolchain:
 - **Native AOT**: `adesh build examples/phase-21-networking/<dir>/main.adesh -o /tmp/example && /tmp/example` (AdeshLang Lexer/Parser → AST/HIR → Machine IR → `adesh-codegen` → ADOB → `adeshlink` → standalone binary)
 - **Native JIT (NJIT)**: `adesh run --njit examples/phase-21-networking/<dir>/main.adesh`
 - **Interpreter**: `adesh run --interpreter examples/phase-21-networking/<dir>/main.adesh`
-- **WASM / WASI**: Raw OS sockets (`std:net`, DNS, TLS, ATP, …) are refused with `WASM-NET-E001` / `WASI-NET-E001`. Browser Env allows host Fetch/WebSocket bridges (Phase 21.x); WASI Preview 1 refuses `std:http`/`std:websocket` with `WASI-NET-E003`. See `examples/phase-21x-wasm/` and `docs/phase-21x/`.
+- **WASM / WASI**: Raw OS sockets (`std:net`, DNS, TLS, ATP, …) are refused with `WASM-NET-E001` / `WASI-NET-E001`. Browser Env and WASI use the Phase 21.x host Fetch/WebSocket ABI (`__host_http_*` / `__host_ws_*`). See `examples/phase-21x-wasm/` and `docs/phase-21x/`.
 
 ## TLS Local Test Certificates
 
