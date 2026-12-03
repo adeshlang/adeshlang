@@ -1,0 +1,9 @@
+// Target: Browser WASM Env
+// Purpose: cancel in-flight / completed handle
+// Test IDs: BR-HTTP-CANCEL-01
+
+fn main() {
+    let h = __host_http_request_start("GET", "data:text/plain,cancel-me");
+    __host_http_cancel(h);
+    print("cancelled=1");
+}

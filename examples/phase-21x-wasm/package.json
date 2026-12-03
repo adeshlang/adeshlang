@@ -9,7 +9,10 @@
     "test:ws": "node browser/playwright_websocket_echo.mjs",
     "test:cors": "node browser/playwright_cors_denied.mjs",
     "test:wasm-http": "node host/wasm_http_e2e.mjs",
-    "test": "npm run test:host && npm run test:browser && npm run test:ws && npm run test:cors && npm run test:wasm-http"
+    "test:wasi-http": "node host/wasi_http_e2e.mjs",
+    "bench:http": "NODE_PATH=./node_modules node host/bench_http.mjs",
+    "stress:host": "NODE_PATH=./node_modules node host/stress_host_abi.mjs",
+    "test": "npm run test:host && npm run test:browser && npm run test:ws && npm run test:cors && npm run test:wasm-http && npm run test:wasi-http"
   },
   "dependencies": {
     "playwright": "^1.49.0",

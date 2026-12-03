@@ -1,0 +1,13 @@
+// Target: WASI Preview 2 (host-adapted wasi:http + env.* net ABI)
+// Purpose: Real HTTP GET via __host_http_* under wasm32-wasi-preview2
+// Run: node examples/phase-21x-wasm/host/wasi_http_e2e.mjs
+// Expected: status=200 body=hello-adesh
+//
+// Honesty: core WASM + host adapter (not Component Model encoded).
+
+fn main() {
+    print("status=");
+    print(__host_http_get_status("data:text/plain,hello-adesh"));
+    print(" body=");
+    print(__host_http_get_text("data:text/plain,hello-adesh"));
+}

@@ -4,63 +4,37 @@
 
 Cancelled and skipped must never be recorded as PASS.
 
-## Infrastructure
-
-| ID | Check | Native Linux | Browser WASM | WASI P1 | Notes |
-|----|-------|--------------|--------------|---------|-------|
-| INFRA-01 | `adesh test` discovery (`export test fn`) | PASS | PENDING | PENDING | `tests/adesh/stdlib/*` |
-| INFRA-02 | Backend matrix `--backend-check` | PASS (existing) | PENDING | PENDING | |
-| INFRA-03 | CI does not treat CANCELLED as PASS | PASS (policy enforced in cert docs) | PASS | PASS | Run `47048452759` Workspace = CANCELLED recorded as NOT PASS |
-| INFRA-04 | Headless Chrome / Playwright | N/A | PASS | N/A | npm Playwright suites |
-| INFRA-05 | wasmtime Preview 1 `fd_write` host | N/A | N/A | PASS (existing) | |
-
-## Capability diagnostics
-
-| ID | Capability | Native | Browser | WASI P1 | Status |
-|----|------------|--------|---------|---------|--------|
-| CAP-01 | Raw TCP | PASS | `WASM-NET-E001` PASS | `WASI-NET-E001` PASS | Verified |
-| CAP-02 | Raw UDP | PASS | `WASM-NET-E002` (host) | `WASI-NET-E001` | Host diagnostic PASS |
-| CAP-05 | HTTP client | PASS | Host Fetch ABI PASS | Host-bridged PASS | Verified |
-| CAP-06 | WebSocket client | PASS | Host WS PASS | Unsupported | Verified (browser/native) |
-
 ## Browser Fetch / WebSocket (executable)
 
 | ID | Scenario | Status |
 |----|----------|--------|
-| BR-HTTP-01 | GET text | PASS (Node + Playwright) |
-| BR-HTTP-02 | POST JSON | PASS (Node) |
-| BR-HTTP-03 | Custom headers | PASS (Node host) |
-| BR-HTTP-04 | Binary body | PASS (Node host) |
-| BR-HTTP-05 | AbortController cancel | PASS (Node host) |
-| BR-HTTP-06 | Timeout path | PASS (Node host) |
-| BR-HTTP-07 | CORS failure diagnostic | PASS (Playwright) |
-| BR-HTTP-HOST-01 | AdeshLang `__host_http_get_status` data: URL | PASS |
-| BR-HTTP-HOST-02 | AdeshLang → live loopback HTTP | PASS |
-| BR-HTTP-HOST-03 | AdeshLang `__host_http_get_text` data: URL body | PASS |
-| BR-HTTP-HOST-04 | AdeshLang `__host_http_get_text` loopback body | PASS |
-| BR-WS-01 | Connect + text echo | PASS (Node + Playwright) |
-| BR-WS-02 | Binary message | PASS (Node host) |
-| BR-WS-03 | Close code/reason | PASS (Node host) |
+| BR-HTTP-01..07 | Host bridge scenarios | PASS |
+| BR-HTTP-HOST-01..05 | AdeshLang `__host_http_*` | PASS |
+| BR-HTTP-AWAIT-01 | `await` + poll | PASS |
+| BR-HTTP-STREAM-01 | `read_chunk` | PASS |
+| BR-HTTP-STD-01 | `std:http` OOP | PASS |
+| BR-HTTP-CANCEL-01 | cancel handle | PASS |
+| BR-WS-HOST-01 | WS echo | PASS |
 
 ## WASI
 
 | ID | Scenario | Status |
 |----|----------|--------|
-| WASI-HTTP-01 | Host-bridged `__host_http_*` on WASI | PASS |
-| WASI-TCP-01 | Import `std:net` → `WASI-NET-E001` | PASS |
-| WASI-P1-01 | Print via `fd_write` | PASS (existing) |
+| WASI-HTTP-01 | Host-bridged P1 | PASS |
+| WASI-HTTP-P2-01 | `wasm32-wasi-preview2` | PASS |
+| WASI-HTTP-P2-02 | await/poll on P2 | PASS |
+| WASI-TCP-01 | `std:net` → `WASI-NET-E001` | PASS |
+
+## Stress / bench
+
+| ID | Scenario | Status |
+|----|----------|--------|
+| BENCH-01 | `bench_http.mjs` | PASS (measured) |
+| STRESS-01 | concurrency/large/cancel/repeat/WS | PASS |
 
 ## AdeshLang-native packs
 
 | Pack | Path | Status |
 |------|------|--------|
-| arrays/strings/maps/json/encoding/async | `tests/adesh/stdlib/` | PASS (`adesh test`) |
-| browser capability notes | `tests/adesh/net_browser/` | PASS |
-| WASI capability notes | `tests/adesh/net_wasi/` | PASS |
-
-## Native Phase 21 regression
-
-| ID | Suite | Status |
-|----|-------|--------|
-| NAT-01 | Light checks / phase21 runtime | PASS on `266fd00` (run 47069511210) |
-| NAT-02 | Workspace full suite | **PASS** on `266fd00` (run 47069511210); also PASS on `b8c776d` |
+| HTTP/DNS/TCP/WS/UDP + concurrent/cancel/large/stream/POST/WS pack | `tests/adesh/net/` | PASS under `adesh test` (native) |
+| browser / WASI capability notes | `tests/adesh/net_browser/`, `net_wasi/` | PASS |

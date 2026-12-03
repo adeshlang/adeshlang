@@ -58,3 +58,15 @@ ADESH=./target/debug/adesh node examples/phase-21x-wasm/host/wasm_http_e2e.mjs
 ```
 body=hello-adesh
 ```
+
+## Additional examples (Phase 21.x completion)
+
+| File | Capability | Test ID |
+|------|------------|---------|
+| `host_http_post.adesh` | POST | BR-HTTP-HOST-05 |
+| `host_http_await_poll.adesh` | `await` + poll | BR-HTTP-AWAIT-01 |
+| `host_http_stream.adesh` | `read_chunk` | BR-HTTP-STREAM-01 |
+| `host_http_cancel.adesh` | cancel | BR-HTTP-CANCEL-01 |
+| `std_http_get.adesh` | `std:http` OOP | BR-HTTP-STD-01 |
+
+Run all via `ADESH=./target/debug/adesh node examples/phase-21x-wasm/host/wasm_http_e2e.mjs`.

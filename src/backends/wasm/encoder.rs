@@ -69,7 +69,7 @@ fn push_env_import(payload: &mut Vec<u8>, name: &[u8], type_idx: u32) {
 fn push_net_host_imports(payload: &mut Vec<u8>) {
     use super::net_host::{
         NET_IMPORT_NAMES, TYPE_HTTP_REQUEST, TYPE_I32_I32, TYPE_I32_VOID, TYPE_I32X2_I32,
-        TYPE_I32X2_VOID, TYPE_I32X4_I32, TYPE_I32X5_I32,
+        TYPE_I32X2_VOID, TYPE_I32X3_I32, TYPE_I32X4_I32, TYPE_I32X5_I32,
     };
     // Order must match net_host::NET_IMPORT_NAMES / NetHostIndices::from_base.
     let types = [
@@ -84,6 +84,9 @@ fn push_net_host_imports(payload: &mut Vec<u8>) {
         TYPE_I32X4_I32,    // ws_send_text (handle,ptr,len,flags)->i32 — use 4xi32
         TYPE_I32X4_I32,    // ws_recv_text (handle,out,cap,flags)->i32
         TYPE_I32X2_VOID,   // ws_close
+        TYPE_HTTP_REQUEST, // request_start
+        TYPE_I32_I32,      // poll
+        TYPE_I32X3_I32,    // read_chunk
     ];
     debug_assert_eq!(types.len(), NET_IMPORT_NAMES.len());
     for (name, ty) in NET_IMPORT_NAMES.iter().zip(types.iter()) {

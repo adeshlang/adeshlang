@@ -1,0 +1,36 @@
+// Phase 21.x — WASI Preview 2 shaped world for outgoing HTTP.
+//
+// Honesty note: AdeshLang does not yet emit Component Model binaries. The
+// `wasm32-wasi-preview2` target emits a Preview-1-compatible core module that
+// imports `env.*` net ABI; the host runner (`wasi_http_e2e.mjs`) adapts
+// wasi:http outgoing-handler semantics onto Fetch. This WIT documents the
+// intended P2 surface for hosts and future component encoding.
+
+package adesh:phase21x@0.1.0;
+
+interface outgoing-handler {
+  /// Start an outgoing HTTP request. Returns a request handle (>0) or error (<0).
+  handle: func(
+    method: string,
+    url: string,
+    headers: string,
+    body: string,
+    timeout-ms: s32,
+  ) -> s32;
+}
+
+interface types {
+  /// Poll an in-flight or completed request handle: 0=pending, 1=ready, <0=error.
+  poll: func(handle: s32) -> s32;
+  status: func(handle: s32) -> s32;
+  body-len: func(handle: s32) -> s32;
+  read-body: func(handle: s32, offset: s32, max: s32) -> list<u8>;
+  read-chunk: func(handle: s32, max: s32) -> list<u8>;
+  free: func(handle: s32);
+}
+
+world adesh-http-client {
+  import outgoing-handler;
+  import types;
+  export run: func();
+}

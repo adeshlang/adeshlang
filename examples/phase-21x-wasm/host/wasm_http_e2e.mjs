@@ -216,6 +216,42 @@ async function main() {
     wsChild.kill('SIGTERM');
   }
 
+  // Await / poll path
+  const awaitSrc = path.join(hostDir, '../adesh/host_http_await_poll.adesh');
+  const awaitWasm = path.join(os.tmpdir(), 'p21x_await.wasm');
+  await compileWasm(adeshBin, awaitSrc, awaitWasm);
+  console.log(
+    'BR-HTTP-AWAIT-01 PASS',
+    JSON.stringify((await runWasm(awaitWasm, 'status=200body=await-ok')).trim())
+  );
+
+  // Streaming chunk read
+  const streamSrc = path.join(hostDir, '../adesh/host_http_stream.adesh');
+  const streamWasm = path.join(os.tmpdir(), 'p21x_stream.wasm');
+  await compileWasm(adeshBin, streamSrc, streamWasm);
+  console.log(
+    'BR-HTTP-STREAM-01 PASS',
+    JSON.stringify((await runWasm(streamWasm, 'n=')).trim())
+  );
+
+  // std:http OOP
+  const stdSrc = path.join(hostDir, '../adesh/std_http_get.adesh');
+  const stdWasm = path.join(os.tmpdir(), 'p21x_std_http.wasm');
+  await compileWasm(adeshBin, stdSrc, stdWasm);
+  console.log(
+    'BR-HTTP-STD-01 PASS',
+    JSON.stringify((await runWasm(stdWasm, 'status=200body=std-http-ok')).trim())
+  );
+
+  // Cancel
+  const cancelSrc = path.join(hostDir, '../adesh/host_http_cancel.adesh');
+  const cancelWasm = path.join(os.tmpdir(), 'p21x_cancel.wasm');
+  await compileWasm(adeshBin, cancelSrc, cancelWasm);
+  console.log(
+    'BR-HTTP-CANCEL-01 PASS',
+    JSON.stringify((await runWasm(cancelWasm, 'cancelled=1')).trim())
+  );
+
   console.log(
     JSON.stringify({
       suite: 'phase21x-wasm-http-e2e',
@@ -227,6 +263,10 @@ async function main() {
         'BR-HTTP-HOST-04',
         'BR-HTTP-HOST-05',
         'BR-WS-HOST-01',
+        'BR-HTTP-AWAIT-01',
+        'BR-HTTP-STREAM-01',
+        'BR-HTTP-STD-01',
+        'BR-HTTP-CANCEL-01',
       ],
     })
   );

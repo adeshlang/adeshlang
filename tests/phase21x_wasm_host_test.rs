@@ -118,6 +118,72 @@ fn wasm_adeshlang_host_http_e2e_passes() {
 }
 
 #[test]
+fn wasi_http_e2e_passes() {
+    let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+    let node_modules = wasm_dir.join("node_modules");
+    if !node_modules.join("ws").exists() {
+        let npm = Command::new("npm")
+            .arg("ci")
+            .current_dir(&wasm_dir)
+            .status()
+            .expect("npm must be available to install Phase 21.x host deps");
+        assert!(npm.success(), "npm ci must succeed");
+    }
+    let adesh = repo_root().join("target/debug/adesh");
+    if !adesh.exists() {
+        eprintln!("skip: adesh binary not built");
+        return;
+    }
+    let status = Command::new("node")
+        .arg("host/wasi_http_e2e.mjs")
+        .current_dir(&wasm_dir)
+        .env("ADESH", adesh.display().to_string())
+        .env("NODE_PATH", node_modules.display().to_string())
+        .status()
+        .expect("node must be available for WASI HTTP e2e");
+    assert!(status.success(), "wasi_http_e2e.mjs must exit 0");
+}
+
+#[test]
+fn host_bench_and_stress_smoke() {
+    let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+    let node_modules = wasm_dir.join("node_modules");
+    if !node_modules.join("ws").exists() {
+        let npm = Command::new("npm")
+            .arg("ci")
+            .current_dir(&wasm_dir)
+            .status()
+            .expect("npm ci");
+        assert!(npm.success());
+    }
+    let bench = Command::new("node")
+        .args(["host/bench_http.mjs"])
+        .current_dir(&wasm_dir)
+        .env("NODE_PATH", node_modules.display().to_string())
+        .env("BENCH_ITERS", "8")
+        .output()
+        .expect("bench_http");
+    assert!(
+        bench.status.success(),
+        "bench_http failed:\n{}{}",
+        String::from_utf8_lossy(&bench.stdout),
+        String::from_utf8_lossy(&bench.stderr)
+    );
+    let stress = Command::new("node")
+        .args(["host/stress_host_abi.mjs"])
+        .current_dir(&wasm_dir)
+        .env("NODE_PATH", node_modules.display().to_string())
+        .output()
+        .expect("stress_host_abi");
+    assert!(
+        stress.status.success(),
+        "stress_host_abi failed:\n{}{}",
+        String::from_utf8_lossy(&stress.stdout),
+        String::from_utf8_lossy(&stress.stderr)
+    );
+}
+
+#[test]
 fn browser_env_refuses_raw_tcp_with_wasm_net_e001() {
     let adesh = repo_root().join("target/debug/adesh");
     if !adesh.exists() {

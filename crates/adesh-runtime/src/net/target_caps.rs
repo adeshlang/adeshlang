@@ -12,7 +12,8 @@ pub enum NetTarget {
     Native,
     BrowserWasm,
     WasiPreview1,
-    /// Reserved for Component Model / `wasi:http` / `wasi:sockets`.
+    /// Preview 2 / host-adapted `wasi:http` (Fetch bridge). Full Component Model
+    /// binary encoding is optional; the e2e path uses a host adapter.
     WasiPreview2,
 }
 
@@ -88,11 +89,19 @@ impl NetTarget {
                 Http2 | Http3 => BrowserManaged, // opaque to Fetch
                 TcpClient | TcpServer | Udp | HttpServer | WebSocketServer | Atp => Unsupported,
             },
-            // Preview 1 in this toolchain only guarantees fd_write adapters.
-            NetTarget::WasiPreview1 => Unsupported,
-            NetTarget::WasiPreview2 => match cap {
-                HttpClient | TcpClient | Udp | DnsResolver => HostBridge, // when wired
+            // Preview 1: raw sockets unsupported; HTTP/WS via env.* host bridge.
+            NetTarget::WasiPreview1 => match cap {
+                FetchHost | HttpClient => HostBridge,
+                WebSocketHost | WebSocketClient => HostBridge,
                 _ => Unsupported,
+            },
+            // Preview 2: wasi:http-shaped host adapter (Fetch) + env.* bridge.
+            NetTarget::WasiPreview2 => match cap {
+                FetchHost | HttpClient => HostBridge,
+                WebSocketHost | WebSocketClient => HostBridge,
+                DnsResolver => BrowserManaged, // resolved by host Fetch
+                TcpClient | TcpServer | Udp | HttpServer | WebSocketServer | Atp | CustomTls
+                | Http2 | Http3 => Unsupported,
             },
         }
     }
@@ -105,7 +114,8 @@ impl NetTarget {
                 _ => codes::WASM_NET_E001,
             },
             NetTarget::WasiPreview1 | NetTarget::WasiPreview2 => match cap {
-                NetCapability::HttpClient | NetCapability::HttpServer => codes::WASI_NET_E003,
+                NetCapability::HttpServer => codes::WASI_NET_E003,
+                NetCapability::HttpClient | NetCapability::FetchHost => codes::WASI_NET_E003,
                 _ => codes::WASI_NET_E001,
             },
             NetTarget::Native => codes::WASM_NET_E004,
@@ -122,10 +132,10 @@ impl NetTarget {
                         " use host Fetch (`std:http`) or WebSocket (`std:websocket`) APIs instead of raw sockets"
                     }
                     NetTarget::WasiPreview1 => {
-                        " this toolchain's WASI Preview 1 adapter does not expose sockets/HTTP; use Native or Browser WASM, or a future WASI Preview 2 build"
+                        " this toolchain's WASI Preview 1 adapter exposes HTTP/WS only via the env.* host bridge; raw sockets remain unavailable"
                     }
                     NetTarget::WasiPreview2 => {
-                        " enable the matching wasi:http / wasi:sockets permission and runtime feature"
+                        " use the host-adapted wasi:http outgoing-handler (Fetch) or env.* bridge; raw sockets remain unavailable"
                     }
                     NetTarget::Native => "",
                 };
@@ -170,9 +180,19 @@ mod tests {
     }
 
     #[test]
-    fn wasi_preview1_rejects_http_with_wasi_code() {
+    fn wasi_preview1_http_is_host_bridge() {
         let t = NetTarget::WasiPreview1;
-        let err = t.ensure(NetCapability::HttpClient, "std:http").unwrap_err();
-        assert!(err.message.contains(codes::WASI_NET_E003));
+        assert_eq!(t.capability(NetCapability::HttpClient), CapLevel::HostBridge);
+        assert_eq!(t.capability(NetCapability::FetchHost), CapLevel::HostBridge);
+        assert!(t.ensure(NetCapability::HttpClient, "std:http").is_ok());
+        assert!(t.ensure(NetCapability::TcpClient, "tcp").is_err());
+    }
+
+    #[test]
+    fn wasi_preview2_http_is_host_bridge() {
+        let t = NetTarget::WasiPreview2;
+        assert_eq!(t.capability(NetCapability::HttpClient), CapLevel::HostBridge);
+        assert!(t.ensure(NetCapability::HttpClient, "wasi:http").is_ok());
+        assert!(t.ensure(NetCapability::TcpClient, "tcp").is_err());
     }
 }

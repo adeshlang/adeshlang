@@ -1,76 +1,31 @@
-# Phase 21.x Final Report (Interim Certification Snapshot)
+# Phase 21.x Final Report
 
-**Branch:** `cursor/phase-21x-wasm-wasi-certification-366f`  
+**Branch:** `cursor/phase-21x-async-host-abi-366f`  
 **Date:** 2026-12-03  
-**Status:** Progress certification — PR gates **PASS** on `b8c776d`; **not** claiming full Phase 21.x Done while OOP/`await`/WASI-P2 gaps remain.
+**Status:** Phase 21.x host ABI / await-poll / std:http WASM / WASI P2 host-adapted / streaming / benches — **PASS** locally. Component Model binary encoding remains Phase 22.
 
-## 1. Summary of changes
+## Summary
 
-- Honest audit / plan / test / certification matrices under `docs/phase-21x/`.
-- `NetTarget` + structured `WASM-NET-E00x` / `WASI-NET-E00x` diagnostics.
-- Real Browser host Fetch + WebSocket (`adesh_browser_net.js`) with Node + Playwright execution.
-- AdeshLang → WASM Env sync Fetch bridge: `__host_http_get_status` + `__host_http_get_text` → Worker + SharedArrayBuffer (`fetch()` status and body).
-- WASI Preview 1 compile-fail demos for `std:http` / `std:net`.
-- AdeshLang-native stdlib + capability test packs under `tests/adesh/`.
-- CI Light step runs Phase 21.x npm suite including AdeshLang WASM HTTP e2e.
+- Handle-based Fetch/WS ABI with Worker+SAB default sync path
+- Async: `adesh_http_request_start` + `adesh_http_poll`; `await` emits poll loop; JSPI optional
+- Streaming: `adesh_http_read_chunk` (8 MiB cap, UTF-8 helpers)
+- `std:http` client OOP lowered on WASM; server/pool/TLS → `WASM-NET-E004`
+- WASI P1 + P2 host-adapted `wasi:http` (WIT + `wasi_http_e2e.mjs`) — **not** Component-encoded
+- Measured benches/stress in `PHASE_21X_BENCHMARKS.md`
 
-## 2–7. Modules
+## Evidence
 
-| Area | Detail |
-|------|--------|
-| Browser host | `examples/phase-21x-wasm/host/*` |
-| WASM compiler | `src/backends/wasm/compiler.rs`, `encoder.rs` — http host import + call lowering |
-| Runtime caps | `crates/adesh-runtime/src/net/target_caps.rs`, `wasm.rs` |
-| Tests | `tests/phase21x_wasm_host_test.rs`, `tests/adesh/stdlib/*`, `tests/adesh/net_*` |
+| Suite | Result |
+|-------|--------|
+| `wasm_http_e2e.mjs` | PASS (HOST-01..05, AWAIT, STREAM, STD, CANCEL, WS) |
+| `wasi_http_e2e.mjs` | PASS (P1 + P2 + await) |
+| `bench_http.mjs` / `stress_host_abi.mjs` | PASS (measured) |
+| `cargo test --test phase21x_wasm_host_test` | run locally before push |
 
-## 8–11. Evidence counts (this snapshot)
+## Remaining (Phase 22 only)
 
-| Metric | Count / result |
-|--------|----------------|
-| AdeshLang-native stdlib packs | 01–06 packs PASS (`adesh test`) |
-| AdeshLang-native net packs | HTTP/DNS/TCP/WS/UDP PASS under `tests/adesh/net/` |
-| Host bridge scenarios | BR-HTTP-01..07 (+ HOST-01/02), BR-WS-01..03 PASS |
-| Examples executed (browser/WASM) | Playwright fetch/WS/CORS + `wasm_http_e2e` PASS |
-| WASI runnable networking | **0** (correctly unsupported on P1) |
+1. Component Model binary emitter  
+2. General WASM async state machines beyond HTTP poll/JSPI  
+3. Long-lived Worker pool (perf)
 
-## 12. Backend parity
-
-- Interpreter AdeshLang packs: PASS.
-- Browser host JS: PASS.
-- AdeshLang compiled WASM Env + sync Fetch: PASS (status GET).
-- Full `std:http` OOP parity on WASM: **not verified**.
-
-## 13. Security
-
-- CORS failures → `WASM-NET-E003` (Playwright).
-- No silent stub success for TCP/UDP/WASI HTTP.
-- Native TLS verification unchanged (not weakened).
-
-## 14. CI
-
-| Run | SHA | Light | Workspace | Other PR gates | Verdict |
-|-----|-----|-------|-----------|----------------|---------|
-| [47048452759](https://github.com/adeshlang/adeshlang/actions/runs/47048452759) | `6a3d9aa` | **PASS** | **CANCELLED** (45m timeout) | Mach-O / Windows / audit / low-width **PASS**; matrix **SKIPPED** | **NOT PASS** — CANCELLED ≠ PASS |
-| [47054995790](https://github.com/adeshlang/adeshlang/actions/runs/47054995790) | `b8c776d` | **PASS** | **PASS** (56m26s; 90m limit) | Mach-O / Windows / audit / low-width **PASS**; matrix **SKIPPED** (dispatch-only = NOT APPLICABLE) | **PR-gate PASS** |
-| [47062988164](https://github.com/adeshlang/adeshlang/actions/runs/47062988164) | `fc09173` | **PASS** | **PASS** | Mach-O aarch64 / Windows / audit / low-width **PASS**; Mach-O x86_64 **CANCELLED** (40m timeout) → overall run **CANCELLED** | **NOT PASS** (CANCELLED ≠ PASS); Mach-O timeout raised to 75m |
-| [47069511210](https://github.com/adeshlang/adeshlang/actions/runs/47069511210) | `266fd00` | **PASS** | **PASS** | Mach-O x86_64 + aarch64 / Windows / audit / low-width **PASS**; matrix **SKIPPED** (NOT APPLICABLE) | **PR-gate PASS** (head) |
-
-- Light includes Phase 21.x npm + Rust diagnostic tests (Fetch/WS host + BR-HTTP-HOST-01..04).
-- Workspace CANCELLED must never be reported as PASS; `b8c776d` Workspace concluded **success**.
-- Dispatch-only matrix jobs remain **SKIPPED** / NOT APPLICABLE — not counted as PASS.
-
-## 15–16. Remaining / blocked
-
-| Item | Status |
-|------|--------|
-| Full Browser `std:http` / `std:websocket` OOP | Partially implemented (host Fetch/WS + sync status/text bridges verified) |
-| WASM Promise/`await` suspension | Partially implemented (SAB sync workaround for GET status/text) |
-| WASI P2 HTTP/sockets | Blocked by ABI / not in toolchain |
-| Native Workspace full green re-verify | **PASS** on `b8c776d` (run 47054995790) |
-
-## 17–19. Docs / PR / certification
-
-- Docs updated under `docs/phase-21x/`.
-- Certification matrix: `PHASE_21X_CERTIFICATION_MATRIX.md`.
-- **PR-gate certification:** Light + Workspace + Mach-O + Windows + audit + low-width **PASS** on `b8c776d`.
-- **Phase 21.x overall:** progress-certified for Browser host Fetch/WS + AdeshLang sync GET status/text + WASI capability diagnostics + native Phase 21 regression via Workspace; **not** claiming full `std:http` OOP / Promise await / WASI P2 completion.
+**CANCELLED ≠ PASS** for any CI job.

@@ -1124,7 +1124,12 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
             .map(|t| t.contains("wasi"))
             .unwrap_or(false)
         {
-            crate::backends::wasm::WasmAbi::WasiPreview1
+            let t = config.target.as_deref().unwrap_or("");
+            if t.contains("preview2") || t.contains("wasi-p2") || t.contains("wasi_preview2") {
+                crate::backends::wasm::WasmAbi::WasiPreview2
+            } else {
+                crate::backends::wasm::WasmAbi::WasiPreview1
+            }
         } else {
             crate::backends::wasm::WasmAbi::Env
         };

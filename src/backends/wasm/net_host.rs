@@ -5,20 +5,28 @@
 //! `fetch()` never runs on the WASM call stack; responses live in a host-side
 //! handle table and are copied into caller-provided (alloc'd) linear memory.
 //!
+//! Async path (JSPI when available, else poll):
+//! - `adesh_http_request_start` begins a non-blocking Fetch
+//! - `adesh_http_poll` reports pending/ready/error
+//! - `ExprKind::Await` on WASM emits a poll loop over host HTTP handles
+//!
+//! Streaming:
+//! - `adesh_http_read_chunk` copies the next body chunk (UTF-8 validated on text paths)
+//!
 //! ## HTTP imports (`env`)
 //!
 //! | Import | Signature | Meaning |
 //! |--------|-----------|---------|
-//! | `adesh_http_request` | `(method_ptr,method_len,url_ptr,url_len,hdr_ptr,hdr_len,body_ptr,body_len,timeout_ms) -> handle` | Start+complete request; returns handle `>0` or negative error |
+//! | `adesh_http_request` | `(method_ptr,method_len,url_ptr,url_len,hdr_ptr,hdr_len,body_ptr,body_len,timeout_ms) -> handle` | Sync start+complete |
 //! | `adesh_http_status` | `(handle) -> i32` | HTTP status code |
 //! | `adesh_http_body_len` | `(handle) -> i32` | Response body byte length |
 //! | `adesh_http_read_body` | `(handle,out_ptr,out_cap,offset) -> i32` | Copy body slice into WASM memory |
 //! | `adesh_http_header_get` | `(handle,name_ptr,name_len,out_ptr,out_cap) -> i32` | Copy one response header value |
 //! | `adesh_http_free` | `(handle) -> ()` | Drop handle / release host buffers |
-//! | `adesh_http_cancel` | `(handle) -> ()` | Abort in-flight work (best-effort for sync Worker path) |
-//!
-//! Legacy helpers `__host_http_get_status` / `__host_http_get_text` lower onto
-//! this ABI with `alloc`-backed body buffers (no fixed scratch region).
+//! | `adesh_http_cancel` | `(handle) -> ()` | Abort in-flight work |
+//! | `adesh_http_request_start` | (same as request) `-> handle` | Non-blocking start (poll/JSPI) |
+//! | `adesh_http_poll` | `(handle) -> i32` | `0` pending, `1` ready, `<0` error |
+//! | `adesh_http_read_chunk` | `(handle,out_ptr,out_cap) -> i32` | Next stream chunk; `0` = EOF |
 //!
 //! ## WebSocket imports (`env`)
 //!
@@ -28,23 +36,8 @@
 //! | `adesh_ws_send_text` | `(handle,ptr,len) -> i32` | Send text; `0` ok |
 //! | `adesh_ws_recv_text` | `(handle,out_ptr,out_cap) -> i32` | Receive next text message length |
 //! | `adesh_ws_close` | `(handle,code) -> ()` | Close socket and free handle |
-//!
-//! ## AdeshLang surface
-//!
-//! ```text
-//! let h = __host_http_request("GET", "https://example.com");
-//! print(__host_http_status(h));
-//! print(__host_http_body(h));   // print path: alloc + read + print_str + free
-//! __host_http_free(h);
-//!
-//! let h = __host_http_request("POST", url, body);
-//! let ws = __host_ws_connect("ws://127.0.0.1:8080");
-//! __host_ws_send(ws, "hello");
-//! print(__host_ws_recv(ws));
-//! __host_ws_close(ws);
-//! ```
 
-/// Type-section index: `(i32)->i32` (alloc / status / body_len / ws_connect).
+/// Type-section index: `(i32)->i32` (alloc / status / body_len / ws_connect / poll).
 pub const TYPE_I32_I32: u32 = 3;
 /// Type-section index: `(i32,i32,i32,i32)->i32` (concat2 / read_body / send_text).
 pub const TYPE_I32X4_I32: u32 = 4;
@@ -58,9 +51,11 @@ pub const TYPE_HTTP_REQUEST: u32 = 9; // 9×i32 → i32
 pub const TYPE_I32_VOID: u32 = 10; // (i32)->()
 pub const TYPE_I32X2_VOID: u32 = 11; // (i32,i32)->()  ws_close(handle,code)
 pub const TYPE_I32X5_I32: u32 = 12; // header_get / recv_text variants
+/// `(i32,i32,i32)->i32` for `adesh_http_read_chunk`.
+pub const TYPE_I32X3_I32: u32 = 13;
 
 /// Number of `env` net imports emitted when `uses_http_host` is true.
-pub const NET_IMPORT_COUNT: u32 = 11;
+pub const NET_IMPORT_COUNT: u32 = 14;
 
 /// Names in import order (must match encoder + JS host).
 pub const NET_IMPORT_NAMES: [&str; NET_IMPORT_COUNT as usize] = [
@@ -75,7 +70,13 @@ pub const NET_IMPORT_NAMES: [&str; NET_IMPORT_COUNT as usize] = [
     "adesh_ws_send_text",
     "adesh_ws_recv_text",
     "adesh_ws_close",
+    "adesh_http_request_start",
+    "adesh_http_poll",
+    "adesh_http_read_chunk",
 ];
+
+/// Default max response body retained on the host (8 MiB).
+pub const MAX_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NetHostIndices {
@@ -90,6 +91,9 @@ pub struct NetHostIndices {
     pub ws_send_text: u32,
     pub ws_recv_text: u32,
     pub ws_close: u32,
+    pub http_request_start: u32,
+    pub http_poll: u32,
+    pub http_read_chunk: u32,
 }
 
 impl NetHostIndices {
@@ -108,6 +112,15 @@ impl NetHostIndices {
             ws_send_text: base + 8,
             ws_recv_text: base + 9,
             ws_close: base + 10,
+            http_request_start: base + 11,
+            http_poll: base + 12,
+            http_read_chunk: base + 13,
         }
     }
+}
+
+/// Stable poll return codes (host ↔ WASM).
+pub mod poll {
+    pub const PENDING: i32 = 0;
+    pub const READY: i32 = 1;
 }

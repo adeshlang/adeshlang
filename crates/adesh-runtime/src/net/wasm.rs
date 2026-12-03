@@ -1,7 +1,8 @@
 //! WASM / WASI networking host-capability boundary (Phase 21.x).
 //!
-//! Browser WASM must use host Fetch / WebSocket bridges. WASI Preview 1 in this
-//! toolchain does not expose sockets or HTTP. Raw OS networking always fails
+//! Browser WASM must use host Fetch / WebSocket bridges. WASI Preview 1/2 in
+//! this toolchain expose HTTP/WS via the `env.*` host bridge (and P2 wasi:http
+//! adapter); raw OS sockets remain unavailable. Raw OS networking always fails
 //! with structured diagnostics — never with a silent stub success.
 
 use crate::net::error::{NetResult, NetworkError};
@@ -65,9 +66,17 @@ mod tests {
     }
 
     #[test]
-    fn report_wasi_p1_has_no_host_http() {
+    fn report_wasi_p1_marks_host_http_bridge() {
         let j = capability_report_json(NetTarget::WasiPreview1);
-        assert!(j.contains("\"http_fetch_host_bridge\":false"));
+        assert!(j.contains("\"http_fetch_host_bridge\":true"));
+        assert!(j.contains("\"raw_tcp_sockets\":false"));
         assert!(j.contains(codes::WASI_NET_E001));
+    }
+
+    #[test]
+    fn report_wasi_p2_marks_host_http_bridge() {
+        let j = capability_report_json(NetTarget::WasiPreview2);
+        assert!(j.contains("\"http_fetch_host_bridge\":true"));
+        assert!(j.contains("\"websocket_host_bridge\":true"));
     }
 }

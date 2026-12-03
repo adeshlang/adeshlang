@@ -1,12 +1,11 @@
-# Phase 21.x Backend Parity Report
+# Phase 21.x Backend Parity
 
-| Program / suite | Interpreter | Native JIT/AOT | Browser WASM Env | WASI P1 |
-|-----------------|-------------|----------------|------------------|---------|
-| Stdlib Adesh packs (`tests/adesh/stdlib`) | PASS | PENDING matrix | PENDING | PENDING |
-| Host Fetch (`adesh_browser_net`) | N/A | N/A | PASS (Node/Playwright) | N/A |
-| `__host_http_get_status` | N/A | N/A | PASS (compiled WASM) | N/A (Env-only) |
-| `std:http` import | PASS native | PASS native | Host ABI verified | Host-bridged compile PASS |
-| `std:net` TCP | PASS | PASS | FAIL `WASM-NET-E001` | FAIL `WASI-NET-E001` |
-| WebSocket host | PASS native | PASS native | PASS host | Unsupported |
-
-**Verdict:** Parity is **not** complete. Certified paths are native networking (Phase 21) and Browser host Fetch/WS + AdeshLang status GET. Do not claim cross-backend networking parity for WASM/WASI beyond the rows marked PASS.
+| Capability | Interpreter | Native JIT/AOT | Browser WASM | WASI P1/P2 |
+|------------|-------------|----------------|--------------|------------|
+| HTTP client GET/POST | PASS | PASS | PASS (host) | PASS (host) |
+| HTTP await | PASS | PASS | PASS (poll/JSPI) | PASS (poll) |
+| std:http client OOP | PASS | PASS | PASS (lowered) | PASS |
+| std:http server | PASS | PASS | E004 | E003/E004 |
+| WebSocket client | PASS | PASS | PASS | PASS (host) |
+| Streaming body chunks | PASS | PASS | PASS | PASS |
+| Raw TCP/UDP | PASS | PASS | E001/E002 | E001 |
