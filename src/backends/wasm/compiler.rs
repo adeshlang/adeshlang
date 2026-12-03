@@ -6402,9 +6402,9 @@ fn emit_http_request_call_ex(
 /// Contract: handle already stored at `HOST_HANDLE_SLOT`.
 /// Polls until ready, then leaves handle on the stack.
 fn emit_http_poll_until_ready(out: &mut Vec<u8>, ctx: &CompilerContext) -> Result<(), String> {
-    let net = ctx.net.ok_or_else(|| {
-        "WASM-NET-E004: await HTTP requires host networking bridge".to_string()
-    })?;
+    let net = ctx
+        .net
+        .ok_or_else(|| "WASM-NET-E004: await HTTP requires host networking bridge".to_string())?;
     out.push(0x03); // loop
     out.push(0x40); // void
     emit_i32_load_slot(out, HOST_HANDLE_SLOT);
@@ -6505,8 +6505,7 @@ fn emit_await_host_http(
                     "get" | "post" | "put" | "delete" | "patch" | "head" | "request" | "fetch"
                 )
             {
-                let (http_method, url, headers, body) =
-                    std_http_request_parts(ctx, method, args)?;
+                let (http_method, url, headers, body) = std_http_request_parts(ctx, method, args)?;
                 return emit_async_http_into_slot_and_await(
                     out,
                     ctx,
@@ -6890,7 +6889,6 @@ fn emit_ws_recv_print(
     Ok(())
 }
 
-
 fn is_http_module_expr(target: &Expr) -> bool {
     matches!(
         &target.kind,
@@ -7109,8 +7107,7 @@ fn emit_std_http_method_ex(
             };
             let Some(b) = builder else {
                 return Err(
-                    "WASM-NET-E004: http.request_send requires a request_new builder handle"
-                        .into(),
+                    "WASM-NET-E004: http.request_send requires a request_new builder handle".into(),
                 );
             };
             emit_http_request_call_ex(

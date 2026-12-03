@@ -182,7 +182,10 @@ mod tests {
     #[test]
     fn wasi_preview1_http_is_host_bridge() {
         let t = NetTarget::WasiPreview1;
-        assert_eq!(t.capability(NetCapability::HttpClient), CapLevel::HostBridge);
+        assert_eq!(
+            t.capability(NetCapability::HttpClient),
+            CapLevel::HostBridge
+        );
         assert_eq!(t.capability(NetCapability::FetchHost), CapLevel::HostBridge);
         assert!(t.ensure(NetCapability::HttpClient, "std:http").is_ok());
         assert!(t.ensure(NetCapability::TcpClient, "tcp").is_err());
@@ -191,7 +194,10 @@ mod tests {
     #[test]
     fn wasi_preview2_http_is_host_bridge() {
         let t = NetTarget::WasiPreview2;
-        assert_eq!(t.capability(NetCapability::HttpClient), CapLevel::HostBridge);
+        assert_eq!(
+            t.capability(NetCapability::HttpClient),
+            CapLevel::HostBridge
+        );
         assert!(t.ensure(NetCapability::HttpClient, "wasi:http").is_ok());
         assert!(t.ensure(NetCapability::TcpClient, "tcp").is_err());
     }
