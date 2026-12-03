@@ -189,6 +189,9 @@ cranelift-native = "0.110"
 target-lexicon = "0.12"
 # Stay on wasmtime 36.x; 36.0.21+ clears critical Cranelift/WASI advisories.
 wasmtime = "36.0.21"
+# Component Model encoding — pin to the wasm-tools line wasmtime 36 vendors (0.236).
+wasm-encoder = { version = "0.236.1", default-features = true }
+wit-parser = "0.236.1"
 
 [target.'cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))'.dependencies]
 libffi = "5.2"

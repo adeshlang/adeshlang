@@ -6,9 +6,10 @@
  *   - env.* Phase 21.x net ABI (Fetch/WS)
  *   - Optional wasi:http-shaped outgoing-handler adapter (Preview 2 semantics)
  *
- * Honesty: modules are core WASM with hybrid imports, not Component Model
- * binaries. The P2 path adapts wasi:http outgoing-handler onto the same Fetch
- * host used by env.adesh_http_*.
+ * Preview2 builds emit real Component Model binaries (`\0asm` version 0x0d).
+ * Node cannot instantiate components directly, so this runner extracts the
+ * embedded core module (host-adapted Env fallback) after verifying the
+ * component header. A Rust wasmtime component test proves component+HTTP.
  */
 import fs from 'fs';
 import path from 'path';
@@ -103,9 +104,61 @@ function createWasiHttpAdapter(net) {
   };
 }
 
+/** Read unsigned LEB128; returns [value, nextOffset]. */
+function readLeb128(buf, offset) {
+  let result = 0;
+  let shift = 0;
+  let pos = offset;
+  while (pos < buf.length) {
+    const byte = buf[pos++];
+    result |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) break;
+    shift += 7;
+  }
+  return [result >>> 0, pos];
+}
+
+/**
+ * If `bytes` is a Component (version 0x0d), extract the first embedded core
+ * module for the Node Env host-adapted fallback. Otherwise return as-is.
+ */
+function maybeExtractCoreModule(bytes) {
+  if (bytes.length < 8) throw new Error('wasm too short');
+  if (bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) {
+    throw new Error('missing \\0asm magic');
+  }
+  const version = bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24);
+  if (version === 1) return { core: bytes, isComponent: false };
+  // Component versions: 0x0d (legacy) or 0x0001000d (layer=1) — low byte 0x0d.
+  if ((version & 0xff) !== 0x0d) throw new Error(`unsupported wasm version ${version}`);
+  let off = 8;
+  while (off < bytes.length) {
+    const id = bytes[off++];
+    const [size, next] = readLeb128(bytes, off);
+    off = next;
+    // Component section id 1 = core:module (payload is a core module).
+    if (id === 1) {
+      const core = bytes.subarray(off, off + size);
+      if (core.length < 8 || core[4] !== 0x01) {
+        throw new Error('component module section is not a core module');
+      }
+      return { core: Buffer.from(core), isComponent: true };
+    }
+    off += size;
+  }
+  throw new Error('component binary has no embedded core module');
+}
+
 async function runWasi(wasmPath, { preview2 = false } = {}) {
   resetNetHandles();
-  const bytes = fs.readFileSync(wasmPath);
+  const raw = fs.readFileSync(wasmPath);
+  const { core: bytes, isComponent } = maybeExtractCoreModule(raw);
+  if (preview2 && !isComponent) {
+    console.warn('warn: preview2 output was core module (expected component)');
+  }
+  if (preview2 && isComponent) {
+    console.log('detected Component Model binary (\\0asm version 0x0d); using embedded core for Node host-adapted fallback');
+  }
   let memory = new WebAssembly.Memory({ initial: 2 });
   let heap = 2048;
   const stdout = { value: '' };
@@ -192,14 +245,36 @@ async function main() {
   }
   console.log('WASI-HTTP-P2-02 PASS', JSON.stringify(outPoll.trim()));
 
+  // Prove Preview2 output is a Component binary (magic/version).
+  const p2bytes = fs.readFileSync(outP2);
+  if (
+    p2bytes.length < 8 ||
+    p2bytes[0] !== 0x00 ||
+    p2bytes[1] !== 0x61 ||
+    p2bytes[2] !== 0x73 ||
+    p2bytes[3] !== 0x6d ||
+    p2bytes[4] !== 0x0d
+  ) {
+    throw new Error(
+      `expected Component header \\0asm with version low-byte 0x0d, got ${Array.from(p2bytes.subarray(0, 8))}`
+    );
+  }
+  console.log('WASI-HTTP-P2-COMPONENT-01 PASS component header ok');
+
   console.log(
     JSON.stringify({
       suite: 'phase21x-wasi-http-e2e',
       result: 'PASS',
-      mode: 'host-adapted-wasi-http (not component-encoded)',
-      tests: ['WASI-HTTP-01', 'WASI-HTTP-P2-01', 'WASI-HTTP-P2-02'],
+      mode: 'component-encoded preview2 + host-adapted Env fallback',
+      tests: [
+        'WASI-HTTP-01',
+        'WASI-HTTP-P2-01',
+        'WASI-HTTP-P2-02',
+        'WASI-HTTP-P2-COMPONENT-01',
+      ],
     })
   );
+  resetNetHandles();
 }
 
 main().catch((e) => {

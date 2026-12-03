@@ -11,9 +11,11 @@
 | Fixed scratch | **PASS** — alloc-backed reads |
 | Methods / headers / POST | **PASS** |
 | Promise/`await` suspension | **PASS** — poll loop + optional JSPI detect (Worker+SAB default) |
+| `async fn` state machines | **PASS** — frame + resume; BR-HTTP-ASYNC-SM-01 |
+| Long-lived HTTP Worker pool | **PASS** — `ADESH_HTTP_WORKER_POOL`; measured benches |
 | `std:http` OOP on WASM | **PASS** — get/post/request_*/response_*/client_*/stream; server/TLS → E004 |
 | Browser WebSocket from AdeshLang | **PASS** — `__host_ws_*` |
-| WASI Preview 2 HTTP | **PASS** — host-adapted wasi:http + WIT; not Component-encoded |
+| WASI Preview 2 HTTP | **PASS** — Component-encoded + host-adapted Env fallback |
 | Streaming chunks | **PASS** — `adesh_http_read_chunk` / `__host_http_read_chunk` |
 | Part E stress/perf | **PASS** — measured in `PHASE_21X_BENCHMARKS.md` |
 
@@ -21,13 +23,14 @@
 
 | Option | Decision |
 |--------|----------|
-| Worker+SAB | **Default sync path** |
+| Long-lived Worker pool + SAB-per-job | **Default sync path** |
 | Poll API (`request_start`/`poll`) | **Adopted for await** |
+| `async fn` SM (frame/resume) | **Adopted** |
 | JSPI | **Optional** when `WebAssembly.Suspending` exists |
 | Asyncify | Rejected |
 
 ## WASI decision (updated)
 
 - Preview 1: `fd_write` + env host HTTP/WS — **PASS**
-- Preview 2: host-adapted outgoing-handler + WIT world — **PASS** (e2e)
-- Component Model emitter — Phase 22
+- Preview 2: Component Model binary (`component.rs`) + WIT world — **PASS**
+- Host-adapted Env fallback for Node — **PASS** (e2e)

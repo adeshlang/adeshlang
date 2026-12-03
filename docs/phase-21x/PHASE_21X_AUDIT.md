@@ -21,7 +21,7 @@ Classification key: **Implemented and verified** | **Partially implemented** | *
 |------------|----------------|
 | Preview 1 fd_write + host HTTP/WS | **Implemented and verified** |
 | Preview 2 host-adapted wasi:http | **Implemented and verified** |
-| Component Model binary encoding | **Not implemented** (Phase 22) |
+| Component Model binary encoding | **Implemented and verified** (`component.rs`; host-adapted Env remains fallback) |
 
 ## Performance
 

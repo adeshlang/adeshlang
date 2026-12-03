@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-03  
 **Branch:** `cursor/phase-21x-async-host-abi-366f`  
-**Prerequisite:** Phase 21 (#53) + Phase 21.x host ABI / await-poll / WASI P2 host-adapted path
+**Prerequisite:** Phase 21 (#53) + Phase 21.x host ABI / await SM / Worker pool / WASI P2 Component path
 
 ## Do not start a Phase 22 rewrite yet
 
@@ -13,24 +13,25 @@ Phase 22 should focus on deeper architecture, not redoing the host ABI.
 
 | Item | Status |
 |------|--------|
-| Worker+SAB sync Fetch | Default path — PASS |
+| Long-lived HTTP Worker pool + SAB-per-job | Default sync path — PASS |
 | `adesh_http_request_start` + `adesh_http_poll` | PASS — await emits poll loop |
 | JSPI feature-detect in loader | PASS (optional; falls back when unavailable) |
-| True async state-machine compiler | Still a Phase 22 candidate for non-HTTP futures |
+| `async fn` state-machine compiler (frame + resume) | PASS — multi-await + live locals (BR-HTTP-ASYNC-SM-01) |
+| `spawn` / `std:async` OS reactor | Honest `WASM-ASYNC-E001` |
 
 ## 2. Native async architecture
 
 Phase 20 reactor (`adesh-runtime` async_rt) remains the native path (epoll/kqueue/IOCP).
 Browser/WASI must not call `adesh_async_block_on`.
 
-## 3. WASI execution architecture — PASS (host-adapted P2)
+## 3. WASI execution architecture — PASS (Component + host-adapted fallback)
 
 | ABI | Status |
 |-----|--------|
 | Preview 1 `fd_write` | Implemented |
 | Host-bridged Fetch/WS (`env.*`) | PASS |
-| Preview 2 host-adapted `wasi:http` | PASS via `wasi_http_e2e.mjs` + WIT world (not Component Model encoded) |
-| Full Component Model binary emitter | Remaining Phase 22 item |
+| Preview 2 Component binary (`\0asm` 0x0d) | PASS via `component.rs` + `phase21x_component_test` |
+| Preview 2 host-adapted Env fallback | PASS via `wasi_http_e2e.mjs` (extracts embedded core) |
 
 ## 4. Shared standard-library abstractions — PASS (client surface)
 
@@ -51,11 +52,11 @@ Stable import names in `src/backends/wasm/net_host.rs` (`NET_IMPORT_NAMES`, coun
 ## 7. Backend parity
 
 Interpreter + native: Phase 21 suites.  
-Browser/WASI: `wasm_http_e2e.mjs`, `wasi_http_e2e.mjs` — including await/poll, std:http OOP, stream, cancel.
+Browser/WASI: `wasm_http_e2e.mjs`, `wasi_http_e2e.mjs` — including await/poll, async SM, std:http OOP, stream, cancel, Component header.
 
 ## 8. Performance — measured
 
-See `PHASE_21X_BENCHMARKS.md` (real numbers from bench/stress harnesses).
+See `PHASE_21X_BENCHMARKS.md` (before/after pool numbers from bench harness).
 
 ## 9. Security
 
@@ -64,9 +65,8 @@ See `PHASE_21X_BENCHMARKS.md` (real numbers from bench/stress harnesses).
 - No silent stub success for TCP/UDP
 - UTF-8 validation helper on text paths; bounded body size
 
-## 10. Remaining Phase 22 items (honest)
+## 10. Remaining Phase 22 candidates (honest)
 
-1. Full Component Model binary encoding (WIT world exists; host-adapted P2 works today)
-2. General WASM async state machines beyond host HTTP poll/JSPI
-3. Long-lived Worker pool to cut per-request spawn cost (see benchmarks)
-4. Browser main-thread Fetch without Worker when COI + JSPI are both present end-to-end
+1. Full WIT canonical ABI adaptation of guest imports to `adesh:phase21x` (Component wrap exists today; guest still uses hybrid `env.*`)
+2. Browser main-thread Fetch without Worker when COI + JSPI are both present end-to-end
+3. Broader non-HTTP async futures on WASM beyond host HTTP / self-driving `async fn` SMs

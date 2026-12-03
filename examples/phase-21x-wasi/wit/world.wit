@@ -1,10 +1,10 @@
 // Phase 21.x — WASI Preview 2 shaped world for outgoing HTTP.
 //
-// Honesty note: AdeshLang does not yet emit Component Model binaries. The
-// `wasm32-wasi-preview2` target emits a Preview-1-compatible core module that
-// imports `env.*` net ABI; the host runner (`wasi_http_e2e.mjs`) adapts
-// wasi:http outgoing-handler semantics onto Fetch. This WIT documents the
-// intended P2 surface for hosts and future component encoding.
+// Component Model binary encoding IS implemented: `adesh build --target
+// wasm32-wasi-preview2` wraps the core guest into a real Component (`\0asm`
+// version 0x0d) via `src/backends/wasm/component.rs` (wit-component).
+// The Node Env host-adapted path (`wasi_http_e2e.mjs`) remains a fallback for
+// hosts that instantiate the embedded core module / hybrid imports directly.
 
 package adesh:phase21x@0.1.0;
 
