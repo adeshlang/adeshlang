@@ -6643,7 +6643,46 @@ fn stmt_uses_host_http(s: &Stmt) -> bool {
     }
 }
 
+/// Stage Phase 21.x Node host-bridge files next to the generated loader.
+///
+/// `adesh run --wasm` writes into a temp directory, so the loader must not
+/// require a repo-relative `examples/phase-21x-wasm/host/...` path.
+fn stage_wasm_host_bridge(js_out: &Path) -> Result<(), LangError> {
+    let dir = js_out.parent().unwrap_or_else(|| Path::new("."));
+    let files: &[(&str, &str)] = &[
+        (
+            "adesh_net_abi.cjs",
+            include_str!("../../../examples/phase-21x-wasm/host/adesh_net_abi.cjs"),
+        ),
+        (
+            "sync_http_worker.mjs",
+            include_str!("../../../examples/phase-21x-wasm/host/sync_http_worker.mjs"),
+        ),
+        (
+            "sync_ws_worker.mjs",
+            include_str!("../../../examples/phase-21x-wasm/host/sync_ws_worker.mjs"),
+        ),
+        (
+            "adesh_browser_net.js",
+            include_str!("../../../examples/phase-21x-wasm/host/adesh_browser_net.js"),
+        ),
+    ];
+    for (name, contents) in files {
+        std::fs::write(dir.join(name), contents).map_err(|e| {
+            LangError::new(
+                ErrorKind::Io,
+                format!("write wasm host bridge {name}: {e}"),
+                0,
+                0,
+                "".into(),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> {
+    stage_wasm_host_bridge(js_out)?;
     let wasm_name = wasm_out.file_name().unwrap().to_string_lossy().to_string();
     let js = format!(
         r#"
@@ -6663,11 +6702,12 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
   let memory = new WebAssembly.Memory({{initial:1}});
   let heap = 2048;
   // Phase 21.x browser/Node networking host bridge (Fetch + WebSocket).
+  // Host ABI files are staged next to this loader by write_js_loader.
   let AdeshBrowserNet = null;
   try {{
     if (isNode) {{
       const path = require('path');
-      const bridgePath = path.resolve(__dirname, '..', 'examples', 'phase-21x-wasm', 'host', 'adesh_browser_net.js');
+      const bridgePath = path.join(__dirname, 'adesh_browser_net.js');
       AdeshBrowserNet = require(bridgePath);
     }} else if (typeof globalThis !== 'undefined' && globalThis.AdeshBrowserNet) {{
       AdeshBrowserNet = globalThis.AdeshBrowserNet;
@@ -6786,7 +6826,7 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
           }};
         }}
         const {{ createNetImports }} = require(
-          require('path').resolve(__dirname, '..', 'examples', 'phase-21x-wasm', 'host', 'adesh_net_abi.cjs')
+          require('path').join(__dirname, 'adesh_net_abi.cjs')
         );
         return createNetImports(() => memory);
       }})()
