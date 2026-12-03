@@ -118,10 +118,13 @@ jobs:
         run: |
           cargo test -p adesh-runtime --lib target_caps -- --nocapture
           cargo build --bin adesh
-          cargo test --test phase21x_wasm_host_test -- --nocapture --test-threads=1
+          # Install JS deps before Rust host tests (host_selftest imports `ws`).
           cd examples/phase-21x-wasm
           npm ci
           npx playwright install --with-deps chromium
+          cd ../..
+          cargo test --test phase21x_wasm_host_test -- --nocapture --test-threads=1
+          cd examples/phase-21x-wasm
           npm test
 
       - name: Display sccache stats

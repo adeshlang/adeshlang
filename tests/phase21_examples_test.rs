@@ -152,107 +152,111 @@ fn verify_example_wasm_rejection(src: &Path, expected_code: &str) {
 fn verify_all_phase21_networking_examples_end_to_end() {
     ensure_local_example_certs();
 
+    // WASI Preview 1 rejection codes (Phase 21.x):
+    // - raw sockets/DNS/TLS/ATP → WASI-NET-E001
+    // - std:http / std:websocket → WASI-NET-E003
+    // - std:async / std:channel first → WASM-ASYNC-E001
     let cases: &[(&str, &str, &str)] = &[
         (
             "01-tcp-client",
             "tcp_client_nodelay=0\ntcp_client_sent=16\ntcp_client_reply=PONG:PING-FROM-CLIENT\ntcp_client_addrs=ok",
-            "WASM-ASYNC-E001",
+            "WASI-NET-E001",
         ),
         (
             "02-tcp-server",
             "tcp_server_r1=served:client-1\ntcp_server_r2=served:client-2\ntcp_server_shutdown=0",
-            "WASM-ASYNC-E001",
+            "WASI-NET-E001",
         ),
         (
             "03-tcp-echo",
             "echo1=msg-one\necho2=msg-two",
-            "WASM-ASYNC-E001",
+            "WASI-NET-E001",
         ),
         (
             "04-udp-client",
             "udp_sent=16\nudp_recv=ok",
-            "WASM-ASYNC-E001",
+            "WASI-NET-E001",
         ),
-        ("05-udp-server", "udp_server_echo=ok", "WASM-ASYNC-E001"),
+        ("05-udp-server", "udp_server_echo=ok", "WASI-NET-E001"),
         (
             "06-dns-lookup",
             "dns_valid=1\ndns_invalid=0\ndns_ipv4=127.0.0.1\ndns_cache_populated=true\ndns_cache_cleared=0\ndns_lookup=ok",
-            "WASM-NET-E001",
+            "WASI-NET-E001",
         ),
         (
             "07-https-get",
             "https_status=200\nhttps_body=https-ok",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "08-http-post-json",
             "post_status=200\npost_ct=application/json\npost_body=POST /api/users {\"name\":\"Adesh\",\"phase\":21}",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "09-http-custom-headers",
             "hdr_status=200\nhdr_body=POST /inspect [X-Custom=adesh-v21] payload-data",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "10-http-streaming-download",
             "stream_status=200\nstream_c1=CHUNK-AAA-\nstream_c2=CHUNK-BBB-\nstream_c3=CHUNK-CCC\nstream_eof_empty=true",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "11-http-streaming-upload",
             "upload_status=200\nupload_body=POST /upload alpha-beta-gamma-delta",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "12-http-server",
             "root=Hello from AdeshLang HTTP/1.1\nhealth={\"status\":\"healthy\"}\necho=POST /echo ping",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "13-http-routing",
             "route_brace=user=42\nroute_colon=sku=widget-9\nroute_wild=static-asset\nroute_404=404",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "14-http2-client",
             "h2_ping=1\nh2_s1=h2-item-1\nh2_s2=h2-item-2\nh2_s3=h2-item-3",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "15-http2-server",
             "h2c=POST /h2c-echo hello-h2c\nh2_tls={\"protocol\":\"h2\"}",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "16-websocket-client",
             "ws=ack:hello-ws\nwss=sec-ack:hello-wss",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "17-websocket-server",
             "ws_srv_1=room:alpha\nws_srv_2=room:beta\nws_srv_shutdown=0",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "18-tls-client",
             "tls_alpn=h2\ntls_ver=ok\ntls_reply=verified:confidential\ntls_untrusted_rejected=true\ntls_err_code=ok",
-            "WASM-NET-E001",
+            "WASI-NET-E001",
         ),
         (
             "19-tls-server",
             "tls_srv_alpn=http/1.1\ntls_srv_reply=encrypted-ack:hello-tls-server\ntls_srv_close=0",
-            "WASM-NET-E001",
+            "WASI-NET-E001",
         ),
         (
             "20-connection-pooling",
             "pool_statuses=200,200,200\npool_reused=true\npool_idle_valid=true",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "21-concurrent-http-requests",
             "jobs=done-1,done-2,done-3,done-4",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "22-async-networking",
@@ -267,17 +271,17 @@ fn verify_all_phase21_networking_examples_end_to_end() {
         (
             "24-request-timeouts",
             "timeout_failed=true\ntimeout_code=ok",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "25-network-diagnostics",
             "diag_status=200\ndiag_reqs_ok=true\ndiag_bytes_ok=true\ndiag_traces_ok=true\ndiag_json=ok",
-            "WASM-NET-E001",
+            "WASI-NET-E003",
         ),
         (
             "26-atp-loopback",
             "atp-server-started\natp-port-ok\natp-loopback-ok",
-            "WASM-NET-E001",
+            "WASI-NET-E001",
         ),
     ];
 

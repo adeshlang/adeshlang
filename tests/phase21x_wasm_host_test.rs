@@ -13,13 +13,19 @@ fn repo_root() -> PathBuf {
 fn host_bridge_selftest_passes() {
     let wasm_dir = repo_root().join("examples/phase-21x-wasm");
     let host_dir = wasm_dir.join("host");
+    let node_modules = wasm_dir.join("node_modules");
+    if !node_modules.join("ws").exists() {
+        let npm = Command::new("npm")
+            .arg("ci")
+            .current_dir(&wasm_dir)
+            .status()
+            .expect("npm must be available to install Phase 21.x host deps");
+        assert!(npm.success(), "npm ci in examples/phase-21x-wasm must succeed");
+    }
     let status = Command::new("node")
         .arg("host_selftest.mjs")
         .current_dir(&host_dir)
-        .env(
-            "NODE_PATH",
-            wasm_dir.join("node_modules").display().to_string(),
-        )
+        .env("NODE_PATH", node_modules.display().to_string())
         .status()
         .expect("node must be available to run Phase 21.x host self-test");
     assert!(status.success(), "host_selftest.mjs must exit 0");
