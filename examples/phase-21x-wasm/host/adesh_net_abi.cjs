@@ -1,6 +1,6 @@
 /**
  * CommonJS wrapper around the Phase 21.x net ABI for generated loaders.
- * Mirrors adesh_net_abi.mjs: sync Worker+SAB, request_start/poll, read_chunk.
+ * Mirrors adesh_net_abi.mjs: long-lived Worker pool + SAB-per-job, request_start/poll, read_chunk.
  */
 'use strict';
 
@@ -19,6 +19,97 @@ function jspiAvailable() {
     typeof WebAssembly.Suspending === 'function' &&
     typeof WebAssembly.promising === 'function'
   );
+}
+
+function poolSize() {
+  const n = Number(process.env.ADESH_HTTP_WORKER_POOL || 4);
+  return Number.isFinite(n) && n > 0 ? Math.min(64, Math.floor(n)) : 4;
+}
+
+class HttpWorkerPool {
+  constructor(size) {
+    this.size = size;
+    this.all = [];
+    this.idle = [];
+    this._workerPath = path.join(__dirname, 'sync_http_worker.mjs');
+    for (let i = 0; i < size; i++) this._spawn(false);
+  }
+
+  _spawn(ephemeral) {
+    const worker = new Worker(this._workerPath, {
+      workerData: { stream: true, maxBody: MAX_HTTP_BODY_BYTES },
+    });
+    if (typeof worker.unref === 'function') worker.unref();
+    const slot = { worker, poisoned: false, ephemeral: !!ephemeral };
+    worker.on('error', () => {
+      slot.poisoned = true;
+    });
+    worker.on('exit', () => {
+      slot.poisoned = true;
+    });
+    if (!ephemeral) {
+      this.all.push(slot);
+      this.idle.push(slot);
+    }
+    return slot;
+  }
+
+  acquire() {
+    while (this.idle.length) {
+      const slot = this.idle.pop();
+      if (!slot.poisoned) return slot;
+      this._replacePoisoned(slot);
+    }
+    return this._spawn(true);
+  }
+
+  release(slot) {
+    if (!slot) return;
+    if (slot.ephemeral || slot.poisoned) {
+      this._retire(slot);
+      if (!slot.ephemeral) this._replacePoisoned(slot);
+      return;
+    }
+    this.idle.push(slot);
+  }
+
+  poison(slot) {
+    if (slot) slot.poisoned = true;
+  }
+
+  _retire(slot) {
+    try {
+      slot.worker.postMessage({ op: 'shutdown' });
+    } catch (_) {}
+    try {
+      slot.worker.terminate();
+    } catch (_) {}
+    const ix = this.all.indexOf(slot);
+    if (ix >= 0) this.all.splice(ix, 1);
+    const idleIx = this.idle.indexOf(slot);
+    if (idleIx >= 0) this.idle.splice(idleIx, 1);
+  }
+
+  _replacePoisoned(slot) {
+    const ix = this.all.indexOf(slot);
+    if (ix >= 0) this.all.splice(ix, 1);
+    const idleIx = this.idle.indexOf(slot);
+    if (idleIx >= 0) this.idle.splice(idleIx, 1);
+    if (!slot.ephemeral && this.all.length < this.size) this._spawn(false);
+  }
+
+  shutdown() {
+    for (const slot of [...this.all]) this._retire(slot);
+    this.all = [];
+    this.idle = [];
+  }
+}
+
+let httpPool = null;
+
+function getHttpPool() {
+  if (!httpPool) httpPool = new HttpWorkerPool(poolSize());
+  return httpPool;
 }
 
 function decode(mem, ptr, len) {
@@ -51,7 +142,7 @@ function headersFromWorker(raw) {
   }
 }
 
-function syncFetch(req) {
+function allocSab(req) {
   const expect = Math.min(
     MAX_HTTP_BODY_BYTES + 64 * 1024,
     Math.max(1024 * 1024 + 16, 16 + (req.expectBody || 1024 * 1024))
@@ -59,41 +150,42 @@ function syncFetch(req) {
   const sab = new SharedArrayBuffer(expect);
   const i32 = new Int32Array(sab);
   Atomics.store(i32, 0, 0);
-  const worker = new Worker(path.join(__dirname, 'sync_http_worker.mjs'), {
-    workerData: { sab, stream: true, maxBody: MAX_HTTP_BODY_BYTES },
-  });
-  worker.postMessage(req);
-  const wait = Atomics.wait(i32, 0, 0, req.timeoutMs || 30000);
-  worker.terminate();
-  const state = Atomics.load(i32, 0);
-  const status = Atomics.load(i32, 1) | 0;
-  const bodyLen = Atomics.load(i32, 2) >>> 0;
-  const hdrLen = Atomics.load(i32, 3) >>> 0;
-  const body = new Uint8Array(sab, 16, bodyLen).slice();
-  let headerText = '';
-  if (hdrLen > 0 && 16 + bodyLen + hdrLen <= sab.byteLength) {
-    headerText = new TextDecoder().decode(new Uint8Array(sab, 16 + bodyLen, hdrLen));
+  return { sab, i32 };
+}
+
+function syncFetch(req) {
+  const { sab, i32 } = allocSab(req);
+  const pool = getHttpPool();
+  const slot = pool.acquire();
+  try {
+    slot.worker.postMessage({ ...req, sab, stream: true });
+    const wait = Atomics.wait(i32, 0, 0, req.timeoutMs || 30000);
+    const state = Atomics.load(i32, 0);
+    const status = Atomics.load(i32, 1) | 0;
+    const bodyLen = Atomics.load(i32, 2) >>> 0;
+    const hdrLen = Atomics.load(i32, 3) >>> 0;
+    const body = new Uint8Array(sab, 16, bodyLen).slice();
+    let headerText = '';
+    if (hdrLen > 0 && 16 + bodyLen + hdrLen <= sab.byteLength) {
+      headerText = new TextDecoder().decode(new Uint8Array(sab, 16 + bodyLen, hdrLen));
+    }
+    if (wait === 'timed-out' || state !== 1) {
+      pool.poison(slot);
+      const errMsg = new TextDecoder().decode(body);
+      throw new Error(`[WASM-NET-E004] sync fetch failed: ${errMsg || wait}`);
+    }
+    return { status, body, headers: headersFromWorker(headerText) };
+  } finally {
+    pool.release(slot);
   }
-  if (wait === 'timed-out' || state !== 1) {
-    const errMsg = new TextDecoder().decode(body);
-    throw new Error(`[WASM-NET-E004] sync fetch failed: ${errMsg || wait}`);
-  }
-  return { status, body, headers: headersFromWorker(headerText) };
 }
 
 function startFetchAsync(req) {
-  const expect = Math.min(
-    MAX_HTTP_BODY_BYTES + 64 * 1024,
-    Math.max(1024 * 1024 + 16, 16 + (req.expectBody || 1024 * 1024))
-  );
-  const sab = new SharedArrayBuffer(expect);
-  const i32 = new Int32Array(sab);
-  Atomics.store(i32, 0, 0);
-  const worker = new Worker(path.join(__dirname, 'sync_http_worker.mjs'), {
-    workerData: { sab, stream: true, maxBody: MAX_HTTP_BODY_BYTES },
-  });
-  worker.postMessage(req);
-  return { sab, i32, worker };
+  const { sab, i32 } = allocSab(req);
+  const pool = getHttpPool();
+  const slot = pool.acquire();
+  slot.worker.postMessage({ ...req, sab, stream: true });
+  return { sab, i32, worker: slot.worker, slot, pool };
 }
 
 function finalizeAsyncHandle(rec) {
@@ -108,9 +200,11 @@ function finalizeAsyncHandle(rec) {
   if (hdrLen > 0 && 16 + bodyLen + hdrLen <= rec.sab.byteLength) {
     headerText = new TextDecoder().decode(new Uint8Array(rec.sab, 16 + bodyLen, hdrLen));
   }
-  try {
-    rec.worker.terminate();
-  } catch (_) {}
+  if (rec.pool && rec.slot) {
+    rec.pool.release(rec.slot);
+    rec.slot = null;
+  }
+  rec.worker = null;
   if (state !== 1) {
     rec.ready = true;
     rec.pollCode = -4;
@@ -218,6 +312,8 @@ function createNetImports(getMemory) {
         sab: pending.sab,
         i32: pending.i32,
         worker: pending.worker,
+        slot: pending.slot,
+        pool: pending.pool,
         abort: false,
       });
       return h | 0;
@@ -285,10 +381,9 @@ function createNetImports(getMemory) {
     },
     adesh_http_free: (handle) => {
       const rec = httpHandles.get(handle | 0);
-      if (rec && rec.worker) {
-        try {
-          rec.worker.terminate();
-        } catch (_) {}
+      if (rec && rec.pool && rec.slot) {
+        rec.pool.release(rec.slot);
+        rec.slot = null;
       }
       httpHandles.delete(handle | 0);
     },
@@ -296,7 +391,14 @@ function createNetImports(getMemory) {
       const rec = httpHandles.get(handle | 0);
       if (!rec) return;
       rec.abort = true;
-      if (rec.worker) {
+      if (rec.slot && rec.pool) {
+        try {
+          rec.slot.worker.postMessage({ op: 'cancel' });
+        } catch (_) {}
+        rec.pool.poison(rec.slot);
+        rec.pool.release(rec.slot);
+        rec.slot = null;
+      } else if (rec.worker) {
         try {
           rec.worker.postMessage({ op: 'cancel' });
           rec.worker.terminate();
@@ -358,4 +460,38 @@ function createNetImports(getMemory) {
   };
 }
 
-module.exports = { createNetImports, jspiAvailable, MAX_HTTP_BODY_BYTES };
+function resetNetHandles() {
+  for (const rec of wsHandles.values()) {
+    try {
+      rec.worker.terminate();
+    } catch (_) {}
+  }
+  for (const rec of httpHandles.values()) {
+    if (rec && rec.pool && rec.slot) {
+      try {
+        rec.pool.poison(rec.slot);
+        rec.pool.release(rec.slot);
+      } catch (_) {}
+    } else if (rec && rec.worker) {
+      try {
+        rec.worker.terminate();
+      } catch (_) {}
+    }
+  }
+  httpHandles.clear();
+  wsHandles.clear();
+  nextHandle = 1;
+  if (httpPool) {
+    httpPool.shutdown();
+    httpPool = null;
+  }
+}
+
+module.exports = {
+  createNetImports,
+  jspiAvailable,
+  MAX_HTTP_BODY_BYTES,
+  resetNetHandles,
+  getHttpPool,
+  HttpWorkerPool,
+};

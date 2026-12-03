@@ -183,13 +183,15 @@ async function main() {
     externalBytes: mu.external,
   };
   results.notes = {
-    path: 'Worker+SAB sync Fetch (default); request_start/poll async path',
+    path: 'Pooled Worker+SAB sync Fetch (default); request_start/poll async path',
     nativeBaseline:
-      'Compare against native std:http loopback in Phase 21 suites — host Worker path pays Atomics.wait + thread spawn per sync request',
+      'Compare against native std:http loopback in Phase 21 suites — host path pays SAB sync; workers are pooled (ADESH_HTTP_WORKER_POOL)',
     server: 'child-process loopback (required: parent Atomics.wait blocks in-process accept)',
+    pool: `ADESH_HTTP_WORKER_POOL=${process.env.ADESH_HTTP_WORKER_POOL || 4}`,
   };
 
   console.log(JSON.stringify(results, null, 2));
+  resetNetHandles();
   child.kill('SIGTERM');
 }
 

@@ -1,13 +1,19 @@
 /**
- * Phase 21.x host networking ABI — handle table + Worker sync Fetch/WebSocket
+ * Phase 21.x host networking ABI — handle table + long-lived Worker pool
  * + async/poll path + streaming chunks.
  *
  * Implements env.adesh_http_* and env.adesh_ws_* for WASM Env / WASI-hybrid.
  * Bodies are stored on the host and copied into caller-provided WASM buffers
  * (no fixed scratch region). Max body size: 8 MiB.
  *
+ * HTTP workers:
+ *   - Persistent pool (size from ADESH_HTTP_WORKER_POOL, default 4)
+ *   - Each job posts `{ sab, ...req }` so one worker serves many SABs
+ *   - acquire()/release(); cancel poisons a worker and replaces it
+ *   - resetNetHandles() shuts the pool down
+ *
  * Async:
- *   - adesh_http_request_start → non-blocking Worker fetch; poll until ready
+ *   - adesh_http_request_start → non-blocking pooled Worker fetch; poll until ready
  *   - JSPI (WebAssembly.Suspending / promising) feature-detected for optional
  *     Promise host imports; Worker+SAB remains the default sync path
  *
@@ -38,6 +44,119 @@ export function jspiAvailable() {
     typeof WebAssembly.Suspending === 'function' &&
     typeof WebAssembly.promising === 'function'
   );
+}
+
+function poolSize() {
+  const n = Number(process.env.ADESH_HTTP_WORKER_POOL || 4);
+  return Number.isFinite(n) && n > 0 ? Math.min(64, Math.floor(n)) : 4;
+}
+
+/**
+ * Persistent HTTP Worker pool.
+ * Workers loop on messages; SAB is per-job via postMessage.
+ */
+class HttpWorkerPool {
+  constructor(size) {
+    this.size = size;
+    /** @type {Array<{ worker: Worker, poisoned: boolean, ephemeral: boolean }>} */
+    this.all = [];
+    /** @type {Array<{ worker: Worker, poisoned: boolean, ephemeral: boolean }>} */
+    this.idle = [];
+    this._workerPath = path.join(__dirname, 'sync_http_worker.mjs');
+    for (let i = 0; i < size; i++) {
+      this._spawn(false);
+    }
+  }
+
+  _spawn(ephemeral) {
+    const worker = new Worker(this._workerPath, {
+      workerData: { stream: true, maxBody: MAX_HTTP_BODY_BYTES },
+    });
+    // Don't keep the Node process alive solely for idle pool workers.
+    if (typeof worker.unref === 'function') worker.unref();
+    const slot = { worker, poisoned: false, ephemeral: !!ephemeral };
+    worker.on('error', () => {
+      slot.poisoned = true;
+    });
+    worker.on('exit', () => {
+      slot.poisoned = true;
+    });
+    if (!ephemeral) this.all.push(slot);
+    if (!ephemeral) this.idle.push(slot);
+    return slot;
+  }
+
+  /** @returns {{ worker: Worker, poisoned: boolean, ephemeral: boolean }} */
+  acquire() {
+    while (this.idle.length) {
+      const slot = this.idle.pop();
+      if (!slot.poisoned) return slot;
+      this._replacePoisoned(slot);
+    }
+    // All pooled workers busy — borrow an ephemeral worker (released after job).
+    return this._spawn(true);
+  }
+
+  /**
+   * @param {{ worker: Worker, poisoned: boolean, ephemeral: boolean }} slot
+   */
+  release(slot) {
+    if (!slot) return;
+    if (slot.ephemeral || slot.poisoned) {
+      this._retire(slot);
+      if (!slot.ephemeral) this._replacePoisoned(slot);
+      return;
+    }
+    this.idle.push(slot);
+  }
+
+  /**
+   * Mark worker poisoned (e.g. after cancel) and retire it; pool replaces members.
+   * @param {{ worker: Worker, poisoned: boolean, ephemeral: boolean }} slot
+   */
+  poison(slot) {
+    if (!slot) return;
+    slot.poisoned = true;
+  }
+
+  _retire(slot) {
+    try {
+      slot.worker.postMessage({ op: 'shutdown' });
+    } catch (_) {}
+    try {
+      slot.worker.terminate();
+    } catch (_) {}
+    const ix = this.all.indexOf(slot);
+    if (ix >= 0) this.all.splice(ix, 1);
+    const idleIx = this.idle.indexOf(slot);
+    if (idleIx >= 0) this.idle.splice(idleIx, 1);
+  }
+
+  _replacePoisoned(slot) {
+    const ix = this.all.indexOf(slot);
+    if (ix >= 0) this.all.splice(ix, 1);
+    const idleIx = this.idle.indexOf(slot);
+    if (idleIx >= 0) this.idle.splice(idleIx, 1);
+    if (!slot.ephemeral && this.all.length < this.size) {
+      this._spawn(false);
+    }
+  }
+
+  shutdown() {
+    for (const slot of [...this.all]) {
+      this._retire(slot);
+    }
+    this.all = [];
+    this.idle = [];
+  }
+}
+
+/** @type {HttpWorkerPool | null} */
+let httpPool = null;
+
+function getHttpPool() {
+  if (!httpPool) httpPool = new HttpWorkerPool(poolSize());
+  return httpPool;
 }
 
 function decode(mem, ptr, len) {
@@ -80,60 +199,68 @@ function headersFromWorker(raw) {
   return out;
 }
 
+function allocSab(req) {
+  const expect = Math.min(
+    MAX_HTTP_BODY_BYTES + 64 * 1024,
+    Math.max(1024 * 1024 + 16, 16 + (req.expectBody || 1024 * 1024))
+  );
+  const sab = new SharedArrayBuffer(expect);
+  const i32 = new Int32Array(sab);
+  Atomics.store(i32, 0, 0);
+  return { sab, i32 };
+}
+
 /**
- * Blocking Fetch via Worker + SharedArrayBuffer (default sync path).
+ * Blocking Fetch via pooled Worker + SharedArrayBuffer (default sync path).
  * @param {object} req
  * @param {{ stream?: boolean }} [opts]
  */
 function syncFetch(req, opts = {}) {
-  // Default SAB large enough for Part E large-body benches (≤ max body).
-  const expect = Math.min(
-    MAX_HTTP_BODY_BYTES + 64 * 1024,
-    Math.max(1024 * 1024 + 16, 16 + (req.expectBody || 1024 * 1024))
-  );
-  const sab = new SharedArrayBuffer(expect);
-  const i32 = new Int32Array(sab);
-  Atomics.store(i32, 0, 0);
-  const worker = new Worker(path.join(__dirname, 'sync_http_worker.mjs'), {
-    workerData: { sab, stream: !!opts.stream, maxBody: MAX_HTTP_BODY_BYTES },
-  });
-  worker.postMessage(req);
-  const wait = Atomics.wait(i32, 0, 0, req.timeoutMs || 30000);
-  worker.terminate();
-  const state = Atomics.load(i32, 0);
-  const status = Atomics.load(i32, 1) | 0;
-  const bodyLen = Atomics.load(i32, 2) >>> 0;
-  const hdrLen = Atomics.load(i32, 3) >>> 0;
-  const body = new Uint8Array(sab, 16, bodyLen).slice();
-  let headerText = '';
-  if (hdrLen > 0 && 16 + bodyLen + hdrLen <= sab.byteLength) {
-    headerText = new TextDecoder().decode(new Uint8Array(sab, 16 + bodyLen, hdrLen));
+  const { sab, i32 } = allocSab(req);
+  const pool = getHttpPool();
+  const slot = pool.acquire();
+  try {
+    slot.worker.postMessage({
+      ...req,
+      sab,
+      stream: !!opts.stream,
+    });
+    const wait = Atomics.wait(i32, 0, 0, req.timeoutMs || 30000);
+    const state = Atomics.load(i32, 0);
+    const status = Atomics.load(i32, 1) | 0;
+    const bodyLen = Atomics.load(i32, 2) >>> 0;
+    const hdrLen = Atomics.load(i32, 3) >>> 0;
+    const body = new Uint8Array(sab, 16, bodyLen).slice();
+    let headerText = '';
+    if (hdrLen > 0 && 16 + bodyLen + hdrLen <= sab.byteLength) {
+      headerText = new TextDecoder().decode(new Uint8Array(sab, 16 + bodyLen, hdrLen));
+    }
+    if (wait === 'timed-out' || state !== 1) {
+      pool.poison(slot);
+      const errMsg = new TextDecoder().decode(body);
+      const err = new Error(`[WASM-NET-E004] sync fetch failed: ${errMsg || wait}`);
+      err.code = 'WASM-NET-E004';
+      throw err;
+    }
+    return { status, body, headers: headersFromWorker(headerText) };
+  } finally {
+    pool.release(slot);
   }
-  if (wait === 'timed-out' || state !== 1) {
-    const errMsg = new TextDecoder().decode(body);
-    const err = new Error(`[WASM-NET-E004] sync fetch failed: ${errMsg || wait}`);
-    err.code = 'WASM-NET-E004';
-    throw err;
-  }
-  return { status, body, headers: headersFromWorker(headerText) };
 }
 
 /**
- * Start a Worker fetch without blocking; poll() completes it.
+ * Start a pooled Worker fetch without blocking; poll() completes it.
  */
 function startFetchAsync(req) {
-  const expect = Math.min(
-    MAX_HTTP_BODY_BYTES + 64 * 1024,
-    Math.max(1024 * 1024 + 16, 16 + (req.expectBody || 1024 * 1024))
-  );
-  const sab = new SharedArrayBuffer(expect);
-  const i32 = new Int32Array(sab);
-  Atomics.store(i32, 0, 0);
-  const worker = new Worker(path.join(__dirname, 'sync_http_worker.mjs'), {
-    workerData: { sab, stream: true, maxBody: MAX_HTTP_BODY_BYTES },
+  const { sab, i32 } = allocSab(req);
+  const pool = getHttpPool();
+  const slot = pool.acquire();
+  slot.worker.postMessage({
+    ...req,
+    sab,
+    stream: true,
   });
-  worker.postMessage(req);
-  return { sab, i32, worker, req };
+  return { sab, i32, worker: slot.worker, slot, pool, req };
 }
 
 function finalizeAsyncHandle(rec) {
@@ -148,9 +275,11 @@ function finalizeAsyncHandle(rec) {
   if (hdrLen > 0 && 16 + bodyLen + hdrLen <= rec.sab.byteLength) {
     headerText = new TextDecoder().decode(new Uint8Array(rec.sab, 16 + bodyLen, hdrLen));
   }
-  try {
-    rec.worker.terminate();
-  } catch (_) {}
+  if (rec.pool && rec.slot) {
+    rec.pool.release(rec.slot);
+    rec.slot = null;
+  }
+  rec.worker = null;
   if (state !== 1) {
     rec.ready = true;
     rec.error = new TextDecoder().decode(body) || 'fetch failed';
@@ -283,6 +412,8 @@ export function createNetImports(getMemory, opts = {}) {
         sab: pending.sab,
         i32: pending.i32,
         worker: pending.worker,
+        slot: pending.slot,
+        pool: pending.pool,
         abort: false,
       });
       return h | 0;
@@ -370,10 +501,9 @@ export function createNetImports(getMemory, opts = {}) {
 
     adesh_http_free: (handle) => {
       const rec = httpHandles.get(handle | 0);
-      if (rec && rec.worker) {
-        try {
-          rec.worker.terminate();
-        } catch (_) {}
+      if (rec && rec.pool && rec.slot) {
+        rec.pool.release(rec.slot);
+        rec.slot = null;
       }
       httpHandles.delete(handle | 0);
     },
@@ -382,7 +512,14 @@ export function createNetImports(getMemory, opts = {}) {
       const rec = httpHandles.get(handle | 0);
       if (!rec) return;
       rec.abort = true;
-      if (rec.worker) {
+      if (rec.slot && rec.pool) {
+        try {
+          rec.slot.worker.postMessage({ op: 'cancel' });
+        } catch (_) {}
+        rec.pool.poison(rec.slot);
+        rec.pool.release(rec.slot);
+        rec.slot = null;
+      } else if (rec.worker) {
         try {
           rec.worker.postMessage({ op: 'cancel' });
           rec.worker.terminate();
@@ -512,7 +649,12 @@ export function resetNetHandles() {
     } catch (_) {}
   }
   for (const rec of httpHandles.values()) {
-    if (rec && rec.worker) {
+    if (rec && rec.pool && rec.slot) {
+      try {
+        rec.pool.poison(rec.slot);
+        rec.pool.release(rec.slot);
+      } catch (_) {}
+    } else if (rec && rec.worker) {
       try {
         rec.worker.terminate();
       } catch (_) {}
@@ -521,6 +663,10 @@ export function resetNetHandles() {
   httpHandles.clear();
   wsHandles.clear();
   nextHandle = 1;
+  if (httpPool) {
+    httpPool.shutdown();
+    httpPool = null;
+  }
 }
 
-export { decodeUtf8Strict };
+export { decodeUtf8Strict, getHttpPool, HttpWorkerPool };

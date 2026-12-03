@@ -19,7 +19,9 @@ Loopback HTTP/WS servers run in **child processes** (parent `Atomics.wait` would
 
 ## HTTP host ABI latency / throughput
 
-Captured output (`BENCH_ITERS=20`):
+### Before (per-request `new Worker` + `terminate`)
+
+Captured earlier on this branch (`BENCH_ITERS=20`):
 
 | Sample | n | mean ms | p50 ms | p95 ms | ops/s |
 |--------|---|--------:|-------:|-------:|------:|
@@ -27,21 +29,31 @@ Captured output (`BENCH_ITERS=20`):
 | `async_start_poll_small` | 20 | 49.241 | 49.113 | 52.043 | 20.31 |
 | `sync_get_large_256kib` (+ chunk stream) | 20 | 50.738 | 50.583 | 56.802 | 19.71 |
 
+### After (long-lived pool, `ADESH_HTTP_WORKER_POOL` default 4)
+
+Re-measured 2026-12-03 (`BENCH_ITERS=20`):
+
+| Sample | n | mean ms | p50 ms | p95 ms | ops/s |
+|--------|---|--------:|-------:|-------:|------:|
+| `sync_get_small` (pooled Worker+SAB) | 20 | 38.813 | 38.237 | 43.978 | 25.76 |
+| `async_start_poll_small` | 20 | 37.930 | 37.668 | 42.375 | 26.36 |
+| `sync_get_large_256kib` (+ chunk stream) | 20 | 40.959 | 40.409 | 46.228 | 24.41 |
+
 Memory after bench (Node `process.memoryUsage()`):
 
 | Metric | Bytes |
 |--------|------:|
-| RSS | 106,942,464 |
-| heapUsed | 6,420,504 |
-| external | 9,348,044 |
+| RSS | 145,735,680 |
+| heapUsed | 9,904,304 |
+| external | 11,184,354 |
 
 Max retained HTTP body on host: **8 MiB** (`MAX_HTTP_BODY_BYTES`).
 
 ### Notes vs native baseline
 
-- Native `std:http` loopback (Phase 21 interpreter/JIT) typically completes sub-millisecond to low-ms GETs on the same machine class; it does not pay Worker spawn + `Atomics.wait` per call.
-- The WASM Env host path’s dominant cost is **per-request Worker thread + SAB sync**, not Fetch itself. Reusing a long-lived Worker (future work) would change these numbers.
-- JSPI (`WebAssembly.Suspending`) is feature-detected in the loader; this measurement run used the Worker+SAB path (JSPI unavailable on this Node).
+- Native `std:http` loopback (Phase 21 interpreter/JIT) typically completes sub-millisecond to low-ms GETs on the same machine class; it does not pay Worker/SAB sync.
+- The WASM Env host path now **reuses a long-lived HTTP Worker pool** (`acquire`/`release`; cancel poisons + replaces). Pool size from `ADESH_HTTP_WORKER_POOL` (default 4). Measured mean latency dropped ~28% vs per-request spawn on the same harness.
+- JSPI (`WebAssembly.Suspending`) is feature-detected in the loader; this measurement run used the pooled Worker+SAB path (JSPI unavailable on this Node).
 
 ## Stress results
 
