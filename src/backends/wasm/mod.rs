@@ -9,6 +9,8 @@ pub mod net_host;
 pub mod standalone;
 mod static_calls;
 pub mod wasi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wit_abi;
 
 pub use compiler::WasmAbi;
 pub use compiler::compile_to_file;

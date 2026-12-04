@@ -134,22 +134,45 @@ pub fn encode_wasi_import_section() -> Vec<u8> {
 }
 
 pub fn encode_wasi_import_section_ex(uses_http_host: bool) -> Vec<u8> {
+    encode_wasi_import_section_full(uses_http_host, false, false, false)
+}
+
+pub fn encode_wasi_import_section_full(
+    uses_http_host: bool,
+    uses_clock: bool,
+    uses_random: bool,
+    uses_exit: bool,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     let n = 1u32
+        + u32::from(uses_clock)
+        + u32::from(uses_random)
+        + u32::from(uses_exit)
         + if uses_http_host {
             super::net_host::NET_IMPORT_COUNT
         } else {
             0
         };
     write_u32_leb(n, &mut payload);
-    let module = b"wasi_snapshot_preview1";
-    let name = b"fd_write";
-    write_u32_leb(module.len() as u32, &mut payload);
-    payload.extend(module);
-    write_u32_leb(name.len() as u32, &mut payload);
-    payload.extend(name);
-    payload.push(0x00); // function
-    write_u32_leb(4, &mut payload); // (i32,i32,i32,i32)->i32
+    let push_wasi = |payload: &mut Vec<u8>, name: &[u8], ty: u32| {
+        let module = b"wasi_snapshot_preview1";
+        write_u32_leb(module.len() as u32, payload);
+        payload.extend(module);
+        write_u32_leb(name.len() as u32, payload);
+        payload.extend(name);
+        payload.push(0x00); // function
+        write_u32_leb(ty, payload);
+    };
+    push_wasi(&mut payload, b"fd_write", 4); // (i32,i32,i32,i32)->i32
+    if uses_clock {
+        push_wasi(&mut payload, b"clock_time_get", 14); // (i32,i64,i32)->i32
+    }
+    if uses_random {
+        push_wasi(&mut payload, b"random_get", 5); // (i32,i32)->i32
+    }
+    if uses_exit {
+        push_wasi(&mut payload, b"proc_exit", 10); // (i32)->()
+    }
     if uses_http_host {
         push_net_host_imports(&mut payload);
     }
@@ -174,9 +197,19 @@ pub fn encode_function_section(func_types: &[u32]) -> Vec<u8> {
 }
 
 pub fn encode_export_section(main_index: u32, malloc_index: u32, export_memory: bool) -> Vec<u8> {
+    encode_export_section_ex(main_index, malloc_index, None, export_memory)
+}
+
+pub fn encode_export_section_ex(
+    main_index: u32,
+    malloc_index: u32,
+    cabi_realloc_index: Option<u32>,
+    export_memory: bool,
+) -> Vec<u8> {
     let mut payload = Vec::new();
-    // Exports: main, malloc, [memory]
-    let count = if export_memory { 3 } else { 2 };
+    // Exports: main, malloc, [cabi_realloc], [memory]
+    let count =
+        2 + if cabi_realloc_index.is_some() { 1 } else { 0 } + if export_memory { 1 } else { 0 };
     write_u32_leb(count, &mut payload);
 
     // export function "main"
@@ -192,6 +225,14 @@ pub fn encode_export_section(main_index: u32, malloc_index: u32, export_memory: 
     payload.extend(mname);
     payload.push(0x00); // func kind
     write_u32_leb(malloc_index, &mut payload);
+
+    if let Some(cabi_idx) = cabi_realloc_index {
+        let cname = b"cabi_realloc";
+        write_u32_leb(cname.len() as u32, &mut payload);
+        payload.extend(cname);
+        payload.push(0x00); // func kind
+        write_u32_leb(cabi_idx, &mut payload);
+    }
 
     if export_memory {
         let mem_name = b"memory";
@@ -271,14 +312,23 @@ pub fn encode_memory_section(min_pages: u32) -> Vec<u8> {
     sec
 }
 
-/// One mutable `i32` global holding the bump allocator's next free byte.
+/// Two mutable `i32` globals:
+/// - global 0: `__heap` (bump pointer)
+/// - global 1: `__free_head` (free-list head, 0 = empty)
 pub fn encode_global_section(heap_start: u32) -> Vec<u8> {
     let mut payload = Vec::new();
-    write_u32_leb(1, &mut payload);
+    write_u32_leb(2, &mut payload);
+    // global 0: __heap
     payload.push(0x7F); // i32
     payload.push(0x01); // mutable
     payload.push(0x41); // i32.const
     write_i32_leb(heap_start as i32, &mut payload);
+    payload.push(0x0B); // end
+    // global 1: __free_head = 0
+    payload.push(0x7F); // i32
+    payload.push(0x01); // mutable
+    payload.push(0x41); // i32.const
+    write_i32_leb(0, &mut payload);
     payload.push(0x0B); // end
     let mut sec = Vec::new();
     sec.push(0x06);

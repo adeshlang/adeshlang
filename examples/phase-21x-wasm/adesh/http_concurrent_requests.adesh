@@ -1,0 +1,19 @@
+// Target: Browser WASM Env
+// Purpose: Multiple concurrent non-blocking HTTP requests + poll + cleanup
+// Expected: s1=200 s2=200
+
+fn main() {
+    let h1 = __host_http_request_start("GET", "data:text/plain,first");
+    let h2 = __host_http_request_start("GET", "data:text/plain,second");
+
+    while (__host_http_poll(h1) == 0) {}
+    while (__host_http_poll(h2) == 0) {}
+
+    print("s1=");
+    print(__host_http_status(h1));
+    print(" s2=");
+    print(__host_http_status(h2));
+
+    let _ = __host_http_free(h1);
+    let _ = __host_http_free(h2);
+}

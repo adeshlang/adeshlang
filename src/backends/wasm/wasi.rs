@@ -39,10 +39,14 @@ pub struct WasiAbi {
     pub print_u64: u32,
     pub print_frac: u32,
     pub print_f64: u32,
-    /// First user-defined function index; adapters occupy 1..=5.
+    /// First user-defined function index; adapters occupy 1..=6.
     pub func_base: u32,
     /// Exported as `malloc`.
     pub malloc: u32,
+    /// Exported as `cabi_realloc`.
+    pub cabi_realloc: u32,
+    /// Exported as `free`.
+    pub free: u32,
 }
 
 impl Default for WasiAbi {
@@ -54,27 +58,41 @@ impl Default for WasiAbi {
             print_u64: 3,
             print_frac: 4,
             print_f64: 5,
-            func_base: 6,
+            cabi_realloc: 6,
+            free: 7,
+            func_base: 8,
             malloc: 2,
         }
     }
+}
+
+/// Optional WASI Preview 1 system imports (only emitted when used).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WasiSysIndices {
+    pub clock_time_get: Option<u32>,
+    pub random_get: Option<u32>,
+    pub proc_exit: Option<u32>,
 }
 
 /// Type-section indices used by the adapter signatures (see `compiler.rs`).
 const TYPE_PRINT_F64: u32 = 0; // (f64)->()
 const TYPE_WRITE: u32 = 1; // (i32,i32)->()
 const TYPE_ALLOC: u32 = 3; // (i32)->i32
+const TYPE_I32X4_I32: u32 = 4; // (i32,i32,i32,i32)->i32
 const TYPE_I64_VOID: u32 = 7; // (i64)->()
+const TYPE_I32_VOID: u32 = 10; // (i32)->()
 
 impl WasiAbi {
-    /// Type indices of the five defined adapters, in definition order.
-    pub fn function_types(&self) -> [u32; 5] {
+    /// Type indices of the seven defined adapters, in definition order.
+    pub fn function_types(&self) -> [u32; 7] {
         [
             TYPE_WRITE,
             TYPE_ALLOC,
             TYPE_I64_VOID,
             TYPE_I64_VOID,
             TYPE_PRINT_F64,
+            TYPE_I32X4_I32,
+            TYPE_I32_VOID,
         ]
     }
 }
@@ -104,19 +122,64 @@ pub fn write_body(abi: WasiAbi) -> Vec<u8> {
 
 /// Body of `__adesh_alloc(size) -> ptr`.
 ///
-/// Aligns to 8, bumps the `__heap` global, grows linear memory a page at a
-/// time when needed, and traps loudly if the host refuses to grow.
+/// First-fit free-list allocator backed by `__free_head` (global 1) and `__heap` (global 0).
+/// Each block has an 8-byte header: `[0..4] = aligned_size`, `[4..8] = next_free`.
 pub fn alloc_body(abi: WasiAbi) -> Vec<u8> {
     let mut a = Asm::new();
-    // local 1 = aligned size
+    // local 1 = aligned_size (min 8)
     a.local_get(0)
         .i32_const(7)
         .i32_add()
         .i32_const(-8)
         .i32_and();
-    a.local_set(1);
-    // local 2 = end of the new allocation
-    a.global_get(0).local_get(1).i32_add().local_set(2);
+    a.local_tee(1);
+    a.i32_const(8).i32_lt_u();
+    a.if_void();
+    a.i32_const(8).local_set(1);
+    a.end();
+
+    // Walk free list: local 3 = prev, local 4 = cur
+    a.i32_const(0).local_set(3);
+    a.global_get(1).local_set(4);
+    a.block();
+    a.r#loop();
+    a.local_get(4).i32_eqz();
+    a.br_if(1);
+    // if mem[cur] >= aligned_size
+    a.local_get(4).i32_load().local_get(1).i32_ge_u();
+    a.if_void();
+    // next = mem[cur + 4]
+    a.local_get(3).i32_eqz();
+    a.if_void();
+    a.local_get(4)
+        .i32_const(4)
+        .i32_add()
+        .i32_load()
+        .global_set(1);
+    a.op(0x05); // else
+    a.local_get(3).i32_const(4).i32_add();
+    a.local_get(4).i32_const(4).i32_add().i32_load();
+    a.i32_store();
+    a.end();
+    a.local_get(4).i32_const(8).i32_add().return_();
+    a.end(); // if fit
+    a.local_get(4).local_set(3);
+    a.local_get(4)
+        .i32_const(4)
+        .i32_add()
+        .i32_load()
+        .local_set(4);
+    a.br(0);
+    a.end(); // loop
+    a.end(); // block
+
+    // Bump allocate: local 2 = end = heap + 8 + aligned_size
+    a.global_get(0)
+        .i32_const(8)
+        .i32_add()
+        .local_get(1)
+        .i32_add()
+        .local_set(2);
     a.block();
     a.r#loop();
     a.local_get(2);
@@ -129,9 +192,29 @@ pub fn alloc_body(abi: WasiAbi) -> Vec<u8> {
     a.br(0);
     a.end(); // loop
     a.end(); // block
+
+    // local 4 = block = heap; heap = end
+    a.global_get(0).local_set(4);
     a.local_get(2).global_set(0);
-    a.global_get(0).local_get(1).i32_sub();
+    // mem[block] = aligned_size; return block + 8
+    a.local_get(4).local_get(1).i32_store();
+    a.local_get(4).i32_const(8).i32_add();
     let _ = abi;
+    a.bytes
+}
+
+/// Body of `__adesh_free(ptr)`: push block onto `__free_head` (global 1).
+pub fn free_body() -> Vec<u8> {
+    let mut a = Asm::new();
+    a.local_get(0).i32_eqz();
+    a.if_void();
+    a.return_();
+    a.end();
+    // block = ptr - 8; mem[block + 4] = free_head; free_head = block
+    a.local_get(0).i32_const(4).i32_sub();
+    a.global_get(1);
+    a.i32_store();
+    a.local_get(0).i32_const(8).i32_sub().global_set(1);
     a.bytes
 }
 
@@ -280,16 +363,75 @@ pub fn print_f64_body(abi: WasiAbi, lits: WasiLiterals) -> Vec<u8> {
     a.bytes
 }
 
-/// Code-section entries for the five adapters, in index order.
+/// Body of `cabi_realloc(old_ptr, old_size, align, new_size) -> i32`.
+///
+/// Implements the Canonical ABI `cabi_realloc` contract:
+/// - `new_size == 0` returns `align` (non-null aligned pointer)
+/// - otherwise allocates `new_size + align - 1` via `alloc`, aligns up to `align`,
+///   and copies `min(old_size, new_size)` bytes when `old_ptr != 0`.
+pub fn cabi_realloc_body(abi: WasiAbi) -> Vec<u8> {
+    let mut a = Asm::new();
+    // local 4 = new_ptr, local 5 = copy_len, local 6 = i
+    // if new_size == 0 { return align; }
+    a.local_get(3).i32_eqz();
+    a.if_void();
+    a.local_get(2).return_();
+    a.end();
+
+    // raw = alloc(new_size + align - 1)
+    a.local_get(3).local_get(2).i32_add().i32_const(1).i32_sub();
+    a.call(abi.alloc);
+    // aligned = (raw + align - 1) & !(align - 1)
+    a.local_get(2).i32_add().i32_const(1).i32_sub();
+    a.local_get(2)
+        .i32_const(1)
+        .i32_sub()
+        .i32_const(-1)
+        .i32_xor()
+        .i32_and();
+    a.local_set(4);
+
+    // if old_ptr != 0 && old_size > 0
+    a.local_get(0).i32_const(0).i32_ne();
+    a.if_void();
+    // copy_len = min(old_size, new_size)
+    a.local_get(1).local_get(3).i32_lt_u();
+    a.if_void();
+    a.local_get(1).local_set(5);
+    a.op(0x05); // else
+    a.local_get(3).local_set(5);
+    a.end();
+
+    a.i32_const(0).local_set(6);
+    a.block();
+    a.r#loop();
+    a.local_get(6).local_get(5).i32_ge_u();
+    a.br_if(1);
+    a.local_get(4).local_get(6).i32_add();
+    a.local_get(0).local_get(6).i32_add().i32_load8_u();
+    a.i32_store8();
+    a.local_get(6).i32_const(1).i32_add().local_set(6);
+    a.br(0);
+    a.end();
+    a.end();
+    a.end();
+
+    a.local_get(4);
+    a.bytes
+}
+
+/// Code-section entries for the seven adapters, in index order.
 ///
 /// Each entry is `(i32_locals, i64_locals, f64_locals, body)`.
-pub fn adapter_bodies(abi: WasiAbi, lits: WasiLiterals) -> [(u32, u32, u32, Vec<u8>); 5] {
+pub fn adapter_bodies(abi: WasiAbi, lits: WasiLiterals) -> [(u32, u32, u32, Vec<u8>); 7] {
     [
         (0, 0, 0, write_body(abi)),
-        (2, 0, 0, alloc_body(abi)),
+        (4, 0, 0, alloc_body(abi)),
         (1, 0, 0, print_u64_body(abi)),
         (2, 0, 0, print_frac_body(abi, lits.dot)),
         (0, 2, 0, print_f64_body(abi, lits)),
+        (3, 0, 0, cabi_realloc_body(abi)),
+        (0, 0, 0, free_body()),
     ]
 }
 
@@ -428,6 +570,13 @@ impl Asm {
         self
     }
 
+    fn i32_load(&mut self) -> &mut Self {
+        self.bytes.push(0x28);
+        self.bytes.push(0x02);
+        self.bytes.push(0x00);
+        self
+    }
+
     fn i32_store8(&mut self) -> &mut Self {
         self.bytes.push(0x3A);
         self.bytes.push(0x00);
@@ -448,6 +597,18 @@ impl Asm {
 
     fn i32_sub(&mut self) -> &mut Self {
         self.op(0x6B)
+    }
+
+    fn i32_xor(&mut self) -> &mut Self {
+        self.op(0x73)
+    }
+
+    fn i32_lt_u(&mut self) -> &mut Self {
+        self.op(0x49)
+    }
+
+    fn i32_ge_u(&mut self) -> &mut Self {
+        self.op(0x4F)
     }
 
     fn i32_and(&mut self) -> &mut Self {
@@ -541,7 +702,7 @@ impl Asm {
     }
 }
 
-fn write_i64_leb(mut v: i64, out: &mut Vec<u8>) {
+pub(super) fn write_i64_leb(mut v: i64, out: &mut Vec<u8>) {
     loop {
         let byte = (v & 0x7F) as u8;
         v >>= 7;

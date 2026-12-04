@@ -36,6 +36,13 @@ let nextHandle = 1;
 const httpHandles = new Map();
 /** @type {Map<number, any>} */
 const wsHandles = new Map();
+/** Track freed handles to detect double-free / stale handle reuse. */
+const freedHttpHandles = new Set();
+const freedWsHandles = new Set();
+let totalHttpAllocated = 0;
+let totalHttpFreed = 0;
+let totalWsAllocated = 0;
+let totalWsFreed = 0;
 
 /** Feature-detect JSPI (optional; Node/browsers rarely expose it yet). */
 export function jspiAvailable() {
@@ -331,6 +338,7 @@ export function createNetImports(getMemory, opts = {}) {
 
   const storeReady = (res) => {
     const h = nextHandle++;
+    totalHttpAllocated++;
     httpHandles.set(h, {
       status: res.status,
       headers: res.headers || {},
@@ -401,6 +409,7 @@ export function createNetImports(getMemory, opts = {}) {
       );
       const pending = startFetchAsync(req);
       const h = nextHandle++;
+      totalHttpAllocated++;
       httpHandles.set(h, {
         status: 0,
         headers: {},
@@ -500,16 +509,23 @@ export function createNetImports(getMemory, opts = {}) {
     },
 
     adesh_http_free: (handle) => {
-      const rec = httpHandles.get(handle | 0);
-      if (rec && rec.pool && rec.slot) {
+      const h = handle | 0;
+      if (h <= 0 || freedHttpHandles.has(h)) return; // idempotent / double-free safe
+      const rec = httpHandles.get(h);
+      if (!rec) return;
+      if (rec.pool && rec.slot) {
         rec.pool.release(rec.slot);
         rec.slot = null;
       }
-      httpHandles.delete(handle | 0);
+      httpHandles.delete(h);
+      freedHttpHandles.add(h);
+      totalHttpFreed++;
     },
 
     adesh_http_cancel: (handle) => {
-      const rec = httpHandles.get(handle | 0);
+      const h = handle | 0;
+      if (h <= 0 || freedHttpHandles.has(h)) return;
+      const rec = httpHandles.get(h);
       if (!rec) return;
       rec.abort = true;
       if (rec.slot && rec.pool) {
@@ -525,7 +541,9 @@ export function createNetImports(getMemory, opts = {}) {
           rec.worker.terminate();
         } catch (_) {}
       }
-      httpHandles.delete(handle | 0);
+      httpHandles.delete(h);
+      freedHttpHandles.add(h);
+      totalHttpFreed++;
     },
 
     adesh_ws_connect: (urlPtr, urlLen) => {
@@ -543,17 +561,23 @@ export function createNetImports(getMemory, opts = {}) {
         throw new Error('[WASM-NET-E004] WebSocket connect failed/timed out');
       }
       const h = nextHandle++;
+      totalWsAllocated++;
       wsHandles.set(h, { worker, sab, i32 });
       void opts;
       return h | 0;
     },
 
-    adesh_ws_send_text: (handle, ptr, len, _flags) => {
+    adesh_ws_send_text: (handle, ptr, len, flags) => {
       const rec = wsHandles.get(handle | 0);
       if (!rec) return -1;
       const mem = getMemory();
-      const text = decode(mem, ptr, len);
-      rec.worker.postMessage({ op: 'send', text });
+      if ((flags | 0) === 1) {
+        const data = new Uint8Array(mem.buffer, ptr >>> 0, len >>> 0).slice();
+        rec.worker.postMessage({ op: 'send', binary: true, data });
+      } else {
+        const text = decode(mem, ptr, len);
+        rec.worker.postMessage({ op: 'send', text });
+      }
       return 0;
     },
 
@@ -575,11 +599,15 @@ export function createNetImports(getMemory, opts = {}) {
     },
 
     adesh_ws_close: (handle, code) => {
-      const rec = wsHandles.get(handle | 0);
+      const h = handle | 0;
+      if (h <= 0 || freedWsHandles.has(h)) return;
+      const rec = wsHandles.get(h);
       if (!rec) return;
       rec.worker.postMessage({ op: 'close', code: code | 0 });
       rec.worker.terminate();
-      wsHandles.delete(handle | 0);
+      wsHandles.delete(h);
+      freedWsHandles.add(h);
+      totalWsFreed++;
     },
   };
 
@@ -662,11 +690,24 @@ export function resetNetHandles() {
   }
   httpHandles.clear();
   wsHandles.clear();
+  freedHttpHandles.clear();
+  freedWsHandles.clear();
   nextHandle = 1;
   if (httpPool) {
     httpPool.shutdown();
     httpPool = null;
   }
+}
+
+export function getHandleStats() {
+  return {
+    activeHttp: httpHandles.size,
+    activeWs: wsHandles.size,
+    totalHttpAllocated,
+    totalHttpFreed,
+    totalWsAllocated,
+    totalWsFreed,
+  };
 }
 
 export { decodeUtf8Strict, getHttpPool, HttpWorkerPool };

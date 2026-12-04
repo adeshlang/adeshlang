@@ -57,11 +57,13 @@ fn extract_core_module(component: &[u8]) -> Result<Vec<u8>, String> {
 
 #[test]
 fn preview2_emits_component_and_http_works() {
-    let adesh = repo_root().join("target/debug/adesh");
-    if !adesh.exists() {
-        eprintln!("skip: adesh binary not built");
-        return;
-    }
+    let exe = if cfg!(windows) { "adesh.exe" } else { "adesh" };
+    let adesh = repo_root().join("target/debug").join(exe);
+    assert!(
+        adesh.exists(),
+        "adesh binary not built at {}; run `cargo build --bin adesh`",
+        adesh.display()
+    );
     let src = repo_root().join("examples/phase-21x-wasi/host-http-p2/main.adesh");
     if !src.exists() {
         // Fallback: minimal Preview2 HTTP source.

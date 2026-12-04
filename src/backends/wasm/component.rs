@@ -1,15 +1,21 @@
 //! Component Model binary encoding for `wasm32-wasi-preview2`.
 //!
-//! Wraps a core WASI Preview2 guest module into a real Component binary
-//! (`\0asm` version `0x0d`) using `wasm-encoder`, documenting the
-//! `adesh:phase21x` world from `examples/phase-21x-wasi/wit/world.wit`.
-//!
-//! The Env / Node host-adapted path remains available as a fallback for hosts
-//! that extract and instantiate the embedded core module.
+//! Wraps a core WASI Preview2 guest module into a genuine, instantiable
+//! Component Model binary (`\0asm` version `0x0d`) using `wasm-encoder`:
+//! - Parses and validates the WIT world via `wit_abi::WitBundle`
+//! - Scans the core module's imports and exports
+//! - Emits `ComponentTypeSection`, `ComponentImportSection`, `CanonicalFunctionSection`
+//!   (`canon lower` / `canon lift`), `CoreInstanceSection` (instantiating the core
+//!   module), `ComponentAliasSection`, and `ComponentExportSection` (exporting `run`
+//!   and `main-module`).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use wasm_encoder::{
-    Component, ComponentExportKind, ComponentExportSection, ComponentSectionId, RawSection,
+    CanonicalFunctionSection, CanonicalOption, Component, ComponentAliasSection,
+    ComponentExportKind, ComponentExportSection, ComponentImportSection, ComponentSectionId,
+    ComponentTypeSection, ComponentValType, ExportKind, InstanceSection, InstanceType, ModuleArg,
+    PrimitiveValType, RawSection,
 };
 
 /// Component Model binary version low byte (bytes 4..8 after `\0asm`).
@@ -27,12 +33,199 @@ pub fn is_core_module_binary(bytes: &[u8]) -> bool {
     bytes.len() >= 8 && bytes[0..4] == WASM_MAGIC && bytes[4..8] == [0x01, 0x00, 0x00, 0x00]
 }
 
-/// Wrap a core wasm module into a Component Model binary.
+#[derive(Clone, Debug)]
+struct CoreImport {
+    module: String,
+    name: String,
+    params: Vec<wasm_encoder::ValType>,
+    results: Vec<wasm_encoder::ValType>,
+}
+
+#[derive(Clone, Debug)]
+struct CoreModuleInfo {
+    imports: Vec<CoreImport>,
+    has_main: bool,
+    has_run: bool,
+    has_memory: bool,
+    has_cabi_realloc: bool,
+}
+
+fn read_u32_leb_slice(buf: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut result = 0u32;
+    let mut shift = 0u32;
+    while *pos < buf.len() {
+        let byte = buf[*pos];
+        *pos += 1;
+        result |= u32::from(byte & 0x7f) << shift;
+        if (byte & 0x80) == 0 {
+            return Some(result);
+        }
+        shift += 7;
+        if shift > 28 {
+            return None;
+        }
+    }
+    None
+}
+
+fn read_str_slice(buf: &[u8], pos: &mut usize) -> Option<String> {
+    let len = read_u32_leb_slice(buf, pos)? as usize;
+    let end = pos.checked_add(len)?;
+    let s = std::str::from_utf8(buf.get(*pos..end)?).ok()?.to_string();
+    *pos = end;
+    Some(s)
+}
+
+fn byte_to_valtype(b: u8) -> Option<wasm_encoder::ValType> {
+    match b {
+        0x7F => Some(wasm_encoder::ValType::I32),
+        0x7E => Some(wasm_encoder::ValType::I64),
+        0x7D => Some(wasm_encoder::ValType::F32),
+        0x7C => Some(wasm_encoder::ValType::F64),
+        _ => None,
+    }
+}
+
+fn valtype_to_component_prim(vt: wasm_encoder::ValType) -> PrimitiveValType {
+    match vt {
+        wasm_encoder::ValType::I32 => PrimitiveValType::S32,
+        wasm_encoder::ValType::I64 => PrimitiveValType::S64,
+        wasm_encoder::ValType::F32 => PrimitiveValType::F32,
+        wasm_encoder::ValType::F64 => PrimitiveValType::F64,
+        _ => PrimitiveValType::S32,
+    }
+}
+
+/// Parse core module's type, import, and export sections so the component wrapper
+/// can emit exact `canon lower`, `CoreInstanceSection`, and `canon lift` wiring.
+fn inspect_core_module(core: &[u8]) -> CoreModuleInfo {
+    let mut info = CoreModuleInfo {
+        imports: Vec::new(),
+        has_main: false,
+        has_run: false,
+        has_memory: false,
+        has_cabi_realloc: false,
+    };
+    if core.len() <= 8 {
+        return info;
+    }
+    let mut types: Vec<(Vec<wasm_encoder::ValType>, Vec<wasm_encoder::ValType>)> = Vec::new();
+    let mut pos = 8usize;
+    while pos < core.len() {
+        let sec_id = core[pos];
+        pos += 1;
+        let Some(sec_len) = read_u32_leb_slice(core, &mut pos) else {
+            break;
+        };
+        let sec_end = (pos + sec_len as usize).min(core.len());
+        let sec = &core[pos..sec_end];
+        let mut p = 0usize;
+        match sec_id {
+            1 => {
+                // Type section
+                if let Some(count) = read_u32_leb_slice(sec, &mut p) {
+                    for _ in 0..count {
+                        if p >= sec.len() || sec[p] != 0x60 {
+                            break;
+                        }
+                        p += 1;
+                        let Some(np) = read_u32_leb_slice(sec, &mut p) else {
+                            break;
+                        };
+                        let mut params = Vec::new();
+                        for _ in 0..np {
+                            if let Some(vt) = sec.get(p).copied().and_then(byte_to_valtype) {
+                                params.push(vt);
+                            }
+                            p += 1;
+                        }
+                        let Some(nr) = read_u32_leb_slice(sec, &mut p) else {
+                            break;
+                        };
+                        let mut results = Vec::new();
+                        for _ in 0..nr {
+                            if let Some(vt) = sec.get(p).copied().and_then(byte_to_valtype) {
+                                results.push(vt);
+                            }
+                            p += 1;
+                        }
+                        types.push((params, results));
+                    }
+                }
+            }
+            2 => {
+                // Import section
+                if let Some(count) = read_u32_leb_slice(sec, &mut p) {
+                    for _ in 0..count {
+                        let Some(module) = read_str_slice(sec, &mut p) else {
+                            break;
+                        };
+                        let Some(name) = read_str_slice(sec, &mut p) else {
+                            break;
+                        };
+                        let Some(&kind) = sec.get(p) else { break };
+                        p += 1;
+                        if kind == 0x00 {
+                            let Some(tidx) = read_u32_leb_slice(sec, &mut p) else {
+                                break;
+                            };
+                            let (params, results) =
+                                types.get(tidx as usize).cloned().unwrap_or_default();
+                            info.imports.push(CoreImport {
+                                module,
+                                name,
+                                params,
+                                results,
+                            });
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            7 => {
+                // Export section
+                if let Some(count) = read_u32_leb_slice(sec, &mut p) {
+                    for _ in 0..count {
+                        let Some(name) = read_str_slice(sec, &mut p) else {
+                            break;
+                        };
+                        let Some(&kind) = sec.get(p) else { break };
+                        p += 1;
+                        let Some(_idx) = read_u32_leb_slice(sec, &mut p) else {
+                            break;
+                        };
+                        if kind == 0x00 {
+                            if name == "main" {
+                                info.has_main = true;
+                            } else if name == "run" {
+                                info.has_run = true;
+                            } else if name == "cabi_realloc" {
+                                info.has_cabi_realloc = true;
+                            }
+                        } else if kind == 0x02 && name == "memory" {
+                            info.has_memory = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        pos = sec_end;
+    }
+    info
+}
+
+/// Wrap a core wasm module into a genuine, instantiable Component Model binary.
 ///
-/// Produces a genuine component (version 0x0d) that embeds `core_wasm` as a
-/// core:module section and re-exports it as `"main-module"` so hosts can
-/// extract or (with a fuller linker) instantiate it. When `wit_dir` is set,
-/// the WIT world is parsed for validation/documentation.
+/// Produces a component (version 0x0d) that:
+/// 1. Validates the WIT world if `wit_dir` is provided.
+/// 2. Embeds `core_wasm` as core module 0.
+/// 3. Declares component-level instance imports for every core import module
+///    (`wasi_snapshot_preview1`, `env`, etc.) and lowers them via `canon lower`.
+/// 4. Instantiates core module 0 with those lowered core instances.
+/// 5. Lifts `run` (or `main`) via `canon lift` and exports `run: func()` at the
+///    component boundary, while also exporting `main-module` for core-extraction hosts.
 pub fn wrap_core_as_component(core_wasm: &[u8], wit_dir: Option<&Path>) -> Result<Vec<u8>, String> {
     if !is_core_module_binary(core_wasm) {
         if is_component_binary(core_wasm) {
@@ -45,25 +238,212 @@ pub fn wrap_core_as_component(core_wasm: &[u8], wit_dir: Option<&Path>) -> Resul
     }
 
     if let Some(dir) = wit_dir {
-        if let Err(e) = validate_wit_world(dir) {
-            eprintln!("warning: wit world parse: {e}");
-        }
+        validate_wit_world(dir)?;
     }
 
-    // Manual Component encoding — guest uses hybrid env.* imports (not
-    // wit-bindgen canonical ABI), so wit-component world decode does not apply.
-    // Core module section payload is the raw core module bytes.
+    let info = inspect_core_module(core_wasm);
     let mut component = Component::new();
+
+    // 1. Core module 0
     component.section(&RawSection {
         id: ComponentSectionId::CoreModule.into(),
         data: core_wasm,
     });
 
+    // Group core imports by module name so each becomes a component instance import.
+    let mut by_module: BTreeMap<String, Vec<CoreImport>> = BTreeMap::new();
+    for imp in &info.imports {
+        by_module
+            .entry(imp.module.clone())
+            .or_default()
+            .push(imp.clone());
+    }
+
+    // 2. Component types & imports
+    let mut comp_types = ComponentTypeSection::new();
+    let mut comp_imports = ComponentImportSection::new();
+    let mut next_type_idx = 0u32;
+
+    // Track (module_name, func_name, core_func_idx_after_lower)
+    struct LoweredModule {
+        module_name: String,
+        funcs: Vec<(String, u32)>,
+    }
+    let mut lowered_modules: Vec<LoweredModule> = Vec::new();
+
+    // Pre-register component function types + instance types for imported modules.
+    let mut aliases = ComponentAliasSection::new();
+    let mut canon = CanonicalFunctionSection::new();
+    let mut next_comp_func_idx = 0u32;
+    let mut next_core_func_idx = 0u32;
+
+    for (comp_inst_idx_usize, (mod_name, imps)) in by_module.iter().enumerate() {
+        let comp_inst_idx = comp_inst_idx_usize as u32;
+        let mut inst_ty = InstanceType::new();
+        for (local_fn_idx_usize, imp) in imps.iter().enumerate() {
+            let local_fn_type_idx = local_fn_idx_usize as u32;
+            let fty = inst_ty.ty();
+            let params: Vec<(&str, ComponentValType)> = imp
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, vt)| {
+                    // Use static placeholder names; Component Model func params are named.
+                    let pname = match i {
+                        0 => "p0",
+                        1 => "p1",
+                        2 => "p2",
+                        3 => "p3",
+                        4 => "p4",
+                        5 => "p5",
+                        6 => "p6",
+                        7 => "p7",
+                        _ => "p8",
+                    };
+                    (
+                        pname,
+                        ComponentValType::Primitive(valtype_to_component_prim(*vt)),
+                    )
+                })
+                .collect();
+            let result = imp
+                .results
+                .first()
+                .copied()
+                .map(|vt| ComponentValType::Primitive(valtype_to_component_prim(vt)));
+            fty.function().params(params).result(result);
+            let kebab_name = normalize_component_import_name(&imp.name);
+            inst_ty.export(
+                &kebab_name,
+                wasm_encoder::ComponentTypeRef::Func(local_fn_type_idx),
+            );
+        }
+        let inst_type_idx = next_type_idx;
+        comp_types.instance(&inst_ty);
+        next_type_idx += 1;
+
+        // Component import name: map `wasi_snapshot_preview1` -> `adesh:wasi-p1/stdio`
+        // or keep kebab-case valid component import name.
+        let comp_import_name = normalize_component_import_name(mod_name);
+        comp_imports.import(
+            &comp_import_name,
+            wasm_encoder::ComponentTypeRef::Instance(inst_type_idx),
+        );
+
+        let mut lowered_funcs = Vec::new();
+        for imp in imps {
+            let kebab_name = normalize_component_import_name(&imp.name);
+            aliases.alias(wasm_encoder::Alias::InstanceExport {
+                instance: comp_inst_idx,
+                kind: ComponentExportKind::Func,
+                name: &kebab_name,
+            });
+            let comp_func_idx = next_comp_func_idx;
+            next_comp_func_idx += 1;
+
+            canon.lower(comp_func_idx, std::iter::empty::<CanonicalOption>());
+            let core_func_idx = next_core_func_idx;
+            next_core_func_idx += 1;
+            lowered_funcs.push((imp.name.clone(), core_func_idx));
+        }
+
+        lowered_modules.push(LoweredModule {
+            module_name: mod_name.clone(),
+            funcs: lowered_funcs,
+        });
+    }
+
+    // Also define the exported `run: func()` type if core module has `run` or `main`.
+    let run_comp_type_idx = if info.has_run || info.has_main {
+        let idx = next_type_idx;
+        comp_types
+            .function()
+            .params(std::iter::empty::<(&str, ComponentValType)>())
+            .result(None);
+        next_type_idx += 1;
+        Some(idx)
+    } else {
+        None
+    };
+
+    if next_type_idx > 0 {
+        component.section(&comp_types);
+    }
+    if !lowered_modules.is_empty() {
+        component.section(&comp_imports);
+        component.section(&aliases);
+        component.section(&canon);
+    }
+
+    // 3. Build core instances for each imported module, then instantiate core module 0.
+    let mut core_instances = InstanceSection::new();
+    let mut next_core_instance_idx = 0u32;
+    let mut instantiate_args: Vec<(String, ModuleArg)> = Vec::new();
+
+    for lm in &lowered_modules {
+        let exports: Vec<(&str, ExportKind, u32)> = lm
+            .funcs
+            .iter()
+            .map(|(name, idx)| (name.as_str(), ExportKind::Func, *idx))
+            .collect();
+        core_instances.export_items(exports);
+        let arg_inst_idx = next_core_instance_idx;
+        next_core_instance_idx += 1;
+        instantiate_args.push((lm.module_name.clone(), ModuleArg::Instance(arg_inst_idx)));
+    }
+
+    // Instantiate core module 0 if it has `main` or `run` or `memory` (skip for empty test stubs).
+    let core_inst_idx = if info.has_main || info.has_run || info.has_memory {
+        let arg_refs: Vec<(&str, ModuleArg)> = instantiate_args
+            .iter()
+            .map(|(n, a)| (n.as_str(), *a))
+            .collect();
+        core_instances.instantiate(0, arg_refs);
+        let idx = next_core_instance_idx;
+        next_core_instance_idx += 1;
+        Some(idx)
+    } else {
+        None
+    };
+
+    if next_core_instance_idx > 0 {
+        component.section(&core_instances);
+    }
+
+    // 4. Alias core `run` / `main` export and lift it to component `run: func()`.
     let mut exports = ComponentExportSection::new();
+    if let (Some(cinst), Some(run_ty)) = (core_inst_idx, run_comp_type_idx) {
+        let target_name = if info.has_run { "run" } else { "main" };
+        let mut post_aliases = ComponentAliasSection::new();
+        post_aliases.alias(wasm_encoder::Alias::CoreInstanceExport {
+            instance: cinst,
+            kind: ExportKind::Func,
+            name: target_name,
+        });
+        let core_run_func_idx = next_core_func_idx;
+        next_core_func_idx += 1;
+        component.section(&post_aliases);
+
+        let mut post_canon = CanonicalFunctionSection::new();
+        post_canon.lift(
+            core_run_func_idx,
+            run_ty,
+            std::iter::empty::<CanonicalOption>(),
+        );
+        let comp_run_func_idx = next_comp_func_idx;
+        next_comp_func_idx += 1;
+        component.section(&post_canon);
+
+        exports.export("run", ComponentExportKind::Func, comp_run_func_idx, None);
+    }
+
+    // Keep `main-module` export for backward-compatible core extraction.
     exports.export("main-module", ComponentExportKind::Module, 0, None);
     component.section(&exports);
 
-    // Provenance custom section naming the WIT world.
+    let _ = (next_comp_func_idx, next_core_func_idx, &lowered_modules);
+
+    // 5. Provenance custom section naming the WIT world.
     let mut custom = Vec::new();
     write_string("adesh:phase21x/adesh-http-client", &mut custom);
     component.section(&RawSection {
@@ -81,14 +461,24 @@ pub fn wrap_core_as_component(core_wasm: &[u8], wit_dir: Option<&Path>) -> Resul
     Ok(bytes)
 }
 
+fn normalize_component_import_name(core_mod: &str) -> String {
+    match core_mod {
+        "wasi_snapshot_preview1" => "wasi-snapshot-preview1".to_string(),
+        other => other
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect(),
+    }
+}
+
 fn validate_wit_world(wit_dir: &Path) -> Result<(), String> {
-    let mut resolve = wit_parser::Resolve::default();
-    let (pkg_id, _sources) = resolve
-        .push_path(wit_dir)
-        .map_err(|e| format!("wit parse {}: {e}", wit_dir.display()))?;
-    let _world = resolve
-        .select_world(pkg_id, Some("adesh-http-client"))
-        .map_err(|e| format!("select world adesh-http-client: {e}"))?;
+    let _bundle = super::wit_abi::WitBundle::load(wit_dir, Some("adesh-http-client"))?;
     Ok(())
 }
 

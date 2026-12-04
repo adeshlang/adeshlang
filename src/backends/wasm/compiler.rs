@@ -59,6 +59,10 @@ struct CompilerContext<'a> {
     date_op_idx: Option<u32>,
     /// Phase 21.x host networking ABI indices (Fetch + WebSocket).
     net: Option<super::net_host::NetHostIndices>,
+    /// Optional WASI system imports (clock_time_get, random_get, proc_exit).
+    wasi_sys: super::wasi::WasiSysIndices,
+    /// Optional in-module free(ptr) function index (WASI free-list allocator).
+    free_idx: Option<u32>,
     /// Compile-time `http.request_new` builder state keyed by local/global name.
     http_builders: FastMap<String, HttpRequestBuilder>,
     /// When compiling an `async fn` body: coroutine frame plan + local indices.
@@ -1008,20 +1012,24 @@ fn gen_expr_f64(
                 }
             } else if let ExprKind::Get(target, method) = &callee.kind {
                 if let Some(op) = super::dates::method_op(method) {
-                    let index = ctx
-                        .date_op_idx
-                        .ok_or("Date methods require the env Date adapter")?;
-                    if method == "now" {
-                        out.push(0x44);
-                        out.extend(&0.0f64.to_le_bytes());
+                    if let Some(index) = ctx.date_op_idx {
+                        if method == "now" {
+                            out.push(0x44);
+                            out.extend(&0.0f64.to_le_bytes());
+                        } else {
+                            gen_expr_f64(target, out, ctx)?;
+                        }
+                        out.push(0x41);
+                        write_i32_leb(op, out);
+                        out.push(0x10);
+                        write_u32_leb(index, out);
+                        return Ok(None);
+                    } else if method == "now" && ctx.wasi_sys.clock_time_get.is_some() {
+                        emit_host_net_expr("__wasi_clock_now_ms", &[], out, ctx, true)?;
+                        return Ok(None);
                     } else {
-                        gen_expr_f64(target, out, ctx)?;
+                        return Err(format!("Date.{method} requires the env Date adapter (only Date.now() is supported on WASI)"));
                     }
-                    out.push(0x41);
-                    write_i32_leb(op, out);
-                    out.push(0x10);
-                    write_u32_leb(index, out);
-                    return Ok(None);
                 }
                 if emit_std_http_method(target, method, args, out, ctx, /*as_f64*/ true)? {
                     return Ok(None);
@@ -1616,7 +1624,8 @@ fn gen_expr_i32(
                     match ret_type {
                         Some(0x7F) => Ok(None),
                         Some(0x7C) => {
-                            out.push(0xAA); // i32.trunc_f64_s
+                            out.push(0xFC); // i32.trunc_sat_f64_s (never traps on > i32::MAX)
+                    out.push(0x02);
                             Ok(None)
                         }
                         Some(_) => Ok(None),
@@ -1955,7 +1964,8 @@ fn gen_expr_i32(
                                 out.push(0x2B); // f64.load
                                 out.push(0x03); // align 2^3 = 8
                                 out.push(0x00); // offset 0
-                                out.push(0xAA); // i32.trunc_f64_s
+                                out.push(0xFC); // i32.trunc_sat_f64_s (never traps on > i32::MAX)
+                    out.push(0x02);
                                 return Ok(Some(fi.type_name.clone()));
                             }
                         }
@@ -2361,7 +2371,7 @@ fn emit_wasm_file_write_str_call(
 fn add_wasm_string(st: &str, strings: &mut Vec<(String, u32)>, cur_off: &mut u32) {
     if !st.is_empty() && !strings.iter().any(|(x, _)| x == st) {
         strings.push((st.to_string(), *cur_off));
-        *cur_off += st.len() as u32;
+        *cur_off += st.len() as u32 + 1; // +1 guarantees trailing NUL for runtime strlen
     }
 }
 
@@ -3708,7 +3718,8 @@ fn emit_wasm_print_arg(
                     let scratch_i32 = *ctx.locals_i32.get("__scratch").ok_or("no __scratch")?;
                     out.push(0x20);
                     write_u32_leb(*idx, out);
-                    out.push(0xAA); // i32.trunc_f64_s
+                    out.push(0xFC); // i32.trunc_sat_f64_s (never traps on > i32::MAX)
+                    out.push(0x02);
                     out.push(0x21);
                     write_u32_leb(scratch_i32, out);
                     for (s, off) in ctx.strings.iter() {
@@ -5002,39 +5013,71 @@ pub(crate) fn compile_ast_to_file_with_abi(
     let uses_dates = prog.iter().any(super::dates::uses_dates);
     let imports_http = prog.iter().any(|s| stmt_imports_http_or_ws(s));
     let uses_http_host = imports_http || prog.iter().any(|s| stmt_uses_host_http(s));
+    let (mut uses_wasi_clock, uses_wasi_random, uses_wasi_exit) =
+        if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
+            scan_wasi_sys_usage(&prog)
+        } else {
+            (false, false, false)
+        };
     if uses_dates && matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
-        return Err(LangError::new(
-            ErrorKind::User,
-            "Date is not supported by the WASI Preview 1/2 adapter".into(),
-            0,
-            0,
-            "".into(),
-        ));
+        uses_wasi_clock = true;
     }
     let date_op_idx = (uses_dates && abi == WasmAbi::Env).then_some(5);
     // Env import indices: 0 print_f64, 1 print_str, 2 alloc, 3 concat2, 4 file_write_str,
     // optional date_op, optional net host ABI (14 imports).
     // WASI: 0 fd_write, optional net host at 1.., then in-module adapters.
+    let mut wasi_sys = super::wasi::WasiSysIndices::default();
+    let mut wasi_sys_count = 0u32;
+    if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
+        let mut next_imp = 1u32;
+        if uses_wasi_clock {
+            wasi_sys.clock_time_get = Some(next_imp);
+            next_imp += 1;
+            wasi_sys_count += 1;
+        }
+        if uses_wasi_random {
+            wasi_sys.random_get = Some(next_imp);
+            next_imp += 1;
+            wasi_sys_count += 1;
+        }
+        if uses_wasi_exit {
+            wasi_sys.proc_exit = Some(next_imp);
+            next_imp += 1;
+            wasi_sys_count += 1;
+        }
+        let _ = next_imp;
+    }
     let net_indices = if uses_http_host {
         let base = match abi {
             WasmAbi::Env => 5u32 + if uses_dates { 1 } else { 0 },
-            WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2 => 1u32,
+            WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2 => 1u32 + wasi_sys_count,
         };
         Some(super::net_host::NetHostIndices::from_base(base))
     } else {
         None
     };
     let mut wasi_abi = wasi_abi;
-    if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) && uses_http_host {
-        let shift = super::net_host::NET_IMPORT_COUNT;
-        wasi_abi.write += shift;
-        wasi_abi.alloc += shift;
-        wasi_abi.print_u64 += shift;
-        wasi_abi.print_frac += shift;
-        wasi_abi.print_f64 += shift;
-        wasi_abi.func_base += shift;
-        wasi_abi.malloc += shift;
+    if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
+        let shift = wasi_sys_count
+            + if uses_http_host {
+                super::net_host::NET_IMPORT_COUNT
+            } else {
+                0
+            };
+        if shift > 0 {
+            wasi_abi.write += shift;
+            wasi_abi.alloc += shift;
+            wasi_abi.print_u64 += shift;
+            wasi_abi.print_frac += shift;
+            wasi_abi.print_f64 += shift;
+            wasi_abi.cabi_realloc += shift;
+            wasi_abi.free += shift;
+            wasi_abi.func_base += shift;
+            wasi_abi.malloc += shift;
+        }
     }
+    let free_idx =
+        matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2).then_some(wasi_abi.free);
     let (print_f64_idx, print_str_idx, alloc_idx, file_write_idx, func_base) = match abi {
         WasmAbi::Env => (
             0,
@@ -5506,6 +5549,8 @@ pub(crate) fn compile_ast_to_file_with_abi(
     func_types.push((vec![0x7F; 5], Some(0x7F)));
     // 13: (i32×3)->i32 read_chunk
     func_types.push((vec![0x7F; 3], Some(0x7F)));
+    // 14: (i32, i64, i32)->i32 WASI clock_time_get
+    func_types.push((vec![0x7F, 0x7E, 0x7F], Some(0x7F)));
     let mut func_type_map: FastMap<(Vec<u8>, Option<u8>), u32> = FastMap::default();
     for (i, t) in func_types.iter().enumerate() {
         func_type_map.insert((t.0.clone(), t.1), i as u32);
@@ -5748,15 +5793,15 @@ pub(crate) fn compile_ast_to_file_with_abi(
     }
     if !strings.iter().any(|(x, _)| x == " ") {
         strings.push((" ".into(), cur_off));
-        cur_off += 1;
+        cur_off += 2;
     }
     if !strings.iter().any(|(x, _)| x == "\n") {
         strings.push(("\n".into(), cur_off));
-        cur_off += 1;
+        cur_off += 2;
     }
     if !strings.iter().any(|(x, _)| x == "true") {
         strings.push(("true".into(), cur_off));
-        cur_off += 4;
+        cur_off += 5;
     }
     if uses_http_host {
         for lit in [
@@ -5764,27 +5809,27 @@ pub(crate) fn compile_ast_to_file_with_abi(
         ] {
             if !strings.iter().any(|(x, _)| x == lit) {
                 strings.push((lit.to_string(), cur_off));
-                cur_off += lit.len() as u32;
+                cur_off += lit.len() as u32 + 1;
             }
         }
     }
     if !strings.iter().any(|(x, _)| x == "false") {
         strings.push(("false".into(), cur_off));
-        cur_off += 5;
+        cur_off += 6;
     }
     if !strings.iter().any(|(x, _)| x == "null") {
         strings.push(("null".into(), cur_off));
-        cur_off += 4;
+        cur_off += 5;
     }
     if !strings.iter().any(|(x, _)| x == "object") {
         strings.push(("object".into(), cur_off));
-        cur_off += 6;
+        cur_off += 7;
     }
     if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
         for literal in ["NaN", "Infinity", "-Infinity", "-", "."] {
             if !strings.iter().any(|(x, _)| x == literal) {
                 strings.push((literal.to_string(), cur_off));
-                cur_off += literal.len() as u32;
+                cur_off += literal.len() as u32 + 1;
             }
         }
     }
@@ -6166,6 +6211,8 @@ pub(crate) fn compile_ast_to_file_with_abi(
             file_write_idx,
             date_op_idx,
             net: net_indices,
+            wasi_sys,
+            free_idx,
             http_builders: FastMap::default(),
             async_coro: match (&async_plan, coro_frame_local, coro_state_local) {
                 (Some(plan), Some(frame_local), Some(state_local)) => Some(AsyncCoroEmit {
@@ -6233,6 +6280,8 @@ pub(crate) fn compile_ast_to_file_with_abi(
         file_write_idx,
         date_op_idx,
         net: net_indices,
+        wasi_sys,
+        free_idx,
         http_builders: FastMap::default(),
         async_coro: None,
         async_fns: &async_fns,
@@ -6291,8 +6340,14 @@ pub(crate) fn compile_ast_to_file_with_abi(
     bytes.extend(encode_type_section(&func_types));
     match abi {
         WasmAbi::Env => bytes.extend(encode_import_section_ex(uses_dates, uses_http_host)),
-        WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2 => bytes
-            .extend(crate::backends::wasm::encoder::encode_wasi_import_section_ex(uses_http_host)),
+        WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2 => bytes.extend(
+            crate::backends::wasm::encoder::encode_wasi_import_section_full(
+                uses_http_host,
+                uses_wasi_clock,
+                uses_wasi_random,
+                uses_wasi_exit,
+            ),
+        ),
     }
     let mut all_func_types = Vec::new();
     if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
@@ -6306,7 +6361,14 @@ pub(crate) fn compile_ast_to_file_with_abi(
         bytes.extend(encode_global_section(heap_start));
     }
     let main_index = func_base + function_section_types.len() as u32;
-    bytes.extend(encode_export_section(main_index, 2, true));
+    let cabi_realloc_idx = matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2)
+        .then_some(wasi_abi.cabi_realloc);
+    bytes.extend(encode_export_section_ex(
+        main_index,
+        2,
+        cabi_realloc_idx,
+        true,
+    ));
     let mut all_code: Vec<(u32, u32, u32, Vec<u8>)> = Vec::new();
     if let Some(lits) = wasi_lits {
         all_code.extend(wasi::adapter_bodies(wasi_abi, lits));
@@ -6404,6 +6466,19 @@ fn wasm_arg_str(ctx: &CompilerContext, arg: Option<&Expr>, what: &str) -> Result
     let a = arg.ok_or_else(|| format!("{what} requires a string argument"))?;
     match &a.kind {
         ExprKind::Literal(Value::Str(s)) => Ok(s.clone()),
+        ExprKind::Variable(vname) => {
+            if let Some((off, len)) = ctx.str_vars.get(vname) {
+                if let Some((s, _)) = ctx
+                    .strings
+                    .iter()
+                    .find(|(s, o)| *o == *off && s.len() as u32 == *len)
+                {
+                    return Ok(s.clone());
+                }
+            }
+            format_static_val_for_wasm_env(a, ctx.var_values)
+                .ok_or_else(|| format!("{what} requires a string literal argument"))
+        }
         _ => format_static_val_for_wasm_env(a, ctx.var_values)
             .ok_or_else(|| format!("{what} requires a string literal argument")),
     }
@@ -6428,6 +6503,55 @@ fn emit_str_ptr_len(
     let off = wasm_str_off(ctx, s, what)?;
     emit_i32_const(out, off as i32);
     emit_i32_const(out, s.len() as i32);
+    Ok(())
+}
+
+fn emit_expr_str_ptr_len(
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    arg: Option<&Expr>,
+    what: &str,
+) -> Result<(), String> {
+    if let Ok(s) = wasm_arg_str(ctx, arg, what) {
+        return emit_str_ptr_len(out, ctx, &s, what);
+    }
+    let expr = arg.ok_or_else(|| format!("{what} requires a string argument"))?;
+    emit_i32_const(out, HOST_PTR_SLOT);
+    gen_expr_i32(expr, out, ctx)?;
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, HOST_LEN_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_load_slot(out, HOST_PTR_SLOT);
+    emit_i32_const(out, 0);
+    out.push(0x47); // i32.ne
+    out.push(0x04); // if
+    out.push(0x40);
+    out.push(0x02); // block
+    out.push(0x40);
+    out.push(0x03); // loop
+    out.push(0x40);
+    emit_i32_load_slot(out, HOST_PTR_SLOT);
+    emit_i32_load_slot(out, HOST_LEN_SLOT);
+    out.push(0x6A); // i32.add
+    out.push(0x2D); // i32.load8_u
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x45); // i32.eqz
+    out.push(0x0D); // br_if 1
+    write_u32_leb(1, out);
+    emit_i32_const(out, HOST_LEN_SLOT);
+    emit_i32_load_slot(out, HOST_LEN_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C); // br 0
+    write_u32_leb(0, out);
+    out.push(0x0B); // end loop
+    out.push(0x0B); // end block
+    out.push(0x0B); // end if
+    emit_i32_load_slot(out, HOST_PTR_SLOT);
+    emit_i32_load_slot(out, HOST_LEN_SLOT);
     Ok(())
 }
 
@@ -6656,6 +6780,12 @@ fn emit_async_fn_state_machine(
 
     out.push(0x0B); // end loop
     out.push(0x0B); // end done
+
+    if let Some(free_idx) = ctx.free_idx {
+        out.push(0x20); // local.get frame_local
+        write_u32_leb(frame_local, out);
+        emit_call(out, free_idx);
+    }
 
     if ret_type.is_some() && !out.ends_with(&[0x0F]) {
         if ret_type == Some(0x7F) {
@@ -6923,10 +7053,39 @@ fn emit_coro_await_stmt(
     write_u32_leb(state_local, out);
     out.push(0x0B); // end if
 
-    // Self-driving SM: block until the host handle is ready (poll-until-ready),
-    // then bind and advance. Yielding pending back through the drive loop remains
-    // available for future host-driven poll; sync/e2e uses blocking poll here.
-    emit_http_poll_until_ready(out, ctx)?;
+    // Self-driving SM: poll frame.handle directly (safe across nested async calls)
+    // until ready or cancelled/error (<0), then bind and advance.
+    {
+        let net = ctx.net.ok_or_else(|| {
+            "WASM-NET-E004: await HTTP requires host networking bridge".to_string()
+        })?;
+        out.push(0x03); // loop
+        out.push(0x40); // void
+        out.push(0x20); // local.get frame_local
+        write_u32_leb(frame_local, out);
+        emit_i32_const(out, super::async_sm::FRAME_OFF_HANDLE as i32);
+        out.push(0x6A);
+        out.push(0x28); // i32.load
+        out.push(0x02);
+        out.push(0x00);
+        emit_call(out, net.http_poll);
+        emit_i32_const(out, 0);
+        out.push(0x46); // i32.eq (0 = pending)
+        out.push(0x04); // if
+        out.push(0x40);
+        out.push(0x0C); // br 1 -> loop
+        write_u32_leb(1, out);
+        out.push(0x0B); // end if
+        out.push(0x0B); // end loop
+        // Leave handle on stack
+        out.push(0x20);
+        write_u32_leb(frame_local, out);
+        emit_i32_const(out, super::async_sm::FRAME_OFF_HANDLE as i32);
+        out.push(0x6A);
+        out.push(0x28); // i32.load
+        out.push(0x02);
+        out.push(0x00);
+    }
     // Handle is on stack from poll_until_ready.
     if let Some(name) = bind_name {
         if let Some(&idx) = ctx.locals_i32.get(&name) {
@@ -7022,31 +7181,31 @@ fn emit_coro_start_http(
                 "__host_http_request_start"
                 | "__host_http_get_async"
                 | "__host_http_request_async" => {
-                    let (method, url, body, headers) = if name == "__host_http_get_async" {
-                        (
-                            "GET".to_string(),
-                            wasm_arg_str(ctx, args.first(), name)?,
-                            String::new(),
-                            String::new(),
-                        )
+                    let net = ctx.net.ok_or_else(|| {
+                        "WASM-NET-E004: host HTTP ABI requires Env/WASI net host bridge".to_string()
+                    })?;
+                    if name == "__host_http_get_async" {
+                        emit_str_ptr_len(out, ctx, "GET", name)?;
+                        emit_expr_str_ptr_len(out, ctx, args.first(), name)?;
+                        emit_str_ptr_len(out, ctx, "", name)?;
+                        emit_str_ptr_len(out, ctx, "", name)?;
                     } else {
-                        let method = wasm_arg_str(ctx, args.first(), name)?;
-                        let url = wasm_arg_str(ctx, args.get(1), name)?;
-                        let body = if args.len() >= 3 {
-                            wasm_arg_str(ctx, args.get(2), name)?
+                        emit_expr_str_ptr_len(out, ctx, args.first(), name)?;
+                        emit_expr_str_ptr_len(out, ctx, args.get(1), name)?;
+                        if args.len() >= 4 {
+                            emit_expr_str_ptr_len(out, ctx, args.get(3), name)?;
                         } else {
-                            String::new()
-                        };
-                        let headers = if args.len() >= 4 {
-                            wasm_arg_str(ctx, args.get(3), name)?
+                            emit_str_ptr_len(out, ctx, "", name)?;
+                        }
+                        if args.len() >= 3 {
+                            emit_expr_str_ptr_len(out, ctx, args.get(2), name)?;
                         } else {
-                            String::new()
-                        };
-                        (method, url, body, headers)
-                    };
-                    return emit_http_request_call_ex(
-                        out, ctx, &method, &url, &headers, &body, 30_000, true,
-                    );
+                            emit_str_ptr_len(out, ctx, "", name)?;
+                        }
+                    }
+                    emit_i32_const(out, 30_000);
+                    emit_call(out, net.http_request_start);
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -7206,7 +7365,7 @@ fn emit_store_handle_from_request(
     Ok(())
 }
 
-/// Lower Phase 21.x host net builtins. Returns Ok(true) if handled.
+/// Lower Phase 21.x host net builtins + Phase 22.2 WASI system builtins. Returns Ok(true) if handled.
 fn emit_host_net_expr(
     name: &str,
     args: &[Expr],
@@ -7214,6 +7373,78 @@ fn emit_host_net_expr(
     ctx: &mut CompilerContext,
     as_f64: bool,
 ) -> Result<bool, String> {
+    match name {
+        "__wasi_clock_now_ms" => {
+            let clk = ctx.wasi_sys.clock_time_get.ok_or_else(|| {
+                "WASI-SYS-E001: __wasi_clock_now_ms requires a WASI target".to_string()
+            })?;
+            // clock_time_get(clock_id=0 realtime, precision=0i64, out_ptr=128) -> errno
+            emit_i32_const(out, 0);
+            out.push(0x42); // i64.const 0
+            out.push(0x00);
+            emit_i32_const(out, 128);
+            emit_call(out, clk);
+            out.push(0x1A); // drop errno
+            // load i64 nanoseconds at 128, divide by 1_000_000 -> ms
+            emit_i32_const(out, 128);
+            out.push(0x29); // i64.load
+            out.push(0x03);
+            out.push(0x00);
+            out.push(0x42); // i64.const 1_000_000
+            super::wasi::write_i64_leb(1_000_000, out);
+            out.push(0x80); // i64.div_u
+            if as_f64 {
+                out.push(0xBA); // f64.convert_i64_u
+            } else {
+                out.push(0xA7); // i32.wrap_i64
+            }
+            return Ok(true);
+        }
+        "__wasi_random_u32" => {
+            let rnd = ctx.wasi_sys.random_get.ok_or_else(|| {
+                "WASI-SYS-E002: __wasi_random_u32 requires a WASI target".to_string()
+            })?;
+            // random_get(buf=136, len=4) -> errno
+            emit_i32_const(out, 136);
+            emit_i32_const(out, 4);
+            emit_call(out, rnd);
+            out.push(0x1A); // drop errno
+            emit_i32_const(out, 136);
+            out.push(0x28); // i32.load
+            out.push(0x02);
+            out.push(0x00);
+            if as_f64 {
+                out.push(0xB8); // f64.convert_i32_u
+            }
+            return Ok(true);
+        }
+        "__wasi_exit" => {
+            let exit_fn = ctx
+                .wasi_sys
+                .proc_exit
+                .ok_or_else(|| "WASI-SYS-E003: __wasi_exit requires a WASI target".to_string())?;
+            if let Some(a) = args.first() {
+                if as_f64 {
+                    gen_expr_f64(a, out, ctx)?;
+                    out.push(0xAA);
+                } else {
+                    gen_expr_i32(a, out, ctx)?;
+                }
+            } else {
+                emit_i32_const(out, 0);
+            }
+            emit_call(out, exit_fn);
+            if as_f64 {
+                out.push(0x44);
+                out.extend(&0f64.to_bits().to_le_bytes());
+            } else {
+                emit_i32_const(out, 0);
+            }
+            return Ok(true);
+        }
+        _ => {}
+    }
+
     let Some(net) = ctx.net else {
         if matches!(
             name,
@@ -7232,7 +7463,9 @@ fn emit_host_net_expr(
                 | "__host_http_cancel"
                 | "__host_ws_connect"
                 | "__host_ws_send"
+                | "__host_ws_send_binary"
                 | "__host_ws_recv"
+                | "__host_ws_recv_binary"
                 | "__host_ws_close"
         ) {
             return Err(format!(
@@ -7334,24 +7567,29 @@ fn emit_host_net_expr(
             Ok(true)
         }
         "__host_ws_connect" => {
-            let url = wasm_arg_str(ctx, args.first(), name)?;
-            emit_str_ptr_len(out, ctx, &url, name)?;
+            emit_expr_str_ptr_len(out, ctx, args.first(), name)?;
             emit_call(out, net.ws_connect);
             if as_f64 {
                 out.push(0xB7);
             }
             Ok(true)
         }
-        "__host_ws_send" => {
-            let msg = wasm_arg_str(ctx, args.get(1), name)?;
+        "__host_ws_send" | "__host_ws_send_binary" => {
             if as_f64 {
                 gen_expr_f64(&args[0], out, ctx)?;
                 out.push(0xAA);
             } else {
                 gen_expr_i32(&args[0], out, ctx)?;
             }
-            emit_str_ptr_len(out, ctx, &msg, name)?;
-            emit_i32_const(out, 0); // flags
+            emit_expr_str_ptr_len(out, ctx, args.get(1), name)?;
+            emit_i32_const(
+                out,
+                if name == "__host_ws_send_binary" {
+                    1
+                } else {
+                    0
+                },
+            ); // flags
             emit_call(out, net.ws_send_text);
             if as_f64 {
                 out.push(0xB7);
@@ -7377,27 +7615,32 @@ fn emit_host_net_expr(
         }
 
         "__host_http_request_start" | "__host_http_request_async" => {
-            let method = wasm_arg_str(ctx, args.first(), name)?;
-            let url = wasm_arg_str(ctx, args.get(1), name)?;
-            let body = if args.len() >= 3 {
-                wasm_arg_str(ctx, args.get(2), name)?
+            emit_expr_str_ptr_len(out, ctx, args.first(), name)?;
+            emit_expr_str_ptr_len(out, ctx, args.get(1), name)?;
+            if args.len() >= 4 {
+                emit_expr_str_ptr_len(out, ctx, args.get(3), name)?;
             } else {
-                String::new()
-            };
-            let headers = if args.len() >= 4 {
-                wasm_arg_str(ctx, args.get(3), name)?
+                emit_str_ptr_len(out, ctx, "", name)?;
+            }
+            if args.len() >= 3 {
+                emit_expr_str_ptr_len(out, ctx, args.get(2), name)?;
             } else {
-                String::new()
-            };
-            emit_http_request_call_ex(out, ctx, &method, &url, &headers, &body, 30_000, true)?;
+                emit_str_ptr_len(out, ctx, "", name)?;
+            }
+            emit_i32_const(out, 30_000);
+            emit_call(out, net.http_request_start);
             if as_f64 {
                 out.push(0xB7);
             }
             Ok(true)
         }
         "__host_http_get_async" => {
-            let url = wasm_arg_str(ctx, args.first(), name)?;
-            emit_http_request_call_ex(out, ctx, "GET", &url, "", "", 30_000, true)?;
+            emit_str_ptr_len(out, ctx, "GET", name)?;
+            emit_expr_str_ptr_len(out, ctx, args.first(), name)?;
+            emit_str_ptr_len(out, ctx, "", name)?;
+            emit_str_ptr_len(out, ctx, "", name)?;
+            emit_i32_const(out, 30_000);
+            emit_call(out, net.http_request_start);
             if as_f64 {
                 out.push(0xB7);
             }
@@ -7439,7 +7682,7 @@ fn emit_host_net_expr(
             }
             Ok(true)
         }
-        "__host_http_body" | "__host_ws_recv" => {
+        "__host_http_body" | "__host_ws_recv" | "__host_ws_recv_binary" => {
             // Body/recv as numeric expr → length only; use print(...) for content.
             if name == "__host_http_body" {
                 if as_f64 {
@@ -7449,6 +7692,21 @@ fn emit_host_net_expr(
                     gen_expr_i32(&args[0], out, ctx)?;
                 }
                 emit_call(out, net.http_body_len);
+            } else if name == "__host_ws_recv_binary" {
+                emit_i32_const(out, HOST_PTR_SLOT);
+                emit_i32_const(out, 65536);
+                emit_call(out, ctx.alloc_idx);
+                emit_i32_store_to_slot_from_stack_value(out);
+                if as_f64 {
+                    gen_expr_f64(&args[0], out, ctx)?;
+                    out.push(0xAA);
+                } else {
+                    gen_expr_i32(&args[0], out, ctx)?;
+                }
+                emit_i32_load_slot(out, HOST_PTR_SLOT);
+                emit_i32_const(out, 65536);
+                emit_i32_const(out, 1); // flags=1 binary
+                emit_call(out, net.ws_recv_text);
             } else {
                 emit_i32_const(out, 0);
             }
@@ -7610,8 +7868,6 @@ fn is_ws_unsupported_server_method(method: &str) -> bool {
             | "connect_tls_file"
             | "send_ping"
             | "send_pong"
-            | "send_binary"
-            | "recv_binary"
     )
 }
 
@@ -7657,7 +7913,9 @@ fn emit_std_ws_method(
             )
         }
         "send_text" | "send" => emit_host_net_expr("__host_ws_send", args, out, ctx, as_f64),
+        "send_binary" => emit_host_net_expr("__host_ws_send_binary", args, out, ctx, as_f64),
         "recv_text" | "recv" => emit_host_net_expr("__host_ws_recv", args, out, ctx, as_f64),
+        "recv_binary" => emit_host_net_expr("__host_ws_recv_binary", args, out, ctx, as_f64),
         "close" => emit_host_net_expr("__host_ws_close", args, out, ctx, as_f64),
         other => Err(format!(
             "WASM-NET-E004: ws.{other} is not lowered on WASM host ABI"
@@ -7755,6 +8013,9 @@ fn emit_std_http_method_ex(
             emit_host_net_expr("__host_http_body_len", args, out, ctx, as_f64)
         }
         "response_close" => emit_host_net_expr("__host_http_free", args, out, ctx, as_f64),
+        "cancel" | "request_cancel" => {
+            emit_host_net_expr("__host_http_cancel", args, out, ctx, as_f64)
+        }
         "response_header" => {
             let net = ctx.net.unwrap();
             let name = wasm_arg_str(ctx, args.get(1), "http.response_header")?;
@@ -7932,6 +8193,74 @@ fn stmt_imports_http_or_ws(s: &Stmt) -> bool {
         StmtKind::Block(bs) => bs.iter().any(stmt_imports_http_or_ws),
         _ => false,
     }
+}
+
+fn scan_wasi_sys_usage(prog: &[Stmt]) -> (bool, bool, bool) {
+    fn expr_scan(e: &Expr, clk: &mut bool, rnd: &mut bool, ext: &mut bool) {
+        match &e.kind {
+            ExprKind::Call(callee, args, _) => {
+                if let ExprKind::Variable(n) = &callee.kind {
+                    match n.as_str() {
+                        "__wasi_clock_now_ms" => *clk = true,
+                        "__wasi_random_u32" => *rnd = true,
+                        "__wasi_exit" => *ext = true,
+                        _ => {}
+                    }
+                }
+                expr_scan(callee, clk, rnd, ext);
+                for a in args {
+                    expr_scan(a, clk, rnd, ext);
+                }
+            }
+            ExprKind::Binary(l, _, r) | ExprKind::Logical(l, _, r) => {
+                expr_scan(l, clk, rnd, ext);
+                expr_scan(r, clk, rnd, ext);
+            }
+            ExprKind::Unary(_, i) | ExprKind::Grouping(i) | ExprKind::Await(i) => {
+                expr_scan(i, clk, rnd, ext);
+            }
+            ExprKind::Assign(_, r) | ExprKind::AssignOp(_, _, r) => expr_scan(r, clk, rnd, ext),
+            _ => {}
+        }
+    }
+    fn stmt_scan(s: &Stmt, clk: &mut bool, rnd: &mut bool, ext: &mut bool) {
+        match &s.kind {
+            StmtKind::ExprStmt(e) | StmtKind::Return(Some(e)) => expr_scan(e, clk, rnd, ext),
+            StmtKind::Let(_, Some(e), ..) => expr_scan(e, clk, rnd, ext),
+            StmtKind::Block(b) => {
+                for st in b {
+                    stmt_scan(st, clk, rnd, ext);
+                }
+            }
+            StmtKind::Function(f, _) => {
+                for st in f.body.iter() {
+                    stmt_scan(st, clk, rnd, ext);
+                }
+            }
+            StmtKind::If {
+                cond,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                expr_scan(cond, clk, rnd, ext);
+                stmt_scan(then_branch, clk, rnd, ext);
+                if let Some(el) = else_branch {
+                    stmt_scan(el, clk, rnd, ext);
+                }
+            }
+            StmtKind::While { cond, body, .. } => {
+                expr_scan(cond, clk, rnd, ext);
+                stmt_scan(body, clk, rnd, ext);
+            }
+            _ => {}
+        }
+    }
+    let (mut clk, mut rnd, mut ext) = (false, false, false);
+    for s in prog {
+        stmt_scan(s, &mut clk, &mut rnd, &mut ext);
+    }
+    (clk, rnd, ext)
 }
 
 fn stmt_uses_host_http(s: &Stmt) -> bool {

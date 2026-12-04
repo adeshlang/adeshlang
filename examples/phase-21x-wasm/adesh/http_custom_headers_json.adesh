@@ -1,0 +1,16 @@
+// Target: Browser WASM Env
+// Purpose: HTTP POST with JSON body and custom headers
+// Expected: status=200
+
+import "std:http" as http;
+
+fn main() {
+    let resp = http.post(
+        "data:application/json,{\"ok\":true}",
+        "{\"hello\":\"adesh\"}",
+        "content-type: application/json\r\nx-adesh-client: phase22"
+    );
+    print("status=");
+    print(http.response_status(resp));
+    let _ = http.response_close(resp);
+}

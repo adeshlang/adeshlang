@@ -1,0 +1,28 @@
+// Target: Browser WASM Env
+// Purpose: Nested async fn calls returning values across awaits
+// Expected: total=400
+
+async fn get_status(which: i32) -> i32 {
+    if (which == 1) {
+        let h1 = await __host_http_request_start("GET", "data:text/plain,one");
+        let s1 = __host_http_status(h1);
+        let _ = __host_http_free(h1);
+        return s1;
+    }
+    let h2 = await __host_http_request_start("GET", "data:text/plain,two");
+    let s2 = __host_http_status(h2);
+    let _ = __host_http_free(h2);
+    return s2;
+}
+
+async fn sum_two() -> i32 {
+    let a = await get_status(1);
+    let b = await get_status(2);
+    return a + b;
+}
+
+async fn main() {
+    let total = await sum_two();
+    print("total=");
+    print(total);
+}

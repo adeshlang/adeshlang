@@ -1,0 +1,10 @@
+// Target: WASI Preview 2 (wasm32-wasi-preview2)
+// Purpose: WASI Preview 2 Component with run() export and host HTTP
+// Expected: p2-status=200
+
+async fn main() {
+    let h = await __host_http_request_start("GET", "data:text/plain,p2-ok");
+    print("p2-status=");
+    print(__host_http_status(h));
+    let _ = __host_http_free(h);
+}

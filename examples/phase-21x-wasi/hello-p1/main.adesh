@@ -1,0 +1,8 @@
+// Target: WASI Preview 1 (wasm32-unknown-wasi)
+// Purpose: WASI Preview 1 hello world + float/int formatting via fd_write
+// Expected: hello-wasi-p1 sum=42
+
+fn main() {
+    print("hello-wasi-p1 sum=");
+    print(40 + 2);
+}

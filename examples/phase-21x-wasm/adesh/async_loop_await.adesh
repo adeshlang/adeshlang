@@ -1,0 +1,23 @@
+// Target: Browser WASM Env
+// Purpose: async fn with await inside while loop and conditional branch
+// Expected: count=3
+
+async fn fetch_in_loop(n: i32) -> i32 {
+    let i = 0;
+    let ok = 0;
+    while (i < n) {
+        let h = await __host_http_request_start("GET", "data:text/plain,loop-ok");
+        if (__host_http_status(h) == 200) {
+            ok = ok + 1;
+        }
+        let _ = __host_http_free(h);
+        i = i + 1;
+    }
+    return ok;
+}
+
+async fn main() {
+    let c = await fetch_in_loop(3);
+    print("count=");
+    print(c);
+}

@@ -68,6 +68,8 @@ function curlRequest({ url, method, headers, body, timeoutMs }) {
     '-S',
     '-L',
     '--http1.1',
+    '--noproxy',
+    '127.0.0.1,localhost,::1',
     '-X',
     method || 'GET',
     '-D',

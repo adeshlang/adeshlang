@@ -14,10 +14,50 @@ use crate::parsing::ast::{Expr, ExprKind, Stmt, StmtKind};
 pub const FRAME_OFF_STATE: u32 = 0;
 pub const FRAME_OFF_HANDLE: u32 = 4;
 pub const FRAME_OFF_RESULT: u32 = 8;
+pub const FRAME_OFF_FLAGS: u32 = 12;
 pub const FRAME_HEADER_SIZE: u32 = 16;
 
 pub const POLL_PENDING: i32 = 0;
 pub const POLL_READY: i32 = 1;
+pub const POLL_ERROR: i32 = -1;
+pub const POLL_CANCELLED: i32 = -2;
+
+pub const FRAME_FLAG_CANCELLED: i32 = 1;
+pub const FRAME_FLAG_ERROR: i32 = 2;
+
+/// Lifecycle state of a WASM future.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FutureState {
+    Pending,
+    Ready,
+    Error(i32),
+    Cancelled,
+}
+
+impl FutureState {
+    pub fn from_poll_code(code: i32) -> Self {
+        match code {
+            0 => Self::Pending,
+            1 => Self::Ready,
+            -2 => Self::Cancelled,
+            other => Self::Error(other),
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        !matches!(self, Self::Pending)
+    }
+
+    /// Transition to a new state, rejecting illegal transitions from terminal states.
+    pub fn transition(self, next: Self) -> Result<Self, String> {
+        if self.is_terminal() {
+            return Err(format!(
+                "WASM-ASYNC-E002: illegal future transition from terminal state {self:?} to {next:?}"
+            ));
+        }
+        Ok(next)
+    }
+}
 
 /// One await suspension discovered in an async body.
 #[derive(Debug, Clone)]

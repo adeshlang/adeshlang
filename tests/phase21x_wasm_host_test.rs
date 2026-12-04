@@ -260,3 +260,37 @@ fn browser_env_refuses_raw_tcp_with_wasm_net_e001() {
         "expected WASM-NET-E001, got:\n{combined}"
     );
 }
+
+#[test]
+fn failure_injection_and_handle_lifecycle_passes() {
+    let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+    let node_modules = wasm_dir.join("node_modules");
+    let status = Command::new("node")
+        .arg("host/failure_injection_test.mjs")
+        .current_dir(&wasm_dir)
+        .env("NODE_PATH", node_modules.display().to_string())
+        .status()
+        .expect("node failure_injection_test.mjs");
+    assert!(status.success(), "failure_injection_test.mjs must pass");
+}
+
+#[test]
+fn examples_certification_passes() {
+    let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+    let node_modules = wasm_dir.join("node_modules");
+    let exe = if cfg!(windows) { "adesh.exe" } else { "adesh" };
+    let adesh = repo_root().join("target/debug").join(exe);
+    assert!(
+        adesh.exists(),
+        "adesh binary not built at {}",
+        adesh.display()
+    );
+    let status = Command::new("node")
+        .arg("host/certify_examples.mjs")
+        .current_dir(&wasm_dir)
+        .env("ADESH", adesh.display().to_string())
+        .env("NODE_PATH", node_modules.display().to_string())
+        .status()
+        .expect("node certify_examples.mjs");
+    assert!(status.success(), "certify_examples.mjs must pass");
+}

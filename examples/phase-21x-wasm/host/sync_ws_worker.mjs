@@ -42,20 +42,23 @@ try {
     const buf = Buffer.isBuffer(data)
       ? data
       : Buffer.from(isBinary ? data : String(data));
-    console.error('[ws_worker] message', buf.toString(), 'recvWaiting=', recvWaiting);
     if (recvWaiting) {
       recvWaiting = false;
       deliver(buf);
     } else {
+      if (queue.length >= 1024) queue.shift(); // bounded receive buffer
       queue.push(buf);
     }
   });
 
   parentPort.on('message', (msg) => {
     try {
-      console.error('[ws_worker] op', msg.op, 'readyState', sock.readyState);
       if (msg.op === 'send') {
-        sock.send(msg.text);
+        if (msg.binary && msg.data) {
+          sock.send(Buffer.from(msg.data));
+        } else {
+          sock.send(msg.text);
+        }
         return;
       }
       if (msg.op === 'recv') {
