@@ -6748,6 +6748,40 @@ fn emit_coro_restore_locals(
     Ok(())
 }
 
+/// Emit a non-await statement that was (incorrectly) registered as an await site,
+/// then spill live locals and advance state so the drive loop cannot spin forever.
+fn emit_coro_compound_site(
+    stmt: &Stmt,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    state_idx: usize,
+    plan: &super::async_sm::WasmAsyncPlan,
+) -> Result<(), String> {
+    gen_stmt(stmt, out, ctx, None)?;
+    let site = plan.await_sites.get(state_idx);
+    let live: Vec<String> = if let Some(site) = site {
+        let mut names = site.live_locals.clone();
+        for (name, _) in &plan.frame_slots {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    } else {
+        plan.frame_slots.iter().map(|(n, _)| n.clone()).collect()
+    };
+    emit_coro_spill_locals(out, ctx, plan, &live)?;
+    let state_local = ctx
+        .async_coro
+        .as_ref()
+        .map(|c| c.state_local)
+        .ok_or_else(|| "compound site without coro".to_string())?;
+    emit_i32_const(out, (state_idx + 1) as i32);
+    out.push(0x21);
+    write_u32_leb(state_local, out);
+    Ok(())
+}
+
 /// Handle `let x = await <http>` / `await <http>` inside an async SM segment.
 fn emit_coro_await_stmt(
     stmt: &Stmt,
@@ -6761,24 +6795,26 @@ fn emit_coro_await_stmt(
             if let ExprKind::Await(inner) = &init.kind {
                 (Some(name.clone()), inner.as_ref())
             } else {
-                return gen_stmt(stmt, out, ctx, None);
+                // Non-await let mistakenly marked as a site — emit then advance.
+                return emit_coro_compound_site(stmt, out, ctx, state_idx, plan);
             }
         }
         StmtKind::ExprStmt(e) => {
             if let ExprKind::Await(inner) = &e.kind {
                 (None, inner.as_ref())
             } else {
-                return gen_stmt(stmt, out, ctx, None);
+                return emit_coro_compound_site(stmt, out, ctx, state_idx, plan);
             }
         }
         StmtKind::Return(Some(e)) => {
             if let ExprKind::Await(inner) = &e.kind {
                 (None, inner.as_ref())
             } else {
-                return gen_stmt(stmt, out, ctx, None);
+                return emit_coro_compound_site(stmt, out, ctx, state_idx, plan);
             }
         }
-        _ => return gen_stmt(stmt, out, ctx, None),
+        // while / if / block: never leave state stuck (hang) if planning mis-marked them.
+        _ => return emit_coro_compound_site(stmt, out, ctx, state_idx, plan),
     };
 
     let site = plan
@@ -6814,14 +6850,14 @@ fn emit_coro_await_stmt(
                     }
                     out.push(0x10);
                     write_u32_leb(fidx, out);
-                    if let Some(name) = bind_name {
-                        if let Some(&idx) = ctx.locals_f64.get(&name) {
+                    if let Some(ref name) = bind_name {
+                        if let Some(&idx) = ctx.locals_f64.get(name) {
                             if ret == Some(0x7F) {
                                 out.push(0xB7);
                             }
                             out.push(0x21);
                             write_u32_leb(idx, out);
-                        } else if let Some(&idx) = ctx.locals_i32.get(&name) {
+                        } else if let Some(&idx) = ctx.locals_i32.get(name) {
                             if ret == Some(0x7C) {
                                 out.push(0xAA);
                             }
@@ -6830,6 +6866,9 @@ fn emit_coro_await_stmt(
                         } else if ret.is_some() {
                             out.push(0x1A);
                         }
+                        // Spill the await binding so the next state's restore does not
+                        // clobber it with a stale/zero frame slot (parity was printing 0).
+                        emit_coro_spill_locals(out, ctx, plan, std::slice::from_ref(name))?;
                     } else if ret.is_some() {
                         out.push(0x1A);
                     }

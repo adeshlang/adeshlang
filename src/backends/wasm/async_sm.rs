@@ -88,13 +88,21 @@ fn stmt_await_inner(stmt: &Stmt) -> Option<&Expr> {
 }
 
 /// Analyze an async function body for await suspension points.
+///
+/// Only **top-level** await statements become SM resume sites. Awaits nested
+/// inside `while` / `if` / blocks are *not* sites: registering the enclosing
+/// control-flow statement as a site caused the drive loop to re-enter the same
+/// state forever (never advancing), which hung WASM parity tests. Nested
+/// `await async_fn(...)` calls are self-driving and compile as ordinary calls
+/// via `gen_stmt` / `emit_await_host_http`; nested host HTTP awaits use the
+/// blocking poll path in that same emitter.
 pub fn plan_wasm_async(
     params: &[(String, Option<Expr>, Option<String>)],
     body: &[Stmt],
 ) -> WasmAsyncPlan {
     let mut await_sites = Vec::new();
     for (stmt_index, stmt) in body.iter().enumerate() {
-        if stmt_await_inner(stmt).is_some() || stmt_contains_nested_await(stmt) {
+        if stmt_await_inner(stmt).is_some() {
             let mut live = declared_before(body, stmt_index);
             // Parameters are always candidates to spill.
             for (p, _, _) in params {
@@ -150,6 +158,9 @@ pub fn plan_wasm_async(
     }
 }
 
+/// Retained for future loop-aware SM lowering / diagnostics (nested awaits are
+/// intentionally not SM sites today — see `plan_wasm_async`).
+#[allow(dead_code)]
 fn stmt_contains_nested_await(stmt: &Stmt) -> bool {
     match &stmt.kind {
         StmtKind::Let(_, Some(init), _, _, _, _) => expr_contains_await(init),
@@ -175,6 +186,7 @@ fn stmt_contains_nested_await(stmt: &Stmt) -> bool {
     }
 }
 
+#[allow(dead_code)]
 fn expr_contains_await(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Await(_) => true,
