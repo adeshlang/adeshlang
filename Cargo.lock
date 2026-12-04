@@ -191,7 +191,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "socket2 0.5.10",
- "webpki-roots 0.26.11",
+ "webpki-roots",
  "windows-sys 0.52.0",
  "x25519-dalek",
  "x509-parser",
@@ -303,7 +303,7 @@ dependencies = [
  "uuid",
  "wasm-encoder 0.236.1",
  "wasmtime",
- "webpki-roots 0.26.11",
+ "webpki-roots",
  "windows-sys 0.52.0",
  "wit-parser",
  "x25519-dalek",
@@ -6097,15 +6097,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "0.26.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
-dependencies = [
- "webpki-roots 1.0.12",
 ]
 
 [[package]]
