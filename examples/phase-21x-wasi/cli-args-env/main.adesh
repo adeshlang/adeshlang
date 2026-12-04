@@ -1,0 +1,20 @@
+// Target: WASI Preview 1 (wasm32-unknown-wasi)
+// Purpose: WASI CLI args, environment variables, and stdin reading
+// Expected: argc=2 arg0=adesh arg1=--flag envc=1 env0=MODE=prod stdin=hi
+
+fn main() {
+    let argc = __wasi_args_count();
+    let arg0 = __wasi_arg_get(0);
+    let arg1 = __wasi_arg_get(1);
+    let envc = __wasi_environ_count();
+    let env0 = __wasi_environ_get(0);
+    let inp = __wasi_stdin_read(16);
+    print("argc=");
+    print(argc);
+    print(" arg0=" + arg0);
+    print(" arg1=" + arg1);
+    print(" envc=");
+    print(envc);
+    print(" env0=" + env0);
+    print(" stdin=" + inp);
+}

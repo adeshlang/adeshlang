@@ -1,0 +1,13 @@
+// Target: WASI Preview 1 (wasm32-unknown-wasi)
+// Purpose: Dynamic string parameters, concatenation, and string return values in user-defined functions
+// Expected: greet:Hello, AdeshLang!
+
+fn make_greeting(prefix: string, target: string) -> string {
+    let joined = prefix + target;
+    return joined + "!";
+}
+
+fn main() {
+    let msg = make_greeting("Hello, ", "AdeshLang");
+    print("greet:" + msg);
+}

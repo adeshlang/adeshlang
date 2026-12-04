@@ -498,36 +498,29 @@ fn parse_archive_symbol_index(
                     }
                 }
             }
-        } else {
-            if let Some(ran_size) = read_u32_le(data, 0).map(|v| v as usize) {
-                let ran_count = ran_size / 8;
-                let str_size_off = 4 + ran_size;
-                if let Some(str_size) = read_u32_le(data, str_size_off).map(|v| v as usize) {
-                    let str_start = str_size_off + 4;
-                    if str_start + str_size <= data.len() {
-                        let str_tab = &data[str_start..str_start + str_size];
-                        for i in 0..ran_count {
-                            let entry_off = 4 + i * 8;
-                            if let (Some(strx), Some(member_off)) = (
-                                read_u32_le(data, entry_off).map(|v| v as usize),
-                                read_u32_le(data, entry_off + 4).map(u64::from),
-                            ) && strx < str_tab.len()
-                            {
-                                let end = str_tab[strx..]
-                                    .iter()
-                                    .position(|&b| b == 0)
-                                    .map(|p| strx + p)
-                                    .unwrap_or(str_tab.len());
-                                add_name(
-                                    &str_tab[strx..end],
-                                    member_off,
-                                    offset_to_member,
-                                    symbols,
-                                );
-                            }
+        } else if let Some(ran_size) = read_u32_le(data, 0).map(|v| v as usize) {
+            let ran_count = ran_size / 8;
+            let str_size_off = 4 + ran_size;
+            if let Some(str_size) = read_u32_le(data, str_size_off).map(|v| v as usize) {
+                let str_start = str_size_off + 4;
+                if str_start + str_size <= data.len() {
+                    let str_tab = &data[str_start..str_start + str_size];
+                    for i in 0..ran_count {
+                        let entry_off = 4 + i * 8;
+                        if let (Some(strx), Some(member_off)) = (
+                            read_u32_le(data, entry_off).map(|v| v as usize),
+                            read_u32_le(data, entry_off + 4).map(u64::from),
+                        ) && strx < str_tab.len()
+                        {
+                            let end = str_tab[strx..]
+                                .iter()
+                                .position(|&b| b == 0)
+                                .map(|p| strx + p)
+                                .unwrap_or(str_tab.len());
+                            add_name(&str_tab[strx..end], member_off, offset_to_member, symbols);
                         }
-                        return true;
                     }
+                    return true;
                 }
             }
         }

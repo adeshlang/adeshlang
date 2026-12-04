@@ -815,8 +815,8 @@ impl Parser {
         let old_allow_struct = self.allow_struct_literal;
         self.allow_struct_literal = true;
 
-        if !skip_arrow_probe
-            && !(self.check(TokenKind::Identifier) && self.peek_next_kind(TokenKind::LeftParen))
+        if !(skip_arrow_probe
+            || self.check(TokenKind::Identifier) && self.peek_next_kind(TokenKind::LeftParen))
         {
             if let Some(arrow_expr) =
                 self.parse_paren_arrow_probe(is_async, &span, saved, old_allow_struct)?

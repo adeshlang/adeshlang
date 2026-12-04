@@ -700,6 +700,10 @@ pub unsafe extern "C" fn __adesh_personality_v0(
     _URC_FATAL_PHASE1_ERROR
 }
 
+/// Non-Linux/x86-64 fallback DWARF personality routine stub.
+///
+/// # Safety
+/// Must only be invoked through the C ABI personality symbol contract.
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __adesh_personality_v0(
@@ -713,6 +717,10 @@ pub unsafe extern "C" fn __adesh_personality_v0(
 }
 
 /// Windows x64 SEH personality routine for Adesh PE x86-64 frames.
+///
+/// # Safety
+/// Must only be invoked by the Windows x64 SEH unwinder with valid exception,
+/// context, and dispatcher pointers.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __adesh_win64_personality(

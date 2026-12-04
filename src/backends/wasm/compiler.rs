@@ -52,6 +52,10 @@ struct CompilerContext<'a> {
     print_str_idx: u32,
     /// Function index of the `(size) -> ptr` allocator.
     alloc_idx: u32,
+    /// Function index of `concat2(p1, l1, p2, l2) -> ptr`.
+    concat2_idx: u32,
+    /// Return type annotations for user-defined functions.
+    funcs_ret_types: &'a FastMap<String, String>,
     /// Function index for `(path_ptr, path_len, ptr, len)` file writes.
     /// `None` under WASI, where `print(..., { file: ... })` is rejected.
     file_write_idx: Option<u32>,
@@ -1460,6 +1464,12 @@ fn gen_expr_i32(
                         0
                     }
                 }
+                crate::parsing::ast::Value::Str(s) => {
+                    let off = wasm_string_offset(s, ctx) as i32;
+                    out.push(0x41);
+                    write_i32_leb(off, out);
+                    return Ok(Some("string".into()));
+                }
                 _ => 0,
             };
             out.push(0x41);
@@ -1598,6 +1608,16 @@ fn gen_expr_i32(
                     return Ok(Some("string".into()));
                 }
                 if emit_host_net_expr(name, args, out, ctx, /*as_f64*/ false)? {
+                    if matches!(
+                        name.as_str(),
+                        "__wasi_arg_get"
+                            | "__wasi_environ_get"
+                            | "__wasi_stdin_read"
+                            | "__wasi_fs_read"
+                            | "__wasi_fs_readdir"
+                    ) {
+                        return Ok(Some("string".into()));
+                    }
                     return Ok(None);
                 }
                 if emit_std_http_free_fn(name, args, out, ctx, /*as_f64*/ false)? {
@@ -1756,6 +1776,12 @@ fn gen_expr_i32(
             ) {
                 gen_cond_i32(e, out, ctx)?;
                 return Ok(None);
+            }
+            if matches!(op, TokenKind::Plus) && (is_string_expr(l, ctx) || is_string_expr(r, ctx)) {
+                emit_expr_str_ptr_len(out, ctx, Some(l), "string concat lhs")?;
+                emit_expr_str_ptr_len(out, ctx, Some(r), "string concat rhs")?;
+                emit_call(out, ctx.concat2_idx);
+                return Ok(Some("string".into()));
             }
             gen_expr_i32(l, out, ctx)?;
             gen_expr_i32(r, out, ctx)?;
@@ -3553,6 +3579,14 @@ fn collect_all_wasm_strings_stmt(
             collect_all_wasm_strings_stmt(try_block, strings, cur_off, var_values);
             collect_all_wasm_strings_stmt(catch_block, strings, cur_off, var_values);
         }
+        StmtKind::Return(Some(e)) => {
+            collect_all_wasm_strings_expr(e, strings, cur_off, var_values);
+        }
+        StmtKind::Function(f, _) | StmtKind::ExportDefaultFunction(f) => {
+            for st in f.body.iter() {
+                collect_all_wasm_strings_stmt(st, strings, cur_off, var_values);
+            }
+        }
         _ => {}
     }
 }
@@ -3611,6 +3645,16 @@ fn emit_wasm_print_arg(
                 return Ok(());
             }
         }
+        if is_string_expr(arg, ctx) {
+            emit_expr_str_ptr_len(out, ctx, Some(arg), "print")?;
+            emit_call(out, ctx.print_str_idx);
+            return Ok(());
+        }
+    }
+    if is_string_expr(arg, ctx) && !matches!(&arg.kind, ExprKind::Literal(Value::Str(_))) {
+        emit_expr_str_ptr_len(out, ctx, Some(arg), "print")?;
+        emit_call(out, ctx.print_str_idx);
+        return Ok(());
     }
     let is_dynamic_var = if let ExprKind::Variable(vname) = &arg.kind {
         (!ctx.is_main && (ctx.locals_f64.contains_key(vname) || ctx.locals_i32.contains_key(vname)))
@@ -3746,11 +3790,20 @@ fn emit_wasm_print_arg(
                         out.push(0x0B); // end
                     }
                 } else if let Some(idx) = ctx.locals_i32.get(vname) {
-                    out.push(0x20);
-                    write_u32_leb(*idx, out);
-                    out.push(0xB7); // f64.convert_i32_s
-                    out.push(0x10);
-                    write_u32_leb(ctx.print_f64_idx, out);
+                    if ctx
+                        .locals_types
+                        .get(vname)
+                        .is_some_and(|t| t.eq_ignore_ascii_case("string"))
+                    {
+                        emit_expr_str_ptr_len(out, ctx, Some(arg), "print")?;
+                        emit_call(out, ctx.print_str_idx);
+                    } else {
+                        out.push(0x20);
+                        write_u32_leb(*idx, out);
+                        out.push(0xB7); // f64.convert_i32_s
+                        out.push(0x10);
+                        write_u32_leb(ctx.print_f64_idx, out);
+                    }
                 }
             } else if let Some((off, len)) = ctx.str_vars.get(vname) {
                 out.push(0x41);
@@ -5013,12 +5066,18 @@ pub(crate) fn compile_ast_to_file_with_abi(
     let uses_dates = prog.iter().any(super::dates::uses_dates);
     let imports_http = prog.iter().any(|s| stmt_imports_http_or_ws(s));
     let uses_http_host = imports_http || prog.iter().any(|s| stmt_uses_host_http(s));
-    let (mut uses_wasi_clock, uses_wasi_random, uses_wasi_exit) =
-        if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
-            scan_wasi_sys_usage(&prog)
-        } else {
-            (false, false, false)
-        };
+    let (
+        mut uses_wasi_clock,
+        uses_wasi_random,
+        uses_wasi_exit,
+        uses_wasi_args,
+        uses_wasi_env,
+        uses_wasi_fs,
+    ) = if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
+        scan_wasi_sys_usage(&prog)
+    } else {
+        (false, false, false, false, false, false)
+    };
     if uses_dates && matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
         uses_wasi_clock = true;
     }
@@ -5044,6 +5103,28 @@ pub(crate) fn compile_ast_to_file_with_abi(
             wasi_sys.proc_exit = Some(next_imp);
             next_imp += 1;
             wasi_sys_count += 1;
+        }
+        if uses_wasi_args {
+            wasi_sys.args_sizes_get = Some(next_imp);
+            wasi_sys.args_get = Some(next_imp + 1);
+            next_imp += 2;
+            wasi_sys_count += 2;
+        }
+        if uses_wasi_env {
+            wasi_sys.environ_sizes_get = Some(next_imp);
+            wasi_sys.environ_get = Some(next_imp + 1);
+            next_imp += 2;
+            wasi_sys_count += 2;
+        }
+        if uses_wasi_fs {
+            wasi_sys.fd_read = Some(next_imp);
+            wasi_sys.path_open = Some(next_imp + 1);
+            wasi_sys.fd_close = Some(next_imp + 2);
+            wasi_sys.fd_seek = Some(next_imp + 3);
+            wasi_sys.fd_filestat_get = Some(next_imp + 4);
+            wasi_sys.fd_readdir = Some(next_imp + 5);
+            next_imp += 6;
+            wasi_sys_count += 6;
         }
         let _ = next_imp;
     }
@@ -5072,33 +5153,37 @@ pub(crate) fn compile_ast_to_file_with_abi(
             wasi_abi.print_f64 += shift;
             wasi_abi.cabi_realloc += shift;
             wasi_abi.free += shift;
+            wasi_abi.concat2 += shift;
             wasi_abi.func_base += shift;
             wasi_abi.malloc += shift;
         }
     }
     let free_idx =
         matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2).then_some(wasi_abi.free);
-    let (print_f64_idx, print_str_idx, alloc_idx, file_write_idx, func_base) = match abi {
-        WasmAbi::Env => (
-            0,
-            1,
-            2,
-            Some(4),
-            5 + if uses_dates { 1 } else { 0 }
-                + if uses_http_host {
-                    super::net_host::NET_IMPORT_COUNT
-                } else {
-                    0
-                },
-        ),
-        WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2 => (
-            wasi_abi.print_f64,
-            wasi_abi.write,
-            wasi_abi.alloc,
-            None,
-            wasi_abi.func_base,
-        ),
-    };
+    let (print_f64_idx, print_str_idx, alloc_idx, concat2_idx, file_write_idx, func_base) =
+        match abi {
+            WasmAbi::Env => (
+                0,
+                1,
+                2,
+                3,
+                Some(4),
+                5 + if uses_dates { 1 } else { 0 }
+                    + if uses_http_host {
+                        super::net_host::NET_IMPORT_COUNT
+                    } else {
+                        0
+                    },
+            ),
+            WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2 => (
+                wasi_abi.print_f64,
+                wasi_abi.write,
+                wasi_abi.alloc,
+                wasi_abi.concat2,
+                None,
+                wasi_abi.func_base,
+            ),
+        };
     let mut prog = crate::parsing::ast_optimizer::optimize_program(&prog);
 
     let mut struct_layouts: FastMap<String, FieldLayout> = FastMap::default();
@@ -5335,12 +5420,36 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     let inferred_struct_or_i32 = if let Some(init_expr) = init {
                         match &init_expr.kind {
                             ExprKind::StructLiteral(sname, ..) => Some(sname.clone()),
+                            ExprKind::Literal(Value::Str(_)) => Some("string".to_string()),
+                            ExprKind::Binary(l, TokenKind::Plus, r) => {
+                                let is_str_op = |ex: &Expr| match &ex.kind {
+                                    ExprKind::Literal(Value::Str(_)) => true,
+                                    ExprKind::Variable(v) => locals_map_i32.contains_key(v),
+                                    _ => false,
+                                };
+                                if is_str_op(l) || is_str_op(r) {
+                                    Some("string".to_string())
+                                } else {
+                                    None
+                                }
+                            }
                             ExprKind::Call(callee, ..) => {
                                 if let ExprKind::Variable(fn_name) = &callee.kind {
-                                    func_defs
-                                        .iter()
-                                        .find(|fd| &fd.name == fn_name)
-                                        .and_then(|fd| fd.ret_type.clone())
+                                    if matches!(
+                                        fn_name.as_str(),
+                                        "__wasi_arg_get"
+                                            | "__wasi_environ_get"
+                                            | "__wasi_stdin_read"
+                                            | "__wasi_fs_read"
+                                            | "__wasi_fs_readdir"
+                                    ) {
+                                        Some("string".to_string())
+                                    } else {
+                                        func_defs
+                                            .iter()
+                                            .find(|fd| &fd.name == fn_name)
+                                            .and_then(|fd| fd.ret_type.clone())
+                                    }
                                 } else {
                                     None
                                 }
@@ -5551,6 +5660,15 @@ pub(crate) fn compile_ast_to_file_with_abi(
     func_types.push((vec![0x7F; 3], Some(0x7F)));
     // 14: (i32, i64, i32)->i32 WASI clock_time_get
     func_types.push((vec![0x7F, 0x7E, 0x7F], Some(0x7F)));
+    // 15: WASI path_open (5xi32, 2xi64, 2xi32)->i32
+    func_types.push((
+        vec![0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7E, 0x7E, 0x7F, 0x7F],
+        Some(0x7F),
+    ));
+    // 16: WASI fd_seek (i32, i64, i32, i32)->i32
+    func_types.push((vec![0x7F, 0x7E, 0x7F, 0x7F], Some(0x7F)));
+    // 17: WASI fd_readdir (i32, i32, i32, i64, i32)->i32
+    func_types.push((vec![0x7F, 0x7F, 0x7F, 0x7E, 0x7F], Some(0x7F)));
     let mut func_type_map: FastMap<(Vec<u8>, Option<u8>), u32> = FastMap::default();
     for (i, t) in func_types.iter().enumerate() {
         func_type_map.insert((t.0.clone(), t.1), i as u32);
@@ -5652,6 +5770,12 @@ pub(crate) fn compile_ast_to_file_with_abi(
     let mut function_section_types: Vec<u32> = Vec::new();
     let mut code_funcs: Vec<(u32, u32, u32, Vec<u8>)> = Vec::new();
 
+    let mut funcs_ret_types: FastMap<String, String> = FastMap::default();
+    for f in &func_defs {
+        if let Some(rt) = &f.ret_type {
+            funcs_ret_types.insert(f.name.clone(), resolve_wasm_type(rt));
+        }
+    }
     let mut async_fns: FastMap<String, bool> = FastMap::default();
     for f in &func_defs {
         if f.is_async {
@@ -5960,12 +6084,38 @@ pub(crate) fn compile_ast_to_file_with_abi(
                     let inferred_struct_or_i32 = if let Some(init_expr) = _init {
                         match &init_expr.kind {
                             ExprKind::StructLiteral(sname, ..) => Some(sname.clone()),
+                            ExprKind::Literal(Value::Str(_)) => Some("string".to_string()),
+                            ExprKind::Binary(l, TokenKind::Plus, r) => {
+                                let is_str_op = |ex: &Expr| match &ex.kind {
+                                    ExprKind::Literal(Value::Str(_)) => true,
+                                    ExprKind::Variable(v) => f_locals_types
+                                        .get(v)
+                                        .is_some_and(|t| t.eq_ignore_ascii_case("string")),
+                                    _ => false,
+                                };
+                                if is_str_op(l) || is_str_op(r) {
+                                    Some("string".to_string())
+                                } else {
+                                    None
+                                }
+                            }
                             ExprKind::Call(callee, ..) => {
                                 if let ExprKind::Variable(fn_name) = &callee.kind {
-                                    func_defs
-                                        .iter()
-                                        .find(|fd| &fd.name == fn_name)
-                                        .and_then(|fd| fd.ret_type.clone())
+                                    if matches!(
+                                        fn_name.as_str(),
+                                        "__wasi_arg_get"
+                                            | "__wasi_environ_get"
+                                            | "__wasi_stdin_read"
+                                            | "__wasi_fs_read"
+                                            | "__wasi_fs_readdir"
+                                    ) {
+                                        Some("string".to_string())
+                                    } else {
+                                        func_defs
+                                            .iter()
+                                            .find(|fd| &fd.name == fn_name)
+                                            .and_then(|fd| fd.ret_type.clone())
+                                    }
                                 } else {
                                     None
                                 }
@@ -6208,6 +6358,8 @@ pub(crate) fn compile_ast_to_file_with_abi(
             print_f64_idx,
             print_str_idx,
             alloc_idx,
+            concat2_idx,
+            funcs_ret_types: &funcs_ret_types,
             file_write_idx,
             date_op_idx,
             net: net_indices,
@@ -6277,6 +6429,8 @@ pub(crate) fn compile_ast_to_file_with_abi(
         print_f64_idx,
         print_str_idx,
         alloc_idx,
+        concat2_idx,
+        funcs_ret_types: &funcs_ret_types,
         file_write_idx,
         date_op_idx,
         net: net_indices,
@@ -6341,11 +6495,14 @@ pub(crate) fn compile_ast_to_file_with_abi(
     match abi {
         WasmAbi::Env => bytes.extend(encode_import_section_ex(uses_dates, uses_http_host)),
         WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2 => bytes.extend(
-            crate::backends::wasm::encoder::encode_wasi_import_section_full(
+            crate::backends::wasm::encoder::encode_wasi_import_section_p23(
                 uses_http_host,
                 uses_wasi_clock,
                 uses_wasi_random,
                 uses_wasi_exit,
+                uses_wasi_args,
+                uses_wasi_env,
+                uses_wasi_fs,
             ),
         ),
     }
@@ -6504,6 +6661,40 @@ fn emit_str_ptr_len(
     emit_i32_const(out, off as i32);
     emit_i32_const(out, s.len() as i32);
     Ok(())
+}
+
+fn is_string_expr(e: &Expr, ctx: &CompilerContext) -> bool {
+    match &e.kind {
+        ExprKind::Literal(Value::Str(_)) => true,
+        ExprKind::Variable(v) => {
+            ctx.str_vars.contains_key(v)
+                || ctx
+                    .locals_types
+                    .get(v)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("string"))
+        }
+        ExprKind::Binary(l, TokenKind::Plus, r) => is_string_expr(l, ctx) || is_string_expr(r, ctx),
+        ExprKind::Grouping(i) | ExprKind::NonNull(i) => is_string_expr(i, ctx),
+        ExprKind::Call(callee, _, _) => {
+            if let ExprKind::Variable(n) = &callee.kind {
+                if matches!(
+                    n.as_str(),
+                    "__wasi_arg_get"
+                        | "__wasi_environ_get"
+                        | "__wasi_stdin_read"
+                        | "__wasi_fs_read"
+                        | "__wasi_fs_readdir"
+                ) {
+                    return true;
+                }
+                if let Some(rt) = ctx.funcs_ret_types.get(n) {
+                    return rt.eq_ignore_ascii_case("string");
+                }
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 fn emit_expr_str_ptr_len(
@@ -7442,6 +7633,367 @@ fn emit_host_net_expr(
             }
             return Ok(true);
         }
+        "__wasi_args_count" => {
+            let sizes = ctx.wasi_sys.args_sizes_get.ok_or_else(|| {
+                "WASI-SYS-E004: __wasi_args_count requires a WASI target".to_string()
+            })?;
+            emit_i32_const(out, 144);
+            emit_i32_const(out, 148);
+            emit_call(out, sizes);
+            out.push(0x1A);
+            emit_i32_load_slot(out, 144);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_arg_get" | "__wasi_environ_get" => {
+            let (sizes, get_fn) = if name == "__wasi_arg_get" {
+                (
+                    ctx.wasi_sys.args_sizes_get.ok_or("WASI-SYS-E004")?,
+                    ctx.wasi_sys.args_get.ok_or("WASI-SYS-E004")?,
+                )
+            } else {
+                (
+                    ctx.wasi_sys.environ_sizes_get.ok_or("WASI-SYS-E005")?,
+                    ctx.wasi_sys.environ_get.ok_or("WASI-SYS-E005")?,
+                )
+            };
+            emit_i32_const(out, 140);
+            if let Some(a) = args.first() {
+                if as_f64 {
+                    gen_expr_f64(a, out, ctx)?;
+                    out.push(0xAA);
+                } else {
+                    gen_expr_i32(a, out, ctx)?;
+                }
+            } else {
+                emit_i32_const(out, 0);
+            }
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_const(out, 144);
+            emit_i32_const(out, 148);
+            emit_call(out, sizes);
+            out.push(0x1A);
+            emit_i32_const(out, 152);
+            emit_i32_load_slot(out, 144);
+            emit_i32_const(out, 1);
+            out.push(0x6A);
+            emit_i32_const(out, 4);
+            out.push(0x6C);
+            emit_call(out, ctx.alloc_idx);
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_const(out, 156);
+            emit_i32_load_slot(out, 148);
+            emit_i32_const(out, 1);
+            out.push(0x6A);
+            emit_call(out, ctx.alloc_idx);
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_load_slot(out, 152);
+            emit_i32_load_slot(out, 156);
+            emit_call(out, get_fn);
+            out.push(0x1A);
+            emit_i32_load_slot(out, 140);
+            emit_i32_load_slot(out, 144);
+            out.push(0x49); // i32.lt_u
+            out.push(0x04);
+            out.push(0x7F);
+            emit_i32_load_slot(out, 152);
+            emit_i32_load_slot(out, 140);
+            emit_i32_const(out, 4);
+            out.push(0x6C);
+            out.push(0x6A);
+            out.push(0x28);
+            out.push(0x02);
+            out.push(0x00);
+            out.push(0x05);
+            emit_i32_const(out, 0);
+            out.push(0x0B);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_environ_count" => {
+            let sizes = ctx.wasi_sys.environ_sizes_get.ok_or_else(|| {
+                "WASI-SYS-E005: __wasi_environ_count requires a WASI target".to_string()
+            })?;
+            emit_i32_const(out, 144);
+            emit_i32_const(out, 148);
+            emit_call(out, sizes);
+            out.push(0x1A);
+            emit_i32_load_slot(out, 144);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_fs_open" => {
+            let path_open = ctx
+                .wasi_sys
+                .path_open
+                .ok_or("WASI-FS-E001: requires WASI")?;
+            let scratch = *ctx.locals_i32.get("__scratch").ok_or("no __scratch")?;
+            emit_i32_const(out, 160);
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_const(out, 164);
+            if let Some(a2) = args.get(2) {
+                if as_f64 {
+                    gen_expr_f64(a2, out, ctx)?;
+                    out.push(0xAA);
+                } else {
+                    gen_expr_i32(a2, out, ctx)?;
+                }
+            } else {
+                emit_i32_const(out, 0);
+            }
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_load_slot(out, 160);
+            emit_i32_const(out, 1);
+            emit_expr_str_ptr_len(out, ctx, args.get(1), "__wasi_fs_open path")?;
+            emit_i32_load_slot(out, 164);
+            out.push(0x42);
+            out.push(0x7F);
+            out.push(0x42);
+            out.push(0x7F);
+            emit_i32_const(out, 0);
+            emit_i32_const(out, 168);
+            emit_call(out, path_open);
+            out.push(0x22); // local.tee scratch
+            write_u32_leb(scratch, out);
+            out.push(0x45); // i32.eqz
+            out.push(0x04);
+            out.push(0x7F);
+            emit_i32_load_slot(out, 168);
+            out.push(0x05);
+            emit_i32_const(out, 0);
+            out.push(0x20);
+            write_u32_leb(scratch, out);
+            out.push(0x6B);
+            out.push(0x0B);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_stdin_read" | "__wasi_fs_read" => {
+            let fd_read = ctx.wasi_sys.fd_read.ok_or("WASI-FS-E001: requires WASI")?;
+            let is_stdin = name == "__wasi_stdin_read";
+            emit_i32_const(out, 160);
+            if is_stdin {
+                emit_i32_const(out, 0);
+            } else if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_i32_store_to_slot_from_stack_value(out);
+            let max_arg = if is_stdin { args.first() } else { args.get(1) };
+            emit_i32_const(out, 164);
+            if let Some(ma) = max_arg {
+                if as_f64 {
+                    gen_expr_f64(ma, out, ctx)?;
+                    out.push(0xAA);
+                } else {
+                    gen_expr_i32(ma, out, ctx)?;
+                }
+            } else {
+                emit_i32_const(out, 4096);
+            }
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_const(out, 168);
+            emit_i32_load_slot(out, 164);
+            emit_i32_const(out, 1);
+            out.push(0x6A);
+            emit_call(out, ctx.alloc_idx);
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_const(out, 176);
+            emit_i32_load_slot(out, 168);
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_const(out, 180);
+            emit_i32_load_slot(out, 164);
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_load_slot(out, 160);
+            emit_i32_const(out, 176);
+            emit_i32_const(out, 1);
+            emit_i32_const(out, 184);
+            emit_call(out, fd_read);
+            out.push(0x1A);
+            emit_i32_load_slot(out, 168);
+            emit_i32_load_slot(out, 184);
+            out.push(0x6A);
+            emit_i32_const(out, 0);
+            out.push(0x3A);
+            out.push(0x00);
+            out.push(0x00);
+            emit_i32_load_slot(out, 168);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_fs_write" => {
+            let scratch = *ctx.locals_i32.get("__scratch").ok_or("no __scratch")?;
+            let scratch_val = *ctx
+                .locals_i32
+                .get("__scratch_val")
+                .ok_or("no __scratch_val")?;
+            emit_i32_const(out, 160);
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_expr_str_ptr_len(out, ctx, args.get(1), "__wasi_fs_write data")?;
+            out.push(0x21);
+            write_u32_leb(scratch, out); // len
+            out.push(0x21);
+            write_u32_leb(scratch_val, out); // ptr
+            emit_i32_const(out, 176);
+            out.push(0x20);
+            write_u32_leb(scratch_val, out);
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_const(out, 180);
+            out.push(0x20);
+            write_u32_leb(scratch, out);
+            emit_i32_store_to_slot_from_stack_value(out);
+            emit_i32_load_slot(out, 160);
+            emit_i32_const(out, 176);
+            emit_i32_const(out, 1);
+            emit_i32_const(out, 184);
+            emit_call(out, 0); // fd_write is always import 0
+            out.push(0x22);
+            write_u32_leb(scratch, out);
+            out.push(0x45);
+            out.push(0x04);
+            out.push(0x7F);
+            emit_i32_load_slot(out, 184);
+            out.push(0x05);
+            emit_i32_const(out, 0);
+            out.push(0x20);
+            write_u32_leb(scratch, out);
+            out.push(0x6B);
+            out.push(0x0B);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_fs_close" => {
+            let fd_close = ctx.wasi_sys.fd_close.ok_or("WASI-FS-E001: requires WASI")?;
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_call(out, fd_close);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_fs_seek" => {
+            let fd_seek = ctx.wasi_sys.fd_seek.ok_or("WASI-FS-E001: requires WASI")?;
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            if as_f64 {
+                gen_expr_f64(&args[1], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[1], out, ctx)?;
+            }
+            out.push(0xAC); // i64.extend_i32_s
+            if let Some(a2) = args.get(2) {
+                if as_f64 {
+                    gen_expr_f64(a2, out, ctx)?;
+                    out.push(0xAA);
+                } else {
+                    gen_expr_i32(a2, out, ctx)?;
+                }
+            } else {
+                emit_i32_const(out, 0);
+            }
+            emit_i32_const(out, 184);
+            emit_call(out, fd_seek);
+            out.push(0x1A);
+            emit_i32_load_slot(out, 184);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_fs_size" => {
+            let stat = ctx
+                .wasi_sys
+                .fd_filestat_get
+                .ok_or("WASI-FS-E001: requires WASI")?;
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_i32_const(out, 192);
+            emit_call(out, stat);
+            out.push(0x1A);
+            emit_i32_const(out, 224);
+            out.push(0x28);
+            out.push(0x02);
+            out.push(0x00);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
+        "__wasi_fs_readdir" => {
+            let readdir = ctx
+                .wasi_sys
+                .fd_readdir
+                .ok_or("WASI-FS-E001: requires WASI")?;
+            emit_i32_const(out, 168);
+            emit_i32_const(out, 4096);
+            emit_call(out, ctx.alloc_idx);
+            emit_i32_store_to_slot_from_stack_value(out);
+            if as_f64 {
+                gen_expr_f64(&args[0], out, ctx)?;
+                out.push(0xAA);
+            } else {
+                gen_expr_i32(&args[0], out, ctx)?;
+            }
+            emit_i32_load_slot(out, 168);
+            emit_i32_const(out, 4096);
+            out.push(0x42);
+            out.push(0x00);
+            emit_i32_const(out, 184);
+            emit_call(out, readdir);
+            out.push(0x1A);
+            emit_i32_load_slot(out, 168);
+            emit_i32_load_slot(out, 184);
+            out.push(0x6A);
+            emit_i32_const(out, 0);
+            out.push(0x3A);
+            out.push(0x00);
+            out.push(0x00);
+            emit_i32_load_slot(out, 168);
+            if as_f64 {
+                out.push(0xB7);
+            }
+            return Ok(true);
+        }
         _ => {}
     }
 
@@ -8195,8 +8747,16 @@ fn stmt_imports_http_or_ws(s: &Stmt) -> bool {
     }
 }
 
-fn scan_wasi_sys_usage(prog: &[Stmt]) -> (bool, bool, bool) {
-    fn expr_scan(e: &Expr, clk: &mut bool, rnd: &mut bool, ext: &mut bool) {
+fn scan_wasi_sys_usage(prog: &[Stmt]) -> (bool, bool, bool, bool, bool, bool) {
+    fn expr_scan(
+        e: &Expr,
+        clk: &mut bool,
+        rnd: &mut bool,
+        ext: &mut bool,
+        args_u: &mut bool,
+        env_u: &mut bool,
+        fs_u: &mut bool,
+    ) {
         match &e.kind {
             ExprKind::Call(callee, args, _) => {
                 if let ExprKind::Variable(n) = &callee.kind {
@@ -8204,37 +8764,54 @@ fn scan_wasi_sys_usage(prog: &[Stmt]) -> (bool, bool, bool) {
                         "__wasi_clock_now_ms" => *clk = true,
                         "__wasi_random_u32" => *rnd = true,
                         "__wasi_exit" => *ext = true,
+                        "__wasi_args_count" | "__wasi_arg_get" => *args_u = true,
+                        "__wasi_environ_count" | "__wasi_environ_get" => *env_u = true,
+                        "__wasi_stdin_read" | "__wasi_fs_open" | "__wasi_fs_read"
+                        | "__wasi_fs_write" | "__wasi_fs_seek" | "__wasi_fs_close"
+                        | "__wasi_fs_size" | "__wasi_fs_readdir" => *fs_u = true,
                         _ => {}
                     }
                 }
-                expr_scan(callee, clk, rnd, ext);
+                expr_scan(callee, clk, rnd, ext, args_u, env_u, fs_u);
                 for a in args {
-                    expr_scan(a, clk, rnd, ext);
+                    expr_scan(a, clk, rnd, ext, args_u, env_u, fs_u);
                 }
             }
             ExprKind::Binary(l, _, r) | ExprKind::Logical(l, _, r) => {
-                expr_scan(l, clk, rnd, ext);
-                expr_scan(r, clk, rnd, ext);
+                expr_scan(l, clk, rnd, ext, args_u, env_u, fs_u);
+                expr_scan(r, clk, rnd, ext, args_u, env_u, fs_u);
             }
             ExprKind::Unary(_, i) | ExprKind::Grouping(i) | ExprKind::Await(i) => {
-                expr_scan(i, clk, rnd, ext);
+                expr_scan(i, clk, rnd, ext, args_u, env_u, fs_u);
             }
-            ExprKind::Assign(_, r) | ExprKind::AssignOp(_, _, r) => expr_scan(r, clk, rnd, ext),
+            ExprKind::Assign(_, r) | ExprKind::AssignOp(_, _, r) => {
+                expr_scan(r, clk, rnd, ext, args_u, env_u, fs_u)
+            }
             _ => {}
         }
     }
-    fn stmt_scan(s: &Stmt, clk: &mut bool, rnd: &mut bool, ext: &mut bool) {
+    fn stmt_scan(
+        s: &Stmt,
+        clk: &mut bool,
+        rnd: &mut bool,
+        ext: &mut bool,
+        args_u: &mut bool,
+        env_u: &mut bool,
+        fs_u: &mut bool,
+    ) {
         match &s.kind {
-            StmtKind::ExprStmt(e) | StmtKind::Return(Some(e)) => expr_scan(e, clk, rnd, ext),
-            StmtKind::Let(_, Some(e), ..) => expr_scan(e, clk, rnd, ext),
+            StmtKind::ExprStmt(e) | StmtKind::Return(Some(e)) => {
+                expr_scan(e, clk, rnd, ext, args_u, env_u, fs_u)
+            }
+            StmtKind::Let(_, Some(e), ..) => expr_scan(e, clk, rnd, ext, args_u, env_u, fs_u),
             StmtKind::Block(b) => {
                 for st in b {
-                    stmt_scan(st, clk, rnd, ext);
+                    stmt_scan(st, clk, rnd, ext, args_u, env_u, fs_u);
                 }
             }
             StmtKind::Function(f, _) => {
                 for st in f.body.iter() {
-                    stmt_scan(st, clk, rnd, ext);
+                    stmt_scan(st, clk, rnd, ext, args_u, env_u, fs_u);
                 }
             }
             StmtKind::If {
@@ -8243,24 +8820,33 @@ fn scan_wasi_sys_usage(prog: &[Stmt]) -> (bool, bool, bool) {
                 else_branch,
                 ..
             } => {
-                expr_scan(cond, clk, rnd, ext);
-                stmt_scan(then_branch, clk, rnd, ext);
+                expr_scan(cond, clk, rnd, ext, args_u, env_u, fs_u);
+                stmt_scan(then_branch, clk, rnd, ext, args_u, env_u, fs_u);
                 if let Some(el) = else_branch {
-                    stmt_scan(el, clk, rnd, ext);
+                    stmt_scan(el, clk, rnd, ext, args_u, env_u, fs_u);
                 }
             }
             StmtKind::While { cond, body, .. } => {
-                expr_scan(cond, clk, rnd, ext);
-                stmt_scan(body, clk, rnd, ext);
+                expr_scan(cond, clk, rnd, ext, args_u, env_u, fs_u);
+                stmt_scan(body, clk, rnd, ext, args_u, env_u, fs_u);
             }
             _ => {}
         }
     }
-    let (mut clk, mut rnd, mut ext) = (false, false, false);
+    let (mut clk, mut rnd, mut ext, mut args_u, mut env_u, mut fs_u) =
+        (false, false, false, false, false, false);
     for s in prog {
-        stmt_scan(s, &mut clk, &mut rnd, &mut ext);
+        stmt_scan(
+            s,
+            &mut clk,
+            &mut rnd,
+            &mut ext,
+            &mut args_u,
+            &mut env_u,
+            &mut fs_u,
+        );
     }
-    (clk, rnd, ext)
+    (clk, rnd, ext, args_u, env_u, fs_u)
 }
 
 fn stmt_uses_host_http(s: &Stmt) -> bool {

@@ -216,6 +216,35 @@ fn inspect_core_module(core: &[u8]) -> CoreModuleInfo {
     info
 }
 
+/// Value types supported for Component-level function lifting/exporting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComponentValKind {
+    S32,
+    F64,
+    Bool,
+    String,
+}
+
+impl ComponentValKind {
+    fn to_component_val_type(self) -> ComponentValType {
+        match self {
+            Self::S32 => ComponentValType::Primitive(PrimitiveValType::S32),
+            Self::F64 => ComponentValType::Primitive(PrimitiveValType::F64),
+            Self::Bool => ComponentValType::Primitive(PrimitiveValType::Bool),
+            Self::String => ComponentValType::Primitive(PrimitiveValType::String),
+        }
+    }
+}
+
+/// Specification of a core function to lift and export at the Component boundary.
+#[derive(Clone, Debug)]
+pub struct ComponentExportFunc {
+    pub name: String,
+    pub core_name: String,
+    pub params: Vec<(String, ComponentValKind)>,
+    pub result: Option<ComponentValKind>,
+}
+
 /// Wrap a core wasm module into a genuine, instantiable Component Model binary.
 ///
 /// Produces a component (version 0x0d) that:
@@ -227,6 +256,14 @@ fn inspect_core_module(core: &[u8]) -> CoreModuleInfo {
 /// 5. Lifts `run` (or `main`) via `canon lift` and exports `run: func()` at the
 ///    component boundary, while also exporting `main-module` for core-extraction hosts.
 pub fn wrap_core_as_component(core_wasm: &[u8], wit_dir: Option<&Path>) -> Result<Vec<u8>, String> {
+    wrap_core_as_component_with_exports(core_wasm, wit_dir, &[])
+}
+
+pub fn wrap_core_as_component_with_exports(
+    core_wasm: &[u8],
+    wit_dir: Option<&Path>,
+    extra_exports: &[ComponentExportFunc],
+) -> Result<Vec<u8>, String> {
     if !is_core_module_binary(core_wasm) {
         if is_component_binary(core_wasm) {
             return Ok(core_wasm.to_vec());
@@ -366,6 +403,20 @@ pub fn wrap_core_as_component(core_wasm: &[u8], wit_dir: Option<&Path>) -> Resul
         None
     };
 
+    let mut extra_type_indices: Vec<(usize, u32)> = Vec::new();
+    for (ei, exp) in extra_exports.iter().enumerate() {
+        let idx = next_type_idx;
+        let params: Vec<(&str, ComponentValType)> = exp
+            .params
+            .iter()
+            .map(|(n, k)| (n.as_str(), k.to_component_val_type()))
+            .collect();
+        let res = exp.result.map(|k| k.to_component_val_type());
+        comp_types.function().params(params).result(res);
+        next_type_idx += 1;
+        extra_type_indices.push((ei, idx));
+    }
+
     if next_type_idx > 0 {
         component.section(&comp_types);
     }
@@ -435,6 +486,69 @@ pub fn wrap_core_as_component(core_wasm: &[u8], wit_dir: Option<&Path>) -> Resul
         component.section(&post_canon);
 
         exports.export("run", ComponentExportKind::Func, comp_run_func_idx, None);
+    }
+
+    if let Some(cinst) = core_inst_idx {
+        if !extra_type_indices.is_empty() {
+            let mut extra_aliases = ComponentAliasSection::new();
+            let mut mem_idx: Option<u32> = None;
+            let mut realloc_idx: Option<u32> = None;
+            if info.has_memory {
+                extra_aliases.alias(wasm_encoder::Alias::CoreInstanceExport {
+                    instance: cinst,
+                    kind: ExportKind::Memory,
+                    name: "memory",
+                });
+                mem_idx = Some(0);
+            }
+            if info.has_cabi_realloc {
+                extra_aliases.alias(wasm_encoder::Alias::CoreInstanceExport {
+                    instance: cinst,
+                    kind: ExportKind::Func,
+                    name: "cabi_realloc",
+                });
+                realloc_idx = Some(next_core_func_idx);
+                next_core_func_idx += 1;
+            }
+            let mut core_exp_indices: Vec<(usize, u32, u32)> = Vec::new();
+            for (ei, ty_idx) in &extra_type_indices {
+                let exp = &extra_exports[*ei];
+                extra_aliases.alias(wasm_encoder::Alias::CoreInstanceExport {
+                    instance: cinst,
+                    kind: ExportKind::Func,
+                    name: &exp.core_name,
+                });
+                let cf_idx = next_core_func_idx;
+                next_core_func_idx += 1;
+                core_exp_indices.push((*ei, *ty_idx, cf_idx));
+            }
+            component.section(&extra_aliases);
+
+            let mut extra_canon = CanonicalFunctionSection::new();
+            for (ei, ty_idx, cf_idx) in core_exp_indices {
+                let exp = &extra_exports[ei];
+                let needs_mem = exp
+                    .params
+                    .iter()
+                    .any(|(_, k)| *k == ComponentValKind::String)
+                    || exp.result == Some(ComponentValKind::String);
+                let mut opts: Vec<CanonicalOption> = Vec::new();
+                if needs_mem {
+                    opts.push(CanonicalOption::UTF8);
+                    if let Some(m) = mem_idx {
+                        opts.push(CanonicalOption::Memory(m));
+                    }
+                    if let Some(r) = realloc_idx {
+                        opts.push(CanonicalOption::Realloc(r));
+                    }
+                }
+                extra_canon.lift(cf_idx, ty_idx, opts);
+                let comp_fn_idx = next_comp_func_idx;
+                next_comp_func_idx += 1;
+                exports.export(&exp.name, ComponentExportKind::Func, comp_fn_idx, None);
+            }
+            component.section(&extra_canon);
+        }
     }
 
     // Keep `main-module` export for backward-compatible core extraction.

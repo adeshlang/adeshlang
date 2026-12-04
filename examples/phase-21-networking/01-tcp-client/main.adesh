@@ -13,7 +13,6 @@ async fn main() {
     let nodelay_rc = net.tcp_set_nodelay(client, 1);
     let peer = net.tcp_peer_addr(client);
     let local = net.tcp_local_addr(client);
-
     let sent = await net.tcp_write_timeout(client, "PING-FROM-CLIENT", 5000, 0);
     let server_rx = await net.tcp_read_timeout(server_conn, 128, 5000, 0);
     let _ = await net.tcp_write_timeout(server_conn, "PONG:" + server_rx, 5000, 0);

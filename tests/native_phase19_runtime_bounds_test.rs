@@ -12,7 +12,6 @@ use adeshlang::parsing::hir_lower::ast_to_hir;
 use adeshlang::parsing::lexer::Lexer;
 use adeshlang::parsing::parser::Parser;
 use std::path::Path;
-use std::process::Command;
 
 fn can_execute_elf() -> bool {
     cfg!(target_os = "linux")
@@ -27,7 +26,7 @@ fn execute_elf(path: &Path) -> std::io::Result<std::process::Output> {
             perms.set_mode(0o755);
             let _ = std::fs::set_permissions(path, perms);
         }
-        Command::new(path).output()
+        std::process::Command::new(path).output()
     }
     #[cfg(not(target_os = "linux"))]
     {

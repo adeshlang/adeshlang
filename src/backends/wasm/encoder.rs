@@ -143,11 +143,34 @@ pub fn encode_wasi_import_section_full(
     uses_random: bool,
     uses_exit: bool,
 ) -> Vec<u8> {
+    encode_wasi_import_section_p23(
+        uses_http_host,
+        uses_clock,
+        uses_random,
+        uses_exit,
+        false,
+        false,
+        false,
+    )
+}
+
+pub fn encode_wasi_import_section_p23(
+    uses_http_host: bool,
+    uses_clock: bool,
+    uses_random: bool,
+    uses_exit: bool,
+    uses_args: bool,
+    uses_environ: bool,
+    uses_fs: bool,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     let n = 1u32
         + u32::from(uses_clock)
         + u32::from(uses_random)
         + u32::from(uses_exit)
+        + if uses_args { 2 } else { 0 }
+        + if uses_environ { 2 } else { 0 }
+        + if uses_fs { 6 } else { 0 }
         + if uses_http_host {
             super::net_host::NET_IMPORT_COUNT
         } else {
@@ -172,6 +195,22 @@ pub fn encode_wasi_import_section_full(
     }
     if uses_exit {
         push_wasi(&mut payload, b"proc_exit", 10); // (i32)->()
+    }
+    if uses_args {
+        push_wasi(&mut payload, b"args_sizes_get", 5); // (i32,i32)->i32
+        push_wasi(&mut payload, b"args_get", 5); // (i32,i32)->i32
+    }
+    if uses_environ {
+        push_wasi(&mut payload, b"environ_sizes_get", 5); // (i32,i32)->i32
+        push_wasi(&mut payload, b"environ_get", 5); // (i32,i32)->i32
+    }
+    if uses_fs {
+        push_wasi(&mut payload, b"fd_read", 4); // (i32,i32,i32,i32)->i32
+        push_wasi(&mut payload, b"path_open", 15); // (i32,i32,i32,i32,i32,i64,i64,i32,i32)->i32
+        push_wasi(&mut payload, b"fd_close", 3); // (i32)->i32
+        push_wasi(&mut payload, b"fd_seek", 16); // (i32,i64,i32,i32)->i32
+        push_wasi(&mut payload, b"fd_filestat_get", 5); // (i32,i32)->i32
+        push_wasi(&mut payload, b"fd_readdir", 17); // (i32,i32,i32,i64,i32)->i32
     }
     if uses_http_host {
         push_net_host_imports(&mut payload);

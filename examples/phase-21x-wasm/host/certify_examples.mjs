@@ -74,6 +74,145 @@ function extractCoreFromComponent(bytes) {
   throw new Error('component has no core module');
 }
 
+function makeWasiPreview1(getMemory, getStdout) {
+  const args = ['adesh', '--flag'];
+  const envs = ['MODE=prod'];
+  const stdinBytes = Buffer.from('hi');
+  let stdinPos = 0;
+  const vfs = new Map();
+  const fds = new Map(); // fd -> { name, pos }
+  let nextFd = 4;
+  const enc = new TextEncoder();
+
+  function writeSizes(list, countPtr, bufSizePtr) {
+    const view = new DataView(getMemory().buffer);
+    const total = list.reduce((acc, s) => acc + enc.encode(s).length + 1, 0);
+    view.setUint32(countPtr >>> 0, list.length >>> 0, true);
+    view.setUint32(bufSizePtr >>> 0, total >>> 0, true);
+    return 0;
+  }
+
+  function writeStrings(list, argvPtr, bufPtr) {
+    const mem = new Uint8Array(getMemory().buffer);
+    const view = new DataView(getMemory().buffer);
+    let cursor = bufPtr >>> 0;
+    for (let i = 0; i < list.length; i++) {
+      view.setUint32((argvPtr >>> 0) + i * 4, cursor >>> 0, true);
+      const b = enc.encode(list[i]);
+      mem.set(b, cursor);
+      mem[cursor + b.length] = 0;
+      cursor += b.length + 1;
+    }
+    return 0;
+  }
+
+  return {
+    fd_write: (fd, iovsPtr, iovsLen, nwrittenPtr) => {
+      const mem = getMemory();
+      const view = new DataView(mem.buffer);
+      let written = 0;
+      for (let i = 0; i < (iovsLen >>> 0); i++) {
+        const base = (iovsPtr >>> 0) + i * 8;
+        const ptr = view.getUint32(base, true);
+        const len = view.getUint32(base + 4, true) >>> 0;
+        if (fd === 1 || fd === 2) {
+          if (len > 0 && ptr + len <= mem.buffer.byteLength) {
+            getStdout().value += new TextDecoder().decode(new Uint8Array(mem.buffer, ptr >>> 0, len));
+          }
+        } else if (fds.has(fd)) {
+          const entry = fds.get(fd);
+          const chunk = new Uint8Array(mem.buffer, ptr >>> 0, len);
+          const cur = vfs.get(entry.name) || new Uint8Array(0);
+          const endPos = Math.max(cur.length, entry.pos + len);
+          const next = new Uint8Array(endPos);
+          next.set(cur);
+          next.set(chunk, entry.pos);
+          vfs.set(entry.name, next);
+          entry.pos += len;
+        }
+        written += len;
+      }
+      view.setUint32(nwrittenPtr >>> 0, written >>> 0, true);
+      return 0;
+    },
+    fd_read: (fd, iovsPtr, iovsLen, nreadPtr) => {
+      const mem = getMemory();
+      const view = new DataView(mem.buffer);
+      const bytes = new Uint8Array(mem.buffer);
+      let readTotal = 0;
+      for (let i = 0; i < (iovsLen >>> 0); i++) {
+        const base = (iovsPtr >>> 0) + i * 8;
+        const ptr = view.getUint32(base, true);
+        const len = view.getUint32(base + 4, true) >>> 0;
+        if (fd === 0) {
+          const avail = Math.min(len, stdinBytes.length - stdinPos);
+          if (avail > 0) {
+            bytes.set(stdinBytes.subarray(stdinPos, stdinPos + avail), ptr >>> 0);
+            stdinPos += avail;
+            readTotal += avail;
+          }
+        } else if (fds.has(fd)) {
+          const entry = fds.get(fd);
+          const fileBuf = vfs.get(entry.name) || new Uint8Array(0);
+          const avail = Math.min(len, Math.max(0, fileBuf.length - entry.pos));
+          if (avail > 0) {
+            bytes.set(fileBuf.subarray(entry.pos, entry.pos + avail), ptr >>> 0);
+            entry.pos += avail;
+            readTotal += avail;
+          }
+        }
+      }
+      view.setUint32(nreadPtr >>> 0, readTotal >>> 0, true);
+      return 0;
+    },
+    args_sizes_get: (c, s) => writeSizes(args, c, s),
+    args_get: (a, b) => writeStrings(args, a, b),
+    environ_sizes_get: (c, s) => writeSizes(envs, c, s),
+    environ_get: (a, b) => writeStrings(envs, a, b),
+    path_open: (_dirfd, _dirflags, pathPtr, pathLen, oflags, _rb, _ri, _fdflags, openedFdPtr) => {
+      const mem = getMemory();
+      const rel = new TextDecoder().decode(new Uint8Array(mem.buffer, pathPtr >>> 0, pathLen >>> 0));
+      if (rel.startsWith('/') || rel.startsWith('\\') || rel.split(/[\\/]/).includes('..')) {
+        return 76; // ENOTCAPABLE
+      }
+      if (!vfs.has(rel)) {
+        if ((oflags & 1) === 0) return 44; // ENOENT
+        vfs.set(rel, new Uint8Array(0));
+      }
+      const fd = nextFd++;
+      fds.set(fd, { name: rel, pos: 0 });
+      new DataView(mem.buffer).setUint32(openedFdPtr >>> 0, fd >>> 0, true);
+      return 0;
+    },
+    fd_close: (fd) => {
+      fds.delete(fd);
+      return 0;
+    },
+    fd_seek: (fd, offset, whence, newoffsetPtr) => {
+      const entry = fds.get(fd);
+      if (!entry) return 8;
+      const off = Number(offset);
+      const len = (vfs.get(entry.name) || new Uint8Array(0)).length;
+      if (whence === 0) entry.pos = off;
+      else if (whence === 1) entry.pos += off;
+      else if (whence === 2) entry.pos = len + off;
+      new DataView(getMemory().buffer).setBigUint64(newoffsetPtr >>> 0, BigInt(entry.pos), true);
+      return 0;
+    },
+    fd_filestat_get: (fd, bufPtr) => {
+      const entry = fds.get(fd);
+      const len = entry ? (vfs.get(entry.name) || new Uint8Array(0)).length : 0;
+      const view = new DataView(getMemory().buffer);
+      view.setBigUint64((bufPtr >>> 0) + 32, BigInt(len), true);
+      return 0;
+    },
+    fd_readdir: () => 0,
+    proc_exit: (code) => {
+      throw new Error(`proc_exit(${code})`);
+    },
+  };
+}
+
 async function runCore(bytes, isWasi) {
   resetNetHandles();
   let memory = new WebAssembly.Memory({ initial: 2 });
@@ -83,7 +222,7 @@ async function runCore(bytes, isWasi) {
   const net = createNetImports(getMemory);
   const imports = isWasi
     ? {
-        wasi_snapshot_preview1: { fd_write: makeWasiFdWrite(getMemory, () => stdoutRef) },
+        wasi_snapshot_preview1: makeWasiPreview1(getMemory, () => stdoutRef),
         env: { ...net },
       }
     : {
@@ -129,6 +268,10 @@ const CASES = [
   { name: 'wasi_host_http_get', src: 'examples/phase-21x-wasi/host-http-get/main.adesh', target: 'wasm32-unknown-wasi', expect: 'status=200' },
   { name: 'wasi_host_http_p2', src: 'examples/phase-21x-wasi/host-http-p2/main.adesh', target: 'wasm32-wasi-preview2', expect: 'status=200' },
   { name: 'wasi_p2_component_run', src: 'examples/phase-21x-wasi/p2-component-run/main.adesh', target: 'wasm32-wasi-preview2', expect: 'p2-status=200' },
+  // Phase 23 WASI Platform & Dynamic Strings examples
+  { name: 'wasi_dynamic_strings', src: 'examples/phase-21x-wasi/dynamic-strings/main.adesh', target: 'wasm32-unknown-wasi', expect: 'greet:Hello,AdeshLang!' },
+  { name: 'wasi_cli_args_env', src: 'examples/phase-21x-wasi/cli-args-env/main.adesh', target: 'wasm32-unknown-wasi', expect: 'argc=2arg0=adesharg1=--flagenvc=1env0=MODE=prodstdin=hi' },
+  { name: 'wasi_fs_capability', src: 'examples/phase-21x-wasi/fs-capability/main.adesh', target: 'wasm32-unknown-wasi', expect: 'wrote=11read=adesh-fs-oktrav=-76' },
   // Expected compile-time capability diagnostics
   { name: 'wasi_unsupported_tcp', src: 'examples/phase-21x-wasi/unsupported-tcp/main.adesh', target: 'wasm32-unknown-wasi', expectDiag: 'WASI-NET-E001' },
   { name: 'wasi_unsupported_http_net', src: 'examples/phase-21x-wasi/unsupported-http/main.adesh', target: 'wasm32-unknown-wasi', expectDiag: 'WASI-NET-E001' },

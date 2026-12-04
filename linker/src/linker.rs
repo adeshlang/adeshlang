@@ -430,12 +430,12 @@ impl Linker {
             missing_symbols.push("_start".to_string());
         }
         for (name, resolved) in &ctx.resolver.table {
-            if !ctx.resolver.weak_undefined_symbols.contains(name)
-                && resolved.symbol.section_index.is_none()
-                // WASM host imports are satisfied by the module writer (import
-                // section), not by a synthesized stub or PLT entry.
-                && !(is_wasm && resolved.symbol.is_imported)
-                && !missing_symbols.contains(name)
+            // WASM host imports are satisfied by the module writer (import
+            // section), not by a synthesized stub or PLT entry.
+            if !(ctx.resolver.weak_undefined_symbols.contains(name)
+                || resolved.symbol.section_index.is_some()
+                || missing_symbols.contains(name)
+                || is_wasm && resolved.symbol.is_imported)
             {
                 missing_symbols.push(name.clone());
             }

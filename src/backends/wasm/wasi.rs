@@ -47,6 +47,8 @@ pub struct WasiAbi {
     pub cabi_realloc: u32,
     /// Exported as `free`.
     pub free: u32,
+    /// In-module `concat2(p1, l1, p2, l2) -> ptr`.
+    pub concat2: u32,
 }
 
 impl Default for WasiAbi {
@@ -60,7 +62,8 @@ impl Default for WasiAbi {
             print_f64: 5,
             cabi_realloc: 6,
             free: 7,
-            func_base: 8,
+            concat2: 8,
+            func_base: 9,
             malloc: 2,
         }
     }
@@ -72,6 +75,16 @@ pub struct WasiSysIndices {
     pub clock_time_get: Option<u32>,
     pub random_get: Option<u32>,
     pub proc_exit: Option<u32>,
+    pub args_sizes_get: Option<u32>,
+    pub args_get: Option<u32>,
+    pub environ_sizes_get: Option<u32>,
+    pub environ_get: Option<u32>,
+    pub fd_read: Option<u32>,
+    pub path_open: Option<u32>,
+    pub fd_close: Option<u32>,
+    pub fd_seek: Option<u32>,
+    pub fd_filestat_get: Option<u32>,
+    pub fd_readdir: Option<u32>,
 }
 
 /// Type-section indices used by the adapter signatures (see `compiler.rs`).
@@ -83,8 +96,8 @@ const TYPE_I64_VOID: u32 = 7; // (i64)->()
 const TYPE_I32_VOID: u32 = 10; // (i32)->()
 
 impl WasiAbi {
-    /// Type indices of the seven defined adapters, in definition order.
-    pub fn function_types(&self) -> [u32; 7] {
+    /// Type indices of the eight defined adapters, in definition order.
+    pub fn function_types(&self) -> [u32; 8] {
         [
             TYPE_WRITE,
             TYPE_ALLOC,
@@ -93,6 +106,7 @@ impl WasiAbi {
             TYPE_PRINT_F64,
             TYPE_I32X4_I32,
             TYPE_I32_VOID,
+            TYPE_I32X4_I32,
         ]
     }
 }
@@ -420,10 +434,57 @@ pub fn cabi_realloc_body(abi: WasiAbi) -> Vec<u8> {
     a.bytes
 }
 
-/// Code-section entries for the seven adapters, in index order.
+/// Body of `__adesh_concat2(p1, l1, p2, l2) -> ptr` (NUL-terminated).
+pub fn concat2_body(abi: WasiAbi) -> Vec<u8> {
+    let mut a = Asm::new();
+    // local 4 = dst, local 5 = i
+    a.local_get(1).local_get(3).i32_add().i32_const(1).i32_add();
+    a.call(abi.alloc).local_set(4);
+
+    // copy p1[0..l1]
+    a.i32_const(0).local_set(5);
+    a.block();
+    a.r#loop();
+    a.local_get(5).local_get(1).i32_ge_u();
+    a.br_if(1);
+    a.local_get(4).local_get(5).i32_add();
+    a.local_get(0).local_get(5).i32_add().i32_load8_u();
+    a.i32_store8();
+    a.local_get(5).i32_const(1).i32_add().local_set(5);
+    a.br(0);
+    a.end();
+    a.end();
+
+    // copy p2[0..l2]
+    a.i32_const(0).local_set(5);
+    a.block();
+    a.r#loop();
+    a.local_get(5).local_get(3).i32_ge_u();
+    a.br_if(1);
+    a.local_get(4).local_get(1).i32_add().local_get(5).i32_add();
+    a.local_get(2).local_get(5).i32_add().i32_load8_u();
+    a.i32_store8();
+    a.local_get(5).i32_const(1).i32_add().local_set(5);
+    a.br(0);
+    a.end();
+    a.end();
+
+    // NUL terminate
+    a.local_get(4)
+        .local_get(1)
+        .i32_add()
+        .local_get(3)
+        .i32_add()
+        .i32_const(0)
+        .i32_store8();
+    a.local_get(4);
+    a.bytes
+}
+
+/// Code-section entries for the eight adapters, in index order.
 ///
 /// Each entry is `(i32_locals, i64_locals, f64_locals, body)`.
-pub fn adapter_bodies(abi: WasiAbi, lits: WasiLiterals) -> [(u32, u32, u32, Vec<u8>); 7] {
+pub fn adapter_bodies(abi: WasiAbi, lits: WasiLiterals) -> [(u32, u32, u32, Vec<u8>); 8] {
     [
         (0, 0, 0, write_body(abi)),
         (4, 0, 0, alloc_body(abi)),
@@ -432,6 +493,7 @@ pub fn adapter_bodies(abi: WasiAbi, lits: WasiLiterals) -> [(u32, u32, u32, Vec<
         (0, 2, 0, print_f64_body(abi, lits)),
         (3, 0, 0, cabi_realloc_body(abi)),
         (0, 0, 0, free_body()),
+        (2, 0, 0, concat2_body(abi)),
     ]
 }
 

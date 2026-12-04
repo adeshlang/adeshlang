@@ -1,0 +1,371 @@
+// Standard WASI Preview 2 (0.2.0) interface definitions for AdeshLang toolchain
+// validation, WIT resolution, and Component Model interoperability.
+
+package adesh:wasi-platform@0.2.0;
+
+package wasi:io@0.2.0 {
+
+interface error {
+  resource error {
+    to-debug-string: func() -> string;
+  }
+}
+
+interface poll {
+  resource pollable {
+    ready: func() -> bool;
+    block: func();
+  }
+  poll: func(in: list<borrow<pollable>>) -> list<u32>;
+}
+
+interface streams {
+  use error.{error};
+  use poll.{pollable};
+
+  variant stream-error {
+    last-operation-failed(error),
+    closed,
+  }
+
+  resource input-stream {
+    read: func(len: u64) -> result<list<u8>, stream-error>;
+    blocking-read: func(len: u64) -> result<list<u8>, stream-error>;
+    subscribe: func() -> pollable;
+  }
+
+  resource output-stream {
+    check-write: func() -> result<u64, stream-error>;
+    write: func(contents: list<u8>) -> result<_, stream-error>;
+    blocking-write-and-flush: func(contents: list<u8>) -> result<_, stream-error>;
+    flush: func() -> result<_, stream-error>;
+    subscribe: func() -> pollable;
+  }
+}
+}
+
+package wasi:clocks@0.2.0 {
+
+interface wall-clock {
+  record datetime {
+    seconds: u64,
+    nanoseconds: u32,
+  }
+  now: func() -> datetime;
+  resolution: func() -> datetime;
+}
+
+interface monotonic-clock {
+  use wasi:io/poll@0.2.0.{pollable};
+  type instant = u64;
+  type duration = u64;
+  now: func() -> instant;
+  resolution: func() -> duration;
+  subscribe-instant: func(when: instant) -> pollable;
+  subscribe-duration: func(when: duration) -> pollable;
+}
+}
+
+package wasi:random@0.2.0 {
+
+interface random {
+  get-random-bytes: func(len: u64) -> list<u8>;
+  get-random-u64: func() -> u64;
+}
+}
+
+package wasi:cli@0.2.0 {
+
+interface environment {
+  get-environment: func() -> list<tuple<string, string>>;
+  get-arguments: func() -> list<string>;
+}
+
+interface exit {
+  exit: func(status: result);
+}
+
+interface stdin {
+  use wasi:io/streams@0.2.0.{input-stream};
+  get-stdin: func() -> input-stream;
+}
+
+interface stdout {
+  use wasi:io/streams@0.2.0.{output-stream};
+  get-stdout: func() -> output-stream;
+}
+
+interface stderr {
+  use wasi:io/streams@0.2.0.{output-stream};
+  get-stderr: func() -> output-stream;
+}
+
+interface run {
+  run: func() -> result;
+}
+}
+
+package wasi:filesystem@0.2.0 {
+
+interface types {
+  use wasi:io/streams@0.2.0.{input-stream, output-stream};
+
+  enum error-code {
+    access,
+    would-block,
+    already,
+    bad-descriptor,
+    busy,
+    deadlock,
+    quota,
+    exist,
+    file-too-large,
+    illegal-byte-sequence,
+    in-progress,
+    interrupted,
+    invalid,
+    io,
+    is-directory,
+    loop,
+    too-many-links,
+    message-size,
+    name-too-long,
+    no-device,
+    no-entry,
+    no-lock,
+    insufficient-memory,
+    insufficient-space,
+    not-directory,
+    not-empty,
+    not-recoverable,
+    unsupported,
+    no-tty,
+    no-such-device,
+    overflow,
+    not-permitted,
+    pipe,
+    read-only,
+    invalid-seek,
+    text-file-busy,
+    cross-device,
+  }
+
+  flags descriptor-flags {
+    read,
+    write,
+    file-integrity-sync,
+    data-integrity-sync,
+    requested-write-sync,
+    mutate-directory,
+  }
+
+  flags open-flags {
+    create,
+    directory,
+    exclusive,
+    truncate,
+  }
+
+  enum descriptor-type {
+    unknown,
+    block-device,
+    character-device,
+    directory,
+    fifo,
+    symbolic-link,
+    regular-file,
+    socket,
+  }
+
+  record descriptor-stat {
+    %type: descriptor-type,
+    link-count: u64,
+    size: u64,
+  }
+
+  record directory-entry {
+    %type: descriptor-type,
+    name: string,
+  }
+
+  resource directory-entry-stream {
+    read-directory-entry: func() -> result<option<directory-entry>, error-code>;
+  }
+
+  resource descriptor {
+    read-via-stream: func(offset: u64) -> result<input-stream, error-code>;
+    write-via-stream: func(offset: u64) -> result<output-stream, error-code>;
+    open-at: func(path-flags: u32, path: string, open-flags: open-flags, %flags: descriptor-flags) -> result<descriptor, error-code>;
+    read-directory: func() -> result<directory-entry-stream, error-code>;
+    stat: func() -> result<descriptor-stat, error-code>;
+  }
+}
+
+interface preopens {
+  use types.{descriptor};
+  get-directories: func() -> list<tuple<descriptor, string>>;
+}
+}
+
+package wasi:sockets@0.2.0 {
+
+interface tcp {
+  use wasi:io/streams@0.2.0.{input-stream, output-stream};
+  use wasi:io/poll@0.2.0.{pollable};
+
+  enum error-code {
+    unknown,
+    access-denied,
+    not-supported,
+    invalid-argument,
+    out-of-memory,
+    timeout,
+    concurrency-conflict,
+    not-in-progress,
+    would-block,
+    invalid-state,
+    new-socket-limit,
+    address-not-bindable,
+    address-in-use,
+    remote-unreachable,
+    connection-refused,
+    connection-reset,
+    connection-aborted,
+    datagram-too-large,
+    name-unresolvable,
+    temporary-resolver-failure,
+    permanent-resolver-failure,
+  }
+
+  resource tcp-socket {
+    subscribe: func() -> pollable;
+    finish-connect: func() -> result<tuple<input-stream, output-stream>, error-code>;
+    shutdown: func(shutdown-type: u8) -> result<_, error-code>;
+  }
+}
+
+interface udp {
+  use wasi:io/poll@0.2.0.{pollable};
+  use tcp.{error-code};
+
+  resource udp-socket {
+    subscribe: func() -> pollable;
+    local-address: func() -> result<string, error-code>;
+  }
+}
+}
+
+package wasi:http@0.2.0 {
+
+interface types {
+  use wasi:io/streams@0.2.0.{input-stream, output-stream};
+  use wasi:io/poll@0.2.0.{pollable};
+
+  variant method {
+    get,
+    head,
+    post,
+    put,
+    delete,
+    connect,
+    options,
+    trace,
+    patch,
+    other(string),
+  }
+
+  variant scheme {
+    HTTP,
+    HTTPS,
+    other(string),
+  }
+
+  record error-code {
+    code: u32,
+    message: string,
+  }
+
+  resource fields {
+    constructor();
+    get: func(name: string) -> list<list<u8>>;
+    append: func(name: string, value: list<u8>) -> result;
+  }
+
+  resource outgoing-body {
+    write: func() -> result<output-stream>;
+    finish: static func(this: outgoing-body, trailers: option<fields>) -> result<_, error-code>;
+  }
+
+  resource outgoing-request {
+    constructor(headers: fields);
+    body: func() -> result<outgoing-body>;
+    set-method: func(method: method) -> result;
+    set-scheme: func(scheme: option<scheme>) -> result;
+    set-authority: func(authority: option<string>) -> result;
+    set-path-with-query: func(path-with-query: option<string>) -> result;
+  }
+
+  resource incoming-body {
+    %stream: func() -> result<input-stream>;
+  }
+
+  resource incoming-response {
+    status: func() -> u16;
+    headers: func() -> fields;
+    consume: func() -> result<incoming-body>;
+  }
+
+  resource future-incoming-response {
+    subscribe: func() -> pollable;
+    get: func() -> option<result<result<incoming-response, error-code>>>;
+  }
+
+  resource response-outparam {
+    set: static func(param: response-outparam, response: result<outgoing-response, error-code>);
+  }
+
+  resource outgoing-response {
+    constructor(headers: fields);
+    set-status-code: func(status-code: u16) -> result;
+    body: func() -> result<outgoing-body>;
+  }
+
+  resource incoming-request {
+    method: func() -> method;
+    path-with-query: func() -> option<string>;
+    headers: func() -> fields;
+    consume: func() -> result<incoming-body>;
+  }
+}
+
+interface outgoing-handler {
+  use types.{outgoing-request, future-incoming-response, error-code};
+  handle: func(request: outgoing-request) -> result<future-incoming-response, error-code>;
+}
+
+interface incoming-handler {
+  use types.{incoming-request, response-outparam};
+  handle: func(request: incoming-request, response-out: response-outparam);
+}
+}
+
+world adesh-wasi-p2 {
+  import wasi:io/error@0.2.0;
+  import wasi:io/poll@0.2.0;
+  import wasi:io/streams@0.2.0;
+  import wasi:clocks/wall-clock@0.2.0;
+  import wasi:clocks/monotonic-clock@0.2.0;
+  import wasi:random/random@0.2.0;
+  import wasi:cli/environment@0.2.0;
+  import wasi:cli/exit@0.2.0;
+  import wasi:cli/stdin@0.2.0;
+  import wasi:cli/stdout@0.2.0;
+  import wasi:cli/stderr@0.2.0;
+  import wasi:filesystem/types@0.2.0;
+  import wasi:filesystem/preopens@0.2.0;
+  import wasi:sockets/tcp@0.2.0;
+  import wasi:sockets/udp@0.2.0;
+  import wasi:http/types@0.2.0;
+  import wasi:http/outgoing-handler@0.2.0;
+  export wasi:cli/run@0.2.0;
+}

@@ -1062,7 +1062,7 @@ fn windows_iocp_loop(
     };
     use windows_sys::Win32::System::IO::GetQueuedCompletionStatus;
 
-    let error_mask = (POLLERR | POLLHUP | POLLNVAL) as i16;
+    let error_mask = POLLERR | POLLHUP | POLLNVAL;
 
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -1076,10 +1076,10 @@ fn windows_iocp_loop(
             for (&tok, entry) in map.iter() {
                 let mut ev: i16 = 0;
                 if !entry.read_wakers.is_empty() {
-                    ev |= POLLRDNORM as i16;
+                    ev |= POLLRDNORM;
                 }
                 if !entry.write_wakers.is_empty() {
-                    ev |= POLLWRNORM as i16;
+                    ev |= POLLWRNORM;
                 }
                 if ev != 0 {
                     fds.push((
@@ -1139,11 +1139,11 @@ fn windows_iocp_loop(
                 let tok = poll_fds[i].0;
                 if let Some(entry) = map.get_mut(&tok) {
                     let is_err = (pfd.revents & error_mask) != 0;
-                    if (pfd.revents & (POLLRDNORM as i16)) != 0 || is_err {
+                    if (pfd.revents & POLLRDNORM) != 0 || is_err {
                         entry.readable_ready = true;
                         to_wake.append(&mut entry.read_wakers);
                     }
-                    if (pfd.revents & (POLLWRNORM as i16)) != 0 || is_err {
+                    if (pfd.revents & POLLWRNORM) != 0 || is_err {
                         entry.writable_ready = true;
                         to_wake.append(&mut entry.write_wakers);
                     }
@@ -1166,11 +1166,11 @@ fn windows_iocp_loop(
                 if rc < 0 || single.revents != 0 {
                     let mut map = sources.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(entry) = map.get_mut(&tok) {
-                        if rc < 0 || (single.revents & ((POLLRDNORM as i16) | error_mask)) != 0 {
+                        if rc < 0 || (single.revents & (POLLRDNORM | error_mask)) != 0 {
                             entry.readable_ready = true;
                             to_wake.append(&mut entry.read_wakers);
                         }
-                        if rc < 0 || (single.revents & ((POLLWRNORM as i16) | error_mask)) != 0 {
+                        if rc < 0 || (single.revents & (POLLWRNORM | error_mask)) != 0 {
                             entry.writable_ready = true;
                             to_wake.append(&mut entry.write_wakers);
                         }

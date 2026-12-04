@@ -125,14 +125,15 @@ jobs:
           # Install JS deps before Rust host tests (host_selftest imports `ws`).
           cd examples/phase-21x-wasm
           npm ci
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox webkit
           cd ../..
           timeout 15m cargo test --test phase21x_wasm_host_test -- --nocapture --test-threads=1
-          timeout 10m cargo test --test phase21x_component_test --test phase22_wit_canonical_abi_test --test phase22_differential_parity_test -- --nocapture --test-threads=1
+          timeout 10m cargo test --test phase21x_component_test --test phase22_wit_canonical_abi_test --test phase22_differential_parity_test --test phase23_wasi_platform_test --test phase23_component_interop_test -- --nocapture --test-threads=1
           cd examples/phase-21x-wasm
           timeout 10m npm test
           timeout 5m node host/failure_injection_test.mjs
           timeout 10m node host/certify_examples.mjs
+          timeout 5m node browser/playwright_cross_browser.mjs
 
       - name: Display sccache stats
         if: always()

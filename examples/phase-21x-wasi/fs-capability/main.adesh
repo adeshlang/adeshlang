@@ -1,0 +1,17 @@
+// Target: WASI Preview 1 (wasm32-unknown-wasi)
+// Purpose: Capability-safe WASI filesystem read/write/seek/close and traversal rejection
+// Expected: wrote=11 read=adesh-fs-ok trav=-76
+
+fn main() {
+    let fd = __wasi_fs_open(3, "data.txt", 1);
+    let n = __wasi_fs_write(fd, "adesh-fs-ok");
+    let _s = __wasi_fs_seek(fd, 0, 0);
+    let content = __wasi_fs_read(fd, 32);
+    let _c = __wasi_fs_close(fd);
+    let bad = __wasi_fs_open(3, "../escape.txt", 0);
+    print("wrote=");
+    print(n);
+    print(" read=" + content);
+    print(" trav=");
+    print(bad);
+}

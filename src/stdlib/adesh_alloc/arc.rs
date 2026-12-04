@@ -39,7 +39,7 @@ impl<T> Arc<T> {
         });
 
         Arc {
-            ptr: Box::into_non_null(inner),
+            ptr: NonNull::from(Box::leak(inner)),
             _phantom: std::marker::PhantomData,
         }
     }

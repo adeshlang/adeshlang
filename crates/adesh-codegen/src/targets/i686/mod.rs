@@ -780,7 +780,7 @@ impl CodegenBackend for I686Backend {
                         .with_instruction("Load"));
                     }
                     MachineInstruction::Store { src, size, .. }
-                        if !matches!(*size, 1 | 2 | 4) && !(*size == 8 && is_fp_operand(src)) =>
+                        if !(matches!(*size, 1 | 2 | 4) || *size == 8 && is_fp_operand(src)) =>
                     {
                         return Err(CodegenError::new(
                             "i686",

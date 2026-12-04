@@ -1,7 +1,7 @@
 # Adesh Native Toolchain — Next Implementation Plan (Phases 11–23+)
 
 **Created:** 2026-10-24
-**Last updated:** 2026-12-04 (Phase 22.2 WASM/WASI, Canonical WIT ABI, Component Model `run: func()` + `cabi_realloc`, WASI `clock_time_get`/`random_get`/`proc_exit`, free-list allocator, async future SMs, browser JSPI Playwright execution, differential parity, and 17/17 example certification completed — see `docs/phase-22/PHASE_22_2_FINAL_REPORT.md`; Phase 23+ follow-on items: full `wasi:http`/`wasi:filesystem`/`wasi:sockets` WIT world bindings, `args_get`/`environ_get`, dynamic string parameter ABI across user WASM functions, `io_uring` optional native reactor, and remote macOS/Windows CI runner verification).
+**Last updated:** 2026-12-04 (Phase 23 WASM/WASI Full Platform Integration & Component Interop completed — dynamic string parameter/return/concat ABI, WASI CLI `args_get`/`environ_get`/`stdin`/`proc_exit`, capability-safe WASI FS with traversal protection, full WASI 0.2.0 WIT definitions, genuine two-component `wasmtime::component::Linker` interop, 20/20 example certification, and Chromium/Firefox/WebKit Playwright verification — see `docs/phase-23/PHASE_23_IMPLEMENTATION_REPORT.md`; remaining follow-on items: `io_uring` optional native reactor, remote macOS/Windows CI runner verification, and WASI Preview 2 native `wasi:http` outbound adapter without `env.adesh_*` host bridge).
 **Baseline audit:** `CURRENT_STATE.md` §0.5 and `TARGET_MATRIX.md`
 **Scope:** finish the self-contained native toolchain so every advertised target
 is either execution-verified in CI or explicitly labelled unsupported.

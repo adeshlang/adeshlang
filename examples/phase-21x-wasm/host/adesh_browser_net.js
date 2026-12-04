@@ -128,8 +128,8 @@ async function httpRequest(opts) {
       throw netError(CODES.E004, `request aborted for '${url}'`, { cause: e, url, aborted: true });
     }
     const msg = String(e && e.message ? e.message : e);
-    // Chromium / Firefox CORS failures surface as TypeError: Failed to fetch
-    if (/failed to fetch|networkerror|cors|cross-origin|mixed content|csp/i.test(msg)) {
+    // Chromium / Firefox / WebKit CORS failures surface as TypeError: Failed to fetch / NetworkError / Load failed
+    if (/failed to fetch|networkerror|load failed|access control|cors|cross-origin|mixed content|csp/i.test(msg)) {
       throw netError(CODES.E003, `browser security policy blocked fetch to '${url}': ${msg}`, {
         cause: e,
         url,
@@ -217,7 +217,7 @@ async function httpRequestStream(opts, onChunk) {
       throw netError(CODES.E004, `stream aborted for '${url}'`, { cause: e, url, aborted: true });
     }
     const msg = String(e && e.message ? e.message : e);
-    if (/failed to fetch|networkerror|cors|cross-origin/i.test(msg)) {
+    if (/failed to fetch|networkerror|load failed|access control|cors|cross-origin/i.test(msg)) {
       throw netError(CODES.E003, `browser security policy blocked stream to '${url}': ${msg}`, { cause: e, url });
     }
     throw netError(CODES.E004, `stream failed for '${url}': ${msg}`, { cause: e, url });
