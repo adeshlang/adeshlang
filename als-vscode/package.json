@@ -657,12 +657,12 @@
     "test": "npm run compile && node --test test/*.test.cjs"
   },
   "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/vscode": "^1.75.0",
-    "typescript": "^5.0.0",
+    "typescript": "^7.0.2",
     "@vscode/vsce": "^4.1.1"
   }
 }
