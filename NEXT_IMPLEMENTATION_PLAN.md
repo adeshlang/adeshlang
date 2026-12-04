@@ -1,7 +1,7 @@
-# Adesh Native Toolchain — Next Implementation Plan (Phases 11–21)
+# Adesh Native Toolchain — Next Implementation Plan (Phases 11–23+)
 
 **Created:** 2026-10-24
-**Last updated:** 2026-11-29 (Phase 20 Native Async Runtime, Coroutine State-Machine Compiler, Work-Stealing Executor, Timers, epoll/kqueue/IOCP I/O, TCP/UDP Networking, Channels, Sync, Task-Local Storage, 4-Backend Parity, CLI Diagnostics, Stress/Security/Benchmarks & CI gates completed — see `docs/phase20/PHASE_20_FINAL_CERTIFICATION.md`; Phase 21+ follow-on items: `io_uring` optional reactor, native TLS/HTTP async clients, and macOS/Windows runner verification on GitHub Actions).
+**Last updated:** 2026-12-04 (Phase 22.2 WASM/WASI, Canonical WIT ABI, Component Model `run: func()` + `cabi_realloc`, WASI `clock_time_get`/`random_get`/`proc_exit`, free-list allocator, async future SMs, browser JSPI Playwright execution, differential parity, and 17/17 example certification completed — see `docs/phase-22/PHASE_22_2_FINAL_REPORT.md`; Phase 23+ follow-on items: full `wasi:http`/`wasi:filesystem`/`wasi:sockets` WIT world bindings, `args_get`/`environ_get`, dynamic string parameter ABI across user WASM functions, `io_uring` optional native reactor, and remote macOS/Windows CI runner verification).
 **Baseline audit:** `CURRENT_STATE.md` §0.5 and `TARGET_MATRIX.md`
 **Scope:** finish the self-contained native toolchain so every advertised target
 is either execution-verified in CI or explicitly labelled unsupported.
@@ -62,7 +62,7 @@ These are non-negotiable and apply to each phase's exit criteria.
 | AArch64 / x86-64 macOS | **Execution-verified under dyld in CI** (`macho-dyld-gate`); Phase 16 TLV/`dlopen`/`codesign`; Phase 18 source `puts` + TLV `thread_local` (CI green `da2a8f9`) | tier promotion beyond the dyld gate; source `dlopen` helpers |
 | RISC-V 64 | codegen reaches the linker from real source (`ParallelMove` and `auipc`/`addi` symbol materialization, both 2026-11-07 — `CURRENT_STATE.md` §0.12); loud errors for unsupported instruction variants; structural ELF; the `PCREL_HI20`/`PCREL_LO12` pair proven on linked image bytes | target runtime archive (the only thing between the CLI and a linked image); GOT/PLT sequences; linker relaxation; execution |
 | RISC-V 32 | target declared | codegen refuses RV32; linker uses RV64 `_start` |
-| WASM | compiler emits `wasi_snapshot_preview1.fd_write` for `-wasi` triples (asserted under wasmtime) and `env.*` + a Node loader otherwise; linker applies relocations, resolves cross-object and indirect calls through a table it defines, and CI executes its linked clang objects on two engines (Node + wasmtime) | linker-side WASI runtime; `proc_exit`/`args_get`/`environ_get`/`clock_time_get`/`random_get` |
+| WASM | compiler emits `wasi_snapshot_preview1.fd_write` + conditional `clock_time_get`/`random_get`/`proc_exit`, free-list `alloc`/`free`, `cabi_realloc`, WASI Preview 2 Components (`canon lower`/`canon lift`/`run: func()`), `env.*` + host Fetch/WS (binary + streaming + JSPI in Chromium), and `async fn` state machines; linker applies relocations and CI executes linked objects on V8 + `wasmtime` | `args_get`/`environ_get`; full `wasi:http`/`wasi:filesystem`/`wasi:sockets` WIT world bindings; dynamic `(ptr, len)` string ABI across user WASM functions |
 | Embedded ARM | Thumb-2 ALU subset | end-to-end firmware link/execution |
 | GPU / quantum | containers and simulator | ISA generation, launch runtime, language construct |
 
