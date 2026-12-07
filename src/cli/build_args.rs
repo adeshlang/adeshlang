@@ -111,11 +111,16 @@ impl BuildArgParser {
                 }
                 arg if arg.starts_with("--jobs=") || arg.starts_with("-j=") => {}
 
-                // Features
+                // Features (WASM proposal gates: simd128, bulk-memory, atomics, tail-call, …)
                 "--features" => {
-                    let _ = parser.next_arg();
+                    config.wasm_features = parser.next_arg()?;
                 }
-                arg if arg.starts_with("--features=") => {}
+                arg if arg.starts_with("--features=") => {
+                    config.wasm_features = arg["--features=".len()..].to_string();
+                }
+                "--wasm-opt-report" => {
+                    config.wasm_opt_report = true;
+                }
 
                 // LTO, PGO, Sanitizer, Hardening
                 "--lto" => config.lto = true,

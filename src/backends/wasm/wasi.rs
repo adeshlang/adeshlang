@@ -217,18 +217,40 @@ pub fn alloc_body(abi: WasiAbi) -> Vec<u8> {
     a.bytes
 }
 
-/// Body of `__adesh_free(ptr)`: push block onto `__free_head` (global 1).
+/// Body of `__adesh_free(ptr)`: LIFO bump reuse when freeing the most recent
+/// bump allocation; otherwise push onto `__free_head` (global 1).
+///
+/// Phase 24: reclaiming the top-of-heap block avoids free-list traffic for the
+/// common allocate/free nested-scope pattern and reduces fragmentation.
 pub fn free_body() -> Vec<u8> {
     let mut a = Asm::new();
     a.local_get(0).i32_eqz();
     a.if_void();
     a.return_();
     a.end();
-    // block = ptr - 8; mem[block + 4] = free_head; free_head = block
-    a.local_get(0).i32_const(4).i32_sub();
+
+    // local 1 = block = ptr - 8
+    a.local_get(0).i32_const(8).i32_sub().local_set(1);
+    // local 2 = size = mem[block]
+    a.local_get(1).i32_load().local_set(2);
+    // if block + 8 + size == heap → shrink heap (LIFO reuse)
+    a.local_get(1)
+        .i32_const(8)
+        .i32_add()
+        .local_get(2)
+        .i32_add();
+    a.global_get(0);
+    a.i32_eq();
+    a.if_void();
+    a.local_get(1).global_set(0);
+    a.return_();
+    a.end();
+
+    // Otherwise: mem[block + 4] = free_head; free_head = block
+    a.local_get(1).i32_const(4).i32_add();
     a.global_get(1);
     a.i32_store();
-    a.local_get(0).i32_const(8).i32_sub().global_set(1);
+    a.local_get(1).global_set(1);
     a.bytes
 }
 
@@ -492,7 +514,7 @@ pub fn adapter_bodies(abi: WasiAbi, lits: WasiLiterals) -> [(u32, u32, u32, Vec<
         (2, 0, 0, print_frac_body(abi, lits.dot)),
         (0, 2, 0, print_f64_body(abi, lits)),
         (3, 0, 0, cabi_realloc_body(abi)),
-        (0, 0, 0, free_body()),
+        (2, 0, 0, free_body()),
         (2, 0, 0, concat2_body(abi)),
     ]
 }

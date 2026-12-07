@@ -38,6 +38,7 @@ pub mod static_imports;
 pub mod target_cmd;
 pub mod ui;
 pub mod validation;
+pub mod wasm_cmd;
 
 // Re-export key types and functions for convenience
 pub use build_args::BuildArgParser;

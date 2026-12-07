@@ -1488,6 +1488,12 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 std::process::exit(1);
             }
         }
+        "wasm" => {
+            if let Err(err) = adeshlang::cli::wasm_cmd::run_wasm_subcommand(&args) {
+                eprintln!("{}", err);
+                std::process::exit(1);
+            }
+        }
         "gpu-check" => {
             run_gpu_check(&args);
         }

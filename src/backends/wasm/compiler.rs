@@ -1,4 +1,6 @@
 use super::encoder::*;
+use super::features::{WasmCompileOptions, WasmFeatureSet};
+use super::opt::WasmOptPipeline;
 use super::wasi::{self, WasiAbi, WasiLiterals};
 use crate::parsing::ast::{Expr, ExprKind, Span, Stmt, StmtKind, TokenKind, Value};
 use crate::parsing::error::{ErrorKind, LangError};
@@ -10,9 +12,17 @@ use std::cell::RefCell;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Mutex;
 
 thread_local! {
     static WASM_VAR_TYPES: RefCell<FastMap<String, String>> = RefCell::new(FastMap::default());
+}
+
+/// Last optimization report produced by a WASM compile (for `adesh wasm report`).
+pub static LAST_WASM_OPT_REPORT: Mutex<Option<String>> = Mutex::new(None);
+
+thread_local! {
+    static WASM_COMPILE_OPTIONS: RefCell<WasmCompileOptions> = RefCell::new(WasmCompileOptions::default());
 }
 
 /// Host ABI a module is compiled against.
@@ -73,6 +83,8 @@ struct CompilerContext<'a> {
     async_coro: Option<AsyncCoroEmit>,
     /// Names of `async fn`s in this module (self-driving SM callees).
     async_fns: &'a FastMap<String, bool>,
+    /// Current function name (for tail-call eligibility).
+    current_fn: Option<&'a str>,
 }
 
 /// Emission state for one `async fn` state machine.
@@ -835,6 +847,11 @@ fn gen_expr_f64(
         }
         ExprKind::Call(callee, args, _) => {
             if let ExprKind::Variable(name) = &callee.kind {
+                if let Some(_ty) = emit_wasm_advanced_builtin(name, args, out, ctx)? {
+                    // Advanced builtins leave an i32 on the stack; convert for f64 context.
+                    out.push(0xB7); // f64.convert_i32_s
+                    return Ok(Some("number".into()));
+                }
                 if (name == "len" || name == "length") && !args.is_empty() {
                     let l = if let Some(val) = expr_to_value_env(&args[0], ctx.var_values) {
                         match val {
@@ -1521,6 +1538,9 @@ fn gen_expr_i32(
         }
         ExprKind::Call(callee, args, _) => {
             if let ExprKind::Variable(name) = &callee.kind {
+                if let Some(ty) = emit_wasm_advanced_builtin(name, args, out, ctx)? {
+                    return Ok(ty);
+                }
                 if name == "concat" || name == "str_concat" {
                     if let Some(s) = format_static_val_for_wasm_env(e, ctx.var_values) {
                         let off = ctx
@@ -4447,6 +4467,10 @@ fn gen_stmt(
                 | ExprKind::AssignObject(_, _) => {
                     if let ExprKind::Call(callee, args, _) = &e.kind {
                         if let ExprKind::Variable(name) = &callee.kind {
+                            if emit_wasm_advanced_builtin(name, args, out, ctx)?.is_some() {
+                                out.push(0x1A); // drop builtin result
+                                return Ok(());
+                            }
                             // Phase 21.x host net builtins used as statements (send/free/close).
                             if emit_host_net_expr(name, args, out, ctx, /*as_f64*/ true)? {
                                 out.push(0x1A); // drop result
@@ -4632,6 +4656,7 @@ fn gen_stmt(
         }
         StmtKind::Return(eo) => {
             // Emit ALL defers from ALL active scopes in LIFO order before returning
+            let has_pending_defers = ctx.defer_scopes.iter().any(|s| !s.is_empty());
             for scope_idx in (0..ctx.defer_scopes.len()).rev() {
                 let defers = std::mem::take(&mut ctx.defer_scopes[scope_idx]);
                 for defer_block in defers.iter().rev() {
@@ -4639,6 +4664,34 @@ fn gen_stmt(
                 }
             }
             ctx.defer_scopes.clear();
+            // Phase 25: capability-gated `return_call` for self-recursive tail returns.
+            let features = WASM_COMPILE_OPTIONS.with(|o| o.borrow().features.clone());
+            if features.tail_call
+                && !has_pending_defers
+                && let Some(e) = eo.as_ref()
+                && let ExprKind::Call(callee, args, _) = &e.kind
+                && let ExprKind::Variable(cname) = &callee.kind
+                && ctx.current_fn == Some(cname.as_str())
+                && let Some((fidx, params, _)) = ctx.funcs.get(cname)
+            {
+                for (i, pt) in params.iter().enumerate() {
+                    if let Some(a) = args.get(i) {
+                        if *pt == 0x7C {
+                            gen_expr_f64(a, out, ctx)?;
+                        } else {
+                            gen_expr_i32(a, out, ctx)?;
+                        }
+                    } else if *pt == 0x7C {
+                        out.push(0x44);
+                        out.extend(&0f64.to_bits().to_le_bytes());
+                    } else {
+                        out.push(0x41);
+                        write_i32_leb(0, out);
+                    }
+                }
+                super::tail_call::emit_return_call(*fidx, out);
+                return Ok(());
+            }
             if let Some(e) = eo {
                 if ret_type == Some(0x7F) {
                     gen_expr_i32(e, out, ctx)?;
@@ -4979,6 +5032,21 @@ pub(crate) fn compile_ast_to_file_with_abi(
     out: &Path,
     abi: WasmAbi,
 ) -> Result<(), LangError> {
+    compile_ast_to_file_with_options(prog, out, abi, WasmCompileOptions::default())
+}
+
+pub(crate) fn compile_ast_to_file_with_options(
+    prog: Vec<Stmt>,
+    out: &Path,
+    abi: WasmAbi,
+    options: WasmCompileOptions,
+) -> Result<(), LangError> {
+    let profile = super::features::WasmTargetProfile::for_triple(&options.target_triple);
+    options
+        .features
+        .validate_against_profile(&profile)
+        .map_err(|m| LangError::new(ErrorKind::User, m, 0, 0, "".into()))?;
+    WASM_COMPILE_OPTIONS.with(|slot| *slot.borrow_mut() = options.clone());
     let wasi_abi = WasiAbi::default();
     // Phase 20: enforce explicit WASM async host-capability boundaries.
     // OS-threaded async runtime modules (worker pool, epoll/kqueue/IOCP sockets,
@@ -6377,6 +6445,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
                 _ => None,
             },
             async_fns: &async_fns,
+            current_fn: Some(f.name.as_str()),
         };
 
         let mut fbody: Vec<u8> = Vec::new();
@@ -6439,6 +6508,7 @@ pub(crate) fn compile_ast_to_file_with_abi(
         http_builders: FastMap::default(),
         async_coro: None,
         async_fns: &async_fns,
+        current_fn: None,
     };
     for (i, s) in prog.iter().enumerate() {
         match &s.kind {
@@ -6532,6 +6602,26 @@ pub(crate) fn compile_ast_to_file_with_abi(
     }
     all_code.extend(code_funcs);
     all_code.push((local_count_i32, 0, local_count_f64, main_body));
+
+    // Phase 24: AdeshLang-owned WASM opcode optimization pipeline (not Cranelift).
+    let opt_level = WASM_COMPILE_OPTIONS.with(|o| o.borrow().opt_level);
+    let emit_report = WASM_COMPILE_OPTIONS.with(|o| o.borrow().emit_opt_report);
+    let target_triple = WASM_COMPILE_OPTIONS.with(|o| o.borrow().target_triple.clone());
+    let bytes_before_opt: usize = all_code.iter().map(|(_, _, _, b)| b.len()).sum();
+    let mut pipeline = WasmOptPipeline::from_u8(opt_level);
+    pipeline.optimize_code_section(&mut all_code);
+    let bytes_after_opt: usize = all_code.iter().map(|(_, _, _, b)| b.len()).sum();
+    pipeline
+        .report
+        .record_sizes(bytes_before_opt, bytes_after_opt);
+    let report_text = pipeline.report.render(&target_triple);
+    if let Ok(mut slot) = LAST_WASM_OPT_REPORT.lock() {
+        *slot = Some(report_text.clone());
+    }
+    if emit_report {
+        eprintln!("{}", report_text);
+    }
+
     bytes.extend(encode_code_section(&all_code));
     if !strings.is_empty() {
         let mut segs: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -9134,6 +9224,157 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
     std::fs::write(js_out, js)
         .map_err(|e| LangError::new(ErrorKind::Io, e.to_string(), 0, 0, "".into()))?;
     Ok(())
+}
+
+/// Phase 25 advanced builtins (SIMD / bulk-memory / atomics).
+fn emit_wasm_advanced_builtin_impl(
+    name: &str,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext<'_>,
+    features: &WasmFeatureSet,
+) -> Result<Option<Option<String>>, String> {
+    match name {
+        "__wasm_simd_i32x4_add" => {
+            if !features.simd128 {
+                return Err(
+                    "WASM-SIMD-E001: `__wasm_simd_i32x4_add` requires `--features=simd128`".into(),
+                );
+            }
+            if args.len() != 3 {
+                return Err("__wasm_simd_i32x4_add(dst, a, b) expects 3 pointer args".into());
+            }
+            // Stack sequence without scratch locals:
+            // dst; a; v128.load; b; v128.load; i32x4.add; v128.store
+            // => need dst under the vector. Emit:
+            gen_expr_i32(&args[0], out, ctx)?; // dst
+            gen_expr_i32(&args[1], out, ctx)?; // a
+            super::simd::emit_v128_load(4, 0, out);
+            gen_expr_i32(&args[2], out, ctx)?; // b
+            super::simd::emit_v128_load(4, 0, out);
+            super::simd::emit_i32x4_add(out);
+            super::simd::emit_v128_store(4, 0, out);
+            // Push 0 as i32 result for expression context.
+            out.push(0x41);
+            write_i32_leb(0, out);
+            Ok(Some(Some("number".into())))
+        }
+        "__wasm_simd_i32x4_mul" => {
+            if !features.simd128 {
+                return Err(
+                    "WASM-SIMD-E001: `__wasm_simd_i32x4_mul` requires `--features=simd128`".into(),
+                );
+            }
+            if args.len() != 3 {
+                return Err("__wasm_simd_i32x4_mul(dst, a, b) expects 3 pointer args".into());
+            }
+            gen_expr_i32(&args[0], out, ctx)?;
+            gen_expr_i32(&args[1], out, ctx)?;
+            super::simd::emit_v128_load(4, 0, out);
+            gen_expr_i32(&args[2], out, ctx)?;
+            super::simd::emit_v128_load(4, 0, out);
+            super::simd::emit_i32x4_mul(out);
+            super::simd::emit_v128_store(4, 0, out);
+            out.push(0x41);
+            write_i32_leb(0, out);
+            Ok(Some(Some("number".into())))
+        }
+        "__wasm_memory_copy" => {
+            if !features.bulk_memory {
+                return Err(
+                    "WASM-BULK-E001: `__wasm_memory_copy` requires `--features=bulk-memory`".into(),
+                );
+            }
+            if args.len() != 3 {
+                return Err("__wasm_memory_copy(dst, src, len) expects 3 args".into());
+            }
+            gen_expr_i32(&args[0], out, ctx)?;
+            gen_expr_i32(&args[1], out, ctx)?;
+            gen_expr_i32(&args[2], out, ctx)?;
+            super::bulk_memory::emit_memory_copy(out);
+            out.push(0x41);
+            write_i32_leb(0, out);
+            Ok(Some(Some("number".into())))
+        }
+        "__wasm_memory_fill" => {
+            if !features.bulk_memory {
+                return Err(
+                    "WASM-BULK-E001: `__wasm_memory_fill` requires `--features=bulk-memory`".into(),
+                );
+            }
+            if args.len() != 3 {
+                return Err("__wasm_memory_fill(dst, value, len) expects 3 args".into());
+            }
+            gen_expr_i32(&args[0], out, ctx)?;
+            gen_expr_i32(&args[1], out, ctx)?;
+            gen_expr_i32(&args[2], out, ctx)?;
+            super::bulk_memory::emit_memory_fill(out);
+            out.push(0x41);
+            write_i32_leb(0, out);
+            Ok(Some(Some("number".into())))
+        }
+        "__wasm_atomic_i32_add" => {
+            if !features.atomics {
+                return Err(super::atomics::unsupported_diagnostic("__wasm_atomic_i32_add"));
+            }
+            if args.len() != 2 {
+                return Err("__wasm_atomic_i32_add(ptr, delta) expects 2 args".into());
+            }
+            gen_expr_i32(&args[0], out, ctx)?;
+            gen_expr_i32(&args[1], out, ctx)?;
+            super::atomics::emit_i32_atomic_rmw_add(2, 0, out);
+            Ok(Some(None))
+        }
+        "__wasm_atomic_i32_load" => {
+            if !features.atomics {
+                return Err(super::atomics::unsupported_diagnostic("__wasm_atomic_i32_load"));
+            }
+            if args.len() != 1 {
+                return Err("__wasm_atomic_i32_load(ptr) expects 1 arg".into());
+            }
+            gen_expr_i32(&args[0], out, ctx)?;
+            super::atomics::emit_i32_atomic_load(2, 0, out);
+            Ok(Some(None))
+        }
+        "__wasm_atomic_i32_store" => {
+            if !features.atomics {
+                return Err(super::atomics::unsupported_diagnostic("__wasm_atomic_i32_store"));
+            }
+            if args.len() != 2 {
+                return Err("__wasm_atomic_i32_store(ptr, val) expects 2 args".into());
+            }
+            gen_expr_i32(&args[0], out, ctx)?;
+            gen_expr_i32(&args[1], out, ctx)?;
+            super::atomics::emit_i32_atomic_store(2, 0, out);
+            out.push(0x41);
+            write_i32_leb(0, out);
+            Ok(Some(Some("number".into())))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn emit_wasm_advanced_builtin(
+    name: &str,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext<'_>,
+) -> Result<Option<Option<String>>, String> {
+    let features = WASM_COMPILE_OPTIONS.with(|o| o.borrow().features.clone());
+    // Remove the stub branch by delegating entirely.
+    if matches!(
+        name,
+        "__wasm_simd_i32x4_add"
+            | "__wasm_simd_i32x4_mul"
+            | "__wasm_memory_copy"
+            | "__wasm_memory_fill"
+            | "__wasm_atomic_i32_add"
+            | "__wasm_atomic_i32_load"
+            | "__wasm_atomic_i32_store"
+    ) {
+        return emit_wasm_advanced_builtin_impl(name, args, out, ctx, &features);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

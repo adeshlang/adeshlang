@@ -1,3 +1,16 @@
+## WASM Phases 24–26 feature gates
+
+| Feature | Default | Enable | Notes |
+| --- | --- | --- | --- |
+| Opt pipeline `-O*` | on (O2+ folds) | `-O0`…`-Oz` | AdeshLang peephole; not Cranelift |
+| `simd128` | disabled | `--features=simd128` | builtins `__wasm_simd_*` |
+| `bulk-memory` | disabled | `--features=bulk-memory` | `memory.copy`/`fill` |
+| `tail-call` | disabled | `--features=tail-call` | `return_call` for self-recursion |
+| `atomics` | runtime-dependent | `--features=atomics` | no non-atomic emulation |
+| `reference-types` / `multi-value` | unsupported | — | explicit refuse |
+
+CLI: `adesh target features wasm32-unknown-wasi`, `adesh wasm inspect|validate|benchmark|report`.
+
 # Adesh Native Target Support Matrix
 
 **Phase 23 WASM / WASI Full Platform Integration & Component Interop update — 2026-12-04:** Completed Phase 23 across `wasm32-unknown-unknown`, `wasm32-unknown-wasi`, and `wasm32-wasi-preview2`: dynamic string params/concat/returns (`concat2` + `gen_expr_i32` string literal pointers), WASI CLI (`args_sizes_get`, `args_get`, `environ_sizes_get`, `environ_get`, `fd_read`, `proc_exit`), capability-safe WASI FS (`path_open`, `fd_close`, `fd_seek`, `fd_filestat_get`, `fd_readdir`, traversal rejection `-76`), standard WASI 0.2.0 WIT (`src/backends/wasm/wit/wasi/world.wit`), genuine two-component `wasmtime::component::Linker` interop (`tests/phase23_component_interop_test.rs` 4/4, `tests/phase23_wasi_platform_test.rs` 3/3, `certify_examples.mjs` 20/20), and cross-browser Playwright verification across Chromium, Firefox, and WebKit (3/3). See `docs/phase-23/PHASE_23_WASI_CAPABILITY_MATRIX.md` and `docs/phase-23/PHASE_23_TEST_CERTIFICATION.md`.

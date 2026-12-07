@@ -1,0 +1,70 @@
+name: WASM Certification (Phases 24–26)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/backends/wasm/**"
+      - "tests/phase24_*"
+      - "tests/phase25_*"
+      - "tests/phase26_*"
+      - "crates/adesh-object/src/capabilities.rs"
+      - "linker/src/wasm/**"
+      - ".github/workflows/wasm-certification.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/backends/wasm/**"
+      - "tests/phase24_*"
+      - "tests/phase25_*"
+      - "tests/phase26_*"
+
+env:
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.1"
+
+permissions:
+  contents: read
+
+jobs:
+  wasm-compiler-opt:
+    name: Phase 24 WASM opt + benchmarks
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Phase 24 tests
+        run: cargo test --test phase24_wasm_opt_test -- --nocapture
+
+  wasm-simd-advanced:
+    name: Phase 25 SIMD / bulk / atomics / tail-call
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Phase 25 tests
+        run: cargo test --test phase25_simd_codegen_test -- --nocapture
+
+  wasm-certification:
+    name: Phase 26 certification smoke
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install wasm-tools (independent validator)
+        run: cargo install wasm-tools --version 1.246.2 --locked
+      - name: Phase 26 tests
+        run: cargo test --test phase26_certification_test -- --nocapture
+      - name: Prior WASM platform suites (no silent skip)
+        run: |
+          cargo test --test phase22_differential_parity_test -- --nocapture
+          cargo test --test phase23_wasi_platform_test -- --nocapture

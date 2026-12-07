@@ -12,6 +12,10 @@ below depends on it.
 
 ---
 
+## Phases 24–26 complete (2026-12-07)
+
+WASM performance opts, SIMD/bulk/atomics/tail-call feature gates, and production certification docs/CI are landed. Remaining follow-ons: native `wasi:http` without `env.adesh_*`, shared-memory CI for atomics Tier 1, optional standalone MIR opt wiring.
+
 ## 1. Rules for every phase
 
 These are non-negotiable and apply to each phase's exit criteria.

@@ -1,3 +1,7 @@
+## Phases 24–26 (WASM Performance, SIMD, Certification) — 2026-12-07
+
+AdeshLang retains its custom WASM compiler/linker. Phase 24 wires real `-O0`…`-Oz` opcode peephole opts, LIFO allocator reuse, and measured size baselines. Phase 25 adds capability-gated SIMD128, bulk-memory, atomics, and tail-call emission plus target-feature profiles. Phase 26 adds independent `adesh wasm` validate/inspect, differential/repro smokes, security gates, and `.github/workflows/wasm-certification.yml`. Binaryen is optional/non-authoritative; Cranelift is not the WASM emitter. See `docs/phase-24/`, `docs/phase-25/`, `docs/phase-26/`, and `docs/phase-24-26/INITIAL_WASM_AUDIT.md`.
+
 # Adesh Native Production Toolchain — Current State
 
 **Phase 23 WASM / WASI Full Platform Integration & Component Interoperability update — 2026-12-04:** Completed Phase 23 across `wasm32-unknown-unknown`, `wasm32-unknown-wasi`, and `wasm32-wasi-preview2`:
