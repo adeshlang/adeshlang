@@ -173,8 +173,10 @@ fn phase25_vectorize_decision_fail_closed() {
         floating_point: false,
         alignment_bytes: 16,
     };
-    let mut feats = WasmFeatureSet::default();
-    feats.simd128 = true;
+    let feats = WasmFeatureSet {
+        simd128: true,
+        ..Default::default()
+    };
     assert!(matches!(
         decide_vectorization(&q, &feats),
         adeshlang::backends::wasm::vectorize::VectorizeDecision::Scalar { .. }

@@ -124,8 +124,10 @@ mod tests {
 
     #[test]
     fn accepts_simple_i32_loop() {
-        let mut feats = WasmFeatureSet::default();
-        feats.simd128 = true;
+        let feats = WasmFeatureSet {
+            simd128: true,
+            ..Default::default()
+        };
         let q = LoopVectorizeQuery {
             trip_count_known: true,
             trip_count: Some(64),
