@@ -4,10 +4,13 @@
 //! separate from Cranelift: AdeshLang owns instruction selection; these passes
 //! only rewrite already-selected opcodes.
 
+mod dce_inline;
+mod encoder_helpers;
 mod level;
 mod peephole;
 mod report;
 
+pub use dce_inline::{ModuleOptStats, optimize_module_funcs};
 pub use level::WasmOptLevel;
 pub use peephole::{PeepholeStats, optimize_function_body};
 pub use report::WasmOptReport;
@@ -60,5 +63,21 @@ impl WasmOptPipeline {
         if matches!(self.level, Level::O3) {
             self.report.aggressive = true;
         }
+    }
+
+    /// Module-level DCE + tiny leaf inlining. Mutates `funcs` in place (may shrink).
+    pub fn optimize_module(
+        &mut self,
+        funcs: &mut Vec<(u32, u32, u32, Vec<u8>)>,
+        func_index_base: u32,
+        export_indices: &[u32],
+    ) -> ModuleOptStats {
+        let stats =
+            dce_inline::optimize_module_funcs(funcs, func_index_base, export_indices, self.level);
+        if stats.dead_funcs_removed > 0 {
+            self.report.dead_code_elimination = true;
+        }
+        self.report.inlines += stats.inlines;
+        stats
     }
 }

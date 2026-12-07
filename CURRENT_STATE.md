@@ -1,3 +1,7 @@
+## Phase 27 (WASM Production Depth) — 2026-12-07
+
+Production-depth follow-on to Phases 24–26: shared-memory encoding (`0x03` limits) under `--features=atomics`; bulk-memory `memory.copy` in WASI `cabi_realloc`/`concat2`; module DCE (stub dead bodies) + tiny leaf inlining; standalone MIR through `adesh-codegen` `OptimizationPipeline` via `-O*`; fail-closed AST auto-vectorization to SIMD128 with scalar remainder; denser async SM frame packing; native Wasmtime HTTP host (`wasi_http_host`) for `env.adesh_http_*` without Node. See `docs/phase-27/PHASE_27_PRODUCTION_DEPTH.md` and `tests/phase27_production_depth_test.rs`.
+
 ## Phases 24–26 (WASM Performance, SIMD, Certification) — 2026-12-07
 
 AdeshLang retains its custom WASM compiler/linker. Phase 24 wires real `-O0`…`-Oz` opcode peephole opts, LIFO allocator reuse, and measured size baselines. Phase 25 adds capability-gated SIMD128, bulk-memory, atomics, and tail-call emission plus target-feature profiles. Phase 26 adds independent `adesh wasm` validate/inspect, differential/repro smokes, security gates, and `.github/workflows/wasm-certification.yml`. Binaryen is optional/non-authoritative; Cranelift is not the WASM emitter. See `docs/phase-24/`, `docs/phase-25/`, `docs/phase-26/`, and `docs/phase-24-26/INITIAL_WASM_AUDIT.md`.

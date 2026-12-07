@@ -3,10 +3,10 @@
 | Feature | Default | Enable | Notes |
 | --- | --- | --- | --- |
 | Opt pipeline `-O*` | on (O2+ folds) | `-O0`…`-Oz` | AdeshLang peephole; not Cranelift |
-| `simd128` | disabled | `--features=simd128` | builtins `__wasm_simd_*` |
-| `bulk-memory` | disabled | `--features=bulk-memory` | `memory.copy`/`fill` |
+| `simd128` | disabled | `--features=simd128` | builtins `__wasm_simd_*`; Phase 27 AST autovec for independent i32 loops |
+| `bulk-memory` | disabled | `--features=bulk-memory` | `memory.copy`/`fill`; WASI realloc/concat2 adapters |
 | `tail-call` | disabled | `--features=tail-call` | `return_call` for self-recursion |
-| `atomics` | runtime-dependent | `--features=atomics` | no non-atomic emulation |
+| `atomics` | runtime-dependent | `--features=atomics` | shared memory limits `0x03`; no non-atomic emulation |
 | `reference-types` / `multi-value` | unsupported | — | explicit refuse |
 
 CLI: `adesh target features wasm32-unknown-wasi`, `adesh wasm inspect|validate|benchmark|report`.

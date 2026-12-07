@@ -1132,8 +1132,13 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
     }
 
     let compile_result = if config.codegen_backend == "wasm-standalone" {
-        crate::backends::wasm::standalone::compile(&validated_hir, config.emit == EmitType::Object)
-            .and_then(|bytes| fs::write(&output, bytes).map_err(|e| e.to_string()))
+        let mir_opt = crate::backends::wasm::standalone::mir_opt_level_from_u8(config.opt_level);
+        crate::backends::wasm::standalone::compile_with_opt(
+            &validated_hir,
+            config.emit == EmitType::Object,
+            mir_opt,
+        )
+        .and_then(|bytes| fs::write(&output, bytes).map_err(|e| e.to_string()))
     } else if is_wasm {
         // A WASI target gets a real `wasi_snapshot_preview1` import set; every
         // other wasm target keeps the `env.*` ABI served by the Node loader.

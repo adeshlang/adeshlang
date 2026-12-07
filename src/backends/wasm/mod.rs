@@ -1,5 +1,6 @@
 pub mod async_sm;
 pub mod atomics;
+pub mod autovec;
 pub mod bulk_memory;
 pub mod compiler;
 #[cfg(not(target_arch = "wasm32"))]
@@ -16,6 +17,8 @@ mod static_calls;
 pub mod tail_call;
 pub mod vectorize;
 pub mod wasi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wasi_http_host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wit_abi;
 
