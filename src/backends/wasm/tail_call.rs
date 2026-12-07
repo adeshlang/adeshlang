@@ -49,7 +49,9 @@ pub fn module_contains_tail_call(bytes: &[u8]) -> bool {
         }
         if id == 10 {
             let payload = &bytes[i..i + result as usize];
-            return payload.iter().any(|b| *b == RETURN_CALL || *b == RETURN_CALL_INDIRECT);
+            return payload
+                .iter()
+                .any(|b| *b == RETURN_CALL || *b == RETURN_CALL_INDIRECT);
         }
         i += result as usize;
     }

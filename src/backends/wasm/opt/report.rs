@@ -104,7 +104,10 @@ impl WasmOptReport {
         }
         out.push_str(&format!(
             "Peephole stats: folds={} strength={} tee={} redundant_locals={}\n",
-            self.const_folds, self.strength_reductions, self.tee_folds, self.redundant_local_removed
+            self.const_folds,
+            self.strength_reductions,
+            self.tee_folds,
+            self.redundant_local_removed
         ));
         if !self.remarks.is_empty() {
             out.push_str("\nWarnings:\n");
@@ -117,9 +120,5 @@ impl WasmOptReport {
 }
 
 fn applied(flag: bool) -> &'static str {
-    if flag {
-        "Applied"
-    } else {
-        "Not applied"
-    }
+    if flag { "Applied" } else { "Not applied" }
 }

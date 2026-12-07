@@ -9315,7 +9315,9 @@ fn emit_wasm_advanced_builtin_impl(
         }
         "__wasm_atomic_i32_add" => {
             if !features.atomics {
-                return Err(super::atomics::unsupported_diagnostic("__wasm_atomic_i32_add"));
+                return Err(super::atomics::unsupported_diagnostic(
+                    "__wasm_atomic_i32_add",
+                ));
             }
             if args.len() != 2 {
                 return Err("__wasm_atomic_i32_add(ptr, delta) expects 2 args".into());
@@ -9327,7 +9329,9 @@ fn emit_wasm_advanced_builtin_impl(
         }
         "__wasm_atomic_i32_load" => {
             if !features.atomics {
-                return Err(super::atomics::unsupported_diagnostic("__wasm_atomic_i32_load"));
+                return Err(super::atomics::unsupported_diagnostic(
+                    "__wasm_atomic_i32_load",
+                ));
             }
             if args.len() != 1 {
                 return Err("__wasm_atomic_i32_load(ptr) expects 1 arg".into());
@@ -9338,7 +9342,9 @@ fn emit_wasm_advanced_builtin_impl(
         }
         "__wasm_atomic_i32_store" => {
             if !features.atomics {
-                return Err(super::atomics::unsupported_diagnostic("__wasm_atomic_i32_store"));
+                return Err(super::atomics::unsupported_diagnostic(
+                    "__wasm_atomic_i32_store",
+                ));
             }
             if args.len() != 2 {
                 return Err("__wasm_atomic_i32_store(ptr, val) expects 2 args".into());

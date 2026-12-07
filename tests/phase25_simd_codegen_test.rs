@@ -153,13 +153,15 @@ __wasm_atomic_i32_store(256, 7);
 print(__wasm_atomic_i32_add(256, 1));
 "#;
     let bytes = build_with_features(src, "atomics", "-O2");
-    assert!(adeshlang::backends::wasm::atomics::module_contains_atomics(&bytes));
+    assert!(adeshlang::backends::wasm::atomics::module_contains_atomics(
+        &bytes
+    ));
 }
 
 #[test]
 fn phase25_vectorize_decision_fail_closed() {
     use adeshlang::backends::wasm::features::WasmFeatureSet;
-    use adeshlang::backends::wasm::vectorize::{decide_vectorization, LoopVectorizeQuery};
+    use adeshlang::backends::wasm::vectorize::{LoopVectorizeQuery, decide_vectorization};
     let q = LoopVectorizeQuery {
         trip_count_known: true,
         trip_count: Some(64),

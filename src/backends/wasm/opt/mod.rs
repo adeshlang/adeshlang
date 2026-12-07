@@ -9,7 +9,7 @@ mod peephole;
 mod report;
 
 pub use level::WasmOptLevel;
-pub use peephole::{optimize_function_body, PeepholeStats};
+pub use peephole::{PeepholeStats, optimize_function_body};
 pub use report::WasmOptReport;
 
 use level::WasmOptLevel as Level;

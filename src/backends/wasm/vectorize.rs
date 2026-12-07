@@ -30,7 +30,10 @@ pub struct LoopVectorizeQuery {
     pub alignment_bytes: u32,
 }
 
-pub fn decide_vectorization(q: &LoopVectorizeQuery, features: &WasmFeatureSet) -> VectorizeDecision {
+pub fn decide_vectorization(
+    q: &LoopVectorizeQuery,
+    features: &WasmFeatureSet,
+) -> VectorizeDecision {
     if !features.simd128 {
         return VectorizeDecision::Scalar {
             reason: "simd128 feature disabled".into(),

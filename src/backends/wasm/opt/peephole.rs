@@ -134,12 +134,12 @@ fn fold_i32_binop(ops: &mut Vec<Op>, stats: &mut PeepholeStats) -> bool {
                 (&ops[i], &ops[i + 1], &ops[i + 2])
             {
                 let folded = match *op {
-                    0x6A => Some(a.wrapping_add(*b)), // add
-                    0x6B => Some(a.wrapping_sub(*b)), // sub
-                    0x6C => Some(a.wrapping_mul(*b)), // mul
-                    0x71 => Some(a & b),              // and
-                    0x72 => Some(a | b),              // or
-                    0x73 => Some(a ^ b),              // xor
+                    0x6A => Some(a.wrapping_add(*b)),               // add
+                    0x6B => Some(a.wrapping_sub(*b)),               // sub
+                    0x6C => Some(a.wrapping_mul(*b)),               // mul
+                    0x71 => Some(a & b),                            // and
+                    0x72 => Some(a | b),                            // or
+                    0x73 => Some(a ^ b),                            // xor
                     0x74 => Some(a.wrapping_shl((*b as u32) & 31)), // shl
                     0x76 => Some((*a as u32).wrapping_shr((*b as u32) & 31) as i32), // shr_u
                     0x75 => Some(a.wrapping_shr((*b as u32) & 31)), // shr_s
@@ -749,9 +749,6 @@ mod tests {
         let stats = optimize_function_body(&mut body, WasmOptLevel::O1);
         assert!(stats.tee_folds >= 1);
         let ops = decode_ops(&body).unwrap();
-        assert!(matches!(
-            ops.as_slice(),
-            [Op::ConstI32(1), Op::LocalTee(2)]
-        ));
+        assert!(matches!(ops.as_slice(), [Op::ConstI32(1), Op::LocalTee(2)]));
     }
 }

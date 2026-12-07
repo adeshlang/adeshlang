@@ -574,10 +574,9 @@ pub fn parse_build_args(
                 config.wasm_opt_report = true;
             }
             "--features" => {
-                let feats = args
-                    .get(i + 1)
-                    .cloned()
-                    .ok_or_else(|| "`--features` requires a comma-separated feature list".to_string())?;
+                let feats = args.get(i + 1).cloned().ok_or_else(|| {
+                    "`--features` requires a comma-separated feature list".to_string()
+                })?;
                 config.wasm_features = feats;
                 i += 1;
             }

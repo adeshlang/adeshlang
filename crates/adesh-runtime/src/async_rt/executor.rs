@@ -822,7 +822,7 @@ impl SchedulerCore {
         let _ = self
             .metrics
             .queue_depth
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 Some(v.saturating_sub(1))
             });
     }

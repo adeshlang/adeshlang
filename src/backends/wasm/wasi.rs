@@ -234,11 +234,7 @@ pub fn free_body() -> Vec<u8> {
     // local 2 = size = mem[block]
     a.local_get(1).i32_load().local_set(2);
     // if block + 8 + size == heap → shrink heap (LIFO reuse)
-    a.local_get(1)
-        .i32_const(8)
-        .i32_add()
-        .local_get(2)
-        .i32_add();
+    a.local_get(1).i32_const(8).i32_add().local_get(2).i32_add();
     a.global_get(0);
     a.i32_eq();
     a.if_void();

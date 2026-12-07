@@ -121,10 +121,7 @@ print(10 * 20 + 5);
     // Size-oriented levels should not grow relative to -O0 for this microprogram.
     let o0 = sizes.iter().find(|(o, _)| *o == "-O0").unwrap().1;
     let oz = sizes.iter().find(|(o, _)| *o == "-Oz").unwrap().1;
-    assert!(
-        oz <= o0,
-        "-Oz binary ({oz}) should be <= -O0 ({o0})"
-    );
+    assert!(oz <= o0, "-Oz binary ({oz}) should be <= -O0 ({o0})");
 }
 
 #[test]
@@ -157,7 +154,10 @@ print(s);
     // Machine-readable sample kept in-process; reports document measured values.
     assert!(report.contains("\"suite\":\"phase24-arithmetic\""));
     assert!(b3.len() > 8);
-    assert!(b3.len() <= b0.len(), "O3 should not grow vs O0 for this microbench");
+    assert!(
+        b3.len() <= b0.len(),
+        "O3 should not grow vs O0 for this microbench"
+    );
 }
 
 #[test]

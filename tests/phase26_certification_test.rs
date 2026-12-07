@@ -147,7 +147,10 @@ print(1 + 2 * 3);
     let bytes = build_wasi(src, &wasm, &[]);
     let interp = run_interpreter(src);
     let wasi = run_wasi(&bytes);
-    assert_eq!(interp, wasi, "differential mismatch interp={interp:?} wasi={wasi:?}");
+    assert_eq!(
+        interp, wasi,
+        "differential mismatch interp={interp:?} wasi={wasi:?}"
+    );
 }
 
 #[test]
@@ -159,7 +162,8 @@ fn phase26_reproducible_deterministic_build() {
     let ba = build_wasi(src, &a, &["--deterministic"]);
     let bb = build_wasi(src, &b, &["--deterministic"]);
     assert_eq!(
-        ba, bb,
+        ba,
+        bb,
         "deterministic builds must be byte-identical (len {} vs {})",
         ba.len(),
         bb.len()

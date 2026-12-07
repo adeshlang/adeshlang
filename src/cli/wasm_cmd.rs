@@ -27,9 +27,9 @@ pub fn run_wasm_subcommand(args: &[String]) -> Result<(), String> {
             println!("{}", validate_wasm(path)?);
         }
         "benchmark" => {
-            let path = args
-                .get(3)
-                .ok_or_else(|| "Usage: adesh wasm benchmark <file.adesh> [--target TRIPLE] [-O3]".to_string())?;
+            let path = args.get(3).ok_or_else(|| {
+                "Usage: adesh wasm benchmark <file.adesh> [--target TRIPLE] [-O3]".to_string()
+            })?;
             let rest: Vec<String> = args[4..].to_vec();
             println!("{}", benchmark_adesh(path, &rest)?);
         }
@@ -49,10 +49,7 @@ pub fn run_wasm_subcommand(args: &[String]) -> Result<(), String> {
             }
         }
         "features" => {
-            let triple = args
-                .get(3)
-                .map(|s| s.as_str())
-                .unwrap_or("wasm32-wasip2");
+            let triple = args.get(3).map(|s| s.as_str()).unwrap_or("wasm32-wasip2");
             let profile = WasmTargetProfile::for_triple(triple);
             let enabled = WasmFeatureSet::default();
             print!("{}", profile.render_features_report(&enabled));
@@ -160,9 +157,8 @@ pub fn validate_wasm(path: &str) -> Result<String, String> {
     let mut i = 8usize;
     while i + 1 < bytes.len() {
         i += 1;
-        let (size, n) = read_uleb(&bytes[i..]).map_err(|_| {
-            format!("VALIDATE: FAIL — truncated section at offset {i}")
-        })?;
+        let (size, n) = read_uleb(&bytes[i..])
+            .map_err(|_| format!("VALIDATE: FAIL — truncated section at offset {i}"))?;
         i += n + size as usize;
         if i > bytes.len() {
             return Err("VALIDATE: FAIL — section extends past end of module".into());
@@ -231,7 +227,14 @@ fn benchmark_adesh(src: &str, extra: &[String]) -> Result<String, String> {
     report.push_str(&format!("  source:     {src}\n"));
     report.push_str(&format!("  target:     {target}\n"));
     report.push_str(&format!("  opt:        {opt}\n"));
-    report.push_str(&format!("  features:   {}\n", if features.is_empty() { "(none)" } else { &features }));
+    report.push_str(&format!(
+        "  features:   {}\n",
+        if features.is_empty() {
+            "(none)"
+        } else {
+            &features
+        }
+    ));
     report.push_str(&format!("  compile_ms: {compile_ms:.3}\n"));
     report.push_str(&format!("  binary_bytes: {size}\n"));
 
@@ -254,10 +257,7 @@ fn benchmark_adesh(src: &str, extra: &[String]) -> Result<String, String> {
 }
 
 fn tempfile_dir() -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!(
-        "adesh-wasm-bench-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("adesh-wasm-bench-{}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
