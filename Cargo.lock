@@ -241,7 +241,7 @@ dependencies = [
  "cranelift-frontend 0.110.3",
  "cranelift-jit",
  "cranelift-module",
- "cranelift-native 0.110.3",
+ "cranelift-native 0.123.23",
  "cranelift-object",
  "crc32fast",
  "criterion",
