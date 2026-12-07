@@ -1,7 +1,7 @@
 # Adesh Native Toolchain — Next Implementation Plan (Phases 11–23+)
 
 **Created:** 2026-10-24
-**Last updated:** 2026-12-04 (Phase 23 WASM/WASI Full Platform Integration & Component Interop completed — dynamic string parameter/return/concat ABI, WASI CLI `args_get`/`environ_get`/`stdin`/`proc_exit`, capability-safe WASI FS with traversal protection, full WASI 0.2.0 WIT definitions, genuine two-component `wasmtime::component::Linker` interop, 20/20 example certification, and Chromium/Firefox/WebKit Playwright verification — see `docs/phase-23/PHASE_23_IMPLEMENTATION_REPORT.md`; remaining follow-on items: `io_uring` optional native reactor, remote macOS/Windows CI runner verification, and WASI Preview 2 native `wasi:http` outbound adapter without `env.adesh_*` host bridge).
+**Last updated:** 2026-12-07 (Phase 27 WASM production depth landed on `cursor/wasm-production-depth-b4ec` / PR #71 — shared-memory atomics under Wasmtime threads, bulk adapters, MIR opts, autovec, module DCE/inline, native Wasmtime HTTP host for `env.adesh_http_*`. Remaining follow-ons: Component Model guest codegen that calls `wasi:http/outgoing-handler` without `env.adesh_*`, browser COOP/COEP SharedArrayBuffer CI, optional measured Binaryen/`wasm-opt`, `io_uring` optional native reactor, remote macOS/Windows CI runner verification).
 **Baseline audit:** `CURRENT_STATE.md` §0.5 and `TARGET_MATRIX.md`
 **Scope:** finish the self-contained native toolchain so every advertised target
 is either execution-verified in CI or explicitly labelled unsupported.
@@ -12,9 +12,9 @@ below depends on it.
 
 ---
 
-## Phases 24–26 complete (2026-12-07)
+## Phases 24–27 complete (2026-12-07)
 
-WASM performance opts, SIMD/bulk/atomics/tail-call feature gates, and production certification docs/CI are landed. Remaining follow-ons: native `wasi:http` without `env.adesh_*`, shared-memory CI for atomics Tier 1, optional standalone MIR opt wiring.
+WASM performance opts, SIMD/bulk/atomics/tail-call feature gates, production certification, and Phase 27 production-depth (shared-memory Wasmtime threads CI, bulk WASI adapters, standalone MIR `OptimizationPipeline`, AST autovec, module DCE/inline, Wasmtime-native HTTP host) are landed. Remaining WASM follow-ons: full Component Model `wasi:http/outgoing-handler` guest lowering (no `env.adesh_*`), browser SharedArrayBuffer COOP/COEP CI, optional measured Binaryen/`wasm-opt`.
 
 ## 1. Rules for every phase
 

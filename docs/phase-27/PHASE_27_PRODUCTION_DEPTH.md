@@ -9,7 +9,7 @@ Close the remaining production gaps after Phases 24–26 without replacing Adesh
 
 | Area | Deliverable |
 | --- | --- |
-| Shared memory | `encode_memory_section_ex` emits limits flag `0x03` when `--features=atomics` |
+| Shared memory | `encode_memory_section_ex` emits limits flag `0x03` when `--features=atomics`; Wasmtime `wasm_threads` Tier‑1 validate+execute in `phase27` |
 | Bulk memory adapters | `cabi_realloc` / `concat2` use `memory.copy` when `--features=bulk-memory` |
 | Module DCE / inline | Stub dead bodies + inline tiny leaves in `WasmOptPipeline::optimize_module` |
 | Standalone MIR opts | `OptimizationPipeline` on standalone Machine IR via `-O*` |

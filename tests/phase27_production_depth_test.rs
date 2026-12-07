@@ -2,14 +2,23 @@
 //! standalone MIR opts, native HTTP host, autovec analysis.
 
 use adeshlang::backends::wasm::encoder::{encode_memory_section, encode_memory_section_ex};
-use adeshlang::backends::wasm::features::WasmFeatureSet;
+use adeshlang::backends::wasm::features::{WasmFeatureSet, WasmTargetProfile};
 use adeshlang::backends::wasm::opt::{WasmOptLevel, WasmOptPipeline, optimize_module_funcs};
 use adeshlang::backends::wasm::vectorize::{
     LoopVectorizeQuery, VectorizeDecision, decide_vectorization,
 };
 use adeshlang::backends::wasm::wasi_http_host::{self, perform_http_request};
 use adeshlang::backends::wasm::{autovec, wasi};
-use wasmtime::{Engine, Linker, Module, Store};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicI32, Ordering};
+use tempfile::tempdir;
+use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
+
+fn adesh_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_adesh"))
+}
 
 #[test]
 fn shared_memory_encodes_limits_flag_03() {
@@ -19,6 +28,108 @@ fn shared_memory_encodes_limits_flag_03() {
     assert!(bytes.windows(2).any(|w| w == [0x01, 0x03]));
     let plain = encode_memory_section(2);
     assert!(plain.windows(2).any(|w| w == [0x01, 0x00]));
+}
+
+#[test]
+fn wasi_profile_marks_shared_memory_ok() {
+    let p = WasmTargetProfile::for_triple("wasm32-unknown-wasi");
+    assert!(
+        p.shared_memory_ok,
+        "WASI profile should advertise Wasmtime-threads shared memory"
+    );
+    let browser = WasmTargetProfile::for_triple("wasm32-unknown-unknown");
+    assert!(
+        !browser.shared_memory_ok,
+        "browser profile still needs COOP/COEP"
+    );
+}
+
+/// Tier-1 shared-memory atomics: emit with `--features=atomics`, validate and
+/// execute under Wasmtime with `wasm_threads` (no silent non-atomic fallback).
+#[test]
+fn shared_memory_atomics_validate_and_execute_under_wasmtime_threads() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("atom.adesh");
+    let wasm = dir.path().join("atom.wasm");
+    fs::write(
+        &file,
+        r#"
+__wasm_atomic_i32_store(256, 7);
+__wasm_atomic_i32_add(256, 1);
+print(42);
+"#,
+    )
+    .unwrap();
+    let build = Command::new(adesh_bin())
+        .args([
+            "build",
+            "--target",
+            "wasm32-unknown-wasi",
+            "--features",
+            "atomics",
+            "-O2",
+            "--quiet",
+            file.to_str().unwrap(),
+            "-o",
+            wasm.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "atomics build failed:\n{}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let bytes = fs::read(&wasm).unwrap();
+    assert!(adeshlang::backends::wasm::atomics::module_contains_atomics(
+        &bytes
+    ));
+    // Shared memory limits flag 0x03 must be present when atomics enabled.
+    assert!(
+        bytes.windows(2).any(|w| w == [0x01, 0x03]) || bytes.windows(2).any(|w| w == [0x03, 0x01]),
+        "expected shared-memory limits encoding in module"
+    );
+
+    let mut cfg = Config::new();
+    cfg.wasm_threads(true);
+    let engine = Engine::new(&cfg).expect("threads engine");
+    let module = Module::from_binary(&engine, &bytes).expect("shared-memory atomics module");
+
+    let mut linker = Linker::new(&engine);
+    // Satisfy fd_write so print() cannot trap the instance.
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |_caller: Caller<'_, ()>,
+             _fd: i32,
+             _iovs: i32,
+             _iovs_len: i32,
+             _nwritten: i32|
+             -> i32 { 0 },
+        )
+        .unwrap();
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    instance
+        .get_typed_func::<(), ()>(&mut store, "main")
+        .unwrap()
+        .call(&mut store, ())
+        .expect("main must run under wasm_threads shared memory");
+    // Shared memories export as SharedMemory under Wasmtime threads.
+    let memory = instance
+        .get_shared_memory(&mut store, "memory")
+        .expect("exported shared memory");
+    let data = memory.data();
+    assert!(data.len() > 260);
+    // SAFETY: addr 256 is 4-byte aligned guest scratch; Wasmtime documents
+    // Atomic* access for SharedMemory contents.
+    let word = unsafe {
+        let ptr = data[256].get();
+        AtomicI32::from_ptr(ptr as *mut i32).load(Ordering::SeqCst)
+    };
+    assert_eq!(word, 8, "atomic store 7 + add 1 should leave 8 at addr 256");
 }
 
 #[test]

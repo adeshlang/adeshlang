@@ -209,12 +209,18 @@ impl WasmTargetProfile {
         }
 
         let _ = is_p2;
+        // Phase 27: Wasmtime with `wasm_threads` validates/executes shared-memory
+        // atomics modules (see `tests/phase27_production_depth_test.rs`). Browsers
+        // still need COOP/COEP + SharedArrayBuffer.
+        let shared_memory_ok = is_wasi && !is_browser;
         Self {
             triple: triple.to_string(),
             features,
-            shared_memory_ok: false,
+            shared_memory_ok,
             shared_memory_note: if is_browser {
                 "browser SharedArrayBuffer requires cross-origin isolation"
+            } else if shared_memory_ok {
+                "Wasmtime: enable wasm_threads; AdeshLang emits shared memory (limits 0x03) with --features=atomics"
             } else {
                 "WASI shared memory requires a threads-capable runtime configuration"
             },
