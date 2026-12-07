@@ -167,11 +167,7 @@ pub fn plan_wasm_async(
     let mut seen = std::collections::HashSet::new();
     let slot_width = |name: &str, ty_hint: Option<&str>| -> u32 {
         let t = ty_hint.unwrap_or("").to_ascii_lowercase();
-        if t.contains("f64")
-            || t.contains("float")
-            || t == "number"
-            || name.ends_with("_f64")
-        {
+        if t.contains("f64") || t.contains("float") || t == "number" || name.ends_with("_f64") {
             8
         } else {
             4 // i32 / handles / bools — Phase 27 packing
