@@ -66,8 +66,20 @@ fn field_container_handle(obj_handle: u64, field_name: &str, value: RuntimeValue
     AOT_FIELD_HANDLES.with(|fh| {
         let mut fh = fh.borrow_mut();
         if let Some(&existing) = fh.get(&key) {
-            // Keep the stable handle's payload in sync with the object field.
-            let _ = aot_update_value_raw(existing, value);
+            // The stable handle is the source of truth for nested containers
+            // (`bw._writer` aliases the live MemoryWriter). Never clobber it
+            // with the possibly-stale clone stored in the object field map —
+            // that wiped `mw._bytes` on every `self._writer.write(...)`.
+            // Sync the object map FROM the live handle so print stays coherent.
+            if let Some(live) = aot_get_value(existing) {
+                AOT_RUNTIME_VALUES.with(|values| {
+                    let mut map = values.borrow_mut();
+                    if let Some(RuntimeValue::Object(obj)) = map.get_mut(&obj_handle) {
+                        obj.insert(field_name.to_string(), live);
+                    }
+                });
+            }
+            let _ = value; // object-map snapshot intentionally ignored
             existing
         } else {
             let h = aot_store_value(value);
@@ -267,9 +279,7 @@ pub(super) fn ast_value_to_runtime_value(v: &Value) -> RuntimeValue {
         // Collections NativeFns return `Number` for lengths/indices. Prefer Int
         // so NJIT unbox/print/arithmetic match the interpreter (Float(2.0)
         // unboxes to f64 bit-patterns like 0x4000_0000_0000_0000).
-        Value::Number(n)
-            if n.fract() == 0.0 && *n >= i64::MIN as f64 && *n <= i64::MAX as f64 =>
-        {
+        Value::Number(n) if n.fract() == 0.0 && *n >= i64::MIN as f64 && *n <= i64::MAX as f64 => {
             RuntimeValue::Int(*n as i64)
         }
         Value::Number(n) => RuntimeValue::Float(*n),
@@ -289,6 +299,11 @@ pub(super) fn ast_value_to_runtime_value(v: &Value) -> RuntimeValue {
         Value::F32(n) => RuntimeValue::F32(*n),
         Value::F64(n) => RuntimeValue::F64(*n),
         Value::Object(m) => {
+            // NativeFn method tables must not be flattened to empty Objects —
+            // callers that need dispatch use `store_nativefn_namespace` instead.
+            if m.values().any(|v| matches!(v, Value::Function(_))) {
+                return RuntimeValue::Object(FxHashMap::default());
+            }
             let mut map = FxHashMap::default();
             for (k, val) in m.iter() {
                 map.insert(k.clone(), ast_value_to_runtime_value(val));
@@ -426,6 +441,11 @@ fn handle_to_ast_arg(arg_handle: u64) -> Value {
         {
             return native_closure_ast_value(fp as u64);
         }
+    }
+    // Preserve Collections/Vec/Map instances across NativeFn args so
+    // `outer.insert(k, innerVec); outer.get(k).len()` keeps method dispatch.
+    if let Some(col) = AOT_COLLECTION_INSTANCES.with(|map| map.borrow().get(&arg_handle).cloned()) {
+        return col;
     }
     if let Some(RuntimeValue::Object(map)) = aot_get_value(arg_handle) {
         if matches!(
@@ -1072,10 +1092,7 @@ pub unsafe extern "C" fn aot_call_method(
                     // AOT_COLLECTION_INSTANCES (ast_value_to_runtime_value
                     // would turn Functions into Null).
                     if let Value::Object(ref map) = ret_val {
-                        if map
-                            .values()
-                            .any(|v| matches!(v, Value::Function(_)))
-                        {
+                        if map.values().any(|v| matches!(v, Value::Function(_))) {
                             return store_nativefn_namespace(ret_val);
                         }
                     }
@@ -1654,6 +1671,27 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
 }
 
 pub extern "C" fn aot_capacity(arr_handle: u64) -> i64 {
+    let col_cap = AOT_COLLECTION_INSTANCES.with(|map| {
+        map.borrow().get(&arr_handle).and_then(|v| match v {
+            Value::Object(methods) => {
+                if let Some(Value::Function(crate::parsing::ast::NativeFn(f))) =
+                    methods.get("capacity")
+                {
+                    let mut env = crate::parsing::ast::NoopEnv;
+                    match f(&mut env, vec![]) {
+                        Ok(val) => ast_value_to_runtime_value(&val).as_int(),
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+    });
+    if let Some(n) = col_cap {
+        return n;
+    }
     let arr = unpack_aot_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_capacity(&[arr]);
     match res {
@@ -1855,6 +1893,13 @@ pub extern "C" fn aot_make_f64(value: f64) -> u64 {
 
 /// Create a boolean value
 pub extern "C" fn aot_make_bool(value: i64) -> u64 {
+    // `wrap_vreg_to_handle` may pass an already-boxed Bool handle (method
+    // results keep Bool boxed). Re-boxing via `value != 0` made every handle
+    // look true — break conditions like `if (set.isEmpty())`.
+    let raw = value as u64;
+    if let Some(RuntimeValue::Bool(_)) = aot_get_value(raw) {
+        return raw;
+    }
     aot_store_value(RuntimeValue::Bool(value != 0))
 }
 
@@ -2075,7 +2120,14 @@ pub extern "C" fn aot_print_str(string_ptr: i64, newline: i64) -> u64 {
 
 /// Print a boolean with optional newline
 pub extern "C" fn aot_print_bool(value: i64, newline: i64) -> u64 {
-    let bool_val = value != 0;
+    // Typed Bool lowers may still pass a boxed Bool handle (aot_unbox keeps
+    // Bool boxed so untyped `insert` prints true/false). Resolve handles
+    // before the raw `!= 0` check — otherwise every handle looks true.
+    let bool_val = match aot_get_value(value as u64) {
+        Some(RuntimeValue::Bool(b)) => b,
+        Some(other) => other.as_bool().unwrap_or(false),
+        None => value != 0,
+    };
     if newline != 0 {
         println!("{}", bool_val);
     } else {
@@ -2204,10 +2256,20 @@ pub unsafe extern "C" fn aot_print_with_options(
         unsafe { std::slice::from_raw_parts(values_ptr, values_count) }
     };
 
-    // Convert handles to RuntimeValues
+    // Convert handles to RuntimeValues. Collection NativeFn instances live in
+    // AOT_COLLECTION_INSTANCES with an empty Object placeholder — print their
+    // AST Display (`<Collection Instance>`) instead of `{}`.
     let runtime_values: Vec<RuntimeValue> = values_array
         .iter()
-        .map(|&handle| aot_get_value(handle).unwrap_or_else(|| unpack_aot_arg(handle)))
+        .map(|&handle| {
+            if let Some(col) =
+                AOT_COLLECTION_INSTANCES.with(|map| map.borrow().get(&handle).cloned())
+            {
+                RuntimeValue::String(crate::execution::runtime_core::format::fmt(&col))
+            } else {
+                aot_get_value(handle).unwrap_or_else(|| unpack_aot_arg(handle))
+            }
+        })
         .collect();
 
     // Get options from handle
@@ -2938,9 +3000,7 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
         (RuntimeValue::String(a), _) => {
             RuntimeValue::String(format!("{}{}", a, val_to_str(&right)))
         }
-        (_, RuntimeValue::String(b)) => {
-            RuntimeValue::String(format!("{}{}", val_to_str(&left), b))
-        }
+        (_, RuntimeValue::String(b)) => RuntimeValue::String(format!("{}{}", val_to_str(&left), b)),
         (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(a + b),
         (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::Float(a + b),
         (RuntimeValue::Int(a), RuntimeValue::Float(b)) => RuntimeValue::Float(*a as f64 + b),
@@ -3186,11 +3246,36 @@ pub extern "C" fn aot_unbox(handle: u64) -> u64 {
             RuntimeValue::I8(n) => n as u64,
             RuntimeValue::I16(n) => n as u64,
             RuntimeValue::I32(n) => n as u64,
-            // Keep Bool/Float boxed so print shows `true`/`3.14` instead of
-            // raw 0/1 or f64 bit patterns. Conditions use `aot_to_bool`.
+            // Keep Bool boxed for untyped print (`insert` → true/false text).
+            // Typed Bool paths use `aot_print_bool` (handle-aware) and
+            // `aot_to_bool` for conditions / `!`. Float/Null stay boxed too.
             RuntimeValue::Bool(_) => handle,
             RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => handle,
             RuntimeValue::Char(c) => c as u64,
+            RuntimeValue::Null => handle,
+            _ => handle,
+        }
+    } else if adesh_runtime::is_handle_tagged(handle) {
+        0
+    } else {
+        handle
+    }
+}
+
+/// Unbox only integer payloads; leave Float/Bool/Object handles intact.
+/// Used for Math/JSON/Collections NativeFn results so `Math.floor(x) + 1`
+/// works while `Math.sin(x)` / `containsKey` stay printable.
+pub extern "C" fn aot_unbox_int(handle: u64) -> u64 {
+    if let Some(val) = aot_get_value(handle) {
+        match val {
+            RuntimeValue::Int(n) | RuntimeValue::I64(n) => n as u64,
+            RuntimeValue::U8(n) => n as u64,
+            RuntimeValue::U16(n) => n as u64,
+            RuntimeValue::U32(n) => n as u64,
+            RuntimeValue::U64(n) => n,
+            RuntimeValue::I8(n) => n as u64,
+            RuntimeValue::I16(n) => n as u64,
+            RuntimeValue::I32(n) => n as u64,
             RuntimeValue::Null => 0,
             _ => handle,
         }

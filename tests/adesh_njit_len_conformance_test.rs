@@ -20,11 +20,7 @@ fn write_temp(src: &str) -> tempfile::NamedTempFile {
 }
 
 fn run_backend(args: &[&str], path: &std::path::Path) -> String {
-    let out = adesh()
-        .args(args)
-        .arg(path)
-        .output()
-        .expect("run adesh");
+    let out = adesh().args(args).arg(path).output().expect("run adesh");
     assert!(
         out.status.success(),
         "backend {:?} failed: stderr={}",

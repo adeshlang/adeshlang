@@ -311,8 +311,7 @@ impl ParsedArgs {
                 }
                 "--jit-backend" => {
                     if i + 1 < args.len() && !args[i + 1].starts_with("-") {
-                        config.native_jit_engine =
-                            Some(normalize_jit_backend_name(&args[i + 1])?);
+                        config.native_jit_engine = Some(normalize_jit_backend_name(&args[i + 1])?);
                         i += 1;
                     } else {
                         return Err(

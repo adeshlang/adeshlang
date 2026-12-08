@@ -31,11 +31,18 @@ use crate::net::transport::{
     Connection, ConnectionState, SecureStream, SocketConfig, run_with_timeout_and_cancel,
 };
 
+/// rustls 0.23.48 deprecates `ring::default_provider` (no post-quantum).
+/// Keep ring until the TLS stack migrates to aws-lc-rs.
+#[allow(deprecated)]
+pub(crate) fn ring_crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// Install `ring` as the default rustls crypto provider once per process.
 pub fn ensure_tls_provider() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = ring_crypto_provider().install_default();
     });
 }
 
@@ -227,7 +234,7 @@ impl TlsClientConfig {
     /// Build a validated `rustls::ClientConfig` enforcing TLS 1.2/1.3 (or TLS 1.3 only).
     pub fn build_rustls_config(&self) -> NetResult<Arc<ClientConfig>> {
         ensure_tls_provider();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(ring_crypto_provider());
         let versions: &[&'static rustls::SupportedProtocolVersion] = match self.min_version {
             TlsMinVersion::Tls13 => &[&rustls::version::TLS13],
             TlsMinVersion::Tls12 => &[&rustls::version::TLS13, &rustls::version::TLS12],
@@ -410,7 +417,7 @@ impl TlsServerConfig {
                 )
             })?;
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(ring_crypto_provider());
         let mut cfg = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
             .map_err(|e| NetworkError::new(NetworkErrorKind::TlsError, e.to_string()))?
@@ -1114,7 +1121,7 @@ impl ServerCertVerifier for NoCertificateVerification {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        ring_crypto_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }

@@ -1725,7 +1725,8 @@ fn enable_windows_vt_mode() -> Result<(), String> {
 
     unsafe {
         let handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        if handle == 0 || handle == INVALID_HANDLE_VALUE {
+        // windows-sys 0.101+: HANDLE is `*mut c_void`, not isize.
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return Err("invalid stdout handle".to_string());
         }
 

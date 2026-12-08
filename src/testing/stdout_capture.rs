@@ -38,8 +38,8 @@ pub struct StdoutCapture {
 /// A guard that captures stdout and restores it when dropped
 #[cfg(windows)]
 pub struct StdoutCapture {
-    original_stdout: isize,
-    original_stderr: isize,
+    original_stdout: windows_sys::Win32::Foundation::HANDLE,
+    original_stderr: windows_sys::Win32::Foundation::HANDLE,
     temp_path: PathBuf,
     _temp_file: File,
     _lock: MutexGuard<'static, ()>,
@@ -118,6 +118,7 @@ impl StdoutCapture {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
             use windows_sys::Win32::System::Console::{
                 GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
             };
@@ -130,14 +131,15 @@ impl StdoutCapture {
             temp_path.push(format!("adesh_test_{}.tmp", std::process::id()));
 
             let temp_file = File::create(&temp_path)?;
-            let temp_handle = temp_file.as_raw_handle() as isize;
+            // windows-sys 0.101+: HANDLE is `*mut c_void` (same as RawHandle).
+            let temp_handle = temp_file.as_raw_handle() as HANDLE;
 
             let original_stdout = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
-            if original_stdout == 0 || original_stdout == -1 {
+            if original_stdout.is_null() || original_stdout == INVALID_HANDLE_VALUE {
                 return Err(io::Error::last_os_error());
             }
             let original_stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-            if original_stderr == 0 || original_stderr == -1 {
+            if original_stderr.is_null() || original_stderr == INVALID_HANDLE_VALUE {
                 return Err(io::Error::last_os_error());
             }
 

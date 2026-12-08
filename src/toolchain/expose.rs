@@ -222,8 +222,8 @@ pub fn expose(home: &Path, scope: Scope) -> Result<(), String> {
         };
         let subkey_w = to_wide(subkey);
         // SAFETY: `root` is a predefined-key constant; `key` is a valid,
-        // initialized out-param (HKEY is an isize handle in windows-sys).
-        let mut key: HKEY = 0;
+        // initialized out-param (windows-sys 0.101+: HKEY is `*mut c_void`).
+        let mut key: HKEY = std::ptr::null_mut();
         let status =
             unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ | KEY_WRITE, &mut key) };
         if status != 0 {

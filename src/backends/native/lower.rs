@@ -3445,10 +3445,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let mut consider = |cls: &str| {
             let prefix = format!("{cls}_");
             if fname.starts_with(&prefix)
-                && best
-                    .as_ref()
-                    .map(|b| cls.len() > b.len())
-                    .unwrap_or(true)
+                && best.as_ref().map(|b| cls.len() > b.len()).unwrap_or(true)
             {
                 best = Some(cls.to_string());
             }
@@ -3472,11 +3469,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// `super(args)` → parent `__ctor__`; `super.m(args)` → parent `m`.
-    fn lower_super_call(
-        &mut self,
-        method_name: &str,
-        args: &[HirExpr],
-    ) -> Option<VirtualRegister> {
+    fn lower_super_call(&mut self, method_name: &str, args: &[HirExpr]) -> Option<VirtualRegister> {
         let cls = self.enclosing_class_name()?;
         let parent = self.scope.class_parents.get(&cls)?.clone();
         let this_reg = if let Some((slot, _)) = self.local_vars.get("this").cloned() {
@@ -3526,24 +3519,21 @@ impl<'a> FunctionLoweringContext<'a> {
             // Box strings/floats (GP ABI drops xmm float args — writeF64 wrote
             // zeros). Keep ints/bools raw so `write(buf, 0, n)` arithmetic works.
             let r = match self.infer_expr_type(arg) {
-                Some(
-                    HirType::String
-                        | HirType::Float
-                        | HirType::F64
-                        | HirType::F32,
-                ) => self.lower_to_handle(arg),
+                Some(HirType::String | HirType::Float | HirType::F64 | HirType::F32) => {
+                    self.lower_to_handle(arg)
+                }
                 Some(
                     HirType::Int
-                        | HirType::I64
-                        | HirType::I32
-                        | HirType::I16
-                        | HirType::I8
-                        | HirType::U64
-                        | HirType::U32
-                        | HirType::U16
-                        | HirType::U8
-                        | HirType::Bool
-                        | HirType::Char,
+                    | HirType::I64
+                    | HirType::I32
+                    | HirType::I16
+                    | HirType::I8
+                    | HirType::U64
+                    | HirType::U32
+                    | HirType::U16
+                    | HirType::U8
+                    | HirType::Bool
+                    | HirType::Char,
                 ) => self.lower_expression(arg),
                 _ => {
                     let v = self.lower_expression(arg);
@@ -5106,9 +5096,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     let payload_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     self.lower_pattern_check(&payload_reg, &sub_pats[0], match_lbl, fail_lbl);
                 }
@@ -5144,9 +5134,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     let boxed = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     // Payloads are stored as handles; unbox scalars (Int/Bool)
                     // so `Ready(code) => code` returns a raw i32. Strings/objects
@@ -5155,9 +5145,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     let payload_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     self.bind_pattern_variables(&sub_pats[0], payload_reg);
                 }
@@ -5201,10 +5191,7 @@ impl<'a> FunctionLoweringContext<'a> {
             });
             zero
         };
-        self.emit_call_with_args(
-            "aot_make_enum",
-            &[enum_handle, var_handle, payload_handle],
-        );
+        self.emit_call_with_args("aot_make_enum", &[enum_handle, var_handle, payload_handle]);
         let out = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(out)),
@@ -5278,11 +5265,7 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// Emit `aot_std_call(method, args[], n)` for the interpreter `std.*` bit
     /// intrinsics namespace.
-    fn emit_std_intrinsic_call(
-        &mut self,
-        method_name: &str,
-        args: &[HirExpr],
-    ) -> VirtualRegister {
+    fn emit_std_intrinsic_call(&mut self, method_name: &str, args: &[HirExpr]) -> VirtualRegister {
         let str_reg = self.lower_literal(&HirLiteral::String(method_name.to_string()));
         let method_handle = self.func.alloc_vreg();
         self.emit_call_with_args("aot_make_string", &[str_reg]);
@@ -5341,11 +5324,7 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// Dispatch a free function through `create_stdlib()` (path_sep, envGet, …).
     /// Keeps the boxed handle so strings/objects from Path/Env/IO stay intact.
-    fn emit_stdlib_builtin_call(
-        &mut self,
-        fn_name: &str,
-        args: &[HirExpr],
-    ) -> VirtualRegister {
+    fn emit_stdlib_builtin_call(&mut self, fn_name: &str, args: &[HirExpr]) -> VirtualRegister {
         let str_reg = self.lower_literal(&HirLiteral::String(fn_name.to_string()));
         let name_handle = self.func.alloc_vreg();
         self.emit_call_with_args("aot_make_string", &[str_reg]);
@@ -6513,9 +6492,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 None
             }
-            HirExpr::MethodCall(target, method, _)
-                if matches!(&**target, HirExpr::LoadVar(name) if matches!(name.as_str(), "std" | "Std" | "STD")) =>
-            {
+            HirExpr::MethodCall(target, method, _) if matches!(&**target, HirExpr::LoadVar(name) if matches!(name.as_str(), "std" | "Std" | "STD")) => {
                 if method == "bit_test" {
                     Some(HirType::Bool)
                 } else {
@@ -6549,12 +6526,7 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::MethodCall(_, method, _)
                 if matches!(
                     method.as_str(),
-                    "startsWith"
-                        | "endsWith"
-                        | "includes"
-                        | "contains"
-                        | "isEmpty"
-                        | "is_empty"
+                    "startsWith" | "endsWith" | "includes" | "contains" | "isEmpty" | "is_empty"
                 ) =>
             {
                 Some(HirType::Bool)
@@ -7003,18 +6975,17 @@ impl<'a> FunctionLoweringContext<'a> {
                     | HirType::U32
                     | HirType::U16
                     | HirType::U8
-                    | HirType::Bool
                     | HirType::Char
             )
         ) {
-            // Known scalars are raw words (Bool is 0/1 after typed lowers).
+            // Known integer scalars are raw words.
             self.emit(MachineInstruction::Compare {
                 lhs: MachineOperand::Register(MachineRegister::Virtual(vreg)),
                 rhs: MachineOperand::Immediate(0),
             });
         } else {
-            // Untyped method results may be boxed Bool handles (Collections
-            // containsKey). `!= 0` would treat every handle as true.
+            // Bool (typed or not) and untyped method results may still be boxed
+            // handles; `!= 0` would treat every handle as true.
             let handle = self.wrap_vreg_to_handle(expr, vreg);
             self.emit_call_with_args("aot_to_bool", &[handle]);
             let flag = self.func.alloc_vreg();
@@ -9305,9 +9276,15 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     HirLiteral::Null => {
+                        // Must be a tagged Null handle (`aot_make_null`), not
+                        // raw 0 — otherwise `cur == null` fails when `cur` is a
+                        // real Null from HashMap.get and `null` wraps to Int(0).
+                        self.emit_call_with_args("aot_make_null", &[]);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Immediate(0),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
                         });
                     }
                     other => {
@@ -9901,9 +9878,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     let out_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     return out_reg;
                 }
@@ -10002,17 +9979,17 @@ impl<'a> FunctionLoweringContext<'a> {
                     let boxed = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     self.emit_call_with_args("aot_unbox", &[boxed]);
                     let out_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     return out_reg;
                 }
@@ -10414,9 +10391,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_call_with_args(helper, &[target_handle, cb_reg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     return out_reg;
                 }
@@ -10430,16 +10407,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     );
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     self.emit_call_with_args("aot_unbox", &[out_reg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     return out_reg;
                 }
@@ -10462,9 +10439,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_call_with_args(helper, &[target_handle]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     return out_reg;
                 }
@@ -11323,9 +11300,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_call_with_args("aot_value_eq", &[l_h, r_h]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(
-                            PhysicalRegister(0),
-                        )),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     if matches!(op, BinOp::Ne | BinOp::StrictNe) {
                         self.emit(MachineInstruction::Xor {
@@ -11798,6 +11775,17 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     UnaryOp::Not => {
+                        // Operand may still be a boxed Bool/Null handle (field
+                        // loads, untyped calls). Normalize through aot_to_bool
+                        // before XOR so `!false` is never a tagged handle.
+                        let handle = self.wrap_vreg_to_handle(inner, in_reg);
+                        self.emit_call_with_args("aot_to_bool", &[handle]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
                         self.emit(MachineInstruction::Xor {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Immediate(1),
@@ -13324,24 +13312,21 @@ impl<'a> FunctionLoweringContext<'a> {
                 let mut arg_regs = vec![obj_handle];
                 for arg in args {
                     let r = match self.infer_expr_type(arg) {
-                        Some(
-                            HirType::String
-                                | HirType::Float
-                                | HirType::F64
-                                | HirType::F32,
-                        ) => self.lower_to_handle(arg),
+                        Some(HirType::String | HirType::Float | HirType::F64 | HirType::F32) => {
+                            self.lower_to_handle(arg)
+                        }
                         Some(
                             HirType::Int
-                                | HirType::I64
-                                | HirType::I32
-                                | HirType::I16
-                                | HirType::I8
-                                | HirType::U64
-                                | HirType::U32
-                                | HirType::U16
-                                | HirType::U8
-                                | HirType::Bool
-                                | HirType::Char,
+                            | HirType::I64
+                            | HirType::I32
+                            | HirType::I16
+                            | HirType::I8
+                            | HirType::U64
+                            | HirType::U32
+                            | HirType::U16
+                            | HirType::U8
+                            | HirType::Bool
+                            | HirType::Char,
                         ) => self.lower_expression(arg),
                         _ => {
                             let v = self.lower_expression(arg);

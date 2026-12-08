@@ -32,10 +32,7 @@ fn rejects_unknown_jit_backend() {
         .expect("run");
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("unknown --jit-backend"),
-        "stderr={err}"
-    );
+    assert!(err.contains("unknown --jit-backend"), "stderr={err}");
 }
 
 #[test]
@@ -54,10 +51,7 @@ fn test_ok() {
         .expect("run");
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("unknown runtime backend"),
-        "stderr={err}"
-    );
+    assert!(err.contains("unknown runtime backend"), "stderr={err}");
 }
 
 #[test]
@@ -68,11 +62,18 @@ fn adesh_njit_prints_engine_identity() {
         .arg(f.path())
         .output()
         .expect("run");
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let err = String::from_utf8_lossy(&out.stderr);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(err.contains("[engine] Adesh Native JIT"), "stderr={err}");
-    assert!(stdout.contains('4') && stdout.contains('2') || stdout.contains("42"), "stdout={stdout}");
+    assert!(
+        stdout.contains('4') && stdout.contains('2') || stdout.contains("42"),
+        "stdout={stdout}"
+    );
 }
 
 #[test]
@@ -83,10 +84,20 @@ fn cranelift_njit_prints_engine_identity() {
         .arg(f.path())
         .output()
         .expect("run");
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let err = String::from_utf8_lossy(&out.stderr);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(err.contains("[engine] Cranelift Native JIT"), "stderr={err}");
+    assert!(
+        err.contains("[engine] Cranelift Native JIT"),
+        "stderr={err}"
+    );
     assert!(!err.contains("[engine] Adesh Native JIT"), "stderr={err}");
-    assert!(stdout.contains("42") || (stdout.contains('4') && stdout.contains('2')), "stdout={stdout}");
+    assert!(
+        stdout.contains("42") || (stdout.contains('4') && stdout.contains('2')),
+        "stdout={stdout}"
+    );
 }
