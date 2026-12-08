@@ -487,12 +487,13 @@ pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
         RuntimeValue::U32(u) => u as u64,
         RuntimeValue::U16(u) => u as u64,
         RuntimeValue::U8(u) => u as u64,
-        // Keep Bool boxed so `print(obj.flag)` shows true/false (raw 0 is
-        // otherwise mistaken for null by the print/handle paths).
+        // Keep Bool/Float boxed so field loads print correctly (raw 0 looks
+        // like null; float bit-patterns are not valid decimal prints).
         RuntimeValue::Bool(_) => aot_store_value(val),
         RuntimeValue::Char(c) => c as u64,
-        RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
-        RuntimeValue::F32(f) => f.to_bits() as u64,
+        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
+            aot_store_value(val)
+        }
         _ => aot_store_value(val),
     }
 }
@@ -581,15 +582,24 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
     };
     match target_val {
         RuntimeValue::Object(obj) => {
-            if let Some(RuntimeValue::String(s)) = obj.get("__class") {
-                if s == &class_name {
+            let mut current = obj
+                .get("__class")
+                .or_else(|| obj.get("__struct"))
+                .and_then(|v| match v {
+                    RuntimeValue::String(s) => Some(s.clone()),
+                    _ => None,
+                });
+            // Walk the inheritance registry filled by `aot_register_class`.
+            let mut depth = 0;
+            while let Some(name) = current {
+                if name == class_name {
                     return 1;
                 }
-            }
-            if let Some(RuntimeValue::String(s)) = obj.get("__struct") {
-                if s == &class_name {
-                    return 1;
+                depth += 1;
+                if depth > 256 {
+                    break;
                 }
+                current = adesh_runtime::native_abi::class_parent_of(&name);
             }
             0
         }

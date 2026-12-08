@@ -449,6 +449,11 @@ pub extern "C" fn aot_register_class(name: *const c_char, parent: *const c_char)
     0
 }
 
+/// Look up the registered parent of `class_name` (for bridge-side instanceof).
+pub fn class_parent_of(class_name: &str) -> Option<String> {
+    CLASS_PARENTS.lock().get(class_name).cloned()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
     if let Some(name) = cstr_to_string(name)
