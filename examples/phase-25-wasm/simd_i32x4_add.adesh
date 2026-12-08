@@ -1,0 +1,4 @@
+// Phase 25: explicit SIMD128 i32x4 add via memory builtins.
+// Requires: adesh build --target=wasm32-unknown-wasi --features=simd128
+__wasm_simd_i32x4_add(256, 272, 288);
+print(1);

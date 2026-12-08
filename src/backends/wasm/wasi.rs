@@ -217,18 +217,36 @@ pub fn alloc_body(abi: WasiAbi) -> Vec<u8> {
     a.bytes
 }
 
-/// Body of `__adesh_free(ptr)`: push block onto `__free_head` (global 1).
+/// Body of `__adesh_free(ptr)`: LIFO bump reuse when freeing the most recent
+/// bump allocation; otherwise push onto `__free_head` (global 1).
+///
+/// Phase 24: reclaiming the top-of-heap block avoids free-list traffic for the
+/// common allocate/free nested-scope pattern and reduces fragmentation.
 pub fn free_body() -> Vec<u8> {
     let mut a = Asm::new();
     a.local_get(0).i32_eqz();
     a.if_void();
     a.return_();
     a.end();
-    // block = ptr - 8; mem[block + 4] = free_head; free_head = block
-    a.local_get(0).i32_const(4).i32_sub();
+
+    // local 1 = block = ptr - 8
+    a.local_get(0).i32_const(8).i32_sub().local_set(1);
+    // local 2 = size = mem[block]
+    a.local_get(1).i32_load().local_set(2);
+    // if block + 8 + size == heap → shrink heap (LIFO reuse)
+    a.local_get(1).i32_const(8).i32_add().local_get(2).i32_add();
+    a.global_get(0);
+    a.i32_eq();
+    a.if_void();
+    a.local_get(1).global_set(0);
+    a.return_();
+    a.end();
+
+    // Otherwise: mem[block + 4] = free_head; free_head = block
+    a.local_get(1).i32_const(4).i32_add();
     a.global_get(1);
     a.i32_store();
-    a.local_get(0).i32_const(8).i32_sub().global_set(1);
+    a.local_get(1).global_set(1);
     a.bytes
 }
 
@@ -383,7 +401,14 @@ pub fn print_f64_body(abi: WasiAbi, lits: WasiLiterals) -> Vec<u8> {
 /// - `new_size == 0` returns `align` (non-null aligned pointer)
 /// - otherwise allocates `new_size + align - 1` via `alloc`, aligns up to `align`,
 ///   and copies `min(old_size, new_size)` bytes when `old_ptr != 0`.
+///
+/// When `use_bulk_memory` is true, the copy uses standardized `memory.copy`
+/// instead of a byte loop (Phase 27 throughput path).
 pub fn cabi_realloc_body(abi: WasiAbi) -> Vec<u8> {
+    cabi_realloc_body_ex(abi, false)
+}
+
+pub fn cabi_realloc_body_ex(abi: WasiAbi, use_bulk_memory: bool) -> Vec<u8> {
     let mut a = Asm::new();
     // local 4 = new_ptr, local 5 = copy_len, local 6 = i
     // if new_size == 0 { return align; }
@@ -416,18 +441,29 @@ pub fn cabi_realloc_body(abi: WasiAbi) -> Vec<u8> {
     a.local_get(3).local_set(5);
     a.end();
 
-    a.i32_const(0).local_set(6);
-    a.block();
-    a.r#loop();
-    a.local_get(6).local_get(5).i32_ge_u();
-    a.br_if(1);
-    a.local_get(4).local_get(6).i32_add();
-    a.local_get(0).local_get(6).i32_add().i32_load8_u();
-    a.i32_store8();
-    a.local_get(6).i32_const(1).i32_add().local_set(6);
-    a.br(0);
-    a.end();
-    a.end();
+    if use_bulk_memory {
+        // memory.copy(dest=new_ptr, src=old_ptr, len=copy_len)
+        a.local_get(4);
+        a.local_get(0);
+        a.local_get(5);
+        a.bytes.push(0xFC);
+        super::encoder::write_u32_leb(10, &mut a.bytes);
+        a.bytes.push(0x00);
+        a.bytes.push(0x00);
+    } else {
+        a.i32_const(0).local_set(6);
+        a.block();
+        a.r#loop();
+        a.local_get(6).local_get(5).i32_ge_u();
+        a.br_if(1);
+        a.local_get(4).local_get(6).i32_add();
+        a.local_get(0).local_get(6).i32_add().i32_load8_u();
+        a.i32_store8();
+        a.local_get(6).i32_const(1).i32_add().local_set(6);
+        a.br(0);
+        a.end();
+        a.end();
+    }
     a.end();
 
     a.local_get(4);
@@ -436,38 +472,61 @@ pub fn cabi_realloc_body(abi: WasiAbi) -> Vec<u8> {
 
 /// Body of `__adesh_concat2(p1, l1, p2, l2) -> ptr` (NUL-terminated).
 pub fn concat2_body(abi: WasiAbi) -> Vec<u8> {
+    concat2_body_ex(abi, false)
+}
+
+pub fn concat2_body_ex(abi: WasiAbi, use_bulk_memory: bool) -> Vec<u8> {
     let mut a = Asm::new();
     // local 4 = dst, local 5 = i
     a.local_get(1).local_get(3).i32_add().i32_const(1).i32_add();
     a.call(abi.alloc).local_set(4);
 
-    // copy p1[0..l1]
-    a.i32_const(0).local_set(5);
-    a.block();
-    a.r#loop();
-    a.local_get(5).local_get(1).i32_ge_u();
-    a.br_if(1);
-    a.local_get(4).local_get(5).i32_add();
-    a.local_get(0).local_get(5).i32_add().i32_load8_u();
-    a.i32_store8();
-    a.local_get(5).i32_const(1).i32_add().local_set(5);
-    a.br(0);
-    a.end();
-    a.end();
+    if use_bulk_memory {
+        // memory.copy(dst, p1, l1)
+        a.local_get(4);
+        a.local_get(0);
+        a.local_get(1);
+        a.bytes.push(0xFC);
+        super::encoder::write_u32_leb(10, &mut a.bytes);
+        a.bytes.push(0x00);
+        a.bytes.push(0x00);
+        // memory.copy(dst+l1, p2, l2)
+        a.local_get(4).local_get(1).i32_add();
+        a.local_get(2);
+        a.local_get(3);
+        a.bytes.push(0xFC);
+        super::encoder::write_u32_leb(10, &mut a.bytes);
+        a.bytes.push(0x00);
+        a.bytes.push(0x00);
+    } else {
+        // copy p1[0..l1]
+        a.i32_const(0).local_set(5);
+        a.block();
+        a.r#loop();
+        a.local_get(5).local_get(1).i32_ge_u();
+        a.br_if(1);
+        a.local_get(4).local_get(5).i32_add();
+        a.local_get(0).local_get(5).i32_add().i32_load8_u();
+        a.i32_store8();
+        a.local_get(5).i32_const(1).i32_add().local_set(5);
+        a.br(0);
+        a.end();
+        a.end();
 
-    // copy p2[0..l2]
-    a.i32_const(0).local_set(5);
-    a.block();
-    a.r#loop();
-    a.local_get(5).local_get(3).i32_ge_u();
-    a.br_if(1);
-    a.local_get(4).local_get(1).i32_add().local_get(5).i32_add();
-    a.local_get(2).local_get(5).i32_add().i32_load8_u();
-    a.i32_store8();
-    a.local_get(5).i32_const(1).i32_add().local_set(5);
-    a.br(0);
-    a.end();
-    a.end();
+        // copy p2[0..l2]
+        a.i32_const(0).local_set(5);
+        a.block();
+        a.r#loop();
+        a.local_get(5).local_get(3).i32_ge_u();
+        a.br_if(1);
+        a.local_get(4).local_get(1).i32_add().local_get(5).i32_add();
+        a.local_get(2).local_get(5).i32_add().i32_load8_u();
+        a.i32_store8();
+        a.local_get(5).i32_const(1).i32_add().local_set(5);
+        a.br(0);
+        a.end();
+        a.end();
+    }
 
     // NUL terminate
     a.local_get(4)
@@ -485,21 +544,29 @@ pub fn concat2_body(abi: WasiAbi) -> Vec<u8> {
 ///
 /// Each entry is `(i32_locals, i64_locals, f64_locals, body)`.
 pub fn adapter_bodies(abi: WasiAbi, lits: WasiLiterals) -> [(u32, u32, u32, Vec<u8>); 8] {
+    adapter_bodies_ex(abi, lits, false)
+}
+
+pub fn adapter_bodies_ex(
+    abi: WasiAbi,
+    lits: WasiLiterals,
+    use_bulk_memory: bool,
+) -> [(u32, u32, u32, Vec<u8>); 8] {
     [
         (0, 0, 0, write_body(abi)),
         (4, 0, 0, alloc_body(abi)),
         (1, 0, 0, print_u64_body(abi)),
         (2, 0, 0, print_frac_body(abi, lits.dot)),
         (0, 2, 0, print_f64_body(abi, lits)),
-        (3, 0, 0, cabi_realloc_body(abi)),
-        (0, 0, 0, free_body()),
-        (2, 0, 0, concat2_body(abi)),
+        (3, 0, 0, cabi_realloc_body_ex(abi, use_bulk_memory)),
+        (2, 0, 0, free_body()),
+        (2, 0, 0, concat2_body_ex(abi, use_bulk_memory)),
     ]
 }
 
 /// Minimal bytecode builder so the adapters read as instruction lists.
 struct Asm {
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
 }
 
 #[allow(dead_code)]

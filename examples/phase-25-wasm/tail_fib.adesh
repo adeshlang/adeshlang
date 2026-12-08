@@ -1,0 +1,8 @@
+// Phase 25: tail-recursive Fibonacci (return_call when --features=tail-call).
+fn fib(n, a, b) {
+  if (n == 0) {
+    return a;
+  }
+  return fib(n - 1, b, a + b);
+}
+print(fib(20, 0, 1));

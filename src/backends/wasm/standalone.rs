@@ -666,10 +666,59 @@ pub fn lower(hir: &HirModule) -> Result<Module, String> {
     Ok(module)
 }
 
+/// Map AdeshLang `-O*` u8 into the native MIR `OptLevel`.
+pub fn mir_opt_level_from_u8(level: u8) -> adesh_codegen::opt::OptLevel {
+    match level {
+        0 => adesh_codegen::opt::OptLevel::O0,
+        1 => adesh_codegen::opt::OptLevel::O1,
+        2 => adesh_codegen::opt::OptLevel::O2,
+        3 => adesh_codegen::opt::OptLevel::O3,
+        4 => adesh_codegen::opt::OptLevel::Os, // -Os
+        5 => adesh_codegen::opt::OptLevel::Oz, // -Oz
+        _ => adesh_codegen::opt::OptLevel::O2,
+    }
+}
+
+/// Run `adesh-codegen` OptimizationPipeline on standalone MIR functions.
+///
+/// This does **not** replace AdeshLang instruction selection — it only rewrites
+/// Machine IR before the AdeshLang-owned WASM encoder emits opcodes.
+pub fn optimize_standalone_module(
+    module: &mut Module,
+    level: adesh_codegen::opt::OptLevel,
+) -> Result<usize, String> {
+    if !level.is_optimized() {
+        return Ok(0);
+    }
+    use adesh_codegen::opt::OptimizationPipeline;
+    let mut pipeline = OptimizationPipeline::new(level);
+    let mut total = 0usize;
+    for f in &mut module.functions {
+        match pipeline.optimize_function_pre_alloc(&mut f.body) {
+            Ok(n) => total += n,
+            Err(e) => {
+                // Soft-fail: keep unoptimized MIR rather than aborting a valid module.
+                let _ = e;
+            }
+        }
+    }
+    Ok(total)
+}
+
 /// Use adeshlink's object reader, relocation planner and writer in memory.
 /// No temporary object, external linker, or third-party WASM emitter.
 pub fn compile(hir: &HirModule, object_only: bool) -> Result<Vec<u8>, String> {
-    let bytes = lower(hir)?.emit_object(Limits::default())?;
+    compile_with_opt(hir, object_only, mir_opt_level_from_u8(2))
+}
+
+pub fn compile_with_opt(
+    hir: &HirModule,
+    object_only: bool,
+    opt: adesh_codegen::opt::OptLevel,
+) -> Result<Vec<u8>, String> {
+    let mut module = lower(hir)?;
+    let _ = optimize_standalone_module(&mut module, opt)?;
+    let bytes = module.emit_object(Limits::default())?;
     if object_only {
         return Ok(bytes);
     }

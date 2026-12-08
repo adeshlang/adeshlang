@@ -1,0 +1,3 @@
+// Phase 25: atomic counter (requires --features=atomics and shared-memory runtime).
+__wasm_atomic_i32_store(256, 0);
+print(__wasm_atomic_i32_add(256, 1));

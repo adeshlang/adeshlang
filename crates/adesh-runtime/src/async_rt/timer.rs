@@ -189,7 +189,7 @@ impl TimerReactor {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.cancelled.insert(id) {
             st.active_count = st.active_count.saturating_sub(1);
-            let _ = global_metrics().active_timers.fetch_update(
+            let _ = global_metrics().active_timers.try_update(
                 Ordering::Relaxed,
                 Ordering::Relaxed,
                 |v| Some(v.saturating_sub(1)),
@@ -301,7 +301,7 @@ fn timer_driver_loop(state: Arc<Mutex<TimerState>>, cv: Arc<Condvar>, shutdown: 
         }
 
         for (id, waker) in to_wake {
-            let _ = global_metrics().active_timers.fetch_update(
+            let _ = global_metrics().active_timers.try_update(
                 Ordering::Relaxed,
                 Ordering::Relaxed,
                 |v| Some(v.saturating_sub(1)),

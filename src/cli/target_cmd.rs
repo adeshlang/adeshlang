@@ -138,6 +138,23 @@ pub fn render_target_features(triple: &str) -> Result<String, String> {
     let arch_desc = obj_desc.arch_descriptor();
     let caps = TargetCapabilities::for_descriptor(arch_desc);
 
+    // WASM targets use the Phase 25 capability profile (supported/enabled/disabled/…).
+    if triple.to_ascii_lowercase().contains("wasm") {
+        let profile = crate::backends::wasm::WasmTargetProfile::for_triple(triple);
+        let enabled = crate::backends::wasm::WasmFeatureSet::default();
+        let mut out = profile.render_features_report(&enabled);
+        out.push('\n');
+        out.push_str(&format!(
+            "Hardware Float (FPU):  {}\n\
+             Object-capability SIMD flag: {}\n\
+             Object-capability atomics: {}\n",
+            yes_no(arch_desc.hardware_float),
+            yes_no(caps.supports_simd),
+            yes_no(caps.supports_atomics),
+        ));
+        return Ok(out);
+    }
+
     let mut enabled = Vec::new();
     let mut disabled = Vec::new();
     for feat in &caps.features.features {

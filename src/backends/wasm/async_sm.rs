@@ -160,30 +160,47 @@ pub fn plan_wasm_async(
         }
     }
 
+    // Dense packing: i32/handles use 4-byte slots; f64-ish names keep 8.
+    // Handle header slot is always reserved (async poll needs it).
     let mut frame_slots = Vec::new();
     let mut next = FRAME_HEADER_SIZE;
     let mut seen = std::collections::HashSet::new();
-    for (p, _, _) in params {
+    let slot_width = |name: &str, ty_hint: Option<&str>| -> u32 {
+        let t = ty_hint.unwrap_or("").to_ascii_lowercase();
+        if t.contains("f64") || t.contains("float") || t == "number" || name.ends_with("_f64") {
+            8
+        } else {
+            4 // i32 / handles / bools — Phase 27 packing
+        }
+    };
+    let place = |name: String, w: u32, next: &mut u32, slots: &mut Vec<(String, u32)>| {
+        if w == 8 {
+            *next = (*next + 7) & !7; // natural align for f64.store
+        }
+        slots.push((name, *next));
+        *next += w;
+    };
+    for (p, _, ty) in params {
         let clean = p.trim_start_matches("...").to_string();
         if seen.insert(clean.clone()) {
-            frame_slots.push((clean, next));
-            next += 8;
+            let w = slot_width(&clean, ty.as_deref());
+            place(clean, w, &mut next, &mut frame_slots);
         }
     }
     for site in &await_sites {
         for name in &site.live_locals {
             if seen.insert(name.clone()) {
-                frame_slots.push((name.clone(), next));
-                next += 8;
+                let w = slot_width(name, None);
+                place(name.clone(), w, &mut next, &mut frame_slots);
             }
         }
     }
     // Also reserve slots for await result bindings (`let h = await ...`).
     for stmt in body {
-        if let StmtKind::Let(name, Some(init), _, _, _, _) = &stmt.kind {
+        if let StmtKind::Let(name, Some(init), ty, _, _, _) = &stmt.kind {
             if expr_is_await(init) && seen.insert(name.clone()) {
-                frame_slots.push((name.clone(), next));
-                next += 8;
+                let w = slot_width(name, ty.as_deref());
+                place(name.clone(), w, &mut next, &mut frame_slots);
             }
         }
     }
