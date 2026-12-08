@@ -6939,9 +6939,39 @@ impl<'a> FunctionLoweringContext<'a> {
                 rhs: MachineOperand::Register(MachineRegister::Virtual(zero)),
                 size,
             });
-        } else {
+        } else if matches!(
+            self.infer_expr_type(expr),
+            Some(
+                HirType::Int
+                    | HirType::I64
+                    | HirType::I32
+                    | HirType::I16
+                    | HirType::I8
+                    | HirType::U64
+                    | HirType::U32
+                    | HirType::U16
+                    | HirType::U8
+                    | HirType::Bool
+                    | HirType::Char
+            )
+        ) {
+            // Known scalars are raw words (Bool is 0/1 after typed lowers).
             self.emit(MachineInstruction::Compare {
                 lhs: MachineOperand::Register(MachineRegister::Virtual(vreg)),
+                rhs: MachineOperand::Immediate(0),
+            });
+        } else {
+            // Untyped method results may be boxed Bool handles (Collections
+            // containsKey). `!= 0` would treat every handle as true.
+            let handle = self.wrap_vreg_to_handle(expr, vreg);
+            self.emit_call_with_args("aot_to_bool", &[handle]);
+            let flag = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(flag)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            self.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(flag)),
                 rhs: MachineOperand::Immediate(0),
             });
         }
@@ -11256,8 +11286,11 @@ impl<'a> FunctionLoweringContext<'a> {
                         };
                         // Field loads / untyped temps often have no HirType; the
                         // interpreter still concatenates when either side is a
-                        // string. Use dynamic `aot_value_add` unless both sides
-                        // are known numeric.
+                        // string. Prefer machine add when either side is a known
+                        // numeric (so `i + 1` in untyped loops stays a raw int —
+                        // boxing via aot_value_add broke `while (i < end)` after
+                        // the first increment). Use dynamic add only when both
+                        // sides are untyped (may be string or number at runtime).
                         if l_is_str || r_is_str {
                             let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                             let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
@@ -11268,7 +11301,12 @@ impl<'a> FunctionLoweringContext<'a> {
                                     PhysicalRegister(0),
                                 )),
                             });
-                        } else if !is_num(&l_ty) || !is_num(&r_ty) {
+                        } else if is_num(&l_ty) || is_num(&r_ty) {
+                            self.emit(MachineInstruction::Add {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                        } else {
                             let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                             let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
                             self.emit_call_with_args("aot_value_add", &[l_h, r_h]);
@@ -11278,10 +11316,14 @@ impl<'a> FunctionLoweringContext<'a> {
                                     PhysicalRegister(0),
                                 )),
                             });
-                        } else {
-                            self.emit(MachineInstruction::Add {
+                            // Int/bool results must be raw words for later
+                            // Compare/Add; strings remain tagged handles.
+                            self.emit_call_with_args("aot_unbox", &[out_reg]);
+                            self.emit(MachineInstruction::Move {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
                             });
                         }
                     }
