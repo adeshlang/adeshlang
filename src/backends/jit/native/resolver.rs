@@ -294,6 +294,11 @@ impl StandardHostSymbolResolver {
             "aot_instanceof".to_string(),
             crate::backends::aot::runtime_bridge::aot_instanceof as *const u8,
         );
+        // Inheritance registry used by HirStmt::ClassDef when `extends` is set.
+        symbols.insert(
+            "aot_register_class".to_string(),
+            adesh_runtime::native_abi::aot_register_class as *const u8,
+        );
         symbols.insert(
             "aot_print_value_pretty".to_string(),
             crate::backends::aot::runtime_bridge::aot_print_value_pretty as *const u8,

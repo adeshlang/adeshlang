@@ -3318,6 +3318,77 @@ impl<'a> FunctionLoweringContext<'a> {
         None
     }
 
+    /// Best-effort class name for the function currently being lowered
+    /// (`Dog___ctor__` / `Dog_speak` → `Dog`), used for `super(...)` chaining.
+    fn enclosing_class_name(&self) -> Option<String> {
+        let fname = &self.func.name;
+        let mut best: Option<String> = None;
+        let mut consider = |cls: &str| {
+            let prefix = format!("{cls}_");
+            if fname.starts_with(&prefix)
+                && best
+                    .as_ref()
+                    .map(|b| cls.len() > b.len())
+                    .unwrap_or(true)
+            {
+                best = Some(cls.to_string());
+            }
+        };
+        for cls in self.scope.class_parents.keys() {
+            consider(cls);
+        }
+        for cls in self.scope.class_parents.values() {
+            consider(cls);
+        }
+        for owners in self.scope.method_owners.values() {
+            for cls in owners {
+                consider(cls);
+            }
+        }
+        best
+    }
+
+    fn is_super_expr(expr: &HirExpr) -> bool {
+        matches!(expr, HirExpr::Super) || matches!(expr, HirExpr::LoadVar(n) if n == "super")
+    }
+
+    /// `super(args)` → parent `__ctor__`; `super.m(args)` → parent `m`.
+    fn lower_super_call(
+        &mut self,
+        method_name: &str,
+        args: &[HirExpr],
+    ) -> Option<VirtualRegister> {
+        let cls = self.enclosing_class_name()?;
+        let parent = self.scope.class_parents.get(&cls)?.clone();
+        let this_reg = if let Some((slot, _)) = self.local_vars.get("this").cloned() {
+            let r = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                src: MachineOperand::StackSlot(slot),
+            });
+            r
+        } else {
+            return None;
+        };
+        let mut arg_regs = vec![this_reg];
+        for arg in args {
+            let r = if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
+                self.lower_to_handle(arg)
+            } else {
+                self.lower_expression(arg)
+            };
+            arg_regs.push(r);
+        }
+        let symbol = format!("{parent}_{method_name}");
+        self.emit_call_with_args(&symbol, &arg_regs);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+        });
+        Some(out)
+    }
+
     /// `obj.m(args)` where user classes (or extends) define `m`: test the
     /// receiver's class tag against each owner, most-derived first, and call
     /// `Owner_m(obj, args)`; anything else goes to the runtime dispatcher.
@@ -8699,6 +8770,23 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::LoadVar(name) => {
+                // Parser may emit Variable("super") / Variable("this") instead of
+                // HirExpr::{Super,This}; treat both as the method receiver.
+                if name == "this" || name == "super" {
+                    let out_reg = self.func.alloc_vreg();
+                    if let Some((slot, _)) = self.local_vars.get("this").cloned() {
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::StackSlot(slot),
+                        });
+                    } else {
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Immediate(0),
+                        });
+                    }
+                    return out_reg;
+                }
                 if let Some((sym, ty, is_tls)) = self.global_for(name) {
                     return self.emit_global_load(&sym, is_float_type(ty.as_ref()), is_tls);
                 }
@@ -9453,6 +9541,11 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirExpr::MethodCall(target, method_name, args) => {
                 let out_reg = self.func.alloc_vreg();
+                if Self::is_super_expr(target) {
+                    if let Some(reg) = self.lower_super_call(method_name, args) {
+                        return reg;
+                    }
+                }
                 if let HirExpr::LoadVar(name) = &**target {
                     if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
                         let is_async_ns = self.scope.async_stdlib_aliases.contains(name);
@@ -11033,6 +11126,19 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Call(callee, args, _) => {
                 let out_reg = self.func.alloc_vreg();
 
+                // Constructor chaining: `super(args)` inside a subclass ctor.
+                if Self::is_super_expr(callee) {
+                    if let Some(reg) = self.lower_super_call("__ctor__", args) {
+                        return reg;
+                    }
+                    self.unsupported("`super(...)` outside a subclass constructor");
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    return out_reg;
+                }
+
                 if let HirExpr::MemberAccess(target, method_name) = &**callee {
                     if let HirExpr::LoadVar(name) = &**target {
                         if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
@@ -12235,7 +12341,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     0
                 };
                 if let HirExpr::LoadVar(target_sym) = &**callee {
-                    if self.local_vars.contains_key(target_sym) {
+                    // Indirect when the callee is a local / parameter / capture
+                    // (higher-order `f(x)` / nested `g(x)`). Only fall back to a
+                    // direct symbol call for known module functions.
+                    let is_value_callee = self.local_vars.contains_key(target_sym)
+                        || self.captured_vars.contains_key(target_sym)
+                        || self.param_names.contains(target_sym)
+                        || matches!(self.var_type(target_sym), Some(HirType::Function(..)));
+                    if is_value_callee {
                         let callee_reg = self.lower_expression(callee);
                         self.emit_indirect_call_with_args(callee_reg, &arg_regs);
                     } else {
