@@ -388,6 +388,7 @@ pub enum NativeStdlibModule {
     Async,
     Sync,
     Channel,
+    Thread,
     Net,
     NetDns,
     CryptoTls,
@@ -427,6 +428,9 @@ fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
         NativeStdlibModule::Compression => Some("adesh_std_compression_module"),
         NativeStdlibModule::Crypto => Some("adesh_std_crypto_module"),
         NativeStdlibModule::Fs => Some("adesh_std_fs_module"),
+        NativeStdlibModule::Thread => Some("adesh_std_thread_module"),
+        NativeStdlibModule::Collections => Some("adesh_std_collections_module"),
+        NativeStdlibModule::Io => Some("adesh_std_io_module"),
         _ => None,
     }
 }
@@ -446,6 +450,9 @@ fn stdlib_module_keeps_boxed_results(m: NativeStdlibModule) -> bool {
             | NativeStdlibModule::Compression
             | NativeStdlibModule::Crypto
             | NativeStdlibModule::Fs
+            | NativeStdlibModule::Thread
+            | NativeStdlibModule::Collections
+            | NativeStdlibModule::Io
     )
 }
 
@@ -601,6 +608,20 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         "async" if has_std_prefix || path == "Async" => Some(NativeStdlibModule::Async),
         "sync" if has_std_prefix || path == "Sync" => Some(NativeStdlibModule::Sync),
         "channel" if has_std_prefix || path == "Channel" => Some(NativeStdlibModule::Channel),
+        "thread" | "concurrency"
+            if has_std_prefix
+                || matches!(
+                    path,
+                    "thread"
+                        | "Thread"
+                        | "std:thread"
+                        | "std:Thread"
+                        | "concurrency"
+                        | "std:concurrency"
+                ) =>
+        {
+            Some(NativeStdlibModule::Thread)
+        }
         "net" if has_std_prefix || path == "Net" || path == "net" => Some(NativeStdlibModule::Net),
         "dns" if path == "DNS" || path == "dns" => Some(NativeStdlibModule::NetDns),
         "net:dns" | "net::dns" if has_std_prefix => Some(NativeStdlibModule::NetDns),
@@ -654,7 +675,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     if has_std_prefix {
         return Err(format!(
             "standard library module \"{path}\" is not supported in the native stdlib archive \
-             (supported native modules: std:io, std:string, std:collections, std:math, std:cmath, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url, std:atp, std:json, std:regex, std:random, std:encoding, std:env, std:process)"
+             (supported native modules: std:io, std:string, std:collections, std:math, std:cmath, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url, std:atp, std:json, std:regex, std:random, std:encoding, std:env, std:process, std:thread)"
         ));
     }
     Ok(None)
@@ -3684,6 +3705,77 @@ impl<'a> FunctionLoweringContext<'a> {
             .collect::<Vec<_>>();
         let unbox = !stdlib_module_keeps_boxed_results(stdlib_mod);
         self.emit_runtime_method_call_ex(target_handle, method_name, &handles, unbox)
+    }
+
+    /// `thread.spawn(fn…)` / `Thread.spawn(fn…)` → `adesh_thread_spawn`.
+    /// Native JIT closures are not AST `Value::Function`s, so the interpreter
+    /// NativeFn path cannot run them; use the same C-ABI helper as `spawn`.
+    fn emit_native_thread_spawn(&mut self, callable: &HirExpr) -> VirtualRegister {
+        let (fn_reg, arg_reg) = match callable {
+            HirExpr::LoadVar(name) if self.module.functions.iter().any(|f| f.name == *name) => {
+                let f = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(f)),
+                    src: MachineOperand::Symbol(name.clone()),
+                });
+                let a = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(a)),
+                    src: MachineOperand::Immediate(0),
+                });
+                (f, a)
+            }
+            other => {
+                // Lambdas / closures: code pointer at offset 0 of the closure.
+                let closure = self.lower_expression(other);
+                let f = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Load {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(f)),
+                    src: MachineOperand::Memory {
+                        base: MachineRegister::Virtual(closure),
+                        offset: 0,
+                        index: None,
+                    },
+                    size: 8,
+                });
+                let a = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(a)),
+                    src: MachineOperand::Immediate(0),
+                });
+                (f, a)
+            }
+        };
+        self.emit_call_with_args("adesh_thread_spawn", &[fn_reg, arg_reg]);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out
+    }
+
+    /// `IO.MemoryWriter` → `MemoryWriter` when the bare class is what HIR owns.
+    fn resolve_instance_class_name(&self, cls_name: &str) -> String {
+        let known = |name: &str| {
+            self.scope.class_parents.contains_key(name)
+                || self.scope.class_fields.contains_key(name)
+                || self.module.functions.iter().any(|f| {
+                    f.name == format!("{name}_init")
+                        || f.name == format!("{name}_constructor")
+                        || f.name == format!("{name}___ctor__")
+                        || f.name == format!("{name}_{name}")
+                })
+        };
+        if known(cls_name) {
+            return cls_name.to_string();
+        }
+        if let Some((_, bare)) = cls_name.rsplit_once('.')
+            && known(bare)
+        {
+            return bare.to_string();
+        }
+        cls_name.to_string()
     }
 
     fn emit_net_pack_and_call(
@@ -7850,6 +7942,21 @@ impl<'a> FunctionLoweringContext<'a> {
                 {
                     self.thread_handles.insert(name.clone());
                 }
+                // `let h = thread.spawn(...)` — track for `h.join()`.
+                if let Some(HirExpr::MethodCall(target, method, _)) = init
+                    && matches!(method.as_str(), "spawn" | "spawn_named")
+                    && matches!(
+                        target.as_ref(),
+                        HirExpr::LoadVar(n)
+                            if self
+                                .scope
+                                .stdlib_aliases
+                                .get(n)
+                                .is_some_and(|m| *m == NativeStdlibModule::Thread)
+                    )
+                {
+                    self.thread_handles.insert(name.clone());
+                }
                 if *is_atomic {
                     self.atomic_locals.insert(name.clone());
                 }
@@ -7925,7 +8032,22 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirStmt::Assign { target, value, .. } => match target {
                 HirExpr::LoadVar(name) => {
-                    if matches!(value, HirExpr::Spawn(_)) {
+                    let is_thread_spawn = matches!(value, HirExpr::Spawn(_))
+                        || matches!(
+                            value,
+                            HirExpr::MethodCall(t, m, _)
+                                if matches!(m.as_str(), "spawn" | "spawn_named")
+                                    && matches!(
+                                        t.as_ref(),
+                                        HirExpr::LoadVar(n)
+                                            if self
+                                                .scope
+                                                .stdlib_aliases
+                                                .get(n)
+                                                .is_some_and(|m| *m == NativeStdlibModule::Thread)
+                                    )
+                        );
+                    if is_thread_spawn {
                         self.thread_handles.insert(name.clone());
                     } else {
                         self.thread_handles.remove(name);
@@ -9906,6 +10028,20 @@ impl<'a> FunctionLoweringContext<'a> {
                         return self.emit_std_intrinsic_call(method_name, args);
                     }
                     if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
+                        // Native OS-thread spawn/join (closures are not AST NativeFns).
+                        if stdlib_mod == NativeStdlibModule::Thread
+                            && matches!(method_name.as_str(), "spawn" | "spawn_named")
+                        {
+                            let callable = if method_name == "spawn_named" && args.len() >= 2 {
+                                &args[1]
+                            } else if let Some(c) = args.first() {
+                                c
+                            } else {
+                                self.unsupported("thread.spawn expects a callable");
+                                return out_reg;
+                            };
+                            return self.emit_native_thread_spawn(callable);
+                        }
                         let is_async_ns = self.scope.async_stdlib_aliases.contains(name);
                         if is_async_ns {
                             if let Some(spec) =
@@ -10238,6 +10374,23 @@ impl<'a> FunctionLoweringContext<'a> {
                         "adesh_rt_arc_weak_count"
                     };
                     self.emit_call_with_args(helper, &[target_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+                    });
+                    return out_reg;
+                }
+
+                // `h.join()` after `thread.spawn` / language `spawn`.
+                if method_name == "join"
+                    && args.is_empty()
+                    && matches!(
+                        target.as_ref(),
+                        HirExpr::LoadVar(n) if self.thread_handles.contains(n)
+                    )
+                {
+                    let handle_reg = self.lower_expression(target);
+                    self.emit_call_with_args("adesh_thread_join", &[handle_reg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
@@ -12516,15 +12669,20 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
 
                 // Free functions registered in create_stdlib() (path_sep, envGet,
-                // io_stdout_write, …) — used heavily by inlined .adesh stdlibs.
+                // io_stdout_write, args, argc, …) — used heavily by inlined
+                // .adesh stdlibs. Module-level `let args = Env.arguments()`
+                // must NOT suppress this path (that emitted Symbol("args") →
+                // UnresolvedSymbol). Locals / captures / Function-typed
+                // bindings still take the value-call path below.
                 if let HirExpr::LoadVar(fn_name) = &**callee {
-                    let is_user_or_known = self.fn_signatures.contains_key(fn_name)
+                    let is_value_or_fn = self.fn_signatures.contains_key(fn_name)
                         || self.rest_functions.contains_key(fn_name)
                         || self.local_vars.contains_key(fn_name)
                         || self.captured_vars.contains_key(fn_name)
-                        || self.global_for(fn_name).is_some()
-                        || self.module.functions.iter().any(|f| f.name == *fn_name);
-                    if !is_user_or_known {
+                        || self.param_names.contains(fn_name)
+                        || self.module.functions.iter().any(|f| f.name == *fn_name)
+                        || matches!(self.var_type(fn_name), Some(HirType::Function(..)));
+                    if !is_value_or_fn {
                         return self.emit_stdlib_builtin_call(fn_name, args);
                     }
                 }
@@ -12946,6 +13104,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 dict_handle
             }
             HirExpr::NewInstance(cls_name, args) => {
+                // `new IO.MemoryWriter()` → construct bare `MemoryWriter` (HIR
+                // class / ctor names from the inlined IO.adesh module).
+                let cls_name = self.resolve_instance_class_name(cls_name);
+                let cls_name = cls_name.as_str();
                 if cls_name == "Date" {
                     let handles = args
                         .iter()
@@ -12956,7 +13118,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 // `new Enum.Variant(...)` → same object shape as `Enum.Variant(...)`.
                 let enum_key = if self.variant_tags.contains_key(cls_name) {
-                    Some(cls_name.clone())
+                    Some(cls_name.to_string())
                 } else if let Some((e, v)) = cls_name.split_once('.') {
                     let qualified = format!("{e}::{v}");
                     if self.variant_tags.contains_key(&qualified) {
@@ -12982,7 +13144,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             || f.name == format!("{cls_name}_{cls_name}")
                     });
                 if !has_user_class && is_builtin_net_or_url_class(cls_name) {
-                    let str_reg = self.lower_literal(&HirLiteral::String(cls_name.clone()));
+                    let str_reg = self.lower_literal(&HirLiteral::String(cls_name.to_string()));
                     let cls_handle = self.func.alloc_vreg();
                     self.emit_call_with_args("aot_make_string", &[str_reg]);
                     self.emit(MachineInstruction::Move {
@@ -13009,7 +13171,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
-                let cls_reg = self.lower_literal(&HirLiteral::String(cls_name.clone()));
+                let cls_reg = self.lower_literal(&HirLiteral::String(cls_name.to_string()));
                 self.emit_call_with_args("aot_set_class_tag", &[obj_handle, cls_reg]);
                 // Apply class field defaults before the constructor body runs,
                 // matching interpreter ClassDecl field initialization.

@@ -1311,6 +1311,14 @@ impl<'a> HirTypeVerifier<'a> {
     }
 }
 
+fn is_bigint_type(ty: &HirType) -> bool {
+    matches!(
+        ty,
+        HirType::Class(n) | HirType::Instance(n)
+            if n.eq_ignore_ascii_case("bigint") || n == "BigInt"
+    )
+}
+
 fn is_numeric_like(ty: &HirType) -> bool {
     matches!(
         classify_hir_type(ty),
@@ -1319,7 +1327,7 @@ fn is_numeric_like(ty: &HirType) -> bool {
             | HirTypeClass::Float(_)
             | HirTypeClass::DynamicAny
             | HirTypeClass::Unknown
-    )
+    ) || is_bigint_type(ty)
 }
 
 /// Check whether a value of `actual` type is assignable to `expected` type in HIR.
@@ -1362,6 +1370,10 @@ pub fn types_compatible(expected: &HirType, actual: &HirType) -> bool {
                 .iter()
                 .zip(t2.iter())
                 .all(|(a, b)| types_compatible(a, b)),
+            // Time.adesh uses `bigint` class types with i128/int literals and
+            // arithmetic results — accept gradual numeric ↔ bigint assignment.
+            _ if is_bigint_type(expected) && is_numeric_like(actual) => true,
+            _ if is_bigint_type(actual) && is_numeric_like(expected) => true,
             _ => false,
         },
     }

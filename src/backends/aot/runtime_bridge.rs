@@ -124,7 +124,20 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
             }
             RuntimeValue::Object(out)
         }
-        adesh_runtime::RuntimeValue::Function(fp) => RuntimeValue::Int(*fp as i64),
+        // Preserve native JIT closures as a tagged object so thread.spawn /
+        // callbacks can rehydrate them into Value::Function(NativeFn).
+        adesh_runtime::RuntimeValue::Function(fp) => {
+            let mut m = FastMap::default();
+            m.insert(
+                "__native_closure".to_string(),
+                RuntimeValue::Int(*fp as i64),
+            );
+            m.insert(
+                "__class__".to_string(),
+                RuntimeValue::String("NativeClosure".to_string()),
+            );
+            RuntimeValue::Object(m)
+        }
         adesh_runtime::RuntimeValue::U8(n) => RuntimeValue::U8(*n),
         adesh_runtime::RuntimeValue::U16(n) => RuntimeValue::U16(*n),
         adesh_runtime::RuntimeValue::U32(n) => RuntimeValue::U32(*n),
@@ -332,6 +345,49 @@ pub fn runtime_value_to_ast_value(rv: &RuntimeValue) -> Value {
     runtime_value_to_ast_value_impl(rv, 0, 10)
 }
 
+/// Convert an AOT argument handle into an AST `Value`, rehydrating native JIT
+/// closures (`aot_make_function`) into callable `Value::Function` wrappers so
+/// `thread.spawn(fn() { ... })` works under `--adesh-njit`.
+fn handle_to_ast_arg(arg_handle: u64) -> Value {
+    if adesh_runtime::is_adesh_runtime_handle(arg_handle) {
+        if let Some(adesh_runtime::RuntimeValue::Function(fp)) =
+            adesh_runtime::aot_get_value(arg_handle)
+        {
+            return native_closure_ast_value(fp as u64);
+        }
+    }
+    if let Some(RuntimeValue::Object(map)) = aot_get_value(arg_handle) {
+        if matches!(
+            map.get("__class__"),
+            Some(RuntimeValue::String(s)) if s == "NativeClosure"
+        ) {
+            if let Some(RuntimeValue::Int(fp)) = map.get("__native_closure") {
+                return native_closure_ast_value(*fp as u64);
+            }
+        }
+    }
+    let rv = unpack_aot_arg(arg_handle);
+    runtime_value_to_ast_value(&rv)
+}
+
+fn native_closure_ast_value(closure_ptr: u64) -> Value {
+    use crate::parsing::ast::NativeFn;
+    use std::sync::Arc;
+    Value::Function(NativeFn(Arc::new(move |_env, args| {
+        let mut handles = Vec::with_capacity(args.len());
+        for a in &args {
+            handles.push(aot_store_value(ast_value_to_runtime_value(a)));
+        }
+        let ret = match handles.len() {
+            0 => unsafe { invoke_closure_0(closure_ptr) },
+            1 => unsafe { invoke_closure_1(closure_ptr, handles[0]) },
+            _ => unsafe { invoke_closure_2(closure_ptr, handles[0], handles[1]) },
+        };
+        let out = aot_get_value(ret).unwrap_or_else(|| unpack_aot_arg(ret));
+        Ok(runtime_value_to_ast_value(&out))
+    })))
+}
+
 fn normalize_runtime_string(s: &str) -> String {
     if s.len() >= 2 {
         let bytes = s.as_bytes();
@@ -403,6 +459,11 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
                     _ => "Object".to_string(),
                 };
 
+                if class_name == "NativeClosure" {
+                    if let Some(RuntimeValue::Int(fp)) = obj.get("__native_closure") {
+                        return native_closure_ast_value(*fp as u64);
+                    }
+                }
                 if class_name == "UserError"
                     || class_name == "Error"
                     || class_name.ends_with("Error")
@@ -871,15 +932,20 @@ pub unsafe extern "C" fn aot_call_method(
         if let Some(Value::Function(crate::parsing::ast::NativeFn(f))) = methods.get(&method_name) {
             let mut ast_args = Vec::with_capacity(raw_args.len());
             for &arg_handle in raw_args {
-                let rv = unpack_aot_arg(arg_handle);
-                ast_args.push(runtime_value_to_ast_value(&rv));
+                ast_args.push(handle_to_ast_arg(arg_handle));
             }
             let mut env = crate::parsing::ast::NoopEnv;
-            if let Ok(ret_val) = f(&mut env, ast_args) {
-                let rv = ast_value_to_runtime_value(&ret_val);
-                return aot_store_value(rv);
-            } else {
-                return aot_store_value(RuntimeValue::Null);
+            match f(&mut env, ast_args) {
+                Ok(ret_val) => {
+                    let rv = ast_value_to_runtime_value(&ret_val);
+                    return aot_store_value(rv);
+                }
+                Err(e) => {
+                    // Surface callback/thread errors instead of silent null
+                    // (matches interpreter stderr for spawn failures).
+                    eprintln!("{e}");
+                    return aot_store_value(RuntimeValue::Null);
+                }
             }
         }
     }
@@ -1051,6 +1117,20 @@ pub extern "C" fn adesh_std_fs_module() -> u64 {
     aot_stdlib_ns_module("fs")
 }
 
+pub extern "C" fn adesh_std_thread_module() -> u64 {
+    // Registry factories are `thread` / `Thread`.
+    aot_stdlib_ns_module("thread")
+}
+
+pub extern "C" fn adesh_std_collections_module() -> u64 {
+    aot_stdlib_ns_module("Collections")
+}
+
+pub extern "C" fn adesh_std_io_module() -> u64 {
+    // Prefer NativeFn `IO` namespace when not using the inlined IO.adesh class API.
+    aot_stdlib_ns_module("IO")
+}
+
 /// Call a free function from `create_stdlib()` by name (path_sep, envGet, …).
 pub unsafe extern "C" fn aot_stdlib_builtin_call(
     name_handle: u64,
@@ -1079,6 +1159,41 @@ pub unsafe extern "C" fn aot_stdlib_builtin_call(
     match func(&mut env, ast_args) {
         Ok(v) => aot_store_value(ast_value_to_runtime_value(&v)),
         Err(_) => aot_store_value(RuntimeValue::Null),
+    }
+}
+
+#[inline(always)]
+unsafe fn invoke_closure_0(cb_ptr: u64) -> u64 {
+    if cb_ptr == 0 {
+        return 0;
+    }
+    let code_ptr = unsafe { *(cb_ptr as *const usize) };
+    if code_ptr == 0 {
+        return 0;
+    }
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+    {
+        let ret: u64;
+        unsafe {
+            std::arch::asm!(
+                "push r15",
+                "mov r15, rsp",
+                "and rsp, -16",
+                "call rax",
+                "mov rsp, r15",
+                "pop r15",
+                in("rax") code_ptr,
+                in("r10") cb_ptr,
+                lateout("rax") ret,
+                clobber_abi("C"),
+            );
+        }
+        ret
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(target_os = "windows"))))]
+    {
+        let _ = code_ptr;
+        0
     }
 }
 
