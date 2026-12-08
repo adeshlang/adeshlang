@@ -610,23 +610,14 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
 pub extern "C" fn aot_value_eq(h1: u64, h2: u64) -> i64 {
     // Prefer handle-table lookups, but also accept raw/C-string forms so
     // `obj.tag == other.tag` works when fields were re-boxed as distinct handles.
+    // Use `runtime_values_equal` so compact `Int(16)` equals typed `I32(16)` —
+    // PartialEq on RuntimeValue is discriminant-strict and broke find_index.
     let v1 = aot_get_value(h1).unwrap_or_else(|| unpack_aot_arg(h1));
     let v2 = aot_get_value(h2).unwrap_or_else(|| unpack_aot_arg(h2));
-    match (&v1, &v2) {
-        (RuntimeValue::String(a), RuntimeValue::String(b)) => {
-            if a == b {
-                1
-            } else {
-                0
-            }
-        }
-        _ => {
-            if v1 == v2 {
-                1
-            } else {
-                0
-            }
-        }
+    if crate::backends::common::builtins::comparison::runtime_values_equal(&v1, &v2) {
+        1
+    } else {
+        0
     }
 }
 
@@ -1503,8 +1494,17 @@ pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
 
     // Small immediates (including 0) are integers — never Null. Treating 0 as
     // Null made `assert_eq(t.0, 0)` and `print(0)` report null after unbox.
-    if value < 0x10000 {
-        return aot_store_value(RuntimeValue::Int(value as i64));
+    // Negative i64 words (e.g. -1000 as u64) have the high bits set and must
+    // NOT be treated as C-string pointers — that SEGV'd `a + b` after tuple
+    // index loads when type inference fell back to wrap_ptr.
+    let as_i = value as i64;
+    if value < 0x10000 || (-0x10000..0).contains(&as_i) {
+        return aot_store_value(RuntimeValue::Int(as_i));
+    }
+    // Canonical userspace pointers on x86_64/aarch64 sit well above 64KiB and
+    // below the kernel half; reject other bit patterns as integers too.
+    if as_i < 0 || value < 0x1000 {
+        return aot_store_value(RuntimeValue::Int(as_i));
     }
 
     unsafe { aot_make_string(value as *const c_char) }

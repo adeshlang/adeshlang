@@ -2325,7 +2325,9 @@ fn int_switch_plan(arms: &[(HirPattern, HirExpr)]) -> Option<(Vec<(i64, usize)>,
 fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
     match expr {
         HirExpr::Literal(lit) => match lit {
-            HirLiteral::Int(_) => Some(HirType::I64),
+            // Untyped integer literals are language `int` (compact typeof/sizeof
+            // via RuntimeValue::Int), not fixed `i64`.
+            HirLiteral::Int(_) => Some(HirType::Int),
             HirLiteral::Float(_) | HirLiteral::F64(_) => Some(HirType::Float),
             HirLiteral::F32(_) => Some(HirType::F32),
             HirLiteral::Bool(_) => Some(HirType::Bool),
@@ -2411,6 +2413,11 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             infer_hir_expr_type(inner)
         }
         HirExpr::Cast(_, ty) => Some(ty.clone()),
+        HirExpr::Index(target, _) => match infer_hir_expr_type(target) {
+            Some(HirType::Array(elem, _)) => Some(*elem),
+            Some(HirType::Tuple(elems)) if !elems.is_empty() => Some(elems[0].clone()),
+            other => other,
+        },
         HirExpr::Share(inner) => match infer_hir_expr_type(inner) {
             Some(HirType::Shared(inner_ty)) => Some(HirType::Shared(inner_ty)),
             other => Some(HirType::Shared(Box::new(other.unwrap_or(HirType::Any)))),
@@ -6557,6 +6564,31 @@ impl<'a> FunctionLoweringContext<'a> {
                 | Some(HirType::BorrowMut(t)) => Some(*t),
                 _ => infer_hir_expr_type(expr),
             },
+            // Array/tuple indexing returns the element type as a raw unboxed
+            // scalar after `aot_unbox` (see HirExpr::Index lowering). Without
+            // this, `let a = arr[i]` records no type and `a == 16` wraps via
+            // `aot_wrap_ptr` → value-eq fails against Int handles.
+            HirExpr::Index(target, _) => match self.infer_expr_type(target) {
+                Some(HirType::Array(elem, _)) => Some(*elem),
+                Some(HirType::Tuple(elems)) => {
+                    // Prefer a concrete element type; `Tuple` of `Any` still
+                    // yields unboxed ints after `aot_unbox`, so default to Int
+                    // (avoids wrap_ptr / aot_value_add SEGV on `t[0] + 1`).
+                    let first = elems.first().cloned().unwrap_or(HirType::Any);
+                    if matches!(first, HirType::Any) {
+                        Some(HirType::Int)
+                    } else {
+                        Some(first)
+                    }
+                }
+                Some(HirType::Borrow(inner, _))
+                | Some(HirType::BorrowImmut(inner))
+                | Some(HirType::BorrowMut(inner)) => match *inner {
+                    HirType::Array(elem, _) => Some(*elem),
+                    other => Some(other),
+                },
+                other => other.or_else(|| infer_hir_expr_type(expr)),
+            },
             other => infer_hir_expr_type(other),
         }
     }
@@ -6834,10 +6866,15 @@ impl<'a> FunctionLoweringContext<'a> {
             Some(HirType::F32) => Some("aot_make_f32"),
             Some(HirType::Float | HirType::F64) => Some("aot_make_f64"),
             Some(HirType::String) => Some("aot_make_string"),
-            Some(HirType::Int | HirType::I8 | HirType::I16 | HirType::I32 | HirType::I64) => {
-                Some(self.signed_boxing_fn("aot_make_i64"))
-            }
-            Some(HirType::U8 | HirType::U16 | HirType::U32 | HirType::U64) => Some("aot_make_i64"),
+            Some(HirType::Int) => Some(self.signed_boxing_fn("aot_make_int")),
+            Some(HirType::I8) => Some("aot_make_i8"),
+            Some(HirType::I16) => Some("aot_make_i16"),
+            Some(HirType::I32) => Some(self.signed_boxing_fn("aot_make_i32")),
+            Some(HirType::I64) => Some(self.signed_boxing_fn("aot_make_i64")),
+            Some(HirType::U8) => Some("aot_make_u8"),
+            Some(HirType::U16) => Some("aot_make_u16"),
+            Some(HirType::U32) => Some("aot_make_u32"),
+            Some(HirType::U64) => Some("aot_make_u64"),
             _ => {
                 if self.func.vreg_class(vreg) == RegisterClass::Float {
                     Some("aot_make_f64")
@@ -7093,7 +7130,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 HirType::Int => {
                     let vreg = self.lower_expression(expr);
                     let out = self.func.alloc_vreg();
-                    self.emit_call_with_args(self.signed_boxing_fn("aot_make_i64"), &[vreg]);
+                    self.emit_call_with_args(self.signed_boxing_fn("aot_make_int"), &[vreg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out)),
                         src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
@@ -7240,7 +7277,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             dst: MachineOperand::Register(MachineRegister::Virtual(arg_reg)),
                             src: MachineOperand::Immediate(*n),
                         });
-                        self.emit_call_with_args(self.signed_boxing_fn("aot_make_i64"), &[arg_reg]);
+                        self.emit_call_with_args(self.signed_boxing_fn("aot_make_int"), &[arg_reg]);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_handle)),
                             src: MachineOperand::Register(MachineRegister::Physical(
@@ -7492,7 +7529,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         HirType::Int => {
                             let out = self.func.alloc_vreg();
                             self.emit_call_with_args(
-                                self.signed_boxing_fn("aot_make_i64"),
+                                self.signed_boxing_fn("aot_make_int"),
                                 &[val_reg],
                             );
                             self.emit(MachineInstruction::Move {
@@ -11015,32 +11052,26 @@ impl<'a> FunctionLoweringContext<'a> {
                     op,
                     BinOp::Eq | BinOp::StrictEq | BinOp::Ne | BinOp::StrictNe
                 ) {
-                    let l_ty = self.infer_expr_type(lhs);
-                    let r_ty = self.infer_expr_type(rhs);
-                    let either_str = matches!(l_ty, Some(HirType::String))
-                        || matches!(r_ty, Some(HirType::String));
-                    let either_unknown = l_ty.is_none() || r_ty.is_none();
-                    // Field loads often lack HirType::String; pointer/identity
-                    // compare then falsely treats equal strings as unequal
-                    // (breaks Path.relativeTo component matching, etc.).
-                    if either_str || either_unknown {
-                        let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
-                        let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
-                        self.emit_call_with_args("aot_value_eq", &[l_h, r_h]);
-                        self.emit(MachineInstruction::Move {
+                    // Always use value equality (handles, strings, numeric
+                    // variants). Raw machine Compare mis-handles array-element
+                    // loads vs typed params (`16 == 16` → false when one side
+                    // is still a tagged handle word).
+                    let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
+                    let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
+                    self.emit_call_with_args("aot_value_eq", &[l_h, r_h]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
+                    });
+                    if matches!(op, BinOp::Ne | BinOp::StrictNe) {
+                        self.emit(MachineInstruction::Xor {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
+                            src: MachineOperand::Immediate(1),
                         });
-                        if matches!(op, BinOp::Ne | BinOp::StrictNe) {
-                            self.emit(MachineInstruction::Xor {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        }
-                        return out_reg;
                     }
+                    return out_reg;
                 }
 
                 match op {
