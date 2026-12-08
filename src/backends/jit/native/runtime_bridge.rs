@@ -3935,7 +3935,7 @@ pub extern "C" fn jit_call_method(
     // Native JIT lambdas are represented by their function-name string
     // pointer. Execute the common unary array callbacks here, where the
     // runtime array elements can be converted back to the JIT's raw ABI.
-    if matches!(method_name.as_str(), "map" | "filter") {
+    if matches!(method_name.as_str(), "map" | "filter" | "reduce") {
         let callback_name = get_string_val(a0);
         let callback_ptr = callback_name
             .as_ref()
@@ -3949,6 +3949,26 @@ pub extern "C" fn jit_call_method(
             _ => None,
         };
         if let (Some(func_ptr), Some(items)) = (callback_ptr, items) {
+            if method_name == "reduce" {
+                type BinaryJitFunction = extern "C" fn(u64, u64) -> u64;
+                let callback = unsafe { std::mem::transmute::<usize, BinaryJitFunction>(func_ptr) };
+                let (mut acc, start_idx) = if argc >= 2 {
+                    (a1, 0usize)
+                } else if let Some(first) = items.first() {
+                    (runtime_value_to_raw_or_handle(first.clone()), 1usize)
+                } else {
+                    return store_value(RuntimeValue::Null);
+                };
+                for item in items.into_iter().skip(start_idx) {
+                    let elem = runtime_value_to_raw_or_handle(item);
+                    acc = callback(acc, elem);
+                }
+                return if acc >= HANDLE_TAG {
+                    acc
+                } else {
+                    store_value(RuntimeValue::Int(acc as i64))
+                };
+            }
             type UnaryJitFunction = extern "C" fn(u64) -> u64;
             let callback = unsafe { std::mem::transmute::<usize, UnaryJitFunction>(func_ptr) };
             if method_name == "map" {

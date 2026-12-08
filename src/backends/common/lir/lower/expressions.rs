@@ -1806,11 +1806,13 @@ pub(super) fn lower_expr(
             );
             insert_exception_check(func, ctx);
 
-            // For mutating array methods, update the variable with the result
+            // For mutating array methods, update the variable with the result.
+            // Non-mutating methods (`slice`, `map`, `filter`) return a new array
+            // and must not overwrite the receiver binding.
             if let HirExpr::LoadVar(var_name) = obj.as_ref() {
                 match method.as_str() {
                     "push" | "append" | "pop" | "shift" | "unshift" | "insert" | "remove"
-                    | "clear" | "extend" | "sort" | "reverse" | "slice" | "map" | "filter" => {
+                    | "clear" | "extend" | "sort" | "reverse" => {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(var_name.clone(), result),
