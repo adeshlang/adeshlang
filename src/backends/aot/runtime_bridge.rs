@@ -79,12 +79,14 @@ fn aot_update_value(handle: u64, value: RuntimeValue) -> bool {
 }
 
 fn is_receiver_replacing_method(method: &str) -> bool {
+    // Mutating methods that replace the receiver handle in place.
+    // `concat` / `union` / `intersection` return NEW collections and must not
+    // overwrite the original (breaks `let c = a.concat(b); assert_eq(a, …)`).
     matches!(
         method,
         "push"
             | "append"
             | "extend"
-            | "concat"
             | "insert"
             | "pop"
             | "remove"
@@ -96,8 +98,6 @@ fn is_receiver_replacing_method(method: &str) -> bool {
             | "set_index"
             | "add"
             | "delete"
-            | "union"
-            | "intersection"
     )
 }
 
