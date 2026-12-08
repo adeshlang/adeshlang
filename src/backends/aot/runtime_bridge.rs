@@ -487,13 +487,9 @@ pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
         RuntimeValue::U32(u) => u as u64,
         RuntimeValue::U16(u) => u as u64,
         RuntimeValue::U8(u) => u as u64,
-        RuntimeValue::Bool(b) => {
-            if b {
-                1
-            } else {
-                0
-            }
-        }
+        // Keep Bool boxed so `print(obj.flag)` shows true/false (raw 0 is
+        // otherwise mistaken for null by the print/handle paths).
+        RuntimeValue::Bool(_) => aot_store_value(val),
         RuntimeValue::Char(c) => c as u64,
         RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
         RuntimeValue::F32(f) => f.to_bits() as u64,

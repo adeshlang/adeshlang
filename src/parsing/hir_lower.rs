@@ -691,12 +691,23 @@ fn lower_class(class_decl: &ClassDecl) -> Result<HirClass, String> {
     // Lower decorators
     let decorators: Result<Vec<_>, _> = class_decl.decorators.iter().map(lower_expr).collect();
 
+    // ClassDecl fields: (name, type, visibility, decorators, optional init)
+    let mut fields = Vec::with_capacity(class_decl.fields.len());
+    for (fname, _ty, _vis, _decs, init) in &class_decl.fields {
+        let hir_init = match init {
+            Some(e) => Some(lower_expr(e)?),
+            None => None,
+        };
+        fields.push((fname.clone(), hir_init));
+    }
+
     Ok(HirClass {
         name: class_decl.name.clone(),
         extends: class_decl.extends.clone(),
         methods,
         static_methods,
         decorators: decorators?,
+        fields,
     })
 }
 

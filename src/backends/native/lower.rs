@@ -2133,6 +2133,8 @@ pub struct ModuleScope {
     pub globals: HashMap<String, (String, Option<HirType>, bool /* is_tls */)>,
     /// Class name -> parent class name.
     pub class_parents: HashMap<String, String>,
+    /// Class name -> instance fields with optional default initializers.
+    pub class_fields: HashMap<String, Vec<(String, Option<HirExpr>)>>,
     /// Method name -> classes (and extend targets) defining it as
     /// `Class_method`, most-derived class first.
     pub method_owners: HashMap<String, Vec<String>>,
@@ -12590,6 +12592,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     return self.emit_construct_enum(&key, payload);
                 }
                 let has_user_class = self.scope.class_parents.contains_key(cls_name)
+                    || self.scope.class_fields.contains_key(cls_name)
                     || self.module.functions.iter().any(|f| {
                         f.name == format!("{cls_name}_init")
                             || f.name == format!("{cls_name}_constructor")
@@ -12626,6 +12629,33 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
                 let cls_reg = self.lower_literal(&HirLiteral::String(cls_name.clone()));
                 self.emit_call_with_args("aot_set_class_tag", &[obj_handle, cls_reg]);
+                // Apply class field defaults before the constructor body runs,
+                // matching interpreter ClassDecl field initialization.
+                if let Some(fields) = self.scope.class_fields.get(cls_name).cloned() {
+                    for (fname, init) in fields {
+                        let val_handle = if let Some(init_expr) = init {
+                            self.lower_to_handle(&init_expr)
+                        } else {
+                            let zero = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+                                src: MachineOperand::Immediate(0),
+                            });
+                            zero
+                        };
+                        let str_idx = self.module.add_string(&fname);
+                        let sym_name = format!("__str_{}", str_idx);
+                        let str_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(str_reg)),
+                            src: MachineOperand::Symbol(sym_name),
+                        });
+                        self.emit_call_with_args(
+                            "aot_set_field_str",
+                            &[obj_handle, str_reg, val_handle],
+                        );
+                    }
+                }
                 let mut arg_regs = vec![obj_handle];
                 for arg in args {
                     let r = if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
@@ -14884,6 +14914,7 @@ fn collect_class_info(
     stmts: &[HirStmt],
     parents: &mut HashMap<String, String>,
     owners: &mut HashMap<String, Vec<String>>,
+    fields: &mut HashMap<String, Vec<(String, Option<HirExpr>)>>,
 ) {
     for s in stmts {
         match s {
@@ -14891,6 +14922,7 @@ fn collect_class_info(
                 if let Some(parent) = &cls.extends {
                     parents.insert(cls.name.clone(), parent.clone());
                 }
+                fields.insert(cls.name.clone(), cls.fields.clone());
                 for m in &cls.methods {
                     owners
                         .entry(m.name.clone())
@@ -14906,7 +14938,7 @@ fn collect_class_info(
                         .push(target.clone());
                 }
             }
-            HirStmt::Block(inner) => collect_class_info(inner, parents, owners),
+            HirStmt::Block(inner) => collect_class_info(inner, parents, owners, fields),
             _ => {}
         }
     }
@@ -15992,7 +16024,13 @@ fn lower_hir_module_internal(
     }
     let mut class_parents = HashMap::new();
     let mut method_owners: HashMap<String, Vec<String>> = HashMap::new();
-    collect_class_info(&hir.statements, &mut class_parents, &mut method_owners);
+    let mut class_fields: HashMap<String, Vec<(String, Option<HirExpr>)>> = HashMap::new();
+    collect_class_info(
+        &hir.statements,
+        &mut class_parents,
+        &mut method_owners,
+        &mut class_fields,
+    );
     let class_depth = |name: &str| {
         let mut name = name.to_string();
         let mut depth = 0;
@@ -16012,6 +16050,7 @@ fn lower_hir_module_internal(
     let scope = std::rc::Rc::new(ModuleScope {
         globals,
         class_parents,
+        class_fields,
         method_owners,
         enable_native_unwind,
         stdlib_aliases,
