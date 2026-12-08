@@ -86,12 +86,19 @@ def run_one(adesh: str, engine: str, args: list[str], path: Path, timeout: float
             "timeout": False,
         }
     except subprocess.TimeoutExpired as exc:
+        def _as_text(data) -> str:
+            if data is None:
+                return ""
+            if isinstance(data, bytes):
+                return data.decode("utf-8", errors="replace")
+            return str(data)
+
         return {
             "engine": engine,
             "command": cmd,
             "exit_code": None,
-            "stdout": exc.stdout or "",
-            "stderr": (exc.stderr or "") + "\nTIMEOUT",
+            "stdout": _as_text(exc.stdout),
+            "stderr": _as_text(exc.stderr) + "\nTIMEOUT",
             "duration_s": timeout,
             "identity_ok": False,
             "timeout": True,
@@ -138,9 +145,11 @@ def main() -> int:
             if item.get("classification") != "STANDALONE":
                 continue
             rel = item.get("path") or item.get("relative_path")
-            if not rel:
+            if not rel or not str(rel).endswith(".adesh"):
                 continue
-            files.append(root / rel)
+            candidate = root / rel
+            if candidate.is_file():
+                files.append(candidate)
 
     # de-dupe while preserving order
     seen = set()

@@ -1,0 +1,62 @@
+//! Adesh Native JIT must match interpreter/Cranelift on `.len()` / `.length`
+//! for strings and arrays (regression: method dispatch returned Float bits /
+//! zero for DynArray receivers).
+
+use std::process::Command;
+
+fn adesh() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_adesh"))
+}
+
+fn write_temp(src: &str) -> tempfile::NamedTempFile {
+    let mut f = tempfile::Builder::new()
+        .suffix(".adesh")
+        .tempfile()
+        .expect("tempfile");
+    use std::io::Write;
+    f.write_all(src.as_bytes()).unwrap();
+    f.flush().unwrap();
+    f
+}
+
+fn run_backend(args: &[&str], path: &std::path::Path) -> String {
+    let out = adesh()
+        .args(args)
+        .arg(path)
+        .output()
+        .expect("run adesh");
+    assert!(
+        out.status.success(),
+        "backend {:?} failed: stderr={}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn string_and_array_len_agree_across_engines() {
+    let f = write_temp(
+        r#"
+fn main() {
+    print("hi".len());
+    print("hello".length());
+    print([1, 2, 3].len());
+    print([].len());
+    print([9].join("-"));
+    print([1, 2, 3].join(" - "));
+}
+"#,
+    );
+
+    let interp = run_backend(&["run", "--backend=interpreter", "--quiet"], f.path());
+    let cranelift = run_backend(
+        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
+        f.path(),
+    );
+    let adesh_njit = run_backend(&["run", "--adesh-njit", "--quiet"], f.path());
+
+    assert_eq!(interp, "2\n5\n3\n0\n9\n1 - 2 - 3");
+    assert_eq!(cranelift, interp, "cranelift diverged from interpreter");
+    assert_eq!(adesh_njit, interp, "adesh-njit diverged from interpreter");
+}

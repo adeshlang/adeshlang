@@ -73,8 +73,11 @@ pub(crate) fn runtime_join(args: &[RuntimeValue]) -> RuntimeValue {
         return RuntimeValue::String(String::new());
     }
 
-    let array = match &args[0] {
-        RuntimeValue::Array(arr) => arr,
+    let array: &[RuntimeValue] = match &args[0] {
+        RuntimeValue::Array(arr) => arr.as_slice(),
+        RuntimeValue::DynArray { data, .. } => data.as_slice(),
+        RuntimeValue::RawArray(_, arr) => arr.as_slice(),
+        RuntimeValue::Tuple(t) => t.as_slice(),
         _ => return RuntimeValue::String(args[0].as_string()),
     };
 

@@ -76,22 +76,18 @@ Default `RuntimeConfig.backend` is **`Interpreter`**.
 2. `run_with_native_jit` (`src/cli/backends.rs`) does `std::env::set_var("ADESH_JIT_BACKEND", engine)` when that option is `Some`.
 3. `native_jit_run_with_stats_with_opt_level` (`src/backends/jit/native/mod.rs`) reads `ADESH_JIT_BACKEND`.
 
-**Exact Adesh selection predicate (Verified):**
+**Exact Adesh selection predicate (Verified after hardening):**
 
 ```text
-use_adesh_jit =
-    has_native_async
-    OR env ADESH_JIT_BACKEND lowercase == "adesh"
-    OR env ADESH_JIT_BACKEND == "1"
+match ADESH_JIT_BACKEND (normalized):
+  "adesh" | "1" | "adesh-jit" | "adesh-njit"     → Adesh
+  "cranelift" | "0" | "cranelift-jit" | ...      → Cranelift
+  other set value                                → hard error
+  unset                                          → Adesh iff async/stdlib-import heuristic,
+                                                   else Cranelift
 ```
 
-Otherwise Cranelift `NativeJitCompiler` is used.
-
-`has_native_async` is true if any HIR function is `async`, **or** any import path matches a hard-coded list (`std:async`/`std::async`, `std:sync`, `std:channel`, `std:net`, `std:crypto`, `std:http`, `std:websocket`, `std:url`, `std:atp`, or bare `net`/`dns`/`tls`/`http`/`websocket`/`url`/`atp`).
-
-**Implication (Verified):** `--jit-backend=cranelift` does **not** guarantee Cranelift when `has_native_async` is true; Adesh still wins. There is **no** log/warning for this override.
-
-Invalid `--jit-backend=foo` is accepted into the env var; because it is neither `adesh` nor `1`, the Cranelift path is used (unless `has_native_async`).
+The async/import heuristic (`has_native_async`) fires only when no engine was pinned: any HIR `async fn`, or imports matching `std:async` / `std:sync` / `std:channel` / `std:net` / `std:crypto` / `std:http` / `std:websocket` / `std:url` / `std:atp` (and bare `net`/`dns`/`tls`/`http`/`websocket`/`url`/`atp`).
 
 ---
 
@@ -330,13 +326,15 @@ adesh run FILE
 |---|---|---|---|
 | Adesh NJIT compile/load/exec failure | Error returned to CLI (`Native JIT error: …`) | N/A — no fallback | Yes |
 | Cranelift NJIT failure | Error returned | N/A — no fallback to Interpreter/Adesh | Yes |
-| `has_native_async` under `--njit` | Force **Adesh** even if `--jit-backend=cranelift` | **Yes — no warning** | Yes |
-| `ADESH_JIT_BACKEND=1` | Force Adesh | Undocumented alias | Yes |
+| Explicit `--jit-backend=cranelift` + async/stdlib imports | Stays **Cranelift** (heuristic disabled when pinned) | Loud if unsupported | Yes (hardened) |
+| No `--jit-backend` + async/stdlib imports under `--njit` | Auto-route to **Adesh** (compatibility only) | Silent auto-route | Yes |
+| `ADESH_JIT_BACKEND=1` / `adesh` | Force Adesh | Documented alias | Yes |
+| Unknown `--jit-backend` | Hard CLI error | Loud | Yes (hardened) |
 | `--mixed` | LIR JIT → Interpreter on error | Quiet unless `--verbose` | Yes |
 | GPU pipeline failure | Interpreter fallback (`run_interpreter_fallback`) | Printed when not quiet | Yes (out of three-engine scope) |
 | Adesh → Cranelift on error | **Does not exist** | — | Yes |
-| Cranelift → Adesh on error | **Does not exist** (only proactive heuristic) | — | Yes |
-| `--runtimes` unknown name | Warn + ignore token | Warning printed | Yes (`args.rs`) |
+| Cranelift → Adesh on error | **Does not exist** | — | Yes |
+| `--runtimes` unknown name | Hard CLI error (refuses to continue) | Loud | Yes (hardened) |
 | AOT unknown `--codegen` | Hard error (no silent Cranelift fallthrough) | Loud | Yes (`build.rs`) |
 
 **Import note (Verified):** `load_import_exports` in `cli/backends.rs` uses the **Interpreter** to evaluate imported modules for some native runtimes. The NJIT driver itself uses `static_imports::link_ast` for the main module path; residual interpreter coupling for other native helpers still exists in the CLI layer.
@@ -345,54 +343,53 @@ adesh run FILE
 
 ## 9. Testing: `--runtimes` and gaps
 
-### 9.1 How `--runtimes` works (Verified)
+### 9.1 How `--runtimes` works (Verified; hardened)
 
 - Parsed in `src/toolchain/cli/args.rs`.
 - Tokens passed through `ExecutionBackend::from_str`.
-- Unknown → `Warning: unknown runtime backend '<name>' in --runtimes (ignored)`.
+- Unknown → **hard error** (refuses to continue; no silent ignore).
 - Populates `config.test_backends`; enables `run_tests`.
 - `run_with_interpreter` test path prefers `test_backends` over `--backend-check` over single selected backend.
-- `all_execution_backends()` = Interpreter, Jit, NativeJit, Aot, Wasm (**five** variants — not the full enum).
+- `all_execution_backends()` = Interpreter, Jit, NativeJit, **AdeshNativeJit**, Aot, Wasm.
+- `three_engine_backends()` = Interpreter, NativeJit (Cranelift), AdeshNativeJit.
 
-### 9.2 What `--runtimes=njit` actually runs (Verified)
+### 9.2 Selecting Cranelift vs Adesh in tests (Verified; hardened)
 
-`InterpreterTestExecutor::run_test_native_jit` calls `native_jit_run_with_stats` **without** setting `ADESH_JIT_BACKEND`. Therefore:
-
-- Default = **Cranelift** Native JIT.
-- Auto-switches to Adesh only if the test’s HIR trips `has_native_async`.
-- There is **no** `--runtimes=adesh-njit` / `cranelift-njit` token.
+- `--runtimes=njit` / `cranelift-njit` → `ExecutionBackend::NativeJit`; executor sets `ADESH_JIT_BACKEND=cranelift`.
+- `--runtimes=adesh-njit` / `adesh-jit` → `ExecutionBackend::AdeshNativeJit`; executor sets `ADESH_JIT_BACKEND=adesh`.
+- CLI also accepts `--adesh-njit` and `--cranelift-njit`.
+- Regression coverage: `tests/three_engine_backend_selection_test.rs`.
+- Differential runner: `scripts/three_engine_diff.py`.
 
 ### 9.3 Existing Adesh-NJIT coverage (spot-checked)
 
-- `tests/njit_native_e2e_suite.rs` — CLI with `--jit-backend=adesh` (small arithmetic/recursion suite).
+- `tests/njit_native_e2e_suite.rs` — CLI with `--jit-backend=adesh`.
 - `tests/phase20_async_e2e_test.rs` — direct `execute_hir_with_adesh_native_jit_result`.
-- Many `native_jit_run(...)` unit tests **do not** set the env var → exercise **Cranelift** by default.
-- Phase 19/21 parity tests often spawn `adesh run --njit` without `--jit-backend=adesh` → Cranelift unless heuristic fires.
+- Many older `native_jit_run(...)` unit tests still omit the env var → **Cranelift** unless callers set it.
+- Prefer `--adesh-njit` / `ADESH_JIT_BACKEND=adesh` for new Adesh-NJIT coverage.
 
-### 9.4 Missing / weak coverage (audit judgment from source)
+### 9.4 Remaining coverage gaps
 
-- No systematic matrix of **Interpreter × Cranelift-NJIT × Adesh-NJIT** for the same corpus under explicit selectors.
-- No test asserting `--jit-backend=cranelift` **fails open / stays Cranelift** when async/stdlib imports would flip `has_native_async` (today it cannot stay).
-- No test that unknown `--jit-backend` values error (today they silently mean Cranelift).
-- `--runtimes` cannot select Adesh vs Cranelift inside `NativeJit`.
-- Adesh NJIT host triple hardcoded to x86_64 — aarch64 host coverage unclear from driver code.
-- LIR JIT vs Cranelift NJIT naming confusion increases risk of “we tested njit” meaning the wrong engine.
-- Mixed-mode fallback is LIR-JIT→Interpreter only; no Mixed involving Native JIT.
+- Full STANDALONE examples corpus not yet differentially certified (inventory has ~404 STANDALONE entries).
+- Adesh NJIT host triple still hardcoded to x86_64 in the in-process driver.
+- LIR JIT (`--backend=jit`) naming still confusable with Cranelift NJIT.
+- Mixed-mode fallback is LIR-JIT→Interpreter only.
+- **`--runtimes=aot` still executes Cranelift AOT** while `adesh run --aot` defaults to adesh codegen (see §10.9).
 
 ---
 
 ## 10. Limitations and architectural weaknesses
 
-1. **Single enum variant, two codegens:** `NativeJit` hides a second engine behind an env var + heuristic — poor discoverability and testability.
-2. **Silent Cranelift→Adesh override** via `has_native_async` overrides user `--jit-backend=cranelift`.
-3. **No failure fallbacks** among the three engines (good for honesty; bad if users assume Mixed-like resilience for njit).
+1. ~~Single enum variant, two codegens~~ → mitigated: `AdeshNativeJit` is a first-class variant; `NativeJit` remains the Cranelift path.
+2. ~~Silent Cranelift→Adesh override when `--jit-backend=cranelift`~~ → fixed; auto-route only when unset.
+3. **No failure fallbacks** among the three engines (intentional for honest certification).
 4. **Misleading module names:** `backends/jit/cranelift` is largely an LIR interpreter; true Cranelift machine JIT lives under `backends/jit/native`.
 5. **Adesh NJIT x86_64 hardcoding** vs Cranelift’s `cranelift_native::builder()` host detection.
-6. **Divergent IR stacks:** Interpreter (AST); LIR JIT (LIR interpret); Cranelift NJIT (HIR→LIR→Cranelift); Adesh NJIT (HIR→Machine IR). Semantic drift risk is structural.
-7. **Giant lowering surfaces:** `native/lower.rs` ~15.8k lines; Cranelift `compiler.rs` ~5.9k; `resolver.rs` ~2k — high change cost and incomplete shared abstraction.
-8. **Opt-level asymmetry:** CLI `-O*` is threaded into Adesh JIT via `with_opt_level`; Cranelift path “retains its own optimization configuration” (comment Verified; full Cranelift flag mapping not audited line-by-line).
-9. **AOT test executor still uses Cranelift AOT** (`testing/executor.rs::run_test_aot` → `aot_compile_with_options`) while `run_with_aot` defaults to **adesh** codegen — **Verified mismatch** between `adesh run --aot` and `--runtimes=aot` test execution.
-10. **Docs vs source:** Many docs under `docs/NJIT_*` describe migration intent; this audit privileges source. Treat older narrative docs as potentially stale.
+6. **Divergent IR stacks:** Interpreter (AST); LIR JIT (LIR interpret); Cranelift NJIT (HIR→LIR→Cranelift); Adesh NJIT (HIR→Machine IR).
+7. **Giant lowering surfaces:** `native/lower.rs`, Cranelift `compiler.rs`, `resolver.rs` — high change cost.
+8. **Opt-level asymmetry:** CLI `-O*` threaded into Adesh JIT; Cranelift keeps its own config.
+9. **AOT test executor still uses Cranelift AOT** (`testing/executor.rs::run_test_aot`) while `adesh run --aot` defaults to **adesh** codegen — remaining mismatch.
+10. **Docs vs source:** Older `docs/NJIT_*` narratives may be stale; this audit + hardening notes are authoritative for selection rules.
 
 ---
 
@@ -404,14 +401,19 @@ adesh run file.adesh
 adesh run --interpreter file.adesh
 adesh run --backend=interpreter file.adesh
 
-# 2) Cranelift Native JIT (default njit codegen when heuristic does not fire)
+# 2) Cranelift Native JIT
 adesh run --njit file.adesh
+adesh run --cranelift-njit file.adesh
 adesh run --backend=njit --jit-backend=cranelift file.adesh
-# equivalent env: ADESH_JIT_BACKEND=cranelift (or unset), without has_native_async
 
 # 3) Adesh Native JIT
+adesh run --adesh-njit file.adesh
 adesh run --njit --jit-backend=adesh file.adesh
-# equivalent env: ADESH_JIT_BACKEND=adesh   (or ADESH_JIT_BACKEND=1)
+# equivalent env: ADESH_JIT_BACKEND=adesh
+
+# Differential harness
+python3 scripts/three_engine_diff.py file.adesh
+adesh test --runtimes=interpreter,njit,adesh-njit tests/main.adesh
 
 # NOT the same as Cranelift Native JIT:
 adesh run --jit file.adesh          # LIR interpreter

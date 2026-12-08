@@ -1904,6 +1904,9 @@ pub unsafe extern "C" fn jit_aot_make_array_spread(
 pub extern "C" fn jit_aot_unbox(handle: u64) -> u64 {
     use crate::backends::common::builtins::RuntimeValue;
 
+    // Prefer the shared bridge lookup (forwards to adesh_runtime when needed).
+    // Fall back to adesh_runtime::aot_unbox so a handle that only exists in the
+    // standalone runtime table still unboxes instead of leaking the tagged word.
     match crate::backends::aot::runtime_bridge::aot_get_value(handle) {
         Some(RuntimeValue::Null) => 0,
         Some(RuntimeValue::Int(value)) | Some(RuntimeValue::I64(value)) => value as u64,
@@ -1918,9 +1921,9 @@ pub extern "C" fn jit_aot_unbox(handle: u64) -> u64 {
         Some(RuntimeValue::Char(value)) => value as u64,
         Some(RuntimeValue::Float(value)) | Some(RuntimeValue::F64(value)) => value.to_bits(),
         Some(RuntimeValue::F32(value)) => value.to_bits() as u64,
-        // Strings and composites must remain handles; large integer values
-        // are also retained as handles to avoid lossy truncation.
-        Some(_) | None => handle,
+        // Strings and composites must remain handles.
+        Some(_) => handle,
+        None => unsafe { adesh_runtime::aot_unbox(handle) },
     }
 }
 

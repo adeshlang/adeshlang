@@ -6047,6 +6047,28 @@ impl<'a> FunctionLoweringContext<'a> {
                 Some(HirType::Int)
             }
             HirExpr::MethodCall(_, method, _) if method == "toISOString" => Some(HirType::String),
+            // Primitive collection/string queries return raw ints after aot_unbox.
+            HirExpr::MethodCall(_, method, _)
+                if matches!(
+                    method.as_str(),
+                    "len" | "length" | "capacity" | "indexOf" | "lastIndexOf" | "charCodeAt"
+                ) =>
+            {
+                Some(HirType::Int)
+            }
+            HirExpr::MethodCall(_, method, _)
+                if matches!(
+                    method.as_str(),
+                    "startsWith"
+                        | "endsWith"
+                        | "includes"
+                        | "contains"
+                        | "isEmpty"
+                        | "is_empty"
+                ) =>
+            {
+                Some(HirType::Bool)
+            }
             HirExpr::MethodCall(_, method, _)
                 if matches!(
                     method.as_str(),
@@ -9216,6 +9238,28 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::MemberAccess(target, field_name) => {
+                // `.len` / `.length` / `.capacity` are raw i64 queries; go through
+                // `aot_len` so we never print a boxed handle id.
+                if matches!(
+                    field_name.as_str(),
+                    "len" | "length" | "capacity" | "metadata_size"
+                ) {
+                    let target_handle = self.lower_to_handle(target);
+                    let helper = match field_name.as_str() {
+                        "capacity" => "aot_capacity",
+                        "metadata_size" => "aot_metadata_size",
+                        _ => "aot_len",
+                    };
+                    self.emit_call_with_args(helper, &[target_handle]);
+                    let out_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
+                    });
+                    return out_reg;
+                }
                 if let HirExpr::LoadVar(name) = &**target {
                     let qualified = format!("{}::{}", name, field_name);
                     if let Some(&(tag, _)) = self.variant_tags.get(&qualified) {
@@ -9626,6 +9670,31 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Immediate(0),
+                    });
+                    return out_reg;
+                }
+
+                // Fast path: collection/string length helpers return a raw i64
+                // from `aot_len`/`aot_capacity` (same as free-function `len(x)`).
+                // Avoids the aot_call_method → stdlib Number/Float round-trip.
+                if args.is_empty()
+                    && matches!(
+                        method_name.as_str(),
+                        "len" | "length" | "capacity" | "metadata_size"
+                    )
+                {
+                    let target_handle = self.lower_to_handle(target);
+                    let helper = match method_name.as_str() {
+                        "capacity" => "aot_capacity",
+                        "metadata_size" => "aot_metadata_size",
+                        _ => "aot_len",
+                    };
+                    self.emit_call_with_args(helper, &[target_handle]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
                     });
                     return out_reg;
                 }

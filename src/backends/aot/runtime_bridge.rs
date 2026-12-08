@@ -498,14 +498,11 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const std::ffi:
         Err(_) => return aot_store_value(RuntimeValue::Null),
     };
 
-    let resolved = aot_get_value(obj_handle).unwrap_or(RuntimeValue::Null);
-    match resolved {
-        RuntimeValue::Object(obj) => {
-            let val = obj.get(field_name).cloned().unwrap_or(RuntimeValue::Null);
-            runtime_value_to_raw_or_handle(val)
-        }
-        _ => aot_store_value(RuntimeValue::Null),
-    }
+    // Delegate to the handle-based getter so string/array/tuple `.len`/`.length`
+    // field access matches method-call semantics (previously only Object fields
+    // were resolved here, so `"hi".length` returned null on Adesh Native JIT).
+    let field_handle = aot_store_value(RuntimeValue::String(field_name.to_string()));
+    aot_get_field(obj_handle, field_handle)
 }
 
 pub extern "C" fn aot_set_class_tag(obj_handle: u64, cls_val: u64) -> u64 {
