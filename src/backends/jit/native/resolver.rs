@@ -3,6 +3,7 @@
 //! Maps external runtime function names (builtins, ARC, print helpers, C library functions)
 //! to their physical host memory addresses.
 
+use crate::backends::common::builtins::RuntimeValue;
 use std::collections::HashMap;
 
 /// Universal symbol resolver interface for in-memory JIT execution.
@@ -2057,6 +2058,25 @@ pub extern "C" fn jit_aot_assert(condition_handle: u64, message_handle: u64) -> 
     0
 }
 
+fn runtime_values_eq(left: &RuntimeValue, right: &RuntimeValue) -> bool {
+    if left == right {
+        return true;
+    }
+    // Coerce numeric variants so Int(42) == I32(42) == U64(42), matching
+    // interpreter assert_eq looseness for untyped literals / match payloads.
+    match (left.as_int(), right.as_int()) {
+        (Some(a), Some(b)) if a == b => return true,
+        _ => {}
+    }
+    match (left.as_float(), right.as_float()) {
+        (Some(a), Some(b)) if a == b => return true,
+        _ => {}
+    }
+    left.as_string() == right.as_string()
+        && !matches!(left, RuntimeValue::Null)
+        && !matches!(right, RuntimeValue::Null)
+}
+
 pub extern "C" fn jit_aot_assert_eq(
     left_handle: u64,
     right_handle: u64,
@@ -2064,7 +2084,7 @@ pub extern "C" fn jit_aot_assert_eq(
 ) -> i64 {
     let left = crate::backends::aot::runtime_bridge::unpack_aot_arg(left_handle);
     let right = crate::backends::aot::runtime_bridge::unpack_aot_arg(right_handle);
-    if left != right {
+    if !runtime_values_eq(&left, &right) {
         fail_assertion(format!(
             "{}\n  left: {}\n right: {}",
             assertion_message(message_handle),

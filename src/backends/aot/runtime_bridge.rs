@@ -1497,15 +1497,12 @@ pub unsafe extern "C" fn aot_make_string(string_ptr: *const c_char) -> u64 {
 /// - Converts null to RuntimeValue::Null.
 /// - Otherwise interprets pointer as C string and wraps as RuntimeValue::String.
 pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
-    if value == 0 {
-        return aot_store_value(RuntimeValue::Null);
-    }
-
     if aot_get_value(value).is_some() {
         return value;
     }
 
-    // Avoid dereferencing obviously invalid low addresses.
+    // Small immediates (including 0) are integers — never Null. Treating 0 as
+    // Null made `assert_eq(t.0, 0)` and `print(0)` report null after unbox.
     if value < 0x10000 {
         return aot_store_value(RuntimeValue::Int(value as i64));
     }

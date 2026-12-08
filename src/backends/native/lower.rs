@@ -4991,6 +4991,17 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 if !sub_pats.is_empty() {
                     self.emit_call_with_args("aot_enum_payload", &[val_reg]);
+                    let boxed = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
+                    });
+                    // Payloads are stored as handles; unbox scalars (Int/Bool)
+                    // so `Ready(code) => code` returns a raw i32. Strings/objects
+                    // stay as handles (`aot_unbox` is identity for those).
+                    self.emit_call_with_args("aot_unbox", &[boxed]);
                     let payload_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
@@ -6365,6 +6376,9 @@ impl<'a> FunctionLoweringContext<'a> {
             {
                 Some(HirType::String)
             }
+            // Positional tuple fields `t.0` / `t.1` are raw ints after unbox;
+            // without this, `print(t.0)` treats 0 as a null handle.
+            HirExpr::MemberAccess(_, field) if field.parse::<i64>().is_ok() => Some(HirType::Int),
             HirExpr::MethodCall(target, method, _)
                 if matches!(&**target, HirExpr::LoadVar(name) if name == "Date")
                     && method == "now" =>
@@ -7612,8 +7626,13 @@ impl<'a> FunctionLoweringContext<'a> {
             | HirExpr::ArrayLiteral(_)
             | HirExpr::TupleLiteral(_)
             | HirExpr::SetLiteral(_)
-            | HirExpr::DictLiteral(_)
-            | HirExpr::MemberAccess(..) => self.lower_expression(expr),
+            | HirExpr::DictLiteral(_) => self.lower_expression(expr),
+            // Field loads may return raw unboxed ints (`t.0`); wrap so
+            // `assert_eq(t.0, 0)` does not pass a bare 0 into unpack→Null.
+            HirExpr::MemberAccess(..) => {
+                let value = self.lower_expression(expr);
+                self.wrap_vreg_to_handle(expr, value)
+            }
             HirExpr::Index(target, index_expr) => {
                 if self.is_raw_pointer_expr(target) {
                     return self.lower_expression(expr);
@@ -9702,6 +9721,32 @@ impl<'a> FunctionLoweringContext<'a> {
                             ));
                         }
                     }
+                }
+                // Tuple / array positional fields: `t.0`, `t.1` → index access.
+                if let Ok(idx) = field_name.parse::<i64>() {
+                    let target_handle = self.lower_to_handle(target);
+                    let idx_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(idx_reg)),
+                        src: MachineOperand::Immediate(idx),
+                    });
+                    self.emit_call_with_args("aot_get_index", &[target_handle, idx_reg]);
+                    let boxed = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
+                    });
+                    self.emit_call_with_args("aot_unbox", &[boxed]);
+                    let out_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
+                    });
+                    return out_reg;
                 }
                 let target_reg = self.lower_expression(target);
                 let str_idx = self.module.add_string(field_name);
