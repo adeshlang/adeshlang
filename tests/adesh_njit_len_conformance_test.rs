@@ -60,3 +60,25 @@ fn main() {
     assert_eq!(cranelift, interp, "cranelift diverged from interpreter");
     assert_eq!(adesh_njit, interp, "adesh-njit diverged from interpreter");
 }
+
+#[test]
+fn array_push_extend_mutate_receiver() {
+    let f = write_temp(
+        r#"
+fn main() {
+    let a = [1, 2];
+    a.push(3);
+    print(a.len());
+    print(a);
+    a.extend([4, 5]);
+    print(a.len());
+    print(a);
+}
+"#,
+    );
+
+    let interp = run_backend(&["run", "--backend=interpreter", "--quiet"], f.path());
+    let adesh_njit = run_backend(&["run", "--adesh-njit", "--quiet"], f.path());
+    assert_eq!(interp, "3\n[1, 2, 3]\n5\n[1, 2, 3, 4, 5]");
+    assert_eq!(adesh_njit, interp, "adesh-njit push/extend diverged");
+}

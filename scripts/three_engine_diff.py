@@ -48,9 +48,11 @@ def find_adesh_bin() -> str:
     if env:
         return env
     root = Path(__file__).resolve().parents[1]
+    # Prefer debug for iteration speed; release only if explicitly present and
+    # debug is missing (ADESH_BIN always wins).
     for candidate in (
-        root / "target" / "release" / "adesh",
         root / "target" / "debug" / "adesh",
+        root / "target" / "release" / "adesh",
     ):
         if candidate.exists():
             return str(candidate)

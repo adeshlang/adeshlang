@@ -60,6 +60,47 @@ pub fn aot_store_value(value: RuntimeValue) -> u64 {
     handle
 }
 
+/// Replace the value stored at an existing handle. Used so mutating methods
+/// (`push`/`extend`/…) update the receiver the caller still holds, matching
+/// interpreter write-back and Cranelift's in-place array helpers.
+fn aot_update_value(handle: u64, value: RuntimeValue) -> bool {
+    if !adesh_runtime::is_handle_tagged(handle) {
+        return false;
+    }
+    AOT_RUNTIME_VALUES.with(|values| {
+        let mut map = values.borrow_mut();
+        if let Some(slot) = map.get_mut(&handle) {
+            *slot = value;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn is_receiver_replacing_method(method: &str) -> bool {
+    matches!(
+        method,
+        "push"
+            | "append"
+            | "extend"
+            | "concat"
+            | "insert"
+            | "pop"
+            | "remove"
+            | "clear"
+            | "sort"
+            | "reverse"
+            | "shift"
+            | "unshift"
+            | "set_index"
+            | "add"
+            | "delete"
+            | "union"
+            | "intersection"
+    )
+}
+
 pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeValue {
     match v {
         adesh_runtime::RuntimeValue::Int(n) => RuntimeValue::Int(*n),
@@ -813,12 +854,28 @@ pub unsafe extern "C" fn aot_call_method(
     let obj = unpack_aot_arg(obj_handle);
     let mut method_args = Vec::with_capacity(2 + raw_args.len());
     method_args.push(obj);
-    method_args.push(RuntimeValue::String(method_name));
+    method_args.push(RuntimeValue::String(method_name.clone()));
     for &arg_handle in raw_args {
         method_args.push(unpack_aot_arg(arg_handle));
     }
 
     let res = crate::backends::common::builtins::objects::runtime_call_method(&method_args);
+    // Mutating container methods return a replacement receiver. Store it back
+    // into the original handle so `let a = [1]; a.push(2);` sees the update.
+    if is_receiver_replacing_method(&method_name)
+        && matches!(
+            res,
+            RuntimeValue::Array(_)
+                | RuntimeValue::DynArray { .. }
+                | RuntimeValue::RawArray(_, _)
+                | RuntimeValue::Set(_)
+                | RuntimeValue::Object(_)
+                | RuntimeValue::Tuple(_)
+        )
+        && aot_update_value(obj_handle, res.clone())
+    {
+        return obj_handle;
+    }
     aot_store_value(res)
 }
 
