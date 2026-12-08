@@ -4792,47 +4792,24 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     return;
                 }
-                let tag = if let Some(&(t, _)) = self.variant_tags.get(name) {
-                    t
-                } else {
-                    match name.as_str() {
-                        "None" => 0,
-                        "Some" => 1,
-                        "Ok" => 0,
-                        "Err" => 1,
-                        _ => {
-                            self.unsupported(format!("unknown enum variant pattern `{}`", name));
-                            self.emit(MachineInstruction::Branch {
-                                target: fail_lbl.to_string(),
-                            });
-                            return;
-                        }
-                    }
-                };
-
-                let loaded_tag_reg = self.func.alloc_vreg();
-                // Null-pointer guard before dereferencing enum cell.
+                // Object-shaped enums: compare `.tag` via runtime helper.
+                let (_, variant_name) = Self::split_variant_key(name);
+                let var_lit = self.lower_literal(&HirLiteral::String(variant_name));
+                let var_handle = self.func.alloc_vreg();
+                self.emit_call_with_args("aot_make_string", &[var_lit]);
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(var_handle)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                self.emit_call_with_args("aot_enum_tag_eq", &[*target_reg, var_handle]);
+                let eq_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(eq_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
                 self.emit(MachineInstruction::Compare {
-                    lhs: MachineOperand::Register(MachineRegister::Virtual(*target_reg)),
+                    lhs: MachineOperand::Register(MachineRegister::Virtual(eq_reg)),
                     rhs: MachineOperand::Immediate(0),
-                });
-                self.emit(MachineInstruction::BranchCc {
-                    cc: ConditionCode::Equal,
-                    target: fail_lbl.to_string(),
-                });
-
-                self.emit(MachineInstruction::Load {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(loaded_tag_reg)),
-                    src: MachineOperand::Memory {
-                        base: MachineRegister::Virtual(*target_reg),
-                        offset: 0,
-                        index: None,
-                    },
-                    size: 8,
-                });
-                self.emit(MachineInstruction::Compare {
-                    lhs: MachineOperand::Register(MachineRegister::Virtual(loaded_tag_reg)),
-                    rhs: MachineOperand::Immediate(tag),
                 });
 
                 let tag_match_lbl = if sub_pats.is_empty() {
@@ -4842,7 +4819,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 };
 
                 self.emit(MachineInstruction::BranchCc {
-                    cc: ConditionCode::Equal,
+                    cc: ConditionCode::NotEqual,
                     target: tag_match_lbl.clone(),
                 });
                 self.emit(MachineInstruction::Branch {
@@ -4852,15 +4829,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 if !sub_pats.is_empty() {
                     let block_id = self.func.create_block(&tag_match_lbl);
                     self.current_block_id = block_id;
+                    self.emit_call_with_args("aot_enum_payload", &[*target_reg]);
                     let payload_reg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Load {
+                    self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
-                        src: MachineOperand::Memory {
-                            base: MachineRegister::Virtual(*target_reg),
-                            offset: 8,
-                            index: None,
-                        },
-                        size: 8,
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
                     });
                     self.lower_pattern_check(&payload_reg, &sub_pats[0], match_lbl, fail_lbl);
                 }
@@ -4892,15 +4867,13 @@ impl<'a> FunctionLoweringContext<'a> {
                     return;
                 }
                 if !sub_pats.is_empty() {
+                    self.emit_call_with_args("aot_enum_payload", &[val_reg]);
                     let payload_reg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Load {
+                    self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
-                        src: MachineOperand::Memory {
-                            base: MachineRegister::Virtual(val_reg),
-                            offset: 8,
-                            index: None,
-                        },
-                        size: 8,
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
                     });
                     self.bind_pattern_variables(&sub_pats[0], payload_reg);
                 }
@@ -4909,90 +4882,177 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Build an interpreter-compatible enum object `{ __enum, tag, value? }`.
+    /// `key` is any variant_tags lookup key (`Direction::North`, `None`, …).
     pub fn emit_construct_enum(
         &mut self,
-        tag: i64,
+        key: &str,
         payload_reg: Option<VirtualRegister>,
     ) -> VirtualRegister {
-        let non_esc = std::mem::take(&mut self.current_let_non_escaping);
-        if tag < 0 {
-            self.unsupported(format!("negative enum discriminant tag {tag}"));
-        }
-        let word_bytes = self.target.arch_descriptor().pointer_width_bits / 8;
-        if word_bytes < 8 && tag > i64::from(u32::MAX) {
-            self.unsupported(format!(
-                "enum discriminant tag {tag} would truncate on {}-byte pointer target",
-                word_bytes
-            ));
-        }
-        let size_reg = self.func.alloc_vreg();
+        let _ = std::mem::take(&mut self.current_let_non_escaping);
+        let (enum_name, variant_name) = Self::split_variant_key(key);
+        let enum_lit = self.lower_literal(&HirLiteral::String(enum_name));
+        let enum_handle = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_make_string", &[enum_lit]);
         self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(size_reg)),
-            src: MachineOperand::Immediate(16),
+            dst: MachineOperand::Register(MachineRegister::Virtual(enum_handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
-        if self
-            .target
-            .arch_descriptor()
-            .runtime_capabilities
-            .allocation
-        {
-            if non_esc {
-                self.emit_tracked_alloc(size_reg);
-            } else {
-                self.emit_call_with_args("adesh_rt_alloc_enum", &[size_reg]);
-            }
+        let var_lit = self.lower_literal(&HirLiteral::String(variant_name));
+        let var_handle = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_make_string", &[var_lit]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(var_handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        // Callers must pass a runtime handle (via `lower_to_handle`) or None.
+        // Raw immediates are accepted by `unpack_aot_arg` as Int values.
+        let payload_handle = if let Some(pay) = payload_reg {
+            pay
         } else {
-            self.emit_call_with_args("aot_alloc", &[size_reg]);
+            let zero = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+                src: MachineOperand::Immediate(0),
+            });
+            zero
+        };
+        self.emit_call_with_args(
+            "aot_make_enum",
+            &[enum_handle, var_handle, payload_handle],
+        );
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out
+    }
+
+    fn split_variant_key(key: &str) -> (String, String) {
+        if let Some((e, v)) = key.split_once("::") {
+            return (e.to_string(), v.to_string());
+        }
+        if let Some((e, v)) = key.split_once('.') {
+            return (e.to_string(), v.to_string());
+        }
+        match key {
+            "None" | "Some" => ("Option".to_string(), key.to_string()),
+            "Ok" | "Err" => ("Result".to_string(), key.to_string()),
+            _ => ("Enum".to_string(), key.to_string()),
+        }
+    }
+
+    /// Pack enum constructor args the way the interpreter does: none → no
+    /// payload, one → scalar, many → array.
+    fn emit_enum_payload_handle(&mut self, args: &[HirExpr]) -> Option<VirtualRegister> {
+        match args.len() {
+            0 => None,
+            1 => Some(self.lower_to_handle(&args[0])),
+            _ => {
+                let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
+                let count = handles.len() as i32;
+                let size = count * 8;
+                let slot = self.alloc_stack_slot(size);
+                let base_off = -(slot + size);
+                let fp_reg = self.frame_pointer_reg();
+                for (i, h) in handles.iter().enumerate() {
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Physical(fp_reg),
+                            offset: base_off + (i as i32 * 8),
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(*h)),
+                        size: 8,
+                    });
+                }
+                let ptr_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
+                });
+                self.emit(MachineInstruction::Sub {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+                    src: MachineOperand::Immediate((slot + size) as i64),
+                });
+                let count_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+                    src: MachineOperand::Immediate(count as i64),
+                });
+                self.emit_call_with_args("aot_make_plain_array", &[ptr_reg, count_reg]);
+                let out = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                Some(out)
+            }
+        }
+    }
+
+    /// Emit `aot_std_call(method, args[], n)` for the interpreter `std.*` bit
+    /// intrinsics namespace.
+    fn emit_std_intrinsic_call(
+        &mut self,
+        method_name: &str,
+        args: &[HirExpr],
+    ) -> VirtualRegister {
+        let str_reg = self.lower_literal(&HirLiteral::String(method_name.to_string()));
+        let method_handle = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_make_string", &[str_reg]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(method_handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
+        let count = handles.len() as i32;
+        let size = count.max(1) * 8;
+        let slot = self.alloc_stack_slot(size);
+        let base_off = -(slot + size);
+        let fp_reg = self.frame_pointer_reg();
+        for (i, h) in handles.iter().enumerate() {
+            self.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Physical(fp_reg),
+                    offset: base_off + (i as i32 * 8),
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(*h)),
+                size: 8,
+            });
         }
         let ptr_reg = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
+        });
+        self.emit(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Immediate((slot + size) as i64),
+        });
+        let count_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+            src: MachineOperand::Immediate(count as i64),
+        });
+        self.emit_call_with_args("aot_std_call", &[method_handle, ptr_reg, count_reg]);
+        let boxed = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
-
-        let tag_reg = self.func.alloc_vreg();
+        // Unbox to a raw word (Bool → 0/1). Callers that need `true`/`false`
+        // text rely on `infer_expr_type` marking `std.bit_test` as Bool so
+        // print uses `aot_print_bool`.
+        self.emit_call_with_args("aot_unbox", &[boxed]);
+        let raw = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
-            src: MachineOperand::Immediate(tag),
+            dst: MachineOperand::Register(MachineRegister::Virtual(raw)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
-        self.emit(MachineInstruction::Store {
-            dst: MachineOperand::Memory {
-                base: MachineRegister::Virtual(ptr_reg),
-                offset: 0,
-                index: None,
-            },
-            src: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
-            size: 8,
-        });
-
-        if let Some(pay_reg) = payload_reg {
-            self.emit(MachineInstruction::Store {
-                dst: MachineOperand::Memory {
-                    base: MachineRegister::Virtual(ptr_reg),
-                    offset: 8,
-                    index: None,
-                },
-                src: MachineOperand::Register(MachineRegister::Virtual(pay_reg)),
-                size: 8,
-            });
-        } else {
-            let zero_reg = self.func.alloc_vreg();
-            self.emit(MachineInstruction::Move {
-                dst: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
-                src: MachineOperand::Immediate(0),
-            });
-            self.emit(MachineInstruction::Store {
-                dst: MachineOperand::Memory {
-                    base: MachineRegister::Virtual(ptr_reg),
-                    offset: 8,
-                    index: None,
-                },
-                src: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
-                size: 8,
-            });
-        }
-
-        ptr_reg
+        raw
     }
 
     pub fn fresh_label(&mut self, prefix: &str) -> String {
@@ -6110,6 +6170,20 @@ impl<'a> FunctionLoweringContext<'a> {
                     return Some(stdlib_ret_to_hir_type(spec.ret));
                 }
                 None
+            }
+            HirExpr::MethodCall(target, method, _)
+                if matches!(&**target, HirExpr::LoadVar(name) if matches!(name.as_str(), "std" | "Std" | "STD")) =>
+            {
+                if method == "bit_test" {
+                    Some(HirType::Bool)
+                } else {
+                    Some(HirType::Int)
+                }
+            }
+            HirExpr::MemberAccess(_, field)
+                if matches!(field.as_str(), "tag" | "__enum" | "__tag") =>
+            {
+                Some(HirType::String)
             }
             HirExpr::MethodCall(target, method, _)
                 if matches!(&**target, HirExpr::LoadVar(name) if name == "Date")
@@ -8827,8 +8901,8 @@ impl<'a> FunctionLoweringContext<'a> {
                         },
                         size: word_bytes,
                     });
-                } else if let Some(&(tag, _)) = self.variant_tags.get(name) {
-                    return self.emit_construct_enum(tag, None);
+                } else if self.variant_tags.contains_key(name) {
+                    return self.emit_construct_enum(name, None);
                 } else if self.check_capture(name) {
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -9350,8 +9424,8 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 if let HirExpr::LoadVar(name) = &**target {
                     let qualified = format!("{}::{}", name, field_name);
-                    if let Some(&(tag, _)) = self.variant_tags.get(&qualified) {
-                        return self.emit_construct_enum(tag, None);
+                    if self.variant_tags.contains_key(&qualified) {
+                        return self.emit_construct_enum(&qualified, None);
                     }
                     // Phase 18: packed ≤16-byte POD return (e.g. libc div_t /
                     // lldiv_t). ≤8 bytes live packed in the local; 9–16 bytes
@@ -9547,6 +9621,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                 }
                 if let HirExpr::LoadVar(name) = &**target {
+                    // Interpreter-seeded `std` bit-intrinsic namespace.
+                    if matches!(name.as_str(), "std" | "Std" | "STD") {
+                        return self.emit_std_intrinsic_call(method_name, args);
+                    }
                     if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
                         let is_async_ns = self.scope.async_stdlib_aliases.contains(name);
                         if is_async_ns {
@@ -9637,21 +9715,11 @@ impl<'a> FunctionLoweringContext<'a> {
                         return res_reg;
                     }
                     let qualified = format!("{}::{}", name, method_name);
-                    if let Some(&(tag, _)) = self.variant_tags.get(&qualified) {
-                        if args.len() > 1 {
-                            self.unsupported(format!(
-                                "enum variant `{qualified}` constructed with {} payload arguments; only single-payload variants are supported in the native backend",
-                                args.len()
-                            ));
-                        }
+                    if self.variant_tags.contains_key(&qualified) {
                         let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                        let payload_reg = if !args.is_empty() {
-                            Some(self.lower_expression(&args[0]))
-                        } else {
-                            None
-                        };
+                        let payload_reg = self.emit_enum_payload_handle(args);
                         self.current_let_non_escaping = saved_non_esc;
-                        return self.emit_construct_enum(tag, payload_reg);
+                        return self.emit_construct_enum(&qualified, payload_reg);
                     }
                     if name == "input" && (method_name == "mock" || method_name == "play") {
                         let handle = if !args.is_empty() {
@@ -11187,21 +11255,11 @@ impl<'a> FunctionLoweringContext<'a> {
                             return out_reg;
                         }
                         let qualified = format!("{}::{}", name, method_name);
-                        if let Some(&(tag, _)) = self.variant_tags.get(&qualified) {
-                            if args.len() > 1 {
-                                self.unsupported(format!(
-                                    "enum variant `{qualified}` constructed with {} payload arguments; only single-payload variants are supported in the native backend",
-                                    args.len()
-                                ));
-                            }
+                        if self.variant_tags.contains_key(&qualified) {
                             let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                            let payload_reg = if !args.is_empty() {
-                                Some(self.lower_expression(&args[0]))
-                            } else {
-                                None
-                            };
+                            let payload_reg = self.emit_enum_payload_handle(args);
                             self.current_let_non_escaping = saved_non_esc;
-                            return self.emit_construct_enum(tag, payload_reg);
+                            return self.emit_construct_enum(&qualified, payload_reg);
                         }
                     }
                 }
@@ -11292,21 +11350,11 @@ impl<'a> FunctionLoweringContext<'a> {
                         let target = self.lower_to_handle(&HirExpr::Literal(HirLiteral::Null));
                         return self.emit_runtime_method_call(target, "__new_date", &handles);
                     }
-                    if let Some(&(tag, _)) = self.variant_tags.get(fn_name) {
-                        if args.len() > 1 {
-                            self.unsupported(format!(
-                                "enum variant `{fn_name}` constructed with {} payload arguments; only single-payload variants are supported in the native backend",
-                                args.len()
-                            ));
-                        }
+                    if self.variant_tags.contains_key(fn_name) {
                         let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                        let payload_reg = if !args.is_empty() {
-                            Some(self.lower_expression(&args[0]))
-                        } else {
-                            None
-                        };
+                        let payload_reg = self.emit_enum_payload_handle(args);
                         self.current_let_non_escaping = saved_non_esc;
-                        return self.emit_construct_enum(tag, payload_reg);
+                        return self.emit_construct_enum(fn_name, payload_reg);
                     }
                     // The parser desugars the `alloc`/`free` unary builtins
                     // into calls to `__alloc`/`__free`. Phase 19 routes them
@@ -12521,6 +12569,25 @@ impl<'a> FunctionLoweringContext<'a> {
                         .collect::<Vec<_>>();
                     let target = self.lower_to_handle(&HirExpr::Literal(HirLiteral::Null));
                     return self.emit_runtime_method_call(target, "__new_date", &handles);
+                }
+                // `new Enum.Variant(...)` → same object shape as `Enum.Variant(...)`.
+                let enum_key = if self.variant_tags.contains_key(cls_name) {
+                    Some(cls_name.clone())
+                } else if let Some((e, v)) = cls_name.split_once('.') {
+                    let qualified = format!("{e}::{v}");
+                    if self.variant_tags.contains_key(&qualified) {
+                        Some(qualified)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(key) = enum_key {
+                    let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
+                    let payload = self.emit_enum_payload_handle(args);
+                    self.current_let_non_escaping = saved_non_esc;
+                    return self.emit_construct_enum(&key, payload);
                 }
                 let has_user_class = self.scope.class_parents.contains_key(cls_name)
                     || self.module.functions.iter().any(|f| {

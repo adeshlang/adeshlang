@@ -602,9 +602,26 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
 }
 
 pub extern "C" fn aot_value_eq(h1: u64, h2: u64) -> i64 {
-    let v1 = aot_get_value(h1);
-    let v2 = aot_get_value(h2);
-    if v1 == v2 { 1 } else { 0 }
+    // Prefer handle-table lookups, but also accept raw/C-string forms so
+    // `obj.tag == other.tag` works when fields were re-boxed as distinct handles.
+    let v1 = aot_get_value(h1).unwrap_or_else(|| unpack_aot_arg(h1));
+    let v2 = aot_get_value(h2).unwrap_or_else(|| unpack_aot_arg(h2));
+    match (&v1, &v2) {
+        (RuntimeValue::String(a), RuntimeValue::String(b)) => {
+            if a == b {
+                1
+            } else {
+                0
+            }
+        }
+        _ => {
+            if v1 == v2 {
+                1
+            } else {
+                0
+            }
+        }
+    }
 }
 
 /// Null coalescing: return left if not null, otherwise right.
@@ -1279,11 +1296,7 @@ pub unsafe extern "C" fn aot_make_array(args_ptr: *const u64, arg_count: usize) 
 
     let mut arr = Vec::new();
     for &handle in args {
-        if let Some(value) = aot_get_value(handle) {
-            arr.push(value);
-        } else {
-            arr.push(RuntimeValue::Null);
-        }
+        arr.push(unpack_aot_arg(handle));
     }
 
     let (elem_ty, concrete_ty) = crate::backends::common::builtins::arrays::infer_array_type(&arr);
@@ -1293,6 +1306,20 @@ pub unsafe extern "C" fn aot_make_array(args_ptr: *const u64, arg_count: usize) 
         concrete_type: concrete_ty,
         tracked_capacity: None,
     })
+}
+
+/// Build a plain `Array` (interpreter-shaped) from handles — used for
+/// multi-argument enum payloads so `typeof` reports `"array"`.
+pub unsafe extern "C" fn aot_make_plain_array(args_ptr: *const u64, arg_count: usize) -> u64 {
+    if args_ptr.is_null() || arg_count == 0 {
+        return aot_store_value(RuntimeValue::Array(Vec::new()));
+    }
+    let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
+    let mut arr = Vec::with_capacity(args.len());
+    for &handle in args {
+        arr.push(unpack_aot_arg(handle));
+    }
+    aot_store_value(RuntimeValue::Array(arr))
 }
 
 /// Create a string from a C string
@@ -2614,9 +2641,10 @@ pub extern "C" fn aot_matches_variant(val_handle: u64, tag_handle: u64) -> i64 {
     match val {
         RuntimeValue::Object(map) => {
             if let Some(RuntimeValue::String(variant_name)) = map
-                .get("__struct")
-                .or_else(|| map.get("__class"))
+                .get("tag")
                 .or_else(|| map.get("__tag"))
+                .or_else(|| map.get("__struct"))
+                .or_else(|| map.get("__class"))
             {
                 if variant_name == &tag { 1 } else { 0 }
             } else {
@@ -2714,6 +2742,127 @@ pub extern "C" fn aot_make_error(msg_handle: u64) -> u64 {
         RuntimeValue::String("Error".to_string()),
     );
     aot_store_value(RuntimeValue::Object(map))
+}
+
+/// Construct an enum variant object `{ __enum, tag, value? }` matching the
+/// interpreter's representation so `.tag` / `.typeof` / match work on NJIT.
+pub extern "C" fn aot_make_enum(
+    enum_name_handle: u64,
+    variant_name_handle: u64,
+    payload_handle: u64,
+) -> u64 {
+    let enum_name = get_string_val(enum_name_handle).unwrap_or_else(|| "Enum".to_string());
+    let variant_name = get_string_val(variant_name_handle).unwrap_or_else(|| "Unknown".to_string());
+    let mut map = rustc_hash::FxHashMap::default();
+    map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
+    map.insert("tag".to_string(), RuntimeValue::String(variant_name));
+    if payload_handle != 0 {
+        map.insert("value".to_string(), unpack_aot_arg(payload_handle));
+    }
+    aot_store_value(RuntimeValue::Object(map))
+}
+
+/// Compare an enum object's `tag` field to a variant name string.
+/// Returns 1 on match, 0 otherwise. Also accepts the legacy packed-tag
+/// pointer layout used by older native enum cells.
+pub extern "C" fn aot_enum_tag_eq(val_handle: u64, variant_name_handle: u64) -> i64 {
+    let want = match get_string_val(variant_name_handle) {
+        Some(s) => s,
+        None => return 0,
+    };
+    let val = unpack_aot_arg(val_handle);
+    match val {
+        RuntimeValue::Object(map) => {
+            if let Some(RuntimeValue::String(tag)) = map.get("tag").or_else(|| map.get("__tag")) {
+                if tag == &want { 1 } else { 0 }
+            } else {
+                0
+            }
+        }
+        RuntimeValue::String(s) => {
+            if s == want {
+                1
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Fetch the `value` payload from an enum variant object (or 0 if absent).
+pub extern "C" fn aot_enum_payload(val_handle: u64) -> u64 {
+    let val = unpack_aot_arg(val_handle);
+    match val {
+        RuntimeValue::Object(map) => {
+            if let Some(payload) = map.get("value") {
+                aot_store_value(payload.clone())
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Evaluate `std.<intrinsic>(...)` bit-manipulation helpers without requiring
+/// a seeded `std` global object (matches interpreter `build_std_module_object`).
+pub unsafe extern "C" fn aot_std_call(
+    method_name_handle: u64,
+    args_ptr: *const u64,
+    arg_count: usize,
+) -> u64 {
+    let method = match get_string_val(method_name_handle) {
+        Some(s) => s,
+        None => return aot_store_value(RuntimeValue::Null),
+    };
+    let intrinsic = match crate::runtime::abi::bitwise::BitIntrinsic::ALL
+        .iter()
+        .find(|(name, _)| *name == method)
+    {
+        Some((_, intrinsic)) => *intrinsic,
+        None => return aot_store_value(RuntimeValue::Null),
+    };
+    let raw_args = if args_ptr.is_null() || arg_count == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(args_ptr, arg_count) }
+    };
+    // Untyped NJIT ints must use I64 (width 64), not `infer_int_value_type`
+    // (which shrinks 204 → U8) and not Number/f64 (which loses precision
+    // above 2^53 and breaks byte_swap/reverse round-trips).
+    let mut ast_args = Vec::with_capacity(raw_args.len());
+    for &h in raw_args {
+        let rv = unpack_aot_arg(h);
+        let ast = match rv {
+            RuntimeValue::Int(i) | RuntimeValue::I64(i) => Value::I64(i),
+            RuntimeValue::U64(u) => Value::U64(u),
+            other => runtime_value_to_ast_value(&other),
+        };
+        ast_args.push(ast);
+    }
+    match intrinsic.eval(&ast_args) {
+        Ok(v) => {
+            // Prefer Int/Bool over tight U8/U16 so print/unbox stay stable.
+            let rv = match v {
+                Value::Number(n) if n.fract() == 0.0 && n.abs() <= i64::MAX as f64 => {
+                    RuntimeValue::Int(n as i64)
+                }
+                Value::I64(n) => RuntimeValue::Int(n),
+                Value::U64(n) => RuntimeValue::U64(n),
+                Value::U8(n) => RuntimeValue::Int(n as i64),
+                Value::U16(n) => RuntimeValue::Int(n as i64),
+                Value::U32(n) => RuntimeValue::Int(n as i64),
+                Value::I8(n) => RuntimeValue::Int(n as i64),
+                Value::I16(n) => RuntimeValue::Int(n as i64),
+                Value::I32(n) => RuntimeValue::Int(n as i64),
+                Value::Bool(b) => RuntimeValue::Bool(b),
+                other => ast_value_to_runtime_value(&other),
+            };
+            aot_store_value(rv)
+        }
+        Err(_) => aot_store_value(RuntimeValue::Null),
+    }
 }
 
 /// Construct a Set from an array or iterable handle

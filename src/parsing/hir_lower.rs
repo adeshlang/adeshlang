@@ -298,8 +298,10 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
             } else if let ExprKind::AssignOp(target, op, value) = &expr.kind {
                 // Handle assignment expressions.
                 // For ??= (nullish coalescing assignment), we need conditional logic.
-                // For other compound assignments like `i += 1`, they are expanded to `i = i + 1`.
-                let hir_value = lower_expr(value)?;
+                // Compound ops (`+=`, `&=`, …) are NOT expanded by the parser — expand
+                // them here to `target = target <op> value` so native JIT matches the
+                // interpreter.
+                let hir_rhs = lower_expr(value)?;
 
                 // Handle ??= specially - only assign if target is null
                 if matches!(op, TokenKind::NullCoalesceEqual) {
@@ -313,7 +315,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                         );
                         let assign_stmt = HirStmt::Assign {
                             target: HirExpr::LoadVar(name.clone()),
-                            value: hir_value,
+                            value: hir_rhs,
                             is_move: true,
                         };
                         Ok(LoweredStmt::Stmt(HirStmt::If {
@@ -334,7 +336,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                         let set_member = HirStmt::Expr(HirExpr::SetMember(
                             Box::new(hir_obj),
                             field.clone(),
-                            Box::new(hir_value),
+                            Box::new(hir_rhs),
                         ));
                         Ok(LoweredStmt::Stmt(HirStmt::If {
                             cond: null_check,
@@ -345,11 +347,31 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                         Ok(LoweredStmt::Stmt(HirStmt::Expr(hir_expr)))
                     }
                 } else {
-                    // Normal compound assignment - just store the value (already expanded by parser)
+                    let bin = match op {
+                        TokenKind::Equal => None,
+                        TokenKind::PlusEqual => Some(BinOp::Add),
+                        TokenKind::MinusEqual => Some(BinOp::Sub),
+                        TokenKind::StarEqual => Some(BinOp::Mul),
+                        TokenKind::SlashEqual => Some(BinOp::Div),
+                        TokenKind::PercentEqual => Some(BinOp::Mod),
+                        TokenKind::AmpersandEqual => Some(BinOp::BitAnd),
+                        TokenKind::PipeEqual => Some(BinOp::BitOr),
+                        TokenKind::CaretEqual => Some(BinOp::BitXor),
+                        TokenKind::ShiftLeftEqual => Some(BinOp::ShiftLeft),
+                        TokenKind::ShiftRightEqual => Some(BinOp::ShiftRight),
+                        TokenKind::StarStarEqual => Some(BinOp::Pow),
+                        _ => None,
+                    };
+                    let expanded_value = if let Some(binop) = bin {
+                        let lhs = lower_expr(target)?;
+                        HirExpr::BinaryOp(Box::new(lhs), binop, Box::new(hir_rhs))
+                    } else {
+                        hir_rhs
+                    };
                     if let ExprKind::Variable(name) = &target.kind {
                         Ok(LoweredStmt::Stmt(HirStmt::Assign {
                             target: HirExpr::LoadVar(name.clone()),
-                            value: hir_value,
+                            value: expanded_value,
                             is_move: true,
                         }))
                     } else if let ExprKind::Get(obj, field) = &target.kind {
@@ -358,7 +380,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                         Ok(LoweredStmt::Stmt(HirStmt::Expr(HirExpr::SetMember(
                             Box::new(hir_obj),
                             field.clone(),
-                            Box::new(hir_value),
+                            Box::new(expanded_value),
                         ))))
                     } else if let ExprKind::Index(obj, idx) = &target.kind {
                         // Handle index assignment: obj[idx] = value
@@ -366,7 +388,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                         let hir_idx = lower_expr(idx)?;
                         Ok(LoweredStmt::Stmt(HirStmt::Assign {
                             target: HirExpr::Index(Box::new(hir_obj), Box::new(hir_idx)),
-                            value: hir_value,
+                            value: expanded_value,
                             is_move: true,
                         }))
                     } else if let ExprKind::Unary(TokenKind::Star, ptr_expr) = &target.kind {
@@ -374,7 +396,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                         let hir_ptr = lower_expr(ptr_expr)?;
                         Ok(LoweredStmt::Stmt(HirStmt::Assign {
                             target: HirExpr::Deref(Box::new(hir_ptr)),
-                            value: hir_value,
+                            value: expanded_value,
                             is_move: true,
                         }))
                     } else {
@@ -866,17 +888,36 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
             Ok(HirExpr::StoreVar(name.clone(), Box::new(hir_value)))
         }
 
-        ExprKind::AssignOp(target, _op, value) => {
-            // AssignOp represents `target = value` where value already includes any
-            // compound operation (the AST parser expands `i += 1` to `AssignOp(i, =, i + 1)`).
-            // For simple variable targets, treat it as a store.
+        ExprKind::AssignOp(target, op, value) => {
+            // Compound ops are not expanded by the parser; expand here so
+            // expression-position assigns (`x &= y`) match the interpreter.
+            let hir_rhs = lower_expr(value)?;
+            let bin = match op {
+                TokenKind::Equal => None,
+                TokenKind::PlusEqual => Some(BinOp::Add),
+                TokenKind::MinusEqual => Some(BinOp::Sub),
+                TokenKind::StarEqual => Some(BinOp::Mul),
+                TokenKind::SlashEqual => Some(BinOp::Div),
+                TokenKind::PercentEqual => Some(BinOp::Mod),
+                TokenKind::AmpersandEqual => Some(BinOp::BitAnd),
+                TokenKind::PipeEqual => Some(BinOp::BitOr),
+                TokenKind::CaretEqual => Some(BinOp::BitXor),
+                TokenKind::ShiftLeftEqual => Some(BinOp::ShiftLeft),
+                TokenKind::ShiftRightEqual => Some(BinOp::ShiftRight),
+                TokenKind::StarStarEqual => Some(BinOp::Pow),
+                _ => None,
+            };
+            let hir_value = if let Some(binop) = bin {
+                let lhs = lower_expr(target)?;
+                HirExpr::BinaryOp(Box::new(lhs), binop, Box::new(hir_rhs))
+            } else {
+                hir_rhs
+            };
             if let ExprKind::Variable(name) = &target.kind {
-                let hir_value = lower_expr(value)?;
                 Ok(HirExpr::StoreVar(name.clone(), Box::new(hir_value)))
             } else if let ExprKind::Get(obj, field) = &target.kind {
                 // Handle property assignment: obj.field = value
                 let hir_obj = lower_expr(obj)?;
-                let hir_value = lower_expr(value)?;
                 Ok(HirExpr::SetMember(
                     Box::new(hir_obj),
                     field.clone(),
@@ -886,15 +927,14 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
                 // Lower index assignment to builtin set_index(container, index, value)
                 let hir_container = lower_expr(container)?;
                 let hir_index = lower_expr(idx_expr)?;
-                let hir_value = lower_expr(value)?;
                 Ok(HirExpr::Call(
                     Box::new(HirExpr::LoadVar("set_index".to_string())),
                     vec![hir_container, hir_index, hir_value],
                     vec![],
                 ))
             } else {
-                // For complex targets (array index, etc.), just evaluate the value
-                lower_expr(value)
+                // For complex targets, evaluate the (possibly expanded) value
+                Ok(hir_value)
             }
         }
 

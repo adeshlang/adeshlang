@@ -259,6 +259,26 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_make_object as *const u8,
         );
         symbols.insert(
+            "aot_make_enum".to_string(),
+            crate::backends::aot::runtime_bridge::aot_make_enum as *const u8,
+        );
+        symbols.insert(
+            "aot_enum_tag_eq".to_string(),
+            crate::backends::aot::runtime_bridge::aot_enum_tag_eq as *const u8,
+        );
+        symbols.insert(
+            "aot_enum_payload".to_string(),
+            crate::backends::aot::runtime_bridge::aot_enum_payload as *const u8,
+        );
+        symbols.insert(
+            "aot_std_call".to_string(),
+            crate::backends::aot::runtime_bridge::aot_std_call as *const u8,
+        );
+        symbols.insert(
+            "aot_make_plain_array".to_string(),
+            crate::backends::aot::runtime_bridge::aot_make_plain_array as *const u8,
+        );
+        symbols.insert(
             "aot_make_dict".to_string(),
             crate::backends::aot::runtime_bridge::aot_make_dict as *const u8,
         );
