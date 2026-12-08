@@ -155,6 +155,11 @@ impl StandardHostSymbolResolver {
             aot_len,
             aot_capacity,
             aot_metadata_size,
+            aot_first,
+            aot_last,
+            aot_push,
+            aot_pop,
+            aot_extend,
             aot_call_method,
             aot_collections_new,
             aot_parallel_for_each,
@@ -170,6 +175,21 @@ impl StandardHostSymbolResolver {
             aot_print_i16,
             aot_print_i32,
             aot_print_null,
+        );
+
+        // Free-function aliases emitted by some call sites / LIR leftovers.
+        symbols.insert(
+            "first".to_string(),
+            crate::backends::aot::runtime_bridge::aot_first as *const u8,
+        );
+        symbols.insert(
+            "last".to_string(),
+            crate::backends::aot::runtime_bridge::aot_last as *const u8,
+        );
+        // Lambda / closure boxing used by lower_to_handle(HirExpr::Lambda).
+        symbols.insert(
+            "aot_make_function".to_string(),
+            adesh_runtime::aot_make_function as *const u8,
         );
 
         // Native lowering uses `release` terminology while the shared AOT

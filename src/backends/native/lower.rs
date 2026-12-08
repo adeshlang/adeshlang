@@ -11414,6 +11414,67 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                         return out_reg;
                     }
+                    if matches!(fn_name.as_str(), "first" | "last") && args.len() == 1 {
+                        let handle = self.lower_to_handle(&args[0]);
+                        let helper = if fn_name == "first" {
+                            "aot_first"
+                        } else {
+                            "aot_last"
+                        };
+                        self.emit_call_with_args(helper, &[handle]);
+                        // aot_first/last return boxed handles; unbox scalars.
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        self.emit_call_with_args("aot_unbox", &[out_reg]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    // Free-function array ops return a *new* handle (no receiver
+                    // mutation). Method form `arr.push(x)` still mutates in place.
+                    if matches!(fn_name.as_str(), "push" | "append") && args.len() == 2 {
+                        let arr = self.lower_to_handle(&args[0]);
+                        let val = self.lower_to_handle(&args[1]);
+                        self.emit_call_with_args("aot_push", &[arr, val]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    if fn_name == "pop" && args.len() == 1 {
+                        let arr = self.lower_to_handle(&args[0]);
+                        self.emit_call_with_args("aot_pop", &[arr]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    if fn_name == "extend" && args.len() == 2 {
+                        let arr = self.lower_to_handle(&args[0]);
+                        let other = self.lower_to_handle(&args[1]);
+                        self.emit_call_with_args("aot_extend", &[arr, other]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
                     if matches!(
                         fn_name.as_str(),
                         "int"

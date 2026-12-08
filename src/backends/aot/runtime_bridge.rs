@@ -1079,6 +1079,30 @@ pub extern "C" fn aot_last(arr_handle: u64) -> u64 {
     aot_store_value(res)
 }
 
+/// Free-function `push(arr, val)` — returns a new array handle without mutating
+/// `arr` (method form `arr.push(val)` still updates in place via aot_call_method).
+pub extern "C" fn aot_push(arr_handle: u64, val_handle: u64) -> u64 {
+    let arr = unpack_aot_arg(arr_handle);
+    let val = unpack_aot_arg(val_handle);
+    let res = crate::backends::common::builtins::arrays::runtime_push(&[arr, val]);
+    aot_store_value(res)
+}
+
+/// Free-function `pop(arr)` — returns the updated array as a new handle.
+pub extern "C" fn aot_pop(arr_handle: u64) -> u64 {
+    let arr = unpack_aot_arg(arr_handle);
+    let res = crate::backends::common::builtins::arrays::runtime_pop(&[arr]);
+    aot_store_value(res)
+}
+
+/// Free-function `extend(arr, other)` — returns a new concatenated array handle.
+pub extern "C" fn aot_extend(arr_handle: u64, other_handle: u64) -> u64 {
+    let arr = unpack_aot_arg(arr_handle);
+    let other = unpack_aot_arg(other_handle);
+    let res = crate::backends::common::builtins::arrays::runtime_array_concat(&[arr, other]);
+    aot_store_value(res)
+}
+
 /// Create an array from handles
 /// args_ptr: pointer to array of value handles
 /// arg_count: number of elements
