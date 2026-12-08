@@ -94,46 +94,66 @@ pub fn native_jit_run_with_stats_with_opt_level(
     let ast = crate::cli::static_imports::link_ast(ast, root_dir)?;
     let hir = ast_to_hir(&ast, true)?;
 
-    // Choose compilation path
-    let has_native_async = hir.functions.iter().any(|f| f.is_async)
-        || hir.statements.iter().any(|s| match s {
-            crate::parsing::hir::HirStmt::Import { path, .. }
-            | crate::parsing::hir::HirStmt::ImportDefault { path, .. }
-            | crate::parsing::hir::HirStmt::ImportNames { path, .. } => {
-                let low = path.to_ascii_lowercase();
-                low.starts_with("std:async")
-                    || low.starts_with("std::async")
-                    || low.starts_with("std:sync")
-                    || low.starts_with("std::sync")
-                    || low.starts_with("std:channel")
-                    || low.starts_with("std::channel")
-                    || low.starts_with("std:net")
-                    || low.starts_with("std::net")
-                    || low.starts_with("std:crypto")
-                    || low.starts_with("std::crypto")
-                    || low.starts_with("std:http")
-                    || low.starts_with("std::http")
-                    || low.starts_with("std:websocket")
-                    || low.starts_with("std::websocket")
-                    || low.starts_with("std:url")
-                    || low.starts_with("std::url")
-                    || low.starts_with("std:atp")
-                    || low.starts_with("std::atp")
-                    || matches!(
-                        low.as_str(),
-                        "net" | "dns" | "tls" | "http" | "websocket" | "url" | "atp"
-                    )
-            }
-            _ => false,
-        });
-    let use_adesh_jit = has_native_async
-        || std::env::var("ADESH_JIT_BACKEND")
-            .map(|v| v.to_lowercase() == "adesh" || v == "1")
-            .unwrap_or(false);
+    // Choose compilation path.
+    //
+    // Explicit `--jit-backend=` / `ADESH_JIT_BACKEND` always wins. There is no
+    // silent fallback between Adesh and Cranelift: requesting Cranelift must
+    // not be overridden by async/import heuristics, and requesting Adesh must
+    // not fall through to Cranelift on unsupported constructs (those fail).
+    let requested = std::env::var("ADESH_JIT_BACKEND")
+        .ok()
+        .map(|v| v.to_ascii_lowercase());
+    let use_adesh_jit = match requested.as_deref() {
+        Some("adesh") | Some("1") | Some("adesh-jit") | Some("adesh-njit") => true,
+        Some("cranelift") | Some("0") | Some("cranelift-jit") | Some("njit-cranelift") => false,
+        Some(other) => {
+            return Err(format!(
+                "unknown native JIT engine '{other}' (expected 'adesh' or 'cranelift')"
+            ));
+        }
+        None => {
+            // Compatibility auto-route for async / networking stdlib imports
+            // only when the caller did not pin an engine explicitly.
+            hir.functions.iter().any(|f| f.is_async)
+                || hir.statements.iter().any(|s| match s {
+                    crate::parsing::hir::HirStmt::Import { path, .. }
+                    | crate::parsing::hir::HirStmt::ImportDefault { path, .. }
+                    | crate::parsing::hir::HirStmt::ImportNames { path, .. } => {
+                        let low = path.to_ascii_lowercase();
+                        low.starts_with("std:async")
+                            || low.starts_with("std::async")
+                            || low.starts_with("std:sync")
+                            || low.starts_with("std::sync")
+                            || low.starts_with("std:channel")
+                            || low.starts_with("std::channel")
+                            || low.starts_with("std:net")
+                            || low.starts_with("std::net")
+                            || low.starts_with("std:crypto")
+                            || low.starts_with("std::crypto")
+                            || low.starts_with("std:http")
+                            || low.starts_with("std::http")
+                            || low.starts_with("std:websocket")
+                            || low.starts_with("std::websocket")
+                            || low.starts_with("std:url")
+                            || low.starts_with("std::url")
+                            || low.starts_with("std:atp")
+                            || low.starts_with("std::atp")
+                            || matches!(
+                                low.as_str(),
+                                "net" | "dns" | "tls" | "http" | "websocket" | "url" | "atp"
+                            )
+                    }
+                    _ => false,
+                })
+        }
+    };
 
     if use_adesh_jit {
+        // Identity marker for conformance harnesses / --profile users.
+        eprintln!("[engine] Adesh Native JIT");
         return execute_with_adesh_native_jit(&hir, compile_start, adesh_opt_level);
     }
+    eprintln!("[engine] Cranelift Native JIT");
 
     let use_vir = std::env::var("ADESH_USE_VIR")
         .map(|v| v == "1" || v.to_lowercase() == "true")
@@ -195,7 +215,21 @@ pub fn execute_hir_with_adesh_native_jit_result(
     hir: &crate::parsing::hir::HirModule,
     opt_level: Option<adesh_codegen::opt::OptLevel>,
 ) -> Result<i64, String> {
+    execute_hir_with_adesh_native_jit_timed(hir, opt_level, None).map(|(result, _)| result)
+}
+
+/// Shared Adesh Native JIT path with optional compile/exec timing split.
+///
+/// Compile time covers lowering, Machine IR verification, load/relocate, and
+/// W^X transition. Exec time covers only the native entry call.
+fn execute_hir_with_adesh_native_jit_timed(
+    hir: &crate::parsing::hir::HirModule,
+    opt_level: Option<adesh_codegen::opt::OptLevel>,
+    compile_start: Option<std::time::Instant>,
+) -> Result<(i64, NativeJitProfileStats), String> {
     use adesh_object::TargetDescriptor;
+
+    let compile_start = compile_start.unwrap_or_else(std::time::Instant::now);
 
     let triple = if cfg!(target_os = "windows") {
         "x86_64-pc-windows-msvc"
@@ -211,7 +245,7 @@ pub fn execute_hir_with_adesh_native_jit_result(
     let native_module = crate::backends::native::lower::lower_hir_module_for_jit(hir, &target)
         .map_err(|e| format!("Native HIR lowering error: {:?}", e))?;
 
-    // 2. Verify every generated MachineFunction passes MachineIRVerifier!
+    // 2. Verify every generated MachineFunction passes MachineIRVerifier
     for f in &native_module.functions {
         adesh_codegen::opt::MachineIRVerifier::verify(f)
             .map_err(|e| format!("MachineIRVerifier failed on `{}`: {e:?}", f.name))?;
@@ -226,18 +260,26 @@ pub fn execute_hir_with_adesh_native_jit_result(
     let loaded = loader
         .load_module(&native_module)
         .map_err(|e| format!("Native JIT loading error: {:?}", e))?;
+    let compile_time = compile_start.elapsed();
 
-    // 4. Obtain function pointer to main or start and execute natively on CPU
+    // 4. Obtain function pointer to main/entry and execute natively on CPU
+    let exec_start = std::time::Instant::now();
     let result = unsafe {
         let entry_fn = loaded
             .get_function::<extern "C" fn() -> i64>("main")
             .or_else(|_| loaded.get_function::<extern "C" fn() -> i64>("entry"))
             .map_err(|e| format!("JIT entry point error: {:?}", e))?;
-
         entry_fn()
     };
+    let exec_time = exec_start.elapsed();
 
-    Ok(result)
+    Ok((
+        result,
+        NativeJitProfileStats {
+            compile_time,
+            exec_time,
+        },
+    ))
 }
 
 /// Execute HIR program directly via the pure in-house Adesh Native JIT engine.
@@ -246,13 +288,7 @@ fn execute_with_adesh_native_jit(
     compile_start: std::time::Instant,
     opt_level: Option<adesh_codegen::opt::OptLevel>,
 ) -> Result<NativeJitProfileStats, String> {
-    let compile_time = compile_start.elapsed();
-    let exec_start = std::time::Instant::now();
-    let _ = execute_hir_with_adesh_native_jit_result(hir, opt_level)?;
-    let exec_time = exec_start.elapsed();
-
-    Ok(NativeJitProfileStats {
-        compile_time,
-        exec_time,
-    })
+    let (_result, stats) =
+        execute_hir_with_adesh_native_jit_timed(hir, opt_level, Some(compile_start))?;
+    Ok(stats)
 }

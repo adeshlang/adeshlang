@@ -16,7 +16,9 @@ AdeshLang does **not** have three equal, peer-selected “engines” at the CLI 
 | Cranelift Native JIT | `--njit` / `--native-jit` / `--jit-native` / `--backend=njit` **without** Adesh selection | `backends/jit/native` → `NativeJitCompiler` (cranelift-jit) | Yes (host ISA via Cranelift) |
 | Adesh Native JIT | `--njit` + `--jit-backend=adesh` (or auto) | `backends/jit/native` → `native::lower` → `adesh_codegen::jit::JitLoader` | Yes (in-house encode + W^X) |
 
-**Critical fallback finding (Verified):** There is **no** failure fallback from Adesh Native JIT → Cranelift, and **no** failure fallback from Native JIT → Interpreter. There **is** a **silent proactive switch** Cranelift → Adesh when certain async/stdlib imports or `async fn` are present, even if the user passed `--jit-backend=cranelift`.
+**Critical fallback finding (Verified, then hardened in this campaign):** There is **no** failure fallback from Adesh Native JIT → Cranelift, and **no** failure fallback from Native JIT → Interpreter.
+
+**Historical issue (fixed):** `has_native_async` used to force Adesh even when `--jit-backend=cranelift` was set. Selection now treats an explicit `ADESH_JIT_BACKEND` / `--jit-backend=` value as authoritative: `cranelift` stays on Cranelift, `adesh` stays on Adesh, unknown values error. Async/import auto-routing applies **only** when no engine was pinned. CLI also exposes `--adesh-njit` / `ExecutionBackend::AdeshNativeJit` so the in-house engine is independently selectable in `adesh test --runtimes=…`. Unknown `--runtimes=` tokens now fail the CLI instead of being ignored.
 
 ---
 

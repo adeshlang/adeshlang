@@ -330,8 +330,18 @@ pub fn all_execution_backends() -> Vec<ExecutionBackend> {
         ExecutionBackend::Interpreter,
         ExecutionBackend::Jit,
         ExecutionBackend::NativeJit,
+        ExecutionBackend::AdeshNativeJit,
         ExecutionBackend::Aot,
         ExecutionBackend::Wasm,
+    ]
+}
+
+/// The three independently certified execution engines for differential conformance.
+pub fn three_engine_backends() -> Vec<ExecutionBackend> {
+    vec![
+        ExecutionBackend::Interpreter,
+        ExecutionBackend::NativeJit,      // Cranelift Native JIT
+        ExecutionBackend::AdeshNativeJit, // In-house Adesh Native JIT
     ]
 }
 
@@ -810,6 +820,7 @@ fn backend_short_name(b: ExecutionBackend) -> &'static str {
         ExecutionBackend::Interpreter => "interp",
         ExecutionBackend::Jit => "jit",
         ExecutionBackend::NativeJit => "njit",
+        ExecutionBackend::AdeshNativeJit => "adesh-njit",
         ExecutionBackend::Mixed => "mixed",
         ExecutionBackend::Safe => "safe",
         ExecutionBackend::AdaptiveJit => "ajit",
