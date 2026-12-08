@@ -345,8 +345,21 @@ impl BackendTestExecutor for InterpreterTestExecutor {
             // ── In-process JIT ──
             ExecutionBackend::Jit | ExecutionBackend::Mixed => self.run_test_jit(&test.name),
 
-            // ── In-process Native JIT (Machine Code) ──
-            ExecutionBackend::NativeJit => self.run_test_native_jit(&test.name),
+            // ── In-process Cranelift Native JIT ──
+            ExecutionBackend::NativeJit => {
+                unsafe {
+                    std::env::set_var("ADESH_JIT_BACKEND", "cranelift");
+                }
+                self.run_test_native_jit(&test.name)
+            }
+
+            // ── In-process Adesh Native JIT (in-house Machine IR) ──
+            ExecutionBackend::AdeshNativeJit => {
+                unsafe {
+                    std::env::set_var("ADESH_JIT_BACKEND", "adesh");
+                }
+                self.run_test_native_jit(&test.name)
+            }
 
             // ── In-process Adaptive JIT ──
             ExecutionBackend::AdaptiveJit => self.run_test_adaptive_jit(&test.name),

@@ -261,6 +261,8 @@ pub struct HirClass {
     pub methods: Vec<HirMethod>,
     pub static_methods: Vec<HirMethod>,
     pub decorators: Vec<HirExpr>,
+    /// Instance fields: `(name, optional default initializer)`.
+    pub fields: Vec<(String, Option<HirExpr>)>,
 }
 
 /// HIR Statement

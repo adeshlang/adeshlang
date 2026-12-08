@@ -1,0 +1,7 @@
+[toolchain]
+# Pin to match CI (`RUST_TOOLCHAIN` in .github/workflows/ci.yml). Using bare
+# `stable` made `rustup target list --installed` disagree with the
+# dtolnay/rust-toolchain 1.100.1 install and skipped the i686 archive build.
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "rust-src", "rust-analyzer", "llvm-tools-preview"]
+profile = "default"

@@ -3,6 +3,7 @@
 //! Maps external runtime function names (builtins, ARC, print helpers, C library functions)
 //! to their physical host memory addresses.
 
+use crate::backends::common::builtins::RuntimeValue;
 use std::collections::HashMap;
 
 /// Universal symbol resolver interface for in-memory JIT execution.
@@ -129,6 +130,10 @@ impl StandardHostSymbolResolver {
             jit_aot_make_array_spread as *const u8,
         );
         symbols.insert("aot_unbox".to_string(), jit_aot_unbox as *const u8);
+        symbols.insert(
+            "aot_unbox_int".to_string(),
+            crate::backends::aot::runtime_bridge::aot_unbox_int as *const u8,
+        );
 
         // Scalar values, containers, object access, and the generic runtime
         // operations used by the direct HIR -> Machine IR lowering path.
@@ -155,10 +160,18 @@ impl StandardHostSymbolResolver {
             aot_len,
             aot_capacity,
             aot_metadata_size,
+            aot_first,
+            aot_last,
+            aot_push,
+            aot_pop,
+            aot_extend,
             aot_call_method,
             aot_collections_new,
             aot_parallel_for_each,
             aot_array_for_each,
+            aot_array_filter,
+            aot_array_map,
+            aot_array_reduce,
             aot_register_closure,
             aot_contains,
             aot_has_exception,
@@ -170,6 +183,21 @@ impl StandardHostSymbolResolver {
             aot_print_i16,
             aot_print_i32,
             aot_print_null,
+        );
+
+        // Free-function aliases emitted by some call sites / LIR leftovers.
+        symbols.insert(
+            "first".to_string(),
+            crate::backends::aot::runtime_bridge::aot_first as *const u8,
+        );
+        symbols.insert(
+            "last".to_string(),
+            crate::backends::aot::runtime_bridge::aot_last as *const u8,
+        );
+        // Lambda / closure boxing used by lower_to_handle(HirExpr::Lambda).
+        symbols.insert(
+            "aot_make_function".to_string(),
+            adesh_runtime::aot_make_function as *const u8,
         );
 
         // Native lowering uses `release` terminology while the shared AOT
@@ -236,6 +264,78 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_make_object as *const u8,
         );
         symbols.insert(
+            "aot_make_enum".to_string(),
+            crate::backends::aot::runtime_bridge::aot_make_enum as *const u8,
+        );
+        symbols.insert(
+            "aot_enum_tag_eq".to_string(),
+            crate::backends::aot::runtime_bridge::aot_enum_tag_eq as *const u8,
+        );
+        symbols.insert(
+            "aot_enum_payload".to_string(),
+            crate::backends::aot::runtime_bridge::aot_enum_payload as *const u8,
+        );
+        symbols.insert(
+            "aot_std_call".to_string(),
+            crate::backends::aot::runtime_bridge::aot_std_call as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_math_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_math_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_cmath_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_cmath_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_json_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_json_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_regex_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_regex_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_random_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_random_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_encoding_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_encoding_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_compression_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_compression_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_crypto_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_crypto_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_fs_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_fs_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_thread_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_thread_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_collections_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_collections_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_io_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_io_module as *const u8,
+        );
+        symbols.insert(
+            "aot_stdlib_builtin_call".to_string(),
+            crate::backends::aot::runtime_bridge::aot_stdlib_builtin_call as *const u8,
+        );
+        symbols.insert(
+            "aot_make_plain_array".to_string(),
+            crate::backends::aot::runtime_bridge::aot_make_plain_array as *const u8,
+        );
+        symbols.insert(
             "aot_make_dict".to_string(),
             crate::backends::aot::runtime_bridge::aot_make_dict as *const u8,
         );
@@ -246,6 +346,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_string_concat".to_string(),
             crate::backends::aot::runtime_bridge::aot_string_concat as *const u8,
+        );
+        symbols.insert(
+            "aot_value_add".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_add as *const u8,
         );
         symbols.insert(
             "aot_set_field".to_string(),
@@ -270,6 +374,11 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_instanceof".to_string(),
             crate::backends::aot::runtime_bridge::aot_instanceof as *const u8,
+        );
+        // Inheritance registry used by HirStmt::ClassDef when `extends` is set.
+        symbols.insert(
+            "aot_register_class".to_string(),
+            adesh_runtime::native_abi::aot_register_class as *const u8,
         );
         symbols.insert(
             "aot_print_value_pretty".to_string(),
@@ -1899,29 +2008,10 @@ pub unsafe extern "C" fn jit_aot_make_array_spread(
 }
 
 /// Unbox primitive results returned by the AOT-bridge method dispatcher.
-/// Composite values retain their existing handle so they remain in the same
-/// bridge table that owns them.
+/// Integers become raw words; Bool/Float/Object stay boxed handles so print
+/// and `Math.sin` stay correct (use `aot_unbox_int` when only ints should unwrap).
 pub extern "C" fn jit_aot_unbox(handle: u64) -> u64 {
-    use crate::backends::common::builtins::RuntimeValue;
-
-    match crate::backends::aot::runtime_bridge::aot_get_value(handle) {
-        Some(RuntimeValue::Null) => 0,
-        Some(RuntimeValue::Int(value)) | Some(RuntimeValue::I64(value)) => value as u64,
-        Some(RuntimeValue::I32(value)) => value as i64 as u64,
-        Some(RuntimeValue::I16(value)) => value as i64 as u64,
-        Some(RuntimeValue::I8(value)) => value as i64 as u64,
-        Some(RuntimeValue::U8(value)) => value as u64,
-        Some(RuntimeValue::U16(value)) => value as u64,
-        Some(RuntimeValue::U32(value)) => value as u64,
-        Some(RuntimeValue::U64(value)) => value,
-        Some(RuntimeValue::Bool(value)) => u64::from(value),
-        Some(RuntimeValue::Char(value)) => value as u64,
-        Some(RuntimeValue::Float(value)) | Some(RuntimeValue::F64(value)) => value.to_bits(),
-        Some(RuntimeValue::F32(value)) => value.to_bits() as u64,
-        // Strings and composites must remain handles; large integer values
-        // are also retained as handles to avoid lossy truncation.
-        Some(_) | None => handle,
-    }
+    crate::backends::aot::runtime_bridge::aot_unbox(handle)
 }
 
 /// `typeof` adapter for code generated by the direct native lowering path.
@@ -1962,6 +2052,25 @@ pub extern "C" fn jit_aot_assert(condition_handle: u64, message_handle: u64) -> 
     0
 }
 
+fn runtime_values_eq(left: &RuntimeValue, right: &RuntimeValue) -> bool {
+    if left == right {
+        return true;
+    }
+    // Coerce numeric variants so Int(42) == I32(42) == U64(42), matching
+    // interpreter assert_eq looseness for untyped literals / match payloads.
+    match (left.as_int(), right.as_int()) {
+        (Some(a), Some(b)) if a == b => return true,
+        _ => {}
+    }
+    match (left.as_float(), right.as_float()) {
+        (Some(a), Some(b)) if a == b => return true,
+        _ => {}
+    }
+    left.as_string() == right.as_string()
+        && !matches!(left, RuntimeValue::Null)
+        && !matches!(right, RuntimeValue::Null)
+}
+
 pub extern "C" fn jit_aot_assert_eq(
     left_handle: u64,
     right_handle: u64,
@@ -1969,7 +2078,7 @@ pub extern "C" fn jit_aot_assert_eq(
 ) -> i64 {
     let left = crate::backends::aot::runtime_bridge::unpack_aot_arg(left_handle);
     let right = crate::backends::aot::runtime_bridge::unpack_aot_arg(right_handle);
-    if left != right {
+    if !runtime_values_eq(&left, &right) {
         fail_assertion(format!(
             "{}\n  left: {}\n right: {}",
             assertion_message(message_handle),

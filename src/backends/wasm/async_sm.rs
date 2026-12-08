@@ -160,17 +160,25 @@ pub fn plan_wasm_async(
         }
     }
 
-    // Dense packing: i32/handles use 4-byte slots; f64-ish names keep 8.
+    // Dense packing must match wasm local representation: the compiler stores
+    // i64 / untyped / f64 locals with 8-byte f64.store. Phase 27 packed unknown
+    // slots as 4 bytes, so spilling `let a = await …` overwrote param `n` and
+    // broke `pipeline(10)` (wasm printed 7 instead of 47).
     // Handle header slot is always reserved (async poll needs it).
     let mut frame_slots = Vec::new();
     let mut next = FRAME_HEADER_SIZE;
     let mut seen = std::collections::HashSet::new();
     let slot_width = |name: &str, ty_hint: Option<&str>| -> u32 {
         let t = ty_hint.unwrap_or("").to_ascii_lowercase();
-        if t.contains("f64") || t.contains("float") || t == "number" || name.ends_with("_f64") {
-            8
+        // Mirror compiler.rs `is_i32_type`: only true i32-ish types get 4 bytes.
+        let is_i32ish = matches!(
+            t.as_str(),
+            "int" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8" | "bool" | "string" | "String"
+        ) || t.ends_with("_i32");
+        if is_i32ish && !name.ends_with("_f64") {
+            4
         } else {
-            4 // i32 / handles / bools — Phase 27 packing
+            8 // i64 / u64 / f64 / number / unknown / await bindings
         }
     };
     let place = |name: String, w: u32, next: &mut u32, slots: &mut Vec<(String, u32)>| {

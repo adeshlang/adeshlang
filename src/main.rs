@@ -272,7 +272,9 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             _ => match parsed.config.backend {
                 ExecutionBackend::Interpreter => adesh_monitor_protocol::ExecutionMode::Interpreter,
                 ExecutionBackend::Jit => adesh_monitor_protocol::ExecutionMode::Jit,
-                ExecutionBackend::NativeJit => adesh_monitor_protocol::ExecutionMode::Jit,
+                ExecutionBackend::NativeJit | ExecutionBackend::AdeshNativeJit => {
+                    adesh_monitor_protocol::ExecutionMode::Jit
+                }
                 ExecutionBackend::TieredJit => adesh_monitor_protocol::ExecutionMode::TieredJit,
                 ExecutionBackend::AdaptiveJit => adesh_monitor_protocol::ExecutionMode::AdaptiveJit,
                 ExecutionBackend::Aot => adesh_monitor_protocol::ExecutionMode::AotNative,
@@ -550,6 +552,16 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                         cli_impl::run_with_native_jit(&path, &src, &parsed),
                         MemoryStats::None,
                     ),
+                    ExecutionBackend::AdeshNativeJit => {
+                        // Force the in-house engine even if --jit-backend was omitted.
+                        let mut parsed = parsed.clone();
+                        parsed.config.native_jit_engine = Some("adesh".to_string());
+                        parsed.config.backend = ExecutionBackend::AdeshNativeJit;
+                        (
+                            cli_impl::run_with_native_jit(&path, &src, &parsed),
+                            MemoryStats::None,
+                        )
+                    }
                     ExecutionBackend::Mixed => {
                         // Mixed mode: try JIT first, fall back to interpreter
                         if parsed.config.verbose {

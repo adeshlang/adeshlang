@@ -570,10 +570,9 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Bool(_) => "boolean",
         RuntimeValue::Char(_) => "char",
         RuntimeValue::String(_) => "string",
-        RuntimeValue::Array(arr) => {
-            let (_, concrete_type) = infer_array_type_bm(arr);
-            return RuntimeValue::String(format!("[{}]", concrete_type));
-        }
+        // Plain arrays match the interpreter's `typeof` → `"array"`.
+        // Typed/`DynArray` values keep the `[T]` spelling below.
+        RuntimeValue::Array(_) => "array",
         RuntimeValue::Set(_) => "set",
         RuntimeValue::Tuple(_) => "tuple",
         RuntimeValue::RawArray(elem_type, _) => {

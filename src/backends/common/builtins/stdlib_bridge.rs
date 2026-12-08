@@ -43,6 +43,16 @@ pub fn runtime_val_to_ast_val(rv: &RuntimeValue) -> Value {
         RuntimeValue::Char(c) => Value::Char(*c),
         RuntimeValue::String(s) => Value::Str(s.clone()),
         RuntimeValue::Array(arr) => Value::Array(arr.iter().map(runtime_val_to_ast_val).collect()),
+        // Preserve dynamic/raw arrays so stdlib helpers like `len` see real contents
+        // instead of Null (the previous `_` fallback).
+        RuntimeValue::DynArray { data, .. } => {
+            let values: Vec<Value> = data.iter().map(runtime_val_to_ast_val).collect();
+            Value::DynArray(Box::new(crate::parsing::ast::DynamicArray::new(values)))
+        }
+        RuntimeValue::RawArray(elem_ty, arr) => Value::RawArray(
+            elem_ty.clone(),
+            arr.iter().map(runtime_val_to_ast_val).collect(),
+        ),
         RuntimeValue::Object(map) => {
             let mut res = std::collections::HashMap::default();
             for (k, v) in map.iter() {

@@ -516,7 +516,7 @@ pub struct MultipartForm {
 impl MultipartForm {
     pub fn new() -> Self {
         let mut rnd = [0u8; 12];
-        let _ = rustls::crypto::ring::default_provider()
+        let _ = crate::net::tls::ring_crypto_provider()
             .secure_random
             .fill(&mut rnd);
         let mut b = String::from("----AdeshFormBoundary");
@@ -944,7 +944,7 @@ impl Default for CsrfConfig {
 impl CsrfConfig {
     pub fn generate_token() -> String {
         let mut bytes = [0u8; 32];
-        let _ = rustls::crypto::ring::default_provider()
+        let _ = crate::net::tls::ring_crypto_provider()
             .secure_random
             .fill(&mut bytes);
         bytes.iter().map(|b| format!("{b:02x}")).collect()

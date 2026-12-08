@@ -198,7 +198,16 @@ impl ParsedArgs {
                     config.backend = ExecutionBackend::Jit;
                 }
                 "--jit-native" | "--native-jit" | "--njit" => {
+                    // Historical alias: Cranelift Native JIT unless --jit-backend= overrides.
                     config.backend = ExecutionBackend::NativeJit;
+                }
+                "--cranelift-njit" | "--njit-cranelift" => {
+                    config.backend = ExecutionBackend::NativeJit;
+                    config.native_jit_engine = Some("cranelift".to_string());
+                }
+                "--adesh-njit" | "--adesh-jit" | "--adesh-native-jit" => {
+                    config.backend = ExecutionBackend::AdeshNativeJit;
+                    config.native_jit_engine = Some("adesh".to_string());
                 }
                 "--interpreter" | "--interp" => {
                     config.backend = ExecutionBackend::Interpreter;
@@ -298,11 +307,11 @@ impl ParsedArgs {
                 }
                 arg if arg.starts_with("--jit-backend=") => {
                     let val = arg.trim_start_matches("--jit-backend=").to_string();
-                    config.native_jit_engine = Some(val);
+                    config.native_jit_engine = Some(normalize_jit_backend_name(&val)?);
                 }
                 "--jit-backend" => {
                     if i + 1 < args.len() && !args[i + 1].starts_with("-") {
-                        config.native_jit_engine = Some(args[i + 1].clone());
+                        config.native_jit_engine = Some(normalize_jit_backend_name(&args[i + 1])?);
                         i += 1;
                     } else {
                         return Err(
@@ -421,7 +430,7 @@ impl ParsedArgs {
                     config.run_tests = true;
                 }
                 _ if arg.starts_with("--runtimes=") => {
-                    // e.g. --runtimes=jit,njit,vm,aot,wasm,gpu
+                    // e.g. --runtimes=interp,njit,adesh-njit,aot,wasm
                     let list = arg["--runtimes=".len()..].trim();
                     for token in list.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()) {
                         match ExecutionBackend::from_str(token) {
@@ -431,10 +440,11 @@ impl ParsedArgs {
                                 }
                             }
                             None => {
-                                eprintln!(
-                                    "Warning: unknown runtime backend '{}' in --runtimes (ignored)",
+                                return Err(format!(
+                                    "unknown runtime backend '{}' in --runtimes (refusing to continue; \
+                                     valid: interpreter,jit,njit,adesh-njit,aot,wasm,...)",
                                     token
-                                );
+                                ));
                             }
                         }
                     }
@@ -452,10 +462,11 @@ impl ParsedArgs {
                                     }
                                 }
                                 None => {
-                                    eprintln!(
-                                        "Warning: unknown runtime backend '{}' in --runtimes (ignored)",
+                                    return Err(format!(
+                                        "unknown runtime backend '{}' in --runtimes (refusing to continue; \
+                                         valid: interpreter,jit,njit,adesh-njit,aot,wasm,...)",
                                         token
-                                    );
+                                    ));
                                 }
                             }
                         }
@@ -1053,6 +1064,24 @@ impl ParsedArgs {
             explain_code,
             debug_backtrace,
         })
+    }
+}
+
+/// Normalize and validate `--jit-backend` names.
+///
+/// Accepted values collapse to the canonical engine id stored in
+/// `RuntimeConfig.native_jit_engine` / `ADESH_JIT_BACKEND`: `adesh` or `cranelift`.
+fn normalize_jit_backend_name(raw: &str) -> Result<String, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "adesh" | "1" | "adesh-jit" | "adesh-njit" | "njit-adesh" | "adesh-native-jit" => {
+            Ok("adesh".to_string())
+        }
+        "cranelift" | "0" | "cranelift-jit" | "cranelift-njit" | "njit-cranelift" => {
+            Ok("cranelift".to_string())
+        }
+        other => Err(format!(
+            "unknown --jit-backend '{other}' (expected 'adesh' or 'cranelift')"
+        )),
     }
 }
 

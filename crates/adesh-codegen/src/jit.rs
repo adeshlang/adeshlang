@@ -671,8 +671,12 @@ impl<'a> JitLoader<'a> {
             Some(block)
         };
 
-        // Add padding for rodata and 4KB for x86-64 far-call trampolines.
-        let alloc_size = total_code_size + rodata_bytes.len() + 4096;
+        // Add padding for rodata alignment and a generous trampoline arena.
+        // Far-call trampolines are 13 bytes each and are appended after
+        // code+rodata; undersizing here fails with BufferTooSmall mid-link.
+        // Inlined .adesh stdlibs (Path/Time/…) emit hundreds of external
+        // runtime calls, so keep a large reserve.
+        let alloc_size = total_code_size + rodata_bytes.len() + 256 * 1024;
         let mut mem_block = JitMemoryBlock::allocate(alloc_size)?;
         let base_addr = mem_block.base_addr();
 

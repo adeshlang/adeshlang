@@ -19,7 +19,7 @@ adesh-format = { path = "../adesh-format" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
-cc = "1.0"
+cc = "1.13"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_IO", "Win32_Networking_WinSock"] }
@@ -28,14 +28,14 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 socket2 = { version = "0.5", features = ["all"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pki-types = "1.7"
-rustls-pemfile = "2.1"
+rustls-pki-types = "1.16"
+rustls-pemfile = "2.2"
 webpki-roots = "1.0"
 rustls-native-certs = "0.7"
 sha1 = "0.10"
 sha2 = "0.10"
 base64 = "0.22"
-flate2 = "1.0"
+flate2 = "1.1"
 x509-parser = "0.16"
 quinn-proto = "0.11"
 ring = "0.17"
@@ -49,5 +49,5 @@ hkdf = "0.12"
 hmac = "0.12"
 rand = "0.8"
 getrandom = { version = "0.4", features = ["sys_rng"] }
-zeroize = { version = "1.7", features = ["zeroize_derive"] }
+zeroize = { version = "1.9", features = ["zeroize_derive"] }
 hex = "0.4"

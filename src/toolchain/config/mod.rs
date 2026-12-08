@@ -14,6 +14,8 @@ pub enum ExecutionBackend {
     Jit,
     /// Native JIT compilation using Cranelift (true native code generation)
     NativeJit,
+    /// In-house Adesh Native JIT (Machine IR → encode → ADOB/W^X). Distinct from [`Self::NativeJit`].
+    AdeshNativeJit,
     /// Hybrid mode: interpret first, JIT hot functions
     Mixed,
     /// Safe mode: no JIT, full GC safety checks
@@ -75,7 +77,13 @@ impl ExecutionBackend {
         match s.to_lowercase().as_str() {
             "interpreter" | "interp" => Some(Self::Interpreter),
             "jit" => Some(Self::Jit),
-            "native-jit" | "jit-native" | "njit" => Some(Self::NativeJit),
+            // Cranelift Native JIT (default meaning of historical `njit` aliases)
+            "native-jit" | "jit-native" | "njit" | "cranelift-njit" | "njit-cranelift"
+            | "cranelift-jit" => Some(Self::NativeJit),
+            // In-house Adesh Native JIT — never aliases to Cranelift
+            "adesh-jit" | "adesh-njit" | "njit-adesh" | "adesh-native-jit" => {
+                Some(Self::AdeshNativeJit)
+            }
             "mixed" | "hybrid" => Some(Self::Mixed),
             "safe" => Some(Self::Safe),
             "adaptive" | "adaptive-jit" | "ajit" => Some(Self::AdaptiveJit),

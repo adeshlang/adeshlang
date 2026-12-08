@@ -1424,9 +1424,7 @@ export fn timeInterval(duration: Duration): Interval {
 // Convenience Aliases (shorthand factory functions used in examples)
 // ============================================================================
 
-export fn dateYmd(y: i32, m: i32, d: i32): Date {
-    return new Date(y, m, d);
-}
+// Note: `dateYmd` is defined earlier (wraps `dateCreate`); do not redeclare.
 
 export fn timeOfDay(h: i32, m: i32, s: i32, ns: i32): TimeOfDay {
     return new TimeOfDay(h, m, s, ns);

@@ -381,12 +381,14 @@ pub enum NativeStdlibModule {
     String,
     Collections,
     Math,
+    Cmath,
     Time,
     Fs,
     Path,
     Async,
     Sync,
     Channel,
+    Thread,
     Net,
     NetDns,
     CryptoTls,
@@ -395,6 +397,15 @@ pub enum NativeStdlibModule {
     NetDiagnostics,
     Url,
     Atp,
+    Json,
+    Regex,
+    Random,
+    Encoding,
+    Env,
+    Process,
+    Compression,
+    Crypto,
+    System,
 }
 
 fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
@@ -406,6 +417,59 @@ fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
         NativeStdlibModule::WebSocket => Some("adesh_std_ws_module"),
         NativeStdlibModule::Url => Some("adesh_std_url_module"),
         NativeStdlibModule::Atp => Some("adesh_std_atp_module"),
+        // Interpreter-virtual namespaces backed by create_stdlib() NativeFn
+        // objects (Collections-instance style dispatch via aot_call_method).
+        NativeStdlibModule::Math => Some("adesh_std_math_module"),
+        NativeStdlibModule::Cmath => Some("adesh_std_cmath_module"),
+        NativeStdlibModule::Json => Some("adesh_std_json_module"),
+        NativeStdlibModule::Regex => Some("adesh_std_regex_module"),
+        NativeStdlibModule::Random => Some("adesh_std_random_module"),
+        NativeStdlibModule::Encoding => Some("adesh_std_encoding_module"),
+        NativeStdlibModule::Compression => Some("adesh_std_compression_module"),
+        NativeStdlibModule::Crypto => Some("adesh_std_crypto_module"),
+        NativeStdlibModule::Fs => Some("adesh_std_fs_module"),
+        NativeStdlibModule::Thread => Some("adesh_std_thread_module"),
+        NativeStdlibModule::Collections => Some("adesh_std_collections_module"),
+        NativeStdlibModule::Io => Some("adesh_std_io_module"),
+        _ => None,
+    }
+}
+
+/// Modules whose methods are NativeFn objects stored in `AOT_COLLECTION_INSTANCES`.
+/// Their call results must stay boxed handles (floats/ints would be corrupted by
+/// unbox→rewrap without precise type info).
+fn stdlib_module_keeps_boxed_results(m: NativeStdlibModule) -> bool {
+    matches!(
+        m,
+        NativeStdlibModule::Math
+            | NativeStdlibModule::Cmath
+            | NativeStdlibModule::Json
+            | NativeStdlibModule::Regex
+            | NativeStdlibModule::Random
+            | NativeStdlibModule::Encoding
+            | NativeStdlibModule::Compression
+            | NativeStdlibModule::Crypto
+            | NativeStdlibModule::Fs
+            | NativeStdlibModule::Thread
+            | NativeStdlibModule::Collections
+            | NativeStdlibModule::Io
+    )
+}
+
+/// `.adesh`-backed stdlib modules that must be inlined into HIR (class APIs),
+/// matching interpreter / Cranelift `include_str!` loading.
+fn embedded_stdlib_adesh(m: NativeStdlibModule) -> Option<(&'static str, &'static str)> {
+    match m {
+        NativeStdlibModule::Path => Some(("std:Path", include_str!("../../stdlib/Path.adesh"))),
+        NativeStdlibModule::Time => Some(("std:Time", include_str!("../../stdlib/Time.adesh"))),
+        NativeStdlibModule::Env => Some(("std:Env", include_str!("../../stdlib/Env.adesh"))),
+        NativeStdlibModule::Process => {
+            Some(("std:Process", include_str!("../../stdlib/Process.adesh")))
+        }
+        NativeStdlibModule::Io => Some(("std:IO", include_str!("../../stdlib/IO.adesh"))),
+        NativeStdlibModule::System => {
+            Some(("std:System", include_str!("../../stdlib/System.adesh")))
+        }
         _ => None,
     }
 }
@@ -525,20 +589,39 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     };
     let lower = raw.to_ascii_lowercase();
     let matched = match lower.as_str() {
-        "io" if has_std_prefix || path == "IO" => Some(NativeStdlibModule::Io),
+        "io" if has_std_prefix || path == "IO" || path == "io" => Some(NativeStdlibModule::Io),
         "string" if has_std_prefix || path == "String" => Some(NativeStdlibModule::String),
         "collections" if has_std_prefix || path == "Collections" || path == "collections" => {
             Some(NativeStdlibModule::Collections)
         }
-        "math" if has_std_prefix || path == "Math" => Some(NativeStdlibModule::Math),
+        "math" if has_std_prefix || path == "Math" || path == "math" => {
+            Some(NativeStdlibModule::Math)
+        }
+        "cmath" if has_std_prefix || path == "cmath" => Some(NativeStdlibModule::Cmath),
         "time" if has_std_prefix || path == "Time" || path == "time" => {
             Some(NativeStdlibModule::Time)
         }
         "fs" if has_std_prefix || path == "fs" || path == "FS" => Some(NativeStdlibModule::Fs),
-        "path" if has_std_prefix || path == "Path" => Some(NativeStdlibModule::Path),
+        "path" if has_std_prefix || path == "Path" || path == "path" => {
+            Some(NativeStdlibModule::Path)
+        }
         "async" if has_std_prefix || path == "Async" => Some(NativeStdlibModule::Async),
         "sync" if has_std_prefix || path == "Sync" => Some(NativeStdlibModule::Sync),
         "channel" if has_std_prefix || path == "Channel" => Some(NativeStdlibModule::Channel),
+        "thread" | "concurrency"
+            if has_std_prefix
+                || matches!(
+                    path,
+                    "thread"
+                        | "Thread"
+                        | "std:thread"
+                        | "std:Thread"
+                        | "concurrency"
+                        | "std:concurrency"
+                ) =>
+        {
+            Some(NativeStdlibModule::Thread)
+        }
         "net" if has_std_prefix || path == "Net" || path == "net" => Some(NativeStdlibModule::Net),
         "dns" if path == "DNS" || path == "dns" => Some(NativeStdlibModule::NetDns),
         "net:dns" | "net::dns" if has_std_prefix => Some(NativeStdlibModule::NetDns),
@@ -556,7 +639,34 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         "url" if has_std_prefix || path == "URL" || path == "Url" || path == "url" => {
             Some(NativeStdlibModule::Url)
         }
-        "atp" | "ATP" | "Atp" => Some(NativeStdlibModule::Atp),
+        "atp" if has_std_prefix || matches!(path, "atp" | "ATP" | "Atp") => {
+            Some(NativeStdlibModule::Atp)
+        }
+        "json" if has_std_prefix || path == "JSON" || path == "json" => {
+            Some(NativeStdlibModule::Json)
+        }
+        "regex" if has_std_prefix || path == "Regex" || path == "regex" => {
+            Some(NativeStdlibModule::Regex)
+        }
+        "random" if has_std_prefix || path == "Random" || path == "random" => {
+            Some(NativeStdlibModule::Random)
+        }
+        "encoding" if has_std_prefix || path == "Encoding" || path == "encoding" => {
+            Some(NativeStdlibModule::Encoding)
+        }
+        "env" if has_std_prefix || path == "Env" || path == "env" => Some(NativeStdlibModule::Env),
+        "process" if has_std_prefix || path == "Process" || path == "process" => {
+            Some(NativeStdlibModule::Process)
+        }
+        "compression" if has_std_prefix || path == "Compression" || path == "compression" => {
+            Some(NativeStdlibModule::Compression)
+        }
+        "crypto" if has_std_prefix || path == "Crypto" || path == "crypto" => {
+            Some(NativeStdlibModule::Crypto)
+        }
+        "system" if has_std_prefix || path == "System" || path == "system" => {
+            Some(NativeStdlibModule::System)
+        }
         _ => None,
     };
     if matched.is_some() {
@@ -565,7 +675,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     if has_std_prefix {
         return Err(format!(
             "standard library module \"{path}\" is not supported in the native stdlib archive \
-             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url, std:atp)"
+             (supported native modules: std:io, std:string, std:collections, std:math, std:cmath, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url, std:atp, std:json, std:regex, std:random, std:encoding, std:env, std:process, std:thread)"
         ));
     }
     Ok(None)
@@ -2133,6 +2243,8 @@ pub struct ModuleScope {
     pub globals: HashMap<String, (String, Option<HirType>, bool /* is_tls */)>,
     /// Class name -> parent class name.
     pub class_parents: HashMap<String, String>,
+    /// Class name -> instance fields with optional default initializers.
+    pub class_fields: HashMap<String, Vec<(String, Option<HirExpr>)>>,
     /// Method name -> classes (and extend targets) defining it as
     /// `Class_method`, most-derived class first.
     pub method_owners: HashMap<String, Vec<String>>,
@@ -2234,7 +2346,9 @@ fn int_switch_plan(arms: &[(HirPattern, HirExpr)]) -> Option<(Vec<(i64, usize)>,
 fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
     match expr {
         HirExpr::Literal(lit) => match lit {
-            HirLiteral::Int(_) => Some(HirType::I64),
+            // Untyped integer literals are language `int` (compact typeof/sizeof
+            // via RuntimeValue::Int), not fixed `i64`.
+            HirLiteral::Int(_) => Some(HirType::Int),
             HirLiteral::Float(_) | HirLiteral::F64(_) => Some(HirType::Float),
             HirLiteral::F32(_) => Some(HirType::F32),
             HirLiteral::Bool(_) => Some(HirType::Bool),
@@ -2320,6 +2434,11 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             infer_hir_expr_type(inner)
         }
         HirExpr::Cast(_, ty) => Some(ty.clone()),
+        HirExpr::Index(target, _) => match infer_hir_expr_type(target) {
+            Some(HirType::Array(elem, _)) => Some(*elem),
+            Some(HirType::Tuple(elems)) if !elems.is_empty() => Some(elems[0].clone()),
+            other => other,
+        },
         HirExpr::Share(inner) => match infer_hir_expr_type(inner) {
             Some(HirType::Shared(inner_ty)) => Some(HirType::Shared(inner_ty)),
             other => Some(HirType::Shared(Box::new(other.unwrap_or(HirType::Any)))),
@@ -3318,6 +3437,70 @@ impl<'a> FunctionLoweringContext<'a> {
         None
     }
 
+    /// Best-effort class name for the function currently being lowered
+    /// (`Dog___ctor__` / `Dog_speak` → `Dog`), used for `super(...)` chaining.
+    fn enclosing_class_name(&self) -> Option<String> {
+        let fname = &self.func.name;
+        let mut best: Option<String> = None;
+        let mut consider = |cls: &str| {
+            let prefix = format!("{cls}_");
+            if fname.starts_with(&prefix)
+                && best.as_ref().map(|b| cls.len() > b.len()).unwrap_or(true)
+            {
+                best = Some(cls.to_string());
+            }
+        };
+        for cls in self.scope.class_parents.keys() {
+            consider(cls);
+        }
+        for cls in self.scope.class_parents.values() {
+            consider(cls);
+        }
+        for owners in self.scope.method_owners.values() {
+            for cls in owners {
+                consider(cls);
+            }
+        }
+        best
+    }
+
+    fn is_super_expr(expr: &HirExpr) -> bool {
+        matches!(expr, HirExpr::Super) || matches!(expr, HirExpr::LoadVar(n) if n == "super")
+    }
+
+    /// `super(args)` → parent `__ctor__`; `super.m(args)` → parent `m`.
+    fn lower_super_call(&mut self, method_name: &str, args: &[HirExpr]) -> Option<VirtualRegister> {
+        let cls = self.enclosing_class_name()?;
+        let parent = self.scope.class_parents.get(&cls)?.clone();
+        let this_reg = if let Some((slot, _)) = self.local_vars.get("this").cloned() {
+            let r = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                src: MachineOperand::StackSlot(slot),
+            });
+            r
+        } else {
+            return None;
+        };
+        let mut arg_regs = vec![this_reg];
+        for arg in args {
+            let r = if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
+                self.lower_to_handle(arg)
+            } else {
+                self.lower_expression(arg)
+            };
+            arg_regs.push(r);
+        }
+        let symbol = format!("{parent}_{method_name}");
+        self.emit_call_with_args(&symbol, &arg_regs);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+        });
+        Some(out)
+    }
+
     /// `obj.m(args)` where user classes (or extends) define `m`: test the
     /// receiver's class tag against each owner, most-derived first, and call
     /// `Owner_m(obj, args)`; anything else goes to the runtime dispatcher.
@@ -3328,13 +3511,38 @@ impl<'a> FunctionLoweringContext<'a> {
         args: &[HirExpr],
         owners: &[String],
     ) -> VirtualRegister {
+        // Receiver stays a raw object handle from lowering (re-wrapping via
+        // lower_to_handle can break instanceof / field identity).
         let target_reg = self.lower_expression(target);
         let mut arg_regs = vec![target_reg];
         for arg in args {
-            let r = if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
-                self.lower_to_handle(arg)
-            } else {
-                self.lower_expression(arg)
+            // Box strings/floats (GP ABI drops xmm float args — writeF64 wrote
+            // zeros). Keep ints/bools raw so `write(buf, 0, n)` arithmetic works.
+            let r = match self.infer_expr_type(arg) {
+                Some(HirType::String | HirType::Float | HirType::F64 | HirType::F32) => {
+                    self.lower_to_handle(arg)
+                }
+                Some(
+                    HirType::Int
+                    | HirType::I64
+                    | HirType::I32
+                    | HirType::I16
+                    | HirType::I8
+                    | HirType::U64
+                    | HirType::U32
+                    | HirType::U16
+                    | HirType::U8
+                    | HirType::Bool
+                    | HirType::Char,
+                ) => self.lower_expression(arg),
+                _ => {
+                    let v = self.lower_expression(arg);
+                    if self.func.vreg_class(v) == RegisterClass::Float {
+                        self.wrap_vreg_to_handle(arg, v)
+                    } else {
+                        v
+                    }
+                }
             };
             arg_regs.push(r);
         }
@@ -3430,6 +3638,19 @@ impl<'a> FunctionLoweringContext<'a> {
         method_name: &str,
         handles: &[VirtualRegister],
     ) -> VirtualRegister {
+        self.emit_runtime_method_call_ex(target_handle, method_name, handles, true)
+    }
+
+    /// Like `emit_runtime_method_call`, but optionally keeps the boxed handle.
+    /// NativeFn stdlib namespaces (Math/JSON/…) must keep handles so floats and
+    /// objects survive print/assignment without precise return-type info.
+    fn emit_runtime_method_call_ex(
+        &mut self,
+        target_handle: VirtualRegister,
+        method_name: &str,
+        handles: &[VirtualRegister],
+        unbox: bool,
+    ) -> VirtualRegister {
         let str_reg = self.lower_literal(&HirLiteral::String(method_name.to_string()));
         let method_handle = self.func.alloc_vreg();
         self.emit_call_with_args("aot_make_string", &[str_reg]);
@@ -3476,6 +3697,9 @@ impl<'a> FunctionLoweringContext<'a> {
             dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
+        if !unbox {
+            return boxed;
+        }
         self.emit_call_with_args("aot_unbox", &[boxed]);
         let out = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
@@ -3483,6 +3707,116 @@ impl<'a> FunctionLoweringContext<'a> {
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
         out
+    }
+
+    fn emit_stdlib_ns_method_call(
+        &mut self,
+        stdlib_mod: NativeStdlibModule,
+        target: &HirExpr,
+        method_name: &str,
+        args: &[HirExpr],
+    ) -> VirtualRegister {
+        let target_handle = self.lower_to_handle(target);
+        let handles = args
+            .iter()
+            .map(|a| self.lower_to_handle(a))
+            .collect::<Vec<_>>();
+        // Math/JSON/… keep Float/Bool/Object boxed for print, but must unbox
+        // Int so `Math.floor(x) + 1` does not add to a handle tag.
+        let result = self.emit_runtime_method_call_ex(
+            target_handle,
+            method_name,
+            &handles,
+            /*unbox=*/ false,
+        );
+        if stdlib_module_keeps_boxed_results(stdlib_mod) {
+            self.emit_call_with_args("aot_unbox_int", &[result]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            out
+        } else {
+            self.emit_call_with_args("aot_unbox", &[result]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            out
+        }
+    }
+
+    /// `thread.spawn(fn…)` / `Thread.spawn(fn…)` → `adesh_thread_spawn`.
+    /// Native JIT closures are not AST `Value::Function`s, so the interpreter
+    /// NativeFn path cannot run them; use the same C-ABI helper as `spawn`.
+    fn emit_native_thread_spawn(&mut self, callable: &HirExpr) -> VirtualRegister {
+        let (fn_reg, arg_reg) = match callable {
+            HirExpr::LoadVar(name) if self.module.functions.iter().any(|f| f.name == *name) => {
+                let f = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(f)),
+                    src: MachineOperand::Symbol(name.clone()),
+                });
+                let a = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(a)),
+                    src: MachineOperand::Immediate(0),
+                });
+                (f, a)
+            }
+            other => {
+                // Lambdas / closures: code pointer at offset 0 of the closure.
+                let closure = self.lower_expression(other);
+                let f = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Load {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(f)),
+                    src: MachineOperand::Memory {
+                        base: MachineRegister::Virtual(closure),
+                        offset: 0,
+                        index: None,
+                    },
+                    size: 8,
+                });
+                let a = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(a)),
+                    src: MachineOperand::Immediate(0),
+                });
+                (f, a)
+            }
+        };
+        self.emit_call_with_args("adesh_thread_spawn", &[fn_reg, arg_reg]);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out
+    }
+
+    /// `IO.MemoryWriter` → `MemoryWriter` when the bare class is what HIR owns.
+    fn resolve_instance_class_name(&self, cls_name: &str) -> String {
+        let known = |name: &str| {
+            self.scope.class_parents.contains_key(name)
+                || self.scope.class_fields.contains_key(name)
+                || self.module.functions.iter().any(|f| {
+                    f.name == format!("{name}_init")
+                        || f.name == format!("{name}_constructor")
+                        || f.name == format!("{name}___ctor__")
+                        || f.name == format!("{name}_{name}")
+                })
+        };
+        if known(cls_name) {
+            return cls_name.to_string();
+        }
+        if let Some((_, bare)) = cls_name.rsplit_once('.')
+            && known(bare)
+        {
+            return bare.to_string();
+        }
+        cls_name.to_string()
     }
 
     fn emit_net_pack_and_call(
@@ -4721,47 +5055,24 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     return;
                 }
-                let tag = if let Some(&(t, _)) = self.variant_tags.get(name) {
-                    t
-                } else {
-                    match name.as_str() {
-                        "None" => 0,
-                        "Some" => 1,
-                        "Ok" => 0,
-                        "Err" => 1,
-                        _ => {
-                            self.unsupported(format!("unknown enum variant pattern `{}`", name));
-                            self.emit(MachineInstruction::Branch {
-                                target: fail_lbl.to_string(),
-                            });
-                            return;
-                        }
-                    }
-                };
-
-                let loaded_tag_reg = self.func.alloc_vreg();
-                // Null-pointer guard before dereferencing enum cell.
+                // Object-shaped enums: compare `.tag` via runtime helper.
+                let (_, variant_name) = Self::split_variant_key(name);
+                let var_lit = self.lower_literal(&HirLiteral::String(variant_name));
+                let var_handle = self.func.alloc_vreg();
+                self.emit_call_with_args("aot_make_string", &[var_lit]);
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(var_handle)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                self.emit_call_with_args("aot_enum_tag_eq", &[*target_reg, var_handle]);
+                let eq_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(eq_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
                 self.emit(MachineInstruction::Compare {
-                    lhs: MachineOperand::Register(MachineRegister::Virtual(*target_reg)),
+                    lhs: MachineOperand::Register(MachineRegister::Virtual(eq_reg)),
                     rhs: MachineOperand::Immediate(0),
-                });
-                self.emit(MachineInstruction::BranchCc {
-                    cc: ConditionCode::Equal,
-                    target: fail_lbl.to_string(),
-                });
-
-                self.emit(MachineInstruction::Load {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(loaded_tag_reg)),
-                    src: MachineOperand::Memory {
-                        base: MachineRegister::Virtual(*target_reg),
-                        offset: 0,
-                        index: None,
-                    },
-                    size: 8,
-                });
-                self.emit(MachineInstruction::Compare {
-                    lhs: MachineOperand::Register(MachineRegister::Virtual(loaded_tag_reg)),
-                    rhs: MachineOperand::Immediate(tag),
                 });
 
                 let tag_match_lbl = if sub_pats.is_empty() {
@@ -4771,7 +5082,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 };
 
                 self.emit(MachineInstruction::BranchCc {
-                    cc: ConditionCode::Equal,
+                    cc: ConditionCode::NotEqual,
                     target: tag_match_lbl.clone(),
                 });
                 self.emit(MachineInstruction::Branch {
@@ -4781,15 +5092,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 if !sub_pats.is_empty() {
                     let block_id = self.func.create_block(&tag_match_lbl);
                     self.current_block_id = block_id;
+                    self.emit_call_with_args("aot_enum_payload", &[*target_reg]);
                     let payload_reg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Load {
+                    self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
-                        src: MachineOperand::Memory {
-                            base: MachineRegister::Virtual(*target_reg),
-                            offset: 8,
-                            index: None,
-                        },
-                        size: 8,
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     self.lower_pattern_check(&payload_reg, &sub_pats[0], match_lbl, fail_lbl);
                 }
@@ -4821,15 +5130,24 @@ impl<'a> FunctionLoweringContext<'a> {
                     return;
                 }
                 if !sub_pats.is_empty() {
+                    self.emit_call_with_args("aot_enum_payload", &[val_reg]);
+                    let boxed = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    // Payloads are stored as handles; unbox scalars (Int/Bool)
+                    // so `Ready(code) => code` returns a raw i32. Strings/objects
+                    // stay as handles (`aot_unbox` is identity for those).
+                    self.emit_call_with_args("aot_unbox", &[boxed]);
                     let payload_reg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Load {
+                    self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
-                        src: MachineOperand::Memory {
-                            base: MachineRegister::Virtual(val_reg),
-                            offset: 8,
-                            index: None,
-                        },
-                        size: 8,
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     self.bind_pattern_variables(&sub_pats[0], payload_reg);
                 }
@@ -4838,90 +5156,223 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Build an interpreter-compatible enum object `{ __enum, tag, value? }`.
+    /// `key` is any variant_tags lookup key (`Direction::North`, `None`, …).
     pub fn emit_construct_enum(
         &mut self,
-        tag: i64,
+        key: &str,
         payload_reg: Option<VirtualRegister>,
     ) -> VirtualRegister {
-        let non_esc = std::mem::take(&mut self.current_let_non_escaping);
-        if tag < 0 {
-            self.unsupported(format!("negative enum discriminant tag {tag}"));
-        }
-        let word_bytes = self.target.arch_descriptor().pointer_width_bits / 8;
-        if word_bytes < 8 && tag > i64::from(u32::MAX) {
-            self.unsupported(format!(
-                "enum discriminant tag {tag} would truncate on {}-byte pointer target",
-                word_bytes
-            ));
-        }
-        let size_reg = self.func.alloc_vreg();
+        let _ = std::mem::take(&mut self.current_let_non_escaping);
+        let (enum_name, variant_name) = Self::split_variant_key(key);
+        let enum_lit = self.lower_literal(&HirLiteral::String(enum_name));
+        let enum_handle = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_make_string", &[enum_lit]);
         self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(size_reg)),
-            src: MachineOperand::Immediate(16),
+            dst: MachineOperand::Register(MachineRegister::Virtual(enum_handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
-        if self
-            .target
-            .arch_descriptor()
-            .runtime_capabilities
-            .allocation
-        {
-            if non_esc {
-                self.emit_tracked_alloc(size_reg);
-            } else {
-                self.emit_call_with_args("adesh_rt_alloc_enum", &[size_reg]);
-            }
+        let var_lit = self.lower_literal(&HirLiteral::String(variant_name));
+        let var_handle = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_make_string", &[var_lit]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(var_handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        // Callers must pass a runtime handle (via `lower_to_handle`) or None.
+        // Raw immediates are accepted by `unpack_aot_arg` as Int values.
+        let payload_handle = if let Some(pay) = payload_reg {
+            pay
         } else {
-            self.emit_call_with_args("aot_alloc", &[size_reg]);
+            let zero = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+                src: MachineOperand::Immediate(0),
+            });
+            zero
+        };
+        self.emit_call_with_args("aot_make_enum", &[enum_handle, var_handle, payload_handle]);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out
+    }
+
+    fn split_variant_key(key: &str) -> (String, String) {
+        if let Some((e, v)) = key.split_once("::") {
+            return (e.to_string(), v.to_string());
+        }
+        if let Some((e, v)) = key.split_once('.') {
+            return (e.to_string(), v.to_string());
+        }
+        match key {
+            "None" | "Some" => ("Option".to_string(), key.to_string()),
+            "Ok" | "Err" => ("Result".to_string(), key.to_string()),
+            _ => ("Enum".to_string(), key.to_string()),
+        }
+    }
+
+    /// Pack enum constructor args the way the interpreter does: none → no
+    /// payload, one → scalar, many → array.
+    fn emit_enum_payload_handle(&mut self, args: &[HirExpr]) -> Option<VirtualRegister> {
+        match args.len() {
+            0 => None,
+            1 => Some(self.lower_to_handle(&args[0])),
+            _ => {
+                let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
+                let count = handles.len() as i32;
+                let size = count * 8;
+                let slot = self.alloc_stack_slot(size);
+                let base_off = -(slot + size);
+                let fp_reg = self.frame_pointer_reg();
+                for (i, h) in handles.iter().enumerate() {
+                    self.emit(MachineInstruction::Store {
+                        dst: MachineOperand::Memory {
+                            base: MachineRegister::Physical(fp_reg),
+                            offset: base_off + (i as i32 * 8),
+                            index: None,
+                        },
+                        src: MachineOperand::Register(MachineRegister::Virtual(*h)),
+                        size: 8,
+                    });
+                }
+                let ptr_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
+                });
+                self.emit(MachineInstruction::Sub {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+                    src: MachineOperand::Immediate((slot + size) as i64),
+                });
+                let count_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+                    src: MachineOperand::Immediate(count as i64),
+                });
+                self.emit_call_with_args("aot_make_plain_array", &[ptr_reg, count_reg]);
+                let out = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                Some(out)
+            }
+        }
+    }
+
+    /// Emit `aot_std_call(method, args[], n)` for the interpreter `std.*` bit
+    /// intrinsics namespace.
+    fn emit_std_intrinsic_call(&mut self, method_name: &str, args: &[HirExpr]) -> VirtualRegister {
+        let str_reg = self.lower_literal(&HirLiteral::String(method_name.to_string()));
+        let method_handle = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_make_string", &[str_reg]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(method_handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
+        let count = handles.len() as i32;
+        let size = count.max(1) * 8;
+        let slot = self.alloc_stack_slot(size);
+        let base_off = -(slot + size);
+        let fp_reg = self.frame_pointer_reg();
+        for (i, h) in handles.iter().enumerate() {
+            self.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Physical(fp_reg),
+                    offset: base_off + (i as i32 * 8),
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(*h)),
+                size: 8,
+            });
         }
         let ptr_reg = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
+        });
+        self.emit(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Immediate((slot + size) as i64),
+        });
+        let count_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+            src: MachineOperand::Immediate(count as i64),
+        });
+        self.emit_call_with_args("aot_std_call", &[method_handle, ptr_reg, count_reg]);
+        let boxed = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
-
-        let tag_reg = self.func.alloc_vreg();
+        // Unbox to a raw word (Bool → 0/1). Callers that need `true`/`false`
+        // text rely on `infer_expr_type` marking `std.bit_test` as Bool so
+        // print uses `aot_print_bool`.
+        self.emit_call_with_args("aot_unbox", &[boxed]);
+        let raw = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
-            src: MachineOperand::Immediate(tag),
+            dst: MachineOperand::Register(MachineRegister::Virtual(raw)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
-        self.emit(MachineInstruction::Store {
-            dst: MachineOperand::Memory {
-                base: MachineRegister::Virtual(ptr_reg),
-                offset: 0,
-                index: None,
-            },
-            src: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
-            size: 8,
-        });
+        raw
+    }
 
-        if let Some(pay_reg) = payload_reg {
+    /// Dispatch a free function through `create_stdlib()` (path_sep, envGet, …).
+    /// Keeps the boxed handle so strings/objects from Path/Env/IO stay intact.
+    fn emit_stdlib_builtin_call(&mut self, fn_name: &str, args: &[HirExpr]) -> VirtualRegister {
+        let str_reg = self.lower_literal(&HirLiteral::String(fn_name.to_string()));
+        let name_handle = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_make_string", &[str_reg]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(name_handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
+        let count = handles.len() as i32;
+        let size = count.max(1) * 8;
+        let slot = self.alloc_stack_slot(size);
+        let base_off = -(slot + size);
+        let fp_reg = self.frame_pointer_reg();
+        for (i, h) in handles.iter().enumerate() {
             self.emit(MachineInstruction::Store {
                 dst: MachineOperand::Memory {
-                    base: MachineRegister::Virtual(ptr_reg),
-                    offset: 8,
+                    base: MachineRegister::Physical(fp_reg),
+                    offset: base_off + (i as i32 * 8),
                     index: None,
                 },
-                src: MachineOperand::Register(MachineRegister::Virtual(pay_reg)),
-                size: 8,
-            });
-        } else {
-            let zero_reg = self.func.alloc_vreg();
-            self.emit(MachineInstruction::Move {
-                dst: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
-                src: MachineOperand::Immediate(0),
-            });
-            self.emit(MachineInstruction::Store {
-                dst: MachineOperand::Memory {
-                    base: MachineRegister::Virtual(ptr_reg),
-                    offset: 8,
-                    index: None,
-                },
-                src: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
+                src: MachineOperand::Register(MachineRegister::Virtual(*h)),
                 size: 8,
             });
         }
-
-        ptr_reg
+        let ptr_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
+        });
+        self.emit(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Immediate((slot + size) as i64),
+        });
+        let count_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+            src: MachineOperand::Immediate(count as i64),
+        });
+        self.emit_call_with_args(
+            "aot_stdlib_builtin_call",
+            &[name_handle, ptr_reg, count_reg],
+        );
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out
     }
 
     pub fn fresh_label(&mut self, prefix: &str) -> String {
@@ -5551,6 +6002,7 @@ impl<'a> FunctionLoweringContext<'a> {
             | "aot_live_handles"
             | "aot_len"
             | "aot_unbox"
+            | "aot_unbox_int"
             | "aot_call_method"
             | "aot_instanceof"
             | "aot_contains"
@@ -6040,6 +6492,21 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 None
             }
+            HirExpr::MethodCall(target, method, _) if matches!(&**target, HirExpr::LoadVar(name) if matches!(name.as_str(), "std" | "Std" | "STD")) => {
+                if method == "bit_test" {
+                    Some(HirType::Bool)
+                } else {
+                    Some(HirType::Int)
+                }
+            }
+            HirExpr::MemberAccess(_, field)
+                if matches!(field.as_str(), "tag" | "__enum" | "__tag") =>
+            {
+                Some(HirType::String)
+            }
+            // Positional tuple fields `t.0` / `t.1` are raw ints after unbox;
+            // without this, `print(t.0)` treats 0 as a null handle.
+            HirExpr::MemberAccess(_, field) if field.parse::<i64>().is_ok() => Some(HirType::Int),
             HirExpr::MethodCall(target, method, _)
                 if matches!(&**target, HirExpr::LoadVar(name) if name == "Date")
                     && method == "now" =>
@@ -6047,6 +6514,23 @@ impl<'a> FunctionLoweringContext<'a> {
                 Some(HirType::Int)
             }
             HirExpr::MethodCall(_, method, _) if method == "toISOString" => Some(HirType::String),
+            // Primitive collection/string queries return raw ints after aot_unbox.
+            HirExpr::MethodCall(_, method, _)
+                if matches!(
+                    method.as_str(),
+                    "len" | "length" | "capacity" | "indexOf" | "lastIndexOf" | "charCodeAt"
+                ) =>
+            {
+                Some(HirType::Int)
+            }
+            HirExpr::MethodCall(_, method, _)
+                if matches!(
+                    method.as_str(),
+                    "startsWith" | "endsWith" | "includes" | "contains" | "isEmpty" | "is_empty"
+                ) =>
+            {
+                Some(HirType::Bool)
+            }
             HirExpr::MethodCall(_, method, _)
                 if matches!(
                     method.as_str(),
@@ -6109,6 +6593,14 @@ impl<'a> FunctionLoweringContext<'a> {
                         "concat" | "str_concat" | "str" | "string" | "String"
                     ) {
                         return Some(HirType::String);
+                    }
+                    // Free `len`/`capacity` return raw i64 (aot_len); without
+                    // this, print treats 0 as a null handle.
+                    if matches!(
+                        fn_name.as_str(),
+                        "len" | "length" | "capacity" | "metadata_size"
+                    ) {
+                        return Some(HirType::Int);
                     }
                 }
                 infer_hir_expr_type(expr)
@@ -6187,6 +6679,31 @@ impl<'a> FunctionLoweringContext<'a> {
                 | Some(HirType::BorrowImmut(t))
                 | Some(HirType::BorrowMut(t)) => Some(*t),
                 _ => infer_hir_expr_type(expr),
+            },
+            // Array/tuple indexing returns the element type as a raw unboxed
+            // scalar after `aot_unbox` (see HirExpr::Index lowering). Without
+            // this, `let a = arr[i]` records no type and `a == 16` wraps via
+            // `aot_wrap_ptr` → value-eq fails against Int handles.
+            HirExpr::Index(target, _) => match self.infer_expr_type(target) {
+                Some(HirType::Array(elem, _)) => Some(*elem),
+                Some(HirType::Tuple(elems)) => {
+                    // Prefer a concrete element type; `Tuple` of `Any` still
+                    // yields unboxed ints after `aot_unbox`, so default to Int
+                    // (avoids wrap_ptr / aot_value_add SEGV on `t[0] + 1`).
+                    let first = elems.first().cloned().unwrap_or(HirType::Any);
+                    if matches!(first, HirType::Any) {
+                        Some(HirType::Int)
+                    } else {
+                        Some(first)
+                    }
+                }
+                Some(HirType::Borrow(inner, _))
+                | Some(HirType::BorrowImmut(inner))
+                | Some(HirType::BorrowMut(inner)) => match *inner {
+                    HirType::Array(elem, _) => Some(*elem),
+                    other => Some(other),
+                },
+                other => other.or_else(|| infer_hir_expr_type(expr)),
             },
             other => infer_hir_expr_type(other),
         }
@@ -6446,9 +6963,38 @@ impl<'a> FunctionLoweringContext<'a> {
                 rhs: MachineOperand::Register(MachineRegister::Virtual(zero)),
                 size,
             });
-        } else {
+        } else if matches!(
+            self.infer_expr_type(expr),
+            Some(
+                HirType::Int
+                    | HirType::I64
+                    | HirType::I32
+                    | HirType::I16
+                    | HirType::I8
+                    | HirType::U64
+                    | HirType::U32
+                    | HirType::U16
+                    | HirType::U8
+                    | HirType::Char
+            )
+        ) {
+            // Known integer scalars are raw words.
             self.emit(MachineInstruction::Compare {
                 lhs: MachineOperand::Register(MachineRegister::Virtual(vreg)),
+                rhs: MachineOperand::Immediate(0),
+            });
+        } else {
+            // Bool (typed or not) and untyped method results may still be boxed
+            // handles; `!= 0` would treat every handle as true.
+            let handle = self.wrap_vreg_to_handle(expr, vreg);
+            self.emit_call_with_args("aot_to_bool", &[handle]);
+            let flag = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(flag)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            self.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(flag)),
                 rhs: MachineOperand::Immediate(0),
             });
         }
@@ -6465,10 +7011,15 @@ impl<'a> FunctionLoweringContext<'a> {
             Some(HirType::F32) => Some("aot_make_f32"),
             Some(HirType::Float | HirType::F64) => Some("aot_make_f64"),
             Some(HirType::String) => Some("aot_make_string"),
-            Some(HirType::Int | HirType::I8 | HirType::I16 | HirType::I32 | HirType::I64) => {
-                Some(self.signed_boxing_fn("aot_make_i64"))
-            }
-            Some(HirType::U8 | HirType::U16 | HirType::U32 | HirType::U64) => Some("aot_make_i64"),
+            Some(HirType::Int) => Some(self.signed_boxing_fn("aot_make_int")),
+            Some(HirType::I8) => Some("aot_make_i8"),
+            Some(HirType::I16) => Some("aot_make_i16"),
+            Some(HirType::I32) => Some(self.signed_boxing_fn("aot_make_i32")),
+            Some(HirType::I64) => Some(self.signed_boxing_fn("aot_make_i64")),
+            Some(HirType::U8) => Some("aot_make_u8"),
+            Some(HirType::U16) => Some("aot_make_u16"),
+            Some(HirType::U32) => Some("aot_make_u32"),
+            Some(HirType::U64) => Some("aot_make_u64"),
             _ => {
                 if self.func.vreg_class(vreg) == RegisterClass::Float {
                     Some("aot_make_f64")
@@ -6672,6 +7223,20 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    fn block_is_terminated(&self) -> bool {
+        self.func
+            .blocks
+            .iter()
+            .find(|b| b.id == self.current_block_id)
+            .and_then(|b| b.instructions.last())
+            .is_some_and(|last| {
+                matches!(
+                    last,
+                    MachineInstruction::Return | MachineInstruction::Branch { .. }
+                )
+            })
+    }
+
     /// Convert any expression into a runtime handle (for composite values or typed runtime storage).
     pub fn lower_to_handle(&mut self, expr: &HirExpr) -> VirtualRegister {
         self.lower_to_handle_with_type(expr, None)
@@ -6724,7 +7289,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 HirType::Int => {
                     let vreg = self.lower_expression(expr);
                     let out = self.func.alloc_vreg();
-                    self.emit_call_with_args(self.signed_boxing_fn("aot_make_i64"), &[vreg]);
+                    self.emit_call_with_args(self.signed_boxing_fn("aot_make_int"), &[vreg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out)),
                         src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
@@ -6871,7 +7436,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             dst: MachineOperand::Register(MachineRegister::Virtual(arg_reg)),
                             src: MachineOperand::Immediate(*n),
                         });
-                        self.emit_call_with_args(self.signed_boxing_fn("aot_make_i64"), &[arg_reg]);
+                        self.emit_call_with_args(self.signed_boxing_fn("aot_make_int"), &[arg_reg]);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_handle)),
                             src: MachineOperand::Register(MachineRegister::Physical(
@@ -7123,7 +7688,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         HirType::Int => {
                             let out = self.func.alloc_vreg();
                             self.emit_call_with_args(
-                                self.signed_boxing_fn("aot_make_i64"),
+                                self.signed_boxing_fn("aot_make_int"),
                                 &[val_reg],
                             );
                             self.emit(MachineInstruction::Move {
@@ -7257,8 +7822,13 @@ impl<'a> FunctionLoweringContext<'a> {
             | HirExpr::ArrayLiteral(_)
             | HirExpr::TupleLiteral(_)
             | HirExpr::SetLiteral(_)
-            | HirExpr::DictLiteral(_)
-            | HirExpr::MemberAccess(..) => self.lower_expression(expr),
+            | HirExpr::DictLiteral(_) => self.lower_expression(expr),
+            // Field loads may return raw unboxed ints (`t.0`); wrap so
+            // `assert_eq(t.0, 0)` does not pass a bare 0 into unpack→Null.
+            HirExpr::MemberAccess(..) => {
+                let value = self.lower_expression(expr);
+                self.wrap_vreg_to_handle(expr, value)
+            }
             HirExpr::Index(target, index_expr) => {
                 if self.is_raw_pointer_expr(target) {
                     return self.lower_expression(expr);
@@ -7439,6 +8009,21 @@ impl<'a> FunctionLoweringContext<'a> {
                 {
                     self.thread_handles.insert(name.clone());
                 }
+                // `let h = thread.spawn(...)` — track for `h.join()`.
+                if let Some(HirExpr::MethodCall(target, method, _)) = init
+                    && matches!(method.as_str(), "spawn" | "spawn_named")
+                    && matches!(
+                        target.as_ref(),
+                        HirExpr::LoadVar(n)
+                            if self
+                                .scope
+                                .stdlib_aliases
+                                .get(n)
+                                .is_some_and(|m| *m == NativeStdlibModule::Thread)
+                    )
+                {
+                    self.thread_handles.insert(name.clone());
+                }
                 if *is_atomic {
                     self.atomic_locals.insert(name.clone());
                 }
@@ -7514,7 +8099,22 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirStmt::Assign { target, value, .. } => match target {
                 HirExpr::LoadVar(name) => {
-                    if matches!(value, HirExpr::Spawn(_)) {
+                    let is_thread_spawn = matches!(value, HirExpr::Spawn(_))
+                        || matches!(
+                            value,
+                            HirExpr::MethodCall(t, m, _)
+                                if matches!(m.as_str(), "spawn" | "spawn_named")
+                                    && matches!(
+                                        t.as_ref(),
+                                        HirExpr::LoadVar(n)
+                                            if self
+                                                .scope
+                                                .stdlib_aliases
+                                                .get(n)
+                                                .is_some_and(|m| *m == NativeStdlibModule::Thread)
+                                    )
+                        );
+                    if is_thread_spawn {
                         self.thread_handles.insert(name.clone());
                     } else {
                         self.thread_handles.remove(name);
@@ -8015,9 +8615,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.run_defers_down_to(then_defer_mark);
 
                 if let Some(else_b) = else_branch {
-                    self.emit(MachineInstruction::Branch {
-                        target: end_lbl.clone(),
-                    });
+                    // Skip if then already terminated (e.g. `return`); emitting
+                    // another Branch into a sealed block is ignored and used to
+                    // leave `end_if` without a predecessor from else-only paths.
+                    if !self.block_is_terminated() {
+                        self.emit(MachineInstruction::Branch {
+                            target: end_lbl.clone(),
+                        });
+                    }
 
                     // Start else block
                     let else_id = self.func.create_block(&else_lbl);
@@ -8025,6 +8630,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     let else_defer_mark = self.defer_stack.len();
                     self.lower_statement(else_b);
                     self.run_defers_down_to(else_defer_mark);
+                    // Nested if/else as the last stmt in `else` leaves current
+                    // on the nested `end_if`. Always jump to the outer join so
+                    // `while` bodies continue after `if (c) { return } else { if … }`.
+                    if !self.block_is_terminated() {
+                        self.emit(MachineInstruction::Branch {
+                            target: end_lbl.clone(),
+                        });
+                    }
                 }
 
                 // Start end block
@@ -8663,9 +9276,15 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     HirLiteral::Null => {
+                        // Must be a tagged Null handle (`aot_make_null`), not
+                        // raw 0 — otherwise `cur == null` fails when `cur` is a
+                        // real Null from HashMap.get and `null` wraps to Int(0).
+                        self.emit_call_with_args("aot_make_null", &[]);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Immediate(0),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
                         });
                     }
                     other => {
@@ -8677,6 +9296,23 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::LoadVar(name) => {
+                // Parser may emit Variable("super") / Variable("this") instead of
+                // HirExpr::{Super,This}; treat both as the method receiver.
+                if name == "this" || name == "super" {
+                    let out_reg = self.func.alloc_vreg();
+                    if let Some((slot, _)) = self.local_vars.get("this").cloned() {
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::StackSlot(slot),
+                        });
+                    } else {
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Immediate(0),
+                        });
+                    }
+                    return out_reg;
+                }
                 if let Some((sym, ty, is_tls)) = self.global_for(name) {
                     return self.emit_global_load(&sym, is_float_type(ty.as_ref()), is_tls);
                 }
@@ -8717,8 +9353,8 @@ impl<'a> FunctionLoweringContext<'a> {
                         },
                         size: word_bytes,
                     });
-                } else if let Some(&(tag, _)) = self.variant_tags.get(name) {
-                    return self.emit_construct_enum(tag, None);
+                } else if self.variant_tags.contains_key(name) {
+                    return self.emit_construct_enum(name, None);
                 } else if self.check_capture(name) {
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -8790,6 +9426,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     && let Some(init_sym) = stdlib_module_init_symbol(stdlib_mod)
                 {
                     self.emit_call_with_args(init_sym, &[]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
+                } else if name == "JSON" {
+                    // Mirror interpreter: JSON is a seeded global, no import required.
+                    self.emit_call_with_args("adesh_std_json_module", &[]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
@@ -9216,10 +9862,32 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::MemberAccess(target, field_name) => {
+                // `.len` / `.length` / `.capacity` are raw i64 queries; go through
+                // `aot_len` so we never print a boxed handle id.
+                if matches!(
+                    field_name.as_str(),
+                    "len" | "length" | "capacity" | "metadata_size"
+                ) {
+                    let target_handle = self.lower_to_handle(target);
+                    let helper = match field_name.as_str() {
+                        "capacity" => "aot_capacity",
+                        "metadata_size" => "aot_metadata_size",
+                        _ => "aot_len",
+                    };
+                    self.emit_call_with_args(helper, &[target_handle]);
+                    let out_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
+                }
                 if let HirExpr::LoadVar(name) = &**target {
                     let qualified = format!("{}::{}", name, field_name);
-                    if let Some(&(tag, _)) = self.variant_tags.get(&qualified) {
-                        return self.emit_construct_enum(tag, None);
+                    if self.variant_tags.contains_key(&qualified) {
+                        return self.emit_construct_enum(&qualified, None);
                     }
                     // Phase 18: packed ≤16-byte POD return (e.g. libc div_t /
                     // lldiv_t). ≤8 bytes live packed in the local; 9–16 bytes
@@ -9298,6 +9966,32 @@ impl<'a> FunctionLoweringContext<'a> {
                             ));
                         }
                     }
+                }
+                // Tuple / array positional fields: `t.0`, `t.1` → index access.
+                if let Ok(idx) = field_name.parse::<i64>() {
+                    let target_handle = self.lower_to_handle(target);
+                    let idx_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(idx_reg)),
+                        src: MachineOperand::Immediate(idx),
+                    });
+                    self.emit_call_with_args("aot_get_index", &[target_handle, idx_reg]);
+                    let boxed = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    self.emit_call_with_args("aot_unbox", &[boxed]);
+                    let out_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
                 }
                 let target_reg = self.lower_expression(target);
                 let str_idx = self.module.add_string(field_name);
@@ -9409,8 +10103,31 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirExpr::MethodCall(target, method_name, args) => {
                 let out_reg = self.func.alloc_vreg();
+                if Self::is_super_expr(target) {
+                    if let Some(reg) = self.lower_super_call(method_name, args) {
+                        return reg;
+                    }
+                }
                 if let HirExpr::LoadVar(name) = &**target {
+                    // Interpreter-seeded `std` bit-intrinsic namespace.
+                    if matches!(name.as_str(), "std" | "Std" | "STD") {
+                        return self.emit_std_intrinsic_call(method_name, args);
+                    }
                     if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
+                        // Native OS-thread spawn/join (closures are not AST NativeFns).
+                        if stdlib_mod == NativeStdlibModule::Thread
+                            && matches!(method_name.as_str(), "spawn" | "spawn_named")
+                        {
+                            let callable = if method_name == "spawn_named" && args.len() >= 2 {
+                                &args[1]
+                            } else if let Some(c) = args.first() {
+                                c
+                            } else {
+                                self.unsupported("thread.spawn expects a callable");
+                                return out_reg;
+                            };
+                            return self.emit_native_thread_spawn(callable);
+                        }
                         let is_async_ns = self.scope.async_stdlib_aliases.contains(name);
                         if is_async_ns {
                             if let Some(spec) =
@@ -9419,27 +10136,19 @@ impl<'a> FunctionLoweringContext<'a> {
                                 return self.emit_stdlib_call(spec, args);
                             }
                             if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                                let target_handle = self.lower_to_handle(target);
-                                let handles = args
-                                    .iter()
-                                    .map(|a| self.lower_to_handle(a))
-                                    .collect::<Vec<_>>();
-                                return self.emit_runtime_method_call(
-                                    target_handle,
+                                return self.emit_stdlib_ns_method_call(
+                                    stdlib_mod,
+                                    target,
                                     method_name,
-                                    &handles,
+                                    args,
                                 );
                             }
                         } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                            let target_handle = self.lower_to_handle(target);
-                            let handles = args
-                                .iter()
-                                .map(|a| self.lower_to_handle(a))
-                                .collect::<Vec<_>>();
-                            return self.emit_runtime_method_call(
-                                target_handle,
+                            return self.emit_stdlib_ns_method_call(
+                                stdlib_mod,
+                                target,
                                 method_name,
-                                &handles,
+                                args,
                             );
                         } else if let Some(spec) =
                             self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
@@ -9461,6 +10170,27 @@ impl<'a> FunctionLoweringContext<'a> {
                             });
                             return out_reg;
                         }
+                    }
+                    // Interpreter installs JSON as a bare global (no import).
+                    if name == "JSON" {
+                        self.emit_call_with_args("adesh_std_json_module", &[]);
+                        let target_handle = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(target_handle)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        let handles = args
+                            .iter()
+                            .map(|a| self.lower_to_handle(a))
+                            .collect::<Vec<_>>();
+                        return self.emit_runtime_method_call_ex(
+                            target_handle,
+                            method_name,
+                            &handles,
+                            false,
+                        );
                     }
                     if name == "Date" && method_name == "now" {
                         self.emit_call_with_args("aot_date_now", &[]);
@@ -9499,22 +10229,40 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                         return res_reg;
                     }
-                    let qualified = format!("{}::{}", name, method_name);
-                    if let Some(&(tag, _)) = self.variant_tags.get(&qualified) {
-                        if args.len() > 1 {
-                            self.unsupported(format!(
-                                "enum variant `{qualified}` constructed with {} payload arguments; only single-payload variants are supported in the native backend",
-                                args.len()
-                            ));
+                    // Inlined .adesh stdlibs expose classes as namespaces
+                    // (`Path.new`, `Duration.zero`, …). There is no runtime
+                    // value for the class name — call `Class_method` directly.
+                    let is_class_ns = self.scope.class_parents.contains_key(name)
+                        || self.scope.class_fields.contains_key(name)
+                        || self
+                            .scope
+                            .method_owners
+                            .get(method_name)
+                            .map(|owners| owners.iter().any(|o| o == name))
+                            .unwrap_or(false);
+                    if is_class_ns {
+                        let symbol = format!("{name}_{method_name}");
+                        let mut arg_regs = Vec::new();
+                        for arg in args {
+                            // Static methods frequently take/return strings and
+                            // objects; pass handles so Path/Time stay boxed.
+                            arg_regs.push(self.lower_to_handle(arg));
                         }
+                        self.emit_call_with_args(&symbol, &arg_regs);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                self.return_reg(),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    let qualified = format!("{}::{}", name, method_name);
+                    if self.variant_tags.contains_key(&qualified) {
                         let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                        let payload_reg = if !args.is_empty() {
-                            Some(self.lower_expression(&args[0]))
-                        } else {
-                            None
-                        };
+                        let payload_reg = self.emit_enum_payload_handle(args);
                         self.current_let_non_escaping = saved_non_esc;
-                        return self.emit_construct_enum(tag, payload_reg);
+                        return self.emit_construct_enum(&qualified, payload_reg);
                     }
                     if name == "input" && (method_name == "mock" || method_name == "play") {
                         let handle = if !args.is_empty() {
@@ -9630,6 +10378,74 @@ impl<'a> FunctionLoweringContext<'a> {
                     return out_reg;
                 }
 
+                // Native closure higher-order array ops (stubs in runtime_filter/map
+                // would otherwise return the original array / seed unchanged).
+                if matches!(method_name.as_str(), "filter" | "map") && args.len() == 1 {
+                    let target_handle = self.lower_to_handle(target);
+                    let cb_reg = self.lower_expression(&args[0]);
+                    let helper = if method_name == "filter" {
+                        "aot_array_filter"
+                    } else {
+                        "aot_array_map"
+                    };
+                    self.emit_call_with_args(helper, &[target_handle, cb_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
+                }
+                if method_name == "reduce" && args.len() == 2 {
+                    let target_handle = self.lower_to_handle(target);
+                    let cb_reg = self.lower_expression(&args[0]);
+                    let init_handle = self.lower_to_handle(&args[1]);
+                    self.emit_call_with_args(
+                        "aot_array_reduce",
+                        &[target_handle, cb_reg, init_handle],
+                    );
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    self.emit_call_with_args("aot_unbox", &[out_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
+                }
+
+                // Fast path: collection/string length helpers return a raw i64
+                // from `aot_len`/`aot_capacity` (same as free-function `len(x)`).
+                // Avoids the aot_call_method → stdlib Number/Float round-trip.
+                if args.is_empty()
+                    && matches!(
+                        method_name.as_str(),
+                        "len" | "length" | "capacity" | "metadata_size"
+                    )
+                {
+                    let target_handle = self.lower_to_handle(target);
+                    let helper = match method_name.as_str() {
+                        "capacity" => "aot_capacity",
+                        "metadata_size" => "aot_metadata_size",
+                        _ => "aot_len",
+                    };
+                    self.emit_call_with_args(helper, &[target_handle]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
+                }
+
                 if (method_name == "strong_count" || method_name == "weak_count")
                     && args.is_empty()
                     && matches!(
@@ -9644,6 +10460,23 @@ impl<'a> FunctionLoweringContext<'a> {
                         "adesh_rt_arc_weak_count"
                     };
                     self.emit_call_with_args(helper, &[target_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+                    });
+                    return out_reg;
+                }
+
+                // `h.join()` after `thread.spawn` / language `spawn`.
+                if method_name == "join"
+                    && args.is_empty()
+                    && matches!(
+                        target.as_ref(),
+                        HirExpr::LoadVar(n) if self.thread_handles.contains(n)
+                    )
+                {
+                    let handle_reg = self.lower_expression(target);
+                    self.emit_call_with_args("adesh_thread_join", &[handle_reg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
@@ -10457,11 +11290,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 if matches!(
                     op,
                     BinOp::Eq | BinOp::StrictEq | BinOp::Ne | BinOp::StrictNe
-                ) && (matches!(self.infer_expr_type(lhs), Some(HirType::String))
-                    || matches!(self.infer_expr_type(rhs), Some(HirType::String)))
-                {
-                    // Strings may be literal C pointers or runtime handles, so
-                    // pointer identity is not string equality.
+                ) {
+                    // Always use value equality (handles, strings, numeric
+                    // variants). Raw machine Compare mis-handles array-element
+                    // loads vs typed params (`16 == 16` → false when one side
+                    // is still a tagged handle word).
                     let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                     let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
                     self.emit_call_with_args("aot_value_eq", &[l_h, r_h]);
@@ -10482,11 +11315,39 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 match op {
                     BinOp::Add => {
-                        let l_is_str = matches!(self.infer_expr_type(lhs), Some(HirType::String));
-                        let r_is_str = matches!(self.infer_expr_type(rhs), Some(HirType::String));
+                        let l_ty = self.infer_expr_type(lhs);
+                        let r_ty = self.infer_expr_type(rhs);
+                        let l_is_str = matches!(l_ty, Some(HirType::String));
+                        let r_is_str = matches!(r_ty, Some(HirType::String));
+                        let is_num = |t: &Option<HirType>| {
+                            matches!(
+                                t,
+                                Some(
+                                    HirType::Int
+                                        | HirType::I64
+                                        | HirType::I32
+                                        | HirType::I16
+                                        | HirType::I8
+                                        | HirType::U64
+                                        | HirType::U32
+                                        | HirType::U16
+                                        | HirType::U8
+                                        | HirType::Float
+                                        | HirType::F64
+                                        | HirType::F32
+                                        | HirType::Bool
+                                        | HirType::Char
+                                )
+                            )
+                        };
+                        // Field loads / untyped temps often have no HirType; the
+                        // interpreter still concatenates when either side is a
+                        // string. Prefer machine add when either side is a known
+                        // numeric (so `i + 1` in untyped loops stays a raw int —
+                        // boxing via aot_value_add broke `while (i < end)` after
+                        // the first increment). Use dynamic add only when both
+                        // sides are untyped (may be string or number at runtime).
                         if l_is_str || r_is_str {
-                            // Build handles from the already-lowered operands
-                            // (re-lowering would run side effects twice).
                             let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                             let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
                             self.emit_call_with_args("aot_string_concat_cstr", &[l_h, r_h]);
@@ -10496,10 +11357,29 @@ impl<'a> FunctionLoweringContext<'a> {
                                     PhysicalRegister(0),
                                 )),
                             });
-                        } else {
+                        } else if is_num(&l_ty) || is_num(&r_ty) {
                             self.emit(MachineInstruction::Add {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                                 src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                        } else {
+                            let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
+                            let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
+                            self.emit_call_with_args("aot_value_add", &[l_h, r_h]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                            // Int/bool results must be raw words for later
+                            // Compare/Add; strings remain tagged handles.
+                            self.emit_call_with_args("aot_unbox", &[out_reg]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
                             });
                         }
                     }
@@ -10895,6 +11775,17 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     UnaryOp::Not => {
+                        // Operand may still be a boxed Bool/Null handle (field
+                        // loads, untyped calls). Normalize through aot_to_bool
+                        // before XOR so `!false` is never a tagged handle.
+                        let handle = self.wrap_vreg_to_handle(inner, in_reg);
+                        self.emit_call_with_args("aot_to_bool", &[handle]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
                         self.emit(MachineInstruction::Xor {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Immediate(1),
@@ -10921,6 +11812,19 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Call(callee, args, _) => {
                 let out_reg = self.func.alloc_vreg();
 
+                // Constructor chaining: `super(args)` inside a subclass ctor.
+                if Self::is_super_expr(callee) {
+                    if let Some(reg) = self.lower_super_call("__ctor__", args) {
+                        return reg;
+                    }
+                    self.unsupported("`super(...)` outside a subclass constructor");
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    return out_reg;
+                }
+
                 if let HirExpr::MemberAccess(target, method_name) = &**callee {
                     if let HirExpr::LoadVar(name) = &**target {
                         if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
@@ -10932,27 +11836,19 @@ impl<'a> FunctionLoweringContext<'a> {
                                     return self.emit_stdlib_call(spec, args);
                                 }
                                 if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                                    let target_handle = self.lower_to_handle(target);
-                                    let handles = args
-                                        .iter()
-                                        .map(|a| self.lower_to_handle(a))
-                                        .collect::<Vec<_>>();
-                                    return self.emit_runtime_method_call(
-                                        target_handle,
+                                    return self.emit_stdlib_ns_method_call(
+                                        stdlib_mod,
+                                        target,
                                         method_name,
-                                        &handles,
+                                        args,
                                     );
                                 }
                             } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                                let target_handle = self.lower_to_handle(target);
-                                let handles = args
-                                    .iter()
-                                    .map(|a| self.lower_to_handle(a))
-                                    .collect::<Vec<_>>();
-                                return self.emit_runtime_method_call(
-                                    target_handle,
+                                return self.emit_stdlib_ns_method_call(
+                                    stdlib_mod,
+                                    target,
                                     method_name,
-                                    &handles,
+                                    args,
                                 );
                             } else if let Some(spec) =
                                 self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
@@ -10968,22 +11864,34 @@ impl<'a> FunctionLoweringContext<'a> {
                             });
                             return out_reg;
                         }
+                        if name == "JSON" {
+                            self.emit_call_with_args("adesh_std_json_module", &[]);
+                            let target_handle = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(
+                                    target_handle,
+                                )),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                            let handles = args
+                                .iter()
+                                .map(|a| self.lower_to_handle(a))
+                                .collect::<Vec<_>>();
+                            return self.emit_runtime_method_call_ex(
+                                target_handle,
+                                method_name,
+                                &handles,
+                                false,
+                            );
+                        }
                         let qualified = format!("{}::{}", name, method_name);
-                        if let Some(&(tag, _)) = self.variant_tags.get(&qualified) {
-                            if args.len() > 1 {
-                                self.unsupported(format!(
-                                    "enum variant `{qualified}` constructed with {} payload arguments; only single-payload variants are supported in the native backend",
-                                    args.len()
-                                ));
-                            }
+                        if self.variant_tags.contains_key(&qualified) {
                             let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                            let payload_reg = if !args.is_empty() {
-                                Some(self.lower_expression(&args[0]))
-                            } else {
-                                None
-                            };
+                            let payload_reg = self.emit_enum_payload_handle(args);
                             self.current_let_non_escaping = saved_non_esc;
-                            return self.emit_construct_enum(tag, payload_reg);
+                            return self.emit_construct_enum(&qualified, payload_reg);
                         }
                     }
                 }
@@ -11074,21 +11982,11 @@ impl<'a> FunctionLoweringContext<'a> {
                         let target = self.lower_to_handle(&HirExpr::Literal(HirLiteral::Null));
                         return self.emit_runtime_method_call(target, "__new_date", &handles);
                     }
-                    if let Some(&(tag, _)) = self.variant_tags.get(fn_name) {
-                        if args.len() > 1 {
-                            self.unsupported(format!(
-                                "enum variant `{fn_name}` constructed with {} payload arguments; only single-payload variants are supported in the native backend",
-                                args.len()
-                            ));
-                        }
+                    if self.variant_tags.contains_key(fn_name) {
                         let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                        let payload_reg = if !args.is_empty() {
-                            Some(self.lower_expression(&args[0]))
-                        } else {
-                            None
-                        };
+                        let payload_reg = self.emit_enum_payload_handle(args);
                         self.current_let_non_escaping = saved_non_esc;
-                        return self.emit_construct_enum(tag, payload_reg);
+                        return self.emit_construct_enum(fn_name, payload_reg);
                     }
                     // The parser desugars the `alloc`/`free` unary builtins
                     // into calls to `__alloc`/`__free`. Phase 19 routes them
@@ -11337,6 +12235,67 @@ impl<'a> FunctionLoweringContext<'a> {
                     if (fn_name == "len" || fn_name == "length") && !args.is_empty() {
                         let handle = self.lower_to_handle(&args[0]);
                         self.emit_call_with_args("aot_len", &[handle]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    if matches!(fn_name.as_str(), "first" | "last") && args.len() == 1 {
+                        let handle = self.lower_to_handle(&args[0]);
+                        let helper = if fn_name == "first" {
+                            "aot_first"
+                        } else {
+                            "aot_last"
+                        };
+                        self.emit_call_with_args(helper, &[handle]);
+                        // aot_first/last return boxed handles; unbox scalars.
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        self.emit_call_with_args("aot_unbox", &[out_reg]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    // Free-function array ops return a *new* handle (no receiver
+                    // mutation). Method form `arr.push(x)` still mutates in place.
+                    if matches!(fn_name.as_str(), "push" | "append") && args.len() == 2 {
+                        let arr = self.lower_to_handle(&args[0]);
+                        let val = self.lower_to_handle(&args[1]);
+                        self.emit_call_with_args("aot_push", &[arr, val]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    if fn_name == "pop" && args.len() == 1 {
+                        let arr = self.lower_to_handle(&args[0]);
+                        self.emit_call_with_args("aot_pop", &[arr]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    if fn_name == "extend" && args.len() == 2 {
+                        let arr = self.lower_to_handle(&args[0]);
+                        let other = self.lower_to_handle(&args[1]);
+                        self.emit_call_with_args("aot_extend", &[arr, other]);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(
@@ -11818,6 +12777,25 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                 }
 
+                // Free functions registered in create_stdlib() (path_sep, envGet,
+                // io_stdout_write, args, argc, …) — used heavily by inlined
+                // .adesh stdlibs. Module-level `let args = Env.arguments()`
+                // must NOT suppress this path (that emitted Symbol("args") →
+                // UnresolvedSymbol). Locals / captures / Function-typed
+                // bindings still take the value-call path below.
+                if let HirExpr::LoadVar(fn_name) = &**callee {
+                    let is_value_or_fn = self.fn_signatures.contains_key(fn_name)
+                        || self.rest_functions.contains_key(fn_name)
+                        || self.local_vars.contains_key(fn_name)
+                        || self.captured_vars.contains_key(fn_name)
+                        || self.param_names.contains(fn_name)
+                        || self.module.functions.iter().any(|f| f.name == *fn_name)
+                        || matches!(self.var_type(fn_name), Some(HirType::Function(..)));
+                    if !is_value_or_fn {
+                        return self.emit_stdlib_builtin_call(fn_name, args);
+                    }
+                }
+
                 // General function call (direct or indirect)
                 let ret_ty_opt = if let HirExpr::LoadVar(fn_name) = &**callee {
                     self.fn_signatures
@@ -12062,7 +13040,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     0
                 };
                 if let HirExpr::LoadVar(target_sym) = &**callee {
-                    if self.local_vars.contains_key(target_sym) {
+                    // Indirect when the callee is a local / parameter / capture
+                    // (higher-order `f(x)` / nested `g(x)`). Only fall back to a
+                    // direct symbol call for known module functions.
+                    let is_value_callee = self.local_vars.contains_key(target_sym)
+                        || self.captured_vars.contains_key(target_sym)
+                        || self.param_names.contains(target_sym)
+                        || matches!(self.var_type(target_sym), Some(HirType::Function(..)));
+                    if is_value_callee {
                         let callee_reg = self.lower_expression(callee);
                         self.emit_indirect_call_with_args(callee_reg, &arg_regs);
                     } else {
@@ -12228,6 +13213,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 dict_handle
             }
             HirExpr::NewInstance(cls_name, args) => {
+                // `new IO.MemoryWriter()` → construct bare `MemoryWriter` (HIR
+                // class / ctor names from the inlined IO.adesh module).
+                let cls_name = self.resolve_instance_class_name(cls_name);
+                let cls_name = cls_name.as_str();
                 if cls_name == "Date" {
                     let handles = args
                         .iter()
@@ -12236,7 +13225,27 @@ impl<'a> FunctionLoweringContext<'a> {
                     let target = self.lower_to_handle(&HirExpr::Literal(HirLiteral::Null));
                     return self.emit_runtime_method_call(target, "__new_date", &handles);
                 }
+                // `new Enum.Variant(...)` → same object shape as `Enum.Variant(...)`.
+                let enum_key = if self.variant_tags.contains_key(cls_name) {
+                    Some(cls_name.to_string())
+                } else if let Some((e, v)) = cls_name.split_once('.') {
+                    let qualified = format!("{e}::{v}");
+                    if self.variant_tags.contains_key(&qualified) {
+                        Some(qualified)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(key) = enum_key {
+                    let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
+                    let payload = self.emit_enum_payload_handle(args);
+                    self.current_let_non_escaping = saved_non_esc;
+                    return self.emit_construct_enum(&key, payload);
+                }
                 let has_user_class = self.scope.class_parents.contains_key(cls_name)
+                    || self.scope.class_fields.contains_key(cls_name)
                     || self.module.functions.iter().any(|f| {
                         f.name == format!("{cls_name}_init")
                             || f.name == format!("{cls_name}_constructor")
@@ -12244,7 +13253,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             || f.name == format!("{cls_name}_{cls_name}")
                     });
                 if !has_user_class && is_builtin_net_or_url_class(cls_name) {
-                    let str_reg = self.lower_literal(&HirLiteral::String(cls_name.clone()));
+                    let str_reg = self.lower_literal(&HirLiteral::String(cls_name.to_string()));
                     let cls_handle = self.func.alloc_vreg();
                     self.emit_call_with_args("aot_make_string", &[str_reg]);
                     self.emit(MachineInstruction::Move {
@@ -12271,14 +13280,62 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
-                let cls_reg = self.lower_literal(&HirLiteral::String(cls_name.clone()));
+                let cls_reg = self.lower_literal(&HirLiteral::String(cls_name.to_string()));
                 self.emit_call_with_args("aot_set_class_tag", &[obj_handle, cls_reg]);
+                // Apply class field defaults before the constructor body runs,
+                // matching interpreter ClassDecl field initialization.
+                if let Some(fields) = self.scope.class_fields.get(cls_name).cloned() {
+                    for (fname, init) in fields {
+                        let val_handle = if let Some(init_expr) = init {
+                            self.lower_to_handle(&init_expr)
+                        } else {
+                            let zero = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+                                src: MachineOperand::Immediate(0),
+                            });
+                            zero
+                        };
+                        let str_idx = self.module.add_string(&fname);
+                        let sym_name = format!("__str_{}", str_idx);
+                        let str_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(str_reg)),
+                            src: MachineOperand::Symbol(sym_name),
+                        });
+                        self.emit_call_with_args(
+                            "aot_set_field_str",
+                            &[obj_handle, str_reg, val_handle],
+                        );
+                    }
+                }
                 let mut arg_regs = vec![obj_handle];
                 for arg in args {
-                    let r = if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
-                        self.lower_to_handle(arg)
-                    } else {
-                        self.lower_expression(arg)
+                    let r = match self.infer_expr_type(arg) {
+                        Some(HirType::String | HirType::Float | HirType::F64 | HirType::F32) => {
+                            self.lower_to_handle(arg)
+                        }
+                        Some(
+                            HirType::Int
+                            | HirType::I64
+                            | HirType::I32
+                            | HirType::I16
+                            | HirType::I8
+                            | HirType::U64
+                            | HirType::U32
+                            | HirType::U16
+                            | HirType::U8
+                            | HirType::Bool
+                            | HirType::Char,
+                        ) => self.lower_expression(arg),
+                        _ => {
+                            let v = self.lower_expression(arg);
+                            if self.func.vreg_class(v) == RegisterClass::Float {
+                                self.wrap_vreg_to_handle(arg, v)
+                            } else {
+                                v
+                            }
+                        }
                     };
                     arg_regs.push(r);
                 }
@@ -14383,6 +15440,13 @@ fn lower_hir_function_inner(
             }
             ctx.declare_local(bind_name, off, p_ty.clone());
             ctx.param_names.insert(bind_name.to_string());
+            // Adesh constructors/methods accept both `this` and `self` in
+            // source; HIR keeps whichever the author wrote, while class
+            // lowering always names the receiver parameter `this`.
+            if bind_name == "this" && !ctx.local_vars.contains_key("self") {
+                ctx.declare_local("self", off, p_ty.clone());
+                ctx.param_names.insert("self".to_string());
+            }
             loc_idx += 1;
         }
 
@@ -14531,6 +15595,7 @@ fn collect_class_info(
     stmts: &[HirStmt],
     parents: &mut HashMap<String, String>,
     owners: &mut HashMap<String, Vec<String>>,
+    fields: &mut HashMap<String, Vec<(String, Option<HirExpr>)>>,
 ) {
     for s in stmts {
         match s {
@@ -14538,6 +15603,7 @@ fn collect_class_info(
                 if let Some(parent) = &cls.extends {
                     parents.insert(cls.name.clone(), parent.clone());
                 }
+                fields.insert(cls.name.clone(), cls.fields.clone());
                 for m in &cls.methods {
                     owners
                         .entry(m.name.clone())
@@ -14553,7 +15619,7 @@ fn collect_class_info(
                         .push(target.clone());
                 }
             }
-            HirStmt::Block(inner) => collect_class_info(inner, parents, owners),
+            HirStmt::Block(inner) => collect_class_info(inner, parents, owners, fields),
             _ => {}
         }
     }
@@ -15116,6 +16182,26 @@ fn load_imported_module_hir(src: &str, file_path: &Path) -> Result<HirModule, St
     Ok(hir)
 }
 
+/// Load a shipped `.adesh` stdlib the same way Cranelift does: decorator
+/// phases + HIR, but without RAII rewrite / memory-safety gates that reject
+/// long-standing stdlib sources the interpreter already executes.
+fn load_embedded_stdlib_hir(src: &str, canon: &str) -> Result<HirModule, String> {
+    use crate::parsing::hir_lower::ast_to_hir;
+    use crate::parsing::lexer::Lexer;
+    use crate::parsing::parser::Parser;
+
+    let tokens = Lexer::new(src)
+        .tokenize()
+        .map_err(|e| format!("lex failed: {e:?}"))?;
+    let mut parser = Parser::new(tokens, Some(canon.to_string()));
+    let mut ast = parser
+        .parse_program()
+        .map_err(|e| format!("parse failed: {e:?}"))?;
+    crate::parsing::decorator_compile::execute_compile_time_phases(&mut ast)
+        .map_err(|e| format!("decorator phase failed: {e:?}"))?;
+    ast_to_hir(&ast, false).map_err(|e| format!("HIR lowering failed: {e:?}"))
+}
+
 /// True when `stmt` is solely `main();` / `main()` — the common script trailer
 /// that must not be inlined into the body of `fn main` itself.
 fn is_bare_main_invocation(stmt: &HirStmt) -> bool {
@@ -15153,6 +16239,67 @@ fn resolve_hir_module_imports(
             } => {
                 match classify_stdlib_module(path) {
                     Ok(Some(stdlib_mod)) => {
+                        if let Some((canon, src)) = embedded_stdlib_adesh(stdlib_mod) {
+                            let synth = PathBuf::from(format!("/__adesh_stdlib__/{canon}.adesh"));
+                            if visited.insert(synth.clone()) {
+                                match load_embedded_stdlib_hir(src, canon) {
+                                    Ok(mut imported_hir) => {
+                                        resolve_hir_module_imports(
+                                            &mut imported_hir,
+                                            None,
+                                            module_aliases,
+                                            stdlib_aliases,
+                                            async_stdlib_aliases,
+                                            stdlib_named_fns,
+                                            oop_named_members,
+                                            diagnostics,
+                                            visited,
+                                        );
+                                        let class_names: HashSet<String> = imported_hir
+                                            .classes
+                                            .iter()
+                                            .map(|c| c.name.clone())
+                                            .collect();
+                                        // When `import Path` aliases the class itself,
+                                        // static methods (`Path.new`) resolve via the
+                                        // class — do not also mark it a module alias
+                                        // (that would call the wrong bare `new`).
+                                        if !class_names.contains(alias) {
+                                            module_aliases.insert(alias.clone());
+                                        }
+                                        // Path.adesh uses bare `fs.exists` — inject the
+                                        // FS NativeFn namespace like the interpreter does.
+                                        if matches!(
+                                            stdlib_mod,
+                                            NativeStdlibModule::Path | NativeStdlibModule::Env
+                                        ) {
+                                            stdlib_aliases
+                                                .insert("fs".to_string(), NativeStdlibModule::Fs);
+                                            stdlib_aliases
+                                                .insert("FS".to_string(), NativeStdlibModule::Fs);
+                                        }
+                                        hir.functions.extend(imported_hir.functions);
+                                        hir.classes.extend(imported_hir.classes);
+                                        hir.enums.extend(imported_hir.enums);
+                                        for s in imported_hir.statements {
+                                            if !is_bare_main_invocation(&s) {
+                                                retained_stmts.push(s);
+                                            }
+                                        }
+                                    }
+                                    Err(why) => {
+                                        diagnostics.borrow_mut().push(format!(
+                                            "import of embedded stdlib \"{path}\" ({canon}): {why}"
+                                        ));
+                                    }
+                                }
+                            } else if !hir.classes.iter().any(|c| &c.name == alias) {
+                                // Already inlined; only add module alias when needed.
+                                module_aliases.insert(alias.clone());
+                            }
+                            // Intentionally NOT in stdlib_aliases — class/module HIR owns API.
+                            continue;
+                        }
                         stdlib_aliases.insert(alias.clone(), stdlib_mod);
                         if path.starts_with("std:") || path.starts_with("std::") {
                             async_stdlib_aliases.insert(alias.clone());
@@ -15215,6 +16362,52 @@ fn resolve_hir_module_imports(
             } => {
                 match classify_stdlib_module(path) {
                     Ok(Some(stdlib_mod)) => {
+                        if let Some((canon, src)) = embedded_stdlib_adesh(stdlib_mod) {
+                            let synth = PathBuf::from(format!("/__adesh_stdlib__/{canon}.adesh"));
+                            if visited.insert(synth.clone()) {
+                                match load_embedded_stdlib_hir(src, canon) {
+                                    Ok(mut imported_hir) => {
+                                        resolve_hir_module_imports(
+                                            &mut imported_hir,
+                                            None,
+                                            module_aliases,
+                                            stdlib_aliases,
+                                            async_stdlib_aliases,
+                                            stdlib_named_fns,
+                                            oop_named_members,
+                                            diagnostics,
+                                            visited,
+                                        );
+                                        if matches!(
+                                            stdlib_mod,
+                                            NativeStdlibModule::Path | NativeStdlibModule::Env
+                                        ) {
+                                            stdlib_aliases
+                                                .insert("fs".to_string(), NativeStdlibModule::Fs);
+                                            stdlib_aliases
+                                                .insert("FS".to_string(), NativeStdlibModule::Fs);
+                                        }
+                                        hir.functions.extend(imported_hir.functions);
+                                        hir.classes.extend(imported_hir.classes);
+                                        hir.enums.extend(imported_hir.enums);
+                                        for s in imported_hir.statements {
+                                            if !is_bare_main_invocation(&s) {
+                                                retained_stmts.push(s);
+                                            }
+                                        }
+                                        for name in names {
+                                            let _ = name;
+                                        }
+                                    }
+                                    Err(why) => {
+                                        diagnostics.borrow_mut().push(format!(
+                                            "import of embedded stdlib \"{path}\" ({canon}): {why}"
+                                        ));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         let is_std = path.starts_with("std:") || path.starts_with("std::");
                         for name in names {
                             if is_std
@@ -15639,7 +16832,13 @@ fn lower_hir_module_internal(
     }
     let mut class_parents = HashMap::new();
     let mut method_owners: HashMap<String, Vec<String>> = HashMap::new();
-    collect_class_info(&hir.statements, &mut class_parents, &mut method_owners);
+    let mut class_fields: HashMap<String, Vec<(String, Option<HirExpr>)>> = HashMap::new();
+    collect_class_info(
+        &hir.statements,
+        &mut class_parents,
+        &mut method_owners,
+        &mut class_fields,
+    );
     let class_depth = |name: &str| {
         let mut name = name.to_string();
         let mut depth = 0;
@@ -15659,6 +16858,7 @@ fn lower_hir_module_internal(
     let scope = std::rc::Rc::new(ModuleScope {
         globals,
         class_parents,
+        class_fields,
         method_owners,
         enable_native_unwind,
         stdlib_aliases,

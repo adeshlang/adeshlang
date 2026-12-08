@@ -59,7 +59,7 @@ pub fn compute_websocket_accept(key: &str) -> String {
 /// Generate a random 16-byte Base64 `Sec-WebSocket-Key` using rustls/ring's OS CSPRNG.
 pub fn generate_websocket_key() -> String {
     let mut bytes = [0u8; 16];
-    let _ = rustls::crypto::ring::default_provider()
+    let _ = crate::net::tls::ring_crypto_provider()
         .secure_random
         .fill(&mut bytes);
     BASE64_STD.encode(bytes)
@@ -68,7 +68,7 @@ pub fn generate_websocket_key() -> String {
 /// Generate a cryptographically random 4-byte masking key for RFC 6455 client frames.
 fn generate_mask_key() -> [u8; 4] {
     let mut mask = [0u8; 4];
-    let _ = rustls::crypto::ring::default_provider()
+    let _ = crate::net::tls::ring_crypto_provider()
         .secure_random
         .fill(&mut mask);
     mask

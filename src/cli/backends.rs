@@ -284,10 +284,21 @@ pub fn run_with_native_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Re
         }
     }
 
-    // Handle Native JIT engine selection (--jit-backend=adesh|cranelift)
-    if let Some(ref engine) = parsed.config.native_jit_engine {
-        unsafe {
-            std::env::set_var("ADESH_JIT_BACKEND", engine);
+    // Handle Native JIT engine selection (--jit-backend=adesh|cranelift, or
+    // ExecutionBackend::AdeshNativeJit). Always write the env var so a prior
+    // process-wide value cannot silently select the wrong engine.
+    let engine = match (
+        parsed.config.backend,
+        parsed.config.native_jit_engine.as_deref(),
+    ) {
+        (crate::toolchain::config::ExecutionBackend::AdeshNativeJit, _) => Some("adesh"),
+        (_, Some(engine)) => Some(engine),
+        _ => None,
+    };
+    unsafe {
+        match engine {
+            Some(engine) => std::env::set_var("ADESH_JIT_BACKEND", engine),
+            None => std::env::remove_var("ADESH_JIT_BACKEND"),
         }
     }
 
