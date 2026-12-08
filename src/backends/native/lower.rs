@@ -3518,13 +3518,41 @@ impl<'a> FunctionLoweringContext<'a> {
         args: &[HirExpr],
         owners: &[String],
     ) -> VirtualRegister {
+        // Receiver stays a raw object handle from lowering (re-wrapping via
+        // lower_to_handle can break instanceof / field identity).
         let target_reg = self.lower_expression(target);
         let mut arg_regs = vec![target_reg];
         for arg in args {
-            let r = if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
-                self.lower_to_handle(arg)
-            } else {
-                self.lower_expression(arg)
+            // Box strings/floats (GP ABI drops xmm float args — writeF64 wrote
+            // zeros). Keep ints/bools raw so `write(buf, 0, n)` arithmetic works.
+            let r = match self.infer_expr_type(arg) {
+                Some(
+                    HirType::String
+                        | HirType::Float
+                        | HirType::F64
+                        | HirType::F32,
+                ) => self.lower_to_handle(arg),
+                Some(
+                    HirType::Int
+                        | HirType::I64
+                        | HirType::I32
+                        | HirType::I16
+                        | HirType::I8
+                        | HirType::U64
+                        | HirType::U32
+                        | HirType::U16
+                        | HirType::U8
+                        | HirType::Bool
+                        | HirType::Char,
+                ) => self.lower_expression(arg),
+                _ => {
+                    let v = self.lower_expression(arg);
+                    if self.func.vreg_class(v) == RegisterClass::Float {
+                        self.wrap_vreg_to_handle(arg, v)
+                    } else {
+                        v
+                    }
+                }
             };
             arg_regs.push(r);
         }
@@ -3703,8 +3731,31 @@ impl<'a> FunctionLoweringContext<'a> {
             .iter()
             .map(|a| self.lower_to_handle(a))
             .collect::<Vec<_>>();
-        let unbox = !stdlib_module_keeps_boxed_results(stdlib_mod);
-        self.emit_runtime_method_call_ex(target_handle, method_name, &handles, unbox)
+        // Math/JSON/… keep Float/Bool/Object boxed for print, but must unbox
+        // Int so `Math.floor(x) + 1` does not add to a handle tag.
+        let result = self.emit_runtime_method_call_ex(
+            target_handle,
+            method_name,
+            &handles,
+            /*unbox=*/ false,
+        );
+        if stdlib_module_keeps_boxed_results(stdlib_mod) {
+            self.emit_call_with_args("aot_unbox_int", &[result]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            out
+        } else {
+            self.emit_call_with_args("aot_unbox", &[result]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            out
+        }
     }
 
     /// `thread.spawn(fn…)` / `Thread.spawn(fn…)` → `adesh_thread_spawn`.
@@ -5972,6 +6023,7 @@ impl<'a> FunctionLoweringContext<'a> {
             | "aot_live_handles"
             | "aot_len"
             | "aot_unbox"
+            | "aot_unbox_int"
             | "aot_call_method"
             | "aot_instanceof"
             | "aot_contains"
@@ -7198,6 +7250,20 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             block.push(inst);
         }
+    }
+
+    fn block_is_terminated(&self) -> bool {
+        self.func
+            .blocks
+            .iter()
+            .find(|b| b.id == self.current_block_id)
+            .and_then(|b| b.instructions.last())
+            .is_some_and(|last| {
+                matches!(
+                    last,
+                    MachineInstruction::Return | MachineInstruction::Branch { .. }
+                )
+            })
     }
 
     /// Convert any expression into a runtime handle (for composite values or typed runtime storage).
@@ -8578,9 +8644,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.run_defers_down_to(then_defer_mark);
 
                 if let Some(else_b) = else_branch {
-                    self.emit(MachineInstruction::Branch {
-                        target: end_lbl.clone(),
-                    });
+                    // Skip if then already terminated (e.g. `return`); emitting
+                    // another Branch into a sealed block is ignored and used to
+                    // leave `end_if` without a predecessor from else-only paths.
+                    if !self.block_is_terminated() {
+                        self.emit(MachineInstruction::Branch {
+                            target: end_lbl.clone(),
+                        });
+                    }
 
                     // Start else block
                     let else_id = self.func.create_block(&else_lbl);
@@ -8588,6 +8659,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     let else_defer_mark = self.defer_stack.len();
                     self.lower_statement(else_b);
                     self.run_defers_down_to(else_defer_mark);
+                    // Nested if/else as the last stmt in `else` leaves current
+                    // on the nested `end_if`. Always jump to the outer join so
+                    // `while` bodies continue after `if (c) { return } else { if … }`.
+                    if !self.block_is_terminated() {
+                        self.emit(MachineInstruction::Branch {
+                            target: end_lbl.clone(),
+                        });
+                    }
                 }
 
                 // Start end block
@@ -13244,10 +13323,34 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 let mut arg_regs = vec![obj_handle];
                 for arg in args {
-                    let r = if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
-                        self.lower_to_handle(arg)
-                    } else {
-                        self.lower_expression(arg)
+                    let r = match self.infer_expr_type(arg) {
+                        Some(
+                            HirType::String
+                                | HirType::Float
+                                | HirType::F64
+                                | HirType::F32,
+                        ) => self.lower_to_handle(arg),
+                        Some(
+                            HirType::Int
+                                | HirType::I64
+                                | HirType::I32
+                                | HirType::I16
+                                | HirType::I8
+                                | HirType::U64
+                                | HirType::U32
+                                | HirType::U16
+                                | HirType::U8
+                                | HirType::Bool
+                                | HirType::Char,
+                        ) => self.lower_expression(arg),
+                        _ => {
+                            let v = self.lower_expression(arg);
+                            if self.func.vreg_class(v) == RegisterClass::Float {
+                                self.wrap_vreg_to_handle(arg, v)
+                            } else {
+                                v
+                            }
+                        }
                     };
                     arg_regs.push(r);
                 }
