@@ -48,17 +48,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn compile_for_win64(src: &str) -> AdobObject {
-    let tokens = Lexer::new(src).tokenize().expect("tokenize");
-    let mut parser = Parser::new(tokens, None);
-    let ast = parser.parse_program().expect("parse");
-    let hir = ast_to_hir(&ast, true).expect("ast_to_hir");
-    let target = TargetDescriptor::from_triple("x86_64-pc-windows-msvc").expect("valid triple");
-    let native_mod = lower_hir_module(&hir, &target).expect("native lowering");
-    let mut backend = create_backend(target).expect("backend creation");
-    let lowered = backend.lower_module(&native_mod).expect("backend lower");
-    let obj = backend.emit_object(&lowered).expect("ADOB emission");
-    AdobValidator::validate(&obj).expect("emitted ADOB must validate");
-    obj
+    let owned = src.to_string();
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let tokens = Lexer::new(&owned).tokenize().expect("tokenize");
+            let mut parser = Parser::new(tokens, None);
+            let ast = parser.parse_program().expect("parse");
+            let hir = ast_to_hir(&ast, true).expect("ast_to_hir");
+            let target =
+                TargetDescriptor::from_triple("x86_64-pc-windows-msvc").expect("valid triple");
+            let native_mod = lower_hir_module(&hir, &target).expect("native lowering");
+            let mut backend = create_backend(target).expect("backend creation");
+            let lowered = backend.lower_module(&native_mod).expect("backend lower");
+            let obj = backend.emit_object(&lowered).expect("ADOB emission");
+            AdobValidator::validate(&obj).expect("emitted ADOB must validate");
+            obj
+        })
+        .expect("spawn compile_for_win64 thread")
+        .join()
+        .expect("compile_for_win64 panicked")
 }
 
 fn read_u16_le(buf: &[u8], off: usize) -> u16 {

@@ -6948,6 +6948,57 @@ impl<'a> FunctionLoweringContext<'a> {
         out_reg
     }
 
+    /// True when `expr` is guaranteed to lower to a raw unboxed integer/bool
+    /// scalar word rather than a tagged runtime handle.
+    fn is_guaranteed_raw_scalar(&self, expr: &HirExpr) -> bool {
+        if !self
+            .target
+            .arch_descriptor()
+            .runtime_capabilities
+            .allocation
+        {
+            return true;
+        }
+        match expr {
+            HirExpr::Literal(HirLiteral::Bool(_) | HirLiteral::Int(_) | HirLiteral::Char(_)) => {
+                true
+            }
+            HirExpr::UnaryOp(UnaryOp::Not, _) => true,
+            HirExpr::BinaryOp(_, op, _)
+                if matches!(
+                    op,
+                    BinOp::Eq
+                        | BinOp::StrictEq
+                        | BinOp::Ne
+                        | BinOp::StrictNe
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                        | BinOp::In
+                        | BinOp::Instanceof
+                ) =>
+            {
+                true
+            }
+            _ => matches!(
+                self.infer_expr_type(expr),
+                Some(
+                    HirType::Int
+                        | HirType::I64
+                        | HirType::I32
+                        | HirType::I16
+                        | HirType::I8
+                        | HirType::U64
+                        | HirType::U32
+                        | HirType::U16
+                        | HirType::U8
+                        | HirType::Char
+                )
+            ),
+        }
+    }
+
     /// Emit a zero-comparison truthiness test for a value (FCmp against a
     /// materialized 0.0 for floats, Compare against 0 for ints).
     fn emit_truthiness_test(&mut self, expr: &HirExpr, vreg: VirtualRegister) {
@@ -6963,22 +7014,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 rhs: MachineOperand::Register(MachineRegister::Virtual(zero)),
                 size,
             });
-        } else if matches!(
-            self.infer_expr_type(expr),
-            Some(
-                HirType::Int
-                    | HirType::I64
-                    | HirType::I32
-                    | HirType::I16
-                    | HirType::I8
-                    | HirType::U64
-                    | HirType::U32
-                    | HirType::U16
-                    | HirType::U8
-                    | HirType::Char
-            )
-        ) {
-            // Known integer scalars are raw words.
+        } else if self.is_guaranteed_raw_scalar(expr) {
+            // Known raw scalars (including low-width targets without dynamic
+            // handles and direct comparison/bool-literal results).
             self.emit(MachineInstruction::Compare {
                 lhs: MachineOperand::Register(MachineRegister::Virtual(vreg)),
                 rhs: MachineOperand::Immediate(0),
@@ -11291,6 +11329,26 @@ impl<'a> FunctionLoweringContext<'a> {
                     op,
                     BinOp::Eq | BinOp::StrictEq | BinOp::Ne | BinOp::StrictNe
                 ) {
+                    if !self
+                        .target
+                        .arch_descriptor()
+                        .runtime_capabilities
+                        .allocation
+                    {
+                        self.emit(MachineInstruction::Compare {
+                            lhs: MachineOperand::Register(MachineRegister::Virtual(l_reg)),
+                            rhs: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                        });
+                        self.emit(MachineInstruction::SetCc {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            cc: if matches!(op, BinOp::Ne | BinOp::StrictNe) {
+                                ConditionCode::NotEqual
+                            } else {
+                                ConditionCode::Equal
+                            },
+                        });
+                        return out_reg;
+                    }
                     // Always use value equality (handles, strings, numeric
                     // variants). Raw machine Compare mis-handles array-element
                     // loads vs typed params (`16 == 16` → false when one side
@@ -11775,21 +11833,34 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     UnaryOp::Not => {
-                        // Operand may still be a boxed Bool/Null handle (field
-                        // loads, untyped calls). Normalize through aot_to_bool
-                        // before XOR so `!false` is never a tagged handle.
-                        let handle = self.wrap_vreg_to_handle(inner, in_reg);
-                        self.emit_call_with_args("aot_to_bool", &[handle]);
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
-                        });
-                        self.emit(MachineInstruction::Xor {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Immediate(1),
-                        });
+                        if self.func.vreg_class(in_reg) != RegisterClass::Float
+                            && self.is_guaranteed_raw_scalar(inner)
+                        {
+                            self.emit(MachineInstruction::Compare {
+                                lhs: MachineOperand::Register(MachineRegister::Virtual(in_reg)),
+                                rhs: MachineOperand::Immediate(0),
+                            });
+                            self.emit(MachineInstruction::SetCc {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                cc: ConditionCode::Equal,
+                            });
+                        } else {
+                            // Operand may still be a boxed Bool/Null handle (field
+                            // loads, untyped calls). Normalize through aot_to_bool
+                            // before XOR so `!false` is never a tagged handle.
+                            let handle = self.wrap_vreg_to_handle(inner, in_reg);
+                            self.emit_call_with_args("aot_to_bool", &[handle]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                            self.emit(MachineInstruction::Xor {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Immediate(1),
+                            });
+                        }
                     }
                     UnaryOp::BitNot => {
                         self.emit(MachineInstruction::Not {

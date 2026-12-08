@@ -1,6 +1,7 @@
 //! IP addressing, CIDR matching, real OS network interface enumeration,
 //! and SSRF-hardened NetworkPolicy enforcement.
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
