@@ -523,14 +523,11 @@ impl NativeJitCompiler {
                 }
             }
 
-            // Declare them in Cranelift JIT builder
+            // Declare them in Cranelift JIT builder (0.123: declare_var returns Variable).
             for name in all_var_names {
-                let var_i64 = Variable::from_u32(next_var_id);
-                let var_f64 = Variable::from_u32(next_var_id + 1);
-                next_var_id += 2;
-
-                builder.declare_var(var_i64, types::I64);
-                builder.declare_var(var_f64, types::F64);
+                let var_i64 = builder.declare_var(types::I64);
+                let var_f64 = builder.declare_var(types::F64);
+                next_var_id = next_var_id.max(var_f64.as_u32() + 1);
                 cranelift_vars.insert(name, (var_i64, var_f64));
             }
 
@@ -539,12 +536,9 @@ impl NativeJitCompiler {
             for block in &func.blocks {
                 for inst in &block.instructions {
                     if let LirInst::Phi(dst, _) = inst {
-                        let var_i64 = Variable::from_u32(next_var_id);
-                        let var_f64 = Variable::from_u32(next_var_id + 1);
-                        next_var_id += 2;
-
-                        builder.declare_var(var_i64, types::I64);
-                        builder.declare_var(var_f64, types::F64);
+                        let var_i64 = builder.declare_var(types::I64);
+                        let var_f64 = builder.declare_var(types::F64);
+                        next_var_id = next_var_id.max(var_f64.as_u32() + 1);
                         phi_vars.insert(*dst, (var_i64, var_f64));
                     }
                 }

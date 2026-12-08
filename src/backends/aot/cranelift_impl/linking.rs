@@ -448,7 +448,7 @@ fn link_with_clang_lld(
         if matches!(
             target_triple.operating_system,
             target_lexicon::OperatingSystem::MacOSX { .. }
-                | target_lexicon::OperatingSystem::Darwin
+                | target_lexicon::OperatingSystem::Darwin(_)
         ) {
             cmd.arg("-Wl,-dead_strip");
         } else {
@@ -499,7 +499,7 @@ fn link_with_clang_lld(
             cmd.arg("-lc").arg("-lpthread").arg("-ldl").arg("-lm");
         }
         target_lexicon::OperatingSystem::MacOSX { .. }
-        | target_lexicon::OperatingSystem::Darwin => {
+        | target_lexicon::OperatingSystem::Darwin(_) => {
             cmd.arg("-lSystem");
         }
         _ => {}
@@ -1261,7 +1261,7 @@ fn get_linker_args_for_target_with_runtime(
             args.push("-lmsvcrt".to_string());
         }
         target_lexicon::OperatingSystem::MacOSX { .. }
-        | target_lexicon::OperatingSystem::Darwin => {
+        | target_lexicon::OperatingSystem::Darwin(_) => {
             args.push("-lSystem".to_string());
         }
         _ => {}
@@ -1298,7 +1298,7 @@ fn get_linker_args_for_target(
             args.push("-lmsvcrt".to_string());
         }
         target_lexicon::OperatingSystem::MacOSX { .. }
-        | target_lexicon::OperatingSystem::Darwin => {
+        | target_lexicon::OperatingSystem::Darwin(_) => {
             args.push("-lSystem".to_string());
         }
         _ => {}
@@ -1321,7 +1321,7 @@ fn get_zig_target(target_triple: &Triple) -> Option<String> {
         target_lexicon::OperatingSystem::Linux => "linux",
         target_lexicon::OperatingSystem::Windows => "windows",
         target_lexicon::OperatingSystem::MacOSX { .. }
-        | target_lexicon::OperatingSystem::Darwin => "macos",
+        | target_lexicon::OperatingSystem::Darwin(_) => "macos",
         _ => return None,
     };
 
