@@ -381,6 +381,7 @@ pub enum NativeStdlibModule {
     String,
     Collections,
     Math,
+    Cmath,
     Time,
     Fs,
     Path,
@@ -395,6 +396,15 @@ pub enum NativeStdlibModule {
     NetDiagnostics,
     Url,
     Atp,
+    Json,
+    Regex,
+    Random,
+    Encoding,
+    Env,
+    Process,
+    Compression,
+    Crypto,
+    System,
 }
 
 fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
@@ -406,6 +416,53 @@ fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
         NativeStdlibModule::WebSocket => Some("adesh_std_ws_module"),
         NativeStdlibModule::Url => Some("adesh_std_url_module"),
         NativeStdlibModule::Atp => Some("adesh_std_atp_module"),
+        // Interpreter-virtual namespaces backed by create_stdlib() NativeFn
+        // objects (Collections-instance style dispatch via aot_call_method).
+        NativeStdlibModule::Math => Some("adesh_std_math_module"),
+        NativeStdlibModule::Cmath => Some("adesh_std_cmath_module"),
+        NativeStdlibModule::Json => Some("adesh_std_json_module"),
+        NativeStdlibModule::Regex => Some("adesh_std_regex_module"),
+        NativeStdlibModule::Random => Some("adesh_std_random_module"),
+        NativeStdlibModule::Encoding => Some("adesh_std_encoding_module"),
+        NativeStdlibModule::Compression => Some("adesh_std_compression_module"),
+        NativeStdlibModule::Crypto => Some("adesh_std_crypto_module"),
+        NativeStdlibModule::Fs => Some("adesh_std_fs_module"),
+        _ => None,
+    }
+}
+
+/// Modules whose methods are NativeFn objects stored in `AOT_COLLECTION_INSTANCES`.
+/// Their call results must stay boxed handles (floats/ints would be corrupted by
+/// unbox→rewrap without precise type info).
+fn stdlib_module_keeps_boxed_results(m: NativeStdlibModule) -> bool {
+    matches!(
+        m,
+        NativeStdlibModule::Math
+            | NativeStdlibModule::Cmath
+            | NativeStdlibModule::Json
+            | NativeStdlibModule::Regex
+            | NativeStdlibModule::Random
+            | NativeStdlibModule::Encoding
+            | NativeStdlibModule::Compression
+            | NativeStdlibModule::Crypto
+            | NativeStdlibModule::Fs
+    )
+}
+
+/// `.adesh`-backed stdlib modules that must be inlined into HIR (class APIs),
+/// matching interpreter / Cranelift `include_str!` loading.
+fn embedded_stdlib_adesh(m: NativeStdlibModule) -> Option<(&'static str, &'static str)> {
+    match m {
+        NativeStdlibModule::Path => Some(("std:Path", include_str!("../../stdlib/Path.adesh"))),
+        NativeStdlibModule::Time => Some(("std:Time", include_str!("../../stdlib/Time.adesh"))),
+        NativeStdlibModule::Env => Some(("std:Env", include_str!("../../stdlib/Env.adesh"))),
+        NativeStdlibModule::Process => {
+            Some(("std:Process", include_str!("../../stdlib/Process.adesh")))
+        }
+        NativeStdlibModule::Io => Some(("std:IO", include_str!("../../stdlib/IO.adesh"))),
+        NativeStdlibModule::System => {
+            Some(("std:System", include_str!("../../stdlib/System.adesh")))
+        }
         _ => None,
     }
 }
@@ -525,17 +582,22 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     };
     let lower = raw.to_ascii_lowercase();
     let matched = match lower.as_str() {
-        "io" if has_std_prefix || path == "IO" => Some(NativeStdlibModule::Io),
+        "io" if has_std_prefix || path == "IO" || path == "io" => Some(NativeStdlibModule::Io),
         "string" if has_std_prefix || path == "String" => Some(NativeStdlibModule::String),
         "collections" if has_std_prefix || path == "Collections" || path == "collections" => {
             Some(NativeStdlibModule::Collections)
         }
-        "math" if has_std_prefix || path == "Math" => Some(NativeStdlibModule::Math),
+        "math" if has_std_prefix || path == "Math" || path == "math" => {
+            Some(NativeStdlibModule::Math)
+        }
+        "cmath" if has_std_prefix || path == "cmath" => Some(NativeStdlibModule::Cmath),
         "time" if has_std_prefix || path == "Time" || path == "time" => {
             Some(NativeStdlibModule::Time)
         }
         "fs" if has_std_prefix || path == "fs" || path == "FS" => Some(NativeStdlibModule::Fs),
-        "path" if has_std_prefix || path == "Path" => Some(NativeStdlibModule::Path),
+        "path" if has_std_prefix || path == "Path" || path == "path" => {
+            Some(NativeStdlibModule::Path)
+        }
         "async" if has_std_prefix || path == "Async" => Some(NativeStdlibModule::Async),
         "sync" if has_std_prefix || path == "Sync" => Some(NativeStdlibModule::Sync),
         "channel" if has_std_prefix || path == "Channel" => Some(NativeStdlibModule::Channel),
@@ -556,7 +618,34 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         "url" if has_std_prefix || path == "URL" || path == "Url" || path == "url" => {
             Some(NativeStdlibModule::Url)
         }
-        "atp" | "ATP" | "Atp" => Some(NativeStdlibModule::Atp),
+        "atp" if has_std_prefix || matches!(path, "atp" | "ATP" | "Atp") => {
+            Some(NativeStdlibModule::Atp)
+        }
+        "json" if has_std_prefix || path == "JSON" || path == "json" => {
+            Some(NativeStdlibModule::Json)
+        }
+        "regex" if has_std_prefix || path == "Regex" || path == "regex" => {
+            Some(NativeStdlibModule::Regex)
+        }
+        "random" if has_std_prefix || path == "Random" || path == "random" => {
+            Some(NativeStdlibModule::Random)
+        }
+        "encoding" if has_std_prefix || path == "Encoding" || path == "encoding" => {
+            Some(NativeStdlibModule::Encoding)
+        }
+        "env" if has_std_prefix || path == "Env" || path == "env" => Some(NativeStdlibModule::Env),
+        "process" if has_std_prefix || path == "Process" || path == "process" => {
+            Some(NativeStdlibModule::Process)
+        }
+        "compression" if has_std_prefix || path == "Compression" || path == "compression" => {
+            Some(NativeStdlibModule::Compression)
+        }
+        "crypto" if has_std_prefix || path == "Crypto" || path == "crypto" => {
+            Some(NativeStdlibModule::Crypto)
+        }
+        "system" if has_std_prefix || path == "System" || path == "system" => {
+            Some(NativeStdlibModule::System)
+        }
         _ => None,
     };
     if matched.is_some() {
@@ -565,7 +654,7 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     if has_std_prefix {
         return Err(format!(
             "standard library module \"{path}\" is not supported in the native stdlib archive \
-             (supported native modules: std:io, std:string, std:collections, std:math, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url, std:atp)"
+             (supported native modules: std:io, std:string, std:collections, std:math, std:cmath, std:time, std:fs, std:path, std:async, std:sync, std:channel, std:net, std:net:dns, std:net:diagnostics, std:crypto:tls, std:http, std:websocket, std:url, std:atp, std:json, std:regex, std:random, std:encoding, std:env, std:process)"
         ));
     }
     Ok(None)
@@ -3503,6 +3592,19 @@ impl<'a> FunctionLoweringContext<'a> {
         method_name: &str,
         handles: &[VirtualRegister],
     ) -> VirtualRegister {
+        self.emit_runtime_method_call_ex(target_handle, method_name, handles, true)
+    }
+
+    /// Like `emit_runtime_method_call`, but optionally keeps the boxed handle.
+    /// NativeFn stdlib namespaces (Math/JSON/…) must keep handles so floats and
+    /// objects survive print/assignment without precise return-type info.
+    fn emit_runtime_method_call_ex(
+        &mut self,
+        target_handle: VirtualRegister,
+        method_name: &str,
+        handles: &[VirtualRegister],
+        unbox: bool,
+    ) -> VirtualRegister {
         let str_reg = self.lower_literal(&HirLiteral::String(method_name.to_string()));
         let method_handle = self.func.alloc_vreg();
         self.emit_call_with_args("aot_make_string", &[str_reg]);
@@ -3549,6 +3651,9 @@ impl<'a> FunctionLoweringContext<'a> {
             dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
+        if !unbox {
+            return boxed;
+        }
         self.emit_call_with_args("aot_unbox", &[boxed]);
         let out = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
@@ -3556,6 +3661,22 @@ impl<'a> FunctionLoweringContext<'a> {
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
         out
+    }
+
+    fn emit_stdlib_ns_method_call(
+        &mut self,
+        stdlib_mod: NativeStdlibModule,
+        target: &HirExpr,
+        method_name: &str,
+        args: &[HirExpr],
+    ) -> VirtualRegister {
+        let target_handle = self.lower_to_handle(target);
+        let handles = args
+            .iter()
+            .map(|a| self.lower_to_handle(a))
+            .collect::<Vec<_>>();
+        let unbox = !stdlib_module_keeps_boxed_results(stdlib_mod);
+        self.emit_runtime_method_call_ex(target_handle, method_name, &handles, unbox)
     }
 
     fn emit_net_pack_and_call(
@@ -5057,6 +5178,63 @@ impl<'a> FunctionLoweringContext<'a> {
         raw
     }
 
+    /// Dispatch a free function through `create_stdlib()` (path_sep, envGet, …).
+    /// Keeps the boxed handle so strings/objects from Path/Env/IO stay intact.
+    fn emit_stdlib_builtin_call(
+        &mut self,
+        fn_name: &str,
+        args: &[HirExpr],
+    ) -> VirtualRegister {
+        let str_reg = self.lower_literal(&HirLiteral::String(fn_name.to_string()));
+        let name_handle = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_make_string", &[str_reg]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(name_handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
+        let count = handles.len() as i32;
+        let size = count.max(1) * 8;
+        let slot = self.alloc_stack_slot(size);
+        let base_off = -(slot + size);
+        let fp_reg = self.frame_pointer_reg();
+        for (i, h) in handles.iter().enumerate() {
+            self.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Physical(fp_reg),
+                    offset: base_off + (i as i32 * 8),
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(*h)),
+                size: 8,
+            });
+        }
+        let ptr_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
+        });
+        self.emit(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Immediate((slot + size) as i64),
+        });
+        let count_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+            src: MachineOperand::Immediate(count as i64),
+        });
+        self.emit_call_with_args(
+            "aot_stdlib_builtin_call",
+            &[name_handle, ptr_reg, count_reg],
+        );
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out
+    }
+
     pub fn fresh_label(&mut self, prefix: &str) -> String {
         self.label_counter += 1;
         format!("{}_{}", prefix, self.label_counter)
@@ -6278,6 +6456,14 @@ impl<'a> FunctionLoweringContext<'a> {
                         "concat" | "str_concat" | "str" | "string" | "String"
                     ) {
                         return Some(HirType::String);
+                    }
+                    // Free `len`/`capacity` return raw i64 (aot_len); without
+                    // this, print treats 0 as a null handle.
+                    if matches!(
+                        fn_name.as_str(),
+                        "len" | "length" | "capacity" | "metadata_size"
+                    ) {
+                        return Some(HirType::Int);
                     }
                 }
                 infer_hir_expr_type(expr)
@@ -8983,6 +9169,16 @@ impl<'a> FunctionLoweringContext<'a> {
                         ))),
                     });
                     return out_reg;
+                } else if name == "JSON" {
+                    // Mirror interpreter: JSON is a seeded global, no import required.
+                    self.emit_call_with_args("adesh_std_json_module", &[]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return out_reg;
                 } else if let Some((stdlib_mod, member_name)) =
                     self.scope.oop_named_members.get(name).cloned()
                     && let Some(init_sym) = stdlib_module_init_symbol(stdlib_mod)
@@ -9636,27 +9832,19 @@ impl<'a> FunctionLoweringContext<'a> {
                                 return self.emit_stdlib_call(spec, args);
                             }
                             if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                                let target_handle = self.lower_to_handle(target);
-                                let handles = args
-                                    .iter()
-                                    .map(|a| self.lower_to_handle(a))
-                                    .collect::<Vec<_>>();
-                                return self.emit_runtime_method_call(
-                                    target_handle,
+                                return self.emit_stdlib_ns_method_call(
+                                    stdlib_mod,
+                                    target,
                                     method_name,
-                                    &handles,
+                                    args,
                                 );
                             }
                         } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                            let target_handle = self.lower_to_handle(target);
-                            let handles = args
-                                .iter()
-                                .map(|a| self.lower_to_handle(a))
-                                .collect::<Vec<_>>();
-                            return self.emit_runtime_method_call(
-                                target_handle,
+                            return self.emit_stdlib_ns_method_call(
+                                stdlib_mod,
+                                target,
                                 method_name,
-                                &handles,
+                                args,
                             );
                         } else if let Some(spec) =
                             self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
@@ -9678,6 +9866,27 @@ impl<'a> FunctionLoweringContext<'a> {
                             });
                             return out_reg;
                         }
+                    }
+                    // Interpreter installs JSON as a bare global (no import).
+                    if name == "JSON" {
+                        self.emit_call_with_args("adesh_std_json_module", &[]);
+                        let target_handle = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(target_handle)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        let handles = args
+                            .iter()
+                            .map(|a| self.lower_to_handle(a))
+                            .collect::<Vec<_>>();
+                        return self.emit_runtime_method_call_ex(
+                            target_handle,
+                            method_name,
+                            &handles,
+                            false,
+                        );
                     }
                     if name == "Date" && method_name == "now" {
                         self.emit_call_with_args("aot_date_now", &[]);
@@ -9715,6 +9924,34 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
                         });
                         return res_reg;
+                    }
+                    // Inlined .adesh stdlibs expose classes as namespaces
+                    // (`Path.new`, `Duration.zero`, …). There is no runtime
+                    // value for the class name — call `Class_method` directly.
+                    let is_class_ns = self.scope.class_parents.contains_key(name)
+                        || self.scope.class_fields.contains_key(name)
+                        || self
+                            .scope
+                            .method_owners
+                            .get(method_name)
+                            .map(|owners| owners.iter().any(|o| o == name))
+                            .unwrap_or(false);
+                    if is_class_ns {
+                        let symbol = format!("{name}_{method_name}");
+                        let mut arg_regs = Vec::new();
+                        for arg in args {
+                            // Static methods frequently take/return strings and
+                            // objects; pass handles so Path/Time stay boxed.
+                            arg_regs.push(self.lower_to_handle(arg));
+                        }
+                        self.emit_call_with_args(&symbol, &arg_regs);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                self.return_reg(),
+                            )),
+                        });
+                        return out_reg;
                     }
                     let qualified = format!("{}::{}", name, method_name);
                     if self.variant_tags.contains_key(&qualified) {
@@ -10732,39 +10969,80 @@ impl<'a> FunctionLoweringContext<'a> {
                 if matches!(
                     op,
                     BinOp::Eq | BinOp::StrictEq | BinOp::Ne | BinOp::StrictNe
-                ) && (matches!(self.infer_expr_type(lhs), Some(HirType::String))
-                    || matches!(self.infer_expr_type(rhs), Some(HirType::String)))
-                {
-                    // Strings may be literal C pointers or runtime handles, so
-                    // pointer identity is not string equality.
-                    let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
-                    let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
-                    self.emit_call_with_args("aot_value_eq", &[l_h, r_h]);
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
-                            0,
-                        ))),
-                    });
-                    if matches!(op, BinOp::Ne | BinOp::StrictNe) {
-                        self.emit(MachineInstruction::Xor {
+                ) {
+                    let l_ty = self.infer_expr_type(lhs);
+                    let r_ty = self.infer_expr_type(rhs);
+                    let either_str = matches!(l_ty, Some(HirType::String))
+                        || matches!(r_ty, Some(HirType::String));
+                    let either_unknown = l_ty.is_none() || r_ty.is_none();
+                    // Field loads often lack HirType::String; pointer/identity
+                    // compare then falsely treats equal strings as unequal
+                    // (breaks Path.relativeTo component matching, etc.).
+                    if either_str || either_unknown {
+                        let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
+                        let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
+                        self.emit_call_with_args("aot_value_eq", &[l_h, r_h]);
+                        self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Immediate(1),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
                         });
+                        if matches!(op, BinOp::Ne | BinOp::StrictNe) {
+                            self.emit(MachineInstruction::Xor {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Immediate(1),
+                            });
+                        }
+                        return out_reg;
                     }
-                    return out_reg;
                 }
 
                 match op {
                     BinOp::Add => {
-                        let l_is_str = matches!(self.infer_expr_type(lhs), Some(HirType::String));
-                        let r_is_str = matches!(self.infer_expr_type(rhs), Some(HirType::String));
+                        let l_ty = self.infer_expr_type(lhs);
+                        let r_ty = self.infer_expr_type(rhs);
+                        let l_is_str = matches!(l_ty, Some(HirType::String));
+                        let r_is_str = matches!(r_ty, Some(HirType::String));
+                        let is_num = |t: &Option<HirType>| {
+                            matches!(
+                                t,
+                                Some(
+                                    HirType::Int
+                                        | HirType::I64
+                                        | HirType::I32
+                                        | HirType::I16
+                                        | HirType::I8
+                                        | HirType::U64
+                                        | HirType::U32
+                                        | HirType::U16
+                                        | HirType::U8
+                                        | HirType::Float
+                                        | HirType::F64
+                                        | HirType::F32
+                                        | HirType::Bool
+                                        | HirType::Char
+                                )
+                            )
+                        };
+                        // Field loads / untyped temps often have no HirType; the
+                        // interpreter still concatenates when either side is a
+                        // string. Use dynamic `aot_value_add` unless both sides
+                        // are known numeric.
                         if l_is_str || r_is_str {
-                            // Build handles from the already-lowered operands
-                            // (re-lowering would run side effects twice).
                             let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                             let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
                             self.emit_call_with_args("aot_string_concat_cstr", &[l_h, r_h]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                        } else if !is_num(&l_ty) || !is_num(&r_ty) {
+                            let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
+                            let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
+                            self.emit_call_with_args("aot_value_add", &[l_h, r_h]);
                             self.emit(MachineInstruction::Move {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                                 src: MachineOperand::Register(MachineRegister::Physical(
@@ -11220,27 +11498,19 @@ impl<'a> FunctionLoweringContext<'a> {
                                     return self.emit_stdlib_call(spec, args);
                                 }
                                 if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                                    let target_handle = self.lower_to_handle(target);
-                                    let handles = args
-                                        .iter()
-                                        .map(|a| self.lower_to_handle(a))
-                                        .collect::<Vec<_>>();
-                                    return self.emit_runtime_method_call(
-                                        target_handle,
+                                    return self.emit_stdlib_ns_method_call(
+                                        stdlib_mod,
+                                        target,
                                         method_name,
-                                        &handles,
+                                        args,
                                     );
                                 }
                             } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                                let target_handle = self.lower_to_handle(target);
-                                let handles = args
-                                    .iter()
-                                    .map(|a| self.lower_to_handle(a))
-                                    .collect::<Vec<_>>();
-                                return self.emit_runtime_method_call(
-                                    target_handle,
+                                return self.emit_stdlib_ns_method_call(
+                                    stdlib_mod,
+                                    target,
                                     method_name,
-                                    &handles,
+                                    args,
                                 );
                             } else if let Some(spec) =
                                 self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
@@ -11255,6 +11525,28 @@ impl<'a> FunctionLoweringContext<'a> {
                                 src: MachineOperand::Immediate(0),
                             });
                             return out_reg;
+                        }
+                        if name == "JSON" {
+                            self.emit_call_with_args("adesh_std_json_module", &[]);
+                            let target_handle = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(
+                                    target_handle,
+                                )),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                            let handles = args
+                                .iter()
+                                .map(|a| self.lower_to_handle(a))
+                                .collect::<Vec<_>>();
+                            return self.emit_runtime_method_call_ex(
+                                target_handle,
+                                method_name,
+                                &handles,
+                                false,
+                            );
                         }
                         let qualified = format!("{}::{}", name, method_name);
                         if self.variant_tags.contains_key(&qualified) {
@@ -12144,6 +12436,20 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Immediate(0),
                         });
                         return out_reg;
+                    }
+                }
+
+                // Free functions registered in create_stdlib() (path_sep, envGet,
+                // io_stdout_write, …) — used heavily by inlined .adesh stdlibs.
+                if let HirExpr::LoadVar(fn_name) = &**callee {
+                    let is_user_or_known = self.fn_signatures.contains_key(fn_name)
+                        || self.rest_functions.contains_key(fn_name)
+                        || self.local_vars.contains_key(fn_name)
+                        || self.captured_vars.contains_key(fn_name)
+                        || self.global_for(fn_name).is_some()
+                        || self.module.functions.iter().any(|f| f.name == *fn_name);
+                    if !is_user_or_known {
+                        return self.emit_stdlib_builtin_call(fn_name, args);
                     }
                 }
 
@@ -14766,6 +15072,13 @@ fn lower_hir_function_inner(
             }
             ctx.declare_local(bind_name, off, p_ty.clone());
             ctx.param_names.insert(bind_name.to_string());
+            // Adesh constructors/methods accept both `this` and `self` in
+            // source; HIR keeps whichever the author wrote, while class
+            // lowering always names the receiver parameter `this`.
+            if bind_name == "this" && !ctx.local_vars.contains_key("self") {
+                ctx.declare_local("self", off, p_ty.clone());
+                ctx.param_names.insert("self".to_string());
+            }
             loc_idx += 1;
         }
 
@@ -15501,6 +15814,26 @@ fn load_imported_module_hir(src: &str, file_path: &Path) -> Result<HirModule, St
     Ok(hir)
 }
 
+/// Load a shipped `.adesh` stdlib the same way Cranelift does: decorator
+/// phases + HIR, but without RAII rewrite / memory-safety gates that reject
+/// long-standing stdlib sources the interpreter already executes.
+fn load_embedded_stdlib_hir(src: &str, canon: &str) -> Result<HirModule, String> {
+    use crate::parsing::hir_lower::ast_to_hir;
+    use crate::parsing::lexer::Lexer;
+    use crate::parsing::parser::Parser;
+
+    let tokens = Lexer::new(src)
+        .tokenize()
+        .map_err(|e| format!("lex failed: {e:?}"))?;
+    let mut parser = Parser::new(tokens, Some(canon.to_string()));
+    let mut ast = parser
+        .parse_program()
+        .map_err(|e| format!("parse failed: {e:?}"))?;
+    crate::parsing::decorator_compile::execute_compile_time_phases(&mut ast)
+        .map_err(|e| format!("decorator phase failed: {e:?}"))?;
+    ast_to_hir(&ast, false).map_err(|e| format!("HIR lowering failed: {e:?}"))
+}
+
 /// True when `stmt` is solely `main();` / `main()` — the common script trailer
 /// that must not be inlined into the body of `fn main` itself.
 fn is_bare_main_invocation(stmt: &HirStmt) -> bool {
@@ -15538,6 +15871,67 @@ fn resolve_hir_module_imports(
             } => {
                 match classify_stdlib_module(path) {
                     Ok(Some(stdlib_mod)) => {
+                        if let Some((canon, src)) = embedded_stdlib_adesh(stdlib_mod) {
+                            let synth = PathBuf::from(format!("/__adesh_stdlib__/{canon}.adesh"));
+                            if visited.insert(synth.clone()) {
+                                match load_embedded_stdlib_hir(src, canon) {
+                                    Ok(mut imported_hir) => {
+                                        resolve_hir_module_imports(
+                                            &mut imported_hir,
+                                            None,
+                                            module_aliases,
+                                            stdlib_aliases,
+                                            async_stdlib_aliases,
+                                            stdlib_named_fns,
+                                            oop_named_members,
+                                            diagnostics,
+                                            visited,
+                                        );
+                                        let class_names: HashSet<String> = imported_hir
+                                            .classes
+                                            .iter()
+                                            .map(|c| c.name.clone())
+                                            .collect();
+                                        // When `import Path` aliases the class itself,
+                                        // static methods (`Path.new`) resolve via the
+                                        // class — do not also mark it a module alias
+                                        // (that would call the wrong bare `new`).
+                                        if !class_names.contains(alias) {
+                                            module_aliases.insert(alias.clone());
+                                        }
+                                        // Path.adesh uses bare `fs.exists` — inject the
+                                        // FS NativeFn namespace like the interpreter does.
+                                        if matches!(
+                                            stdlib_mod,
+                                            NativeStdlibModule::Path | NativeStdlibModule::Env
+                                        ) {
+                                            stdlib_aliases
+                                                .insert("fs".to_string(), NativeStdlibModule::Fs);
+                                            stdlib_aliases
+                                                .insert("FS".to_string(), NativeStdlibModule::Fs);
+                                        }
+                                        hir.functions.extend(imported_hir.functions);
+                                        hir.classes.extend(imported_hir.classes);
+                                        hir.enums.extend(imported_hir.enums);
+                                        for s in imported_hir.statements {
+                                            if !is_bare_main_invocation(&s) {
+                                                retained_stmts.push(s);
+                                            }
+                                        }
+                                    }
+                                    Err(why) => {
+                                        diagnostics.borrow_mut().push(format!(
+                                            "import of embedded stdlib \"{path}\" ({canon}): {why}"
+                                        ));
+                                    }
+                                }
+                            } else if !hir.classes.iter().any(|c| &c.name == alias) {
+                                // Already inlined; only add module alias when needed.
+                                module_aliases.insert(alias.clone());
+                            }
+                            // Intentionally NOT in stdlib_aliases — class/module HIR owns API.
+                            continue;
+                        }
                         stdlib_aliases.insert(alias.clone(), stdlib_mod);
                         if path.starts_with("std:") || path.starts_with("std::") {
                             async_stdlib_aliases.insert(alias.clone());
@@ -15600,6 +15994,52 @@ fn resolve_hir_module_imports(
             } => {
                 match classify_stdlib_module(path) {
                     Ok(Some(stdlib_mod)) => {
+                        if let Some((canon, src)) = embedded_stdlib_adesh(stdlib_mod) {
+                            let synth = PathBuf::from(format!("/__adesh_stdlib__/{canon}.adesh"));
+                            if visited.insert(synth.clone()) {
+                                match load_embedded_stdlib_hir(src, canon) {
+                                    Ok(mut imported_hir) => {
+                                        resolve_hir_module_imports(
+                                            &mut imported_hir,
+                                            None,
+                                            module_aliases,
+                                            stdlib_aliases,
+                                            async_stdlib_aliases,
+                                            stdlib_named_fns,
+                                            oop_named_members,
+                                            diagnostics,
+                                            visited,
+                                        );
+                                        if matches!(
+                                            stdlib_mod,
+                                            NativeStdlibModule::Path | NativeStdlibModule::Env
+                                        ) {
+                                            stdlib_aliases
+                                                .insert("fs".to_string(), NativeStdlibModule::Fs);
+                                            stdlib_aliases
+                                                .insert("FS".to_string(), NativeStdlibModule::Fs);
+                                        }
+                                        hir.functions.extend(imported_hir.functions);
+                                        hir.classes.extend(imported_hir.classes);
+                                        hir.enums.extend(imported_hir.enums);
+                                        for s in imported_hir.statements {
+                                            if !is_bare_main_invocation(&s) {
+                                                retained_stmts.push(s);
+                                            }
+                                        }
+                                        for name in names {
+                                            let _ = name;
+                                        }
+                                    }
+                                    Err(why) => {
+                                        diagnostics.borrow_mut().push(format!(
+                                            "import of embedded stdlib \"{path}\" ({canon}): {why}"
+                                        ));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         let is_std = path.starts_with("std:") || path.starts_with("std::");
                         for name in names {
                             if is_std

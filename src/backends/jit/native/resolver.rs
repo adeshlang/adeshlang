@@ -275,6 +275,46 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_std_call as *const u8,
         );
         symbols.insert(
+            "adesh_std_math_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_math_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_cmath_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_cmath_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_json_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_json_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_regex_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_regex_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_random_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_random_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_encoding_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_encoding_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_compression_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_compression_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_crypto_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_crypto_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_fs_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_fs_module as *const u8,
+        );
+        symbols.insert(
+            "aot_stdlib_builtin_call".to_string(),
+            crate::backends::aot::runtime_bridge::aot_stdlib_builtin_call as *const u8,
+        );
+        symbols.insert(
             "aot_make_plain_array".to_string(),
             crate::backends::aot::runtime_bridge::aot_make_plain_array as *const u8,
         );
@@ -289,6 +329,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_string_concat".to_string(),
             crate::backends::aot::runtime_bridge::aot_string_concat as *const u8,
+        );
+        symbols.insert(
+            "aot_value_add".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_add as *const u8,
         );
         symbols.insert(
             "aot_set_field".to_string(),

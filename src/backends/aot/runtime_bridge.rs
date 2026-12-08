@@ -671,6 +671,25 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
         None => return aot_store_value(RuntimeValue::Null),
     };
 
+    // NativeFn namespace objects (Math/JSON/…) live in AOT_COLLECTION_INSTANCES.
+    // Resolve constants like `Math.PI` from that map before the empty placeholder
+    // RuntimeValue::Object stored alongside the handle.
+    let col_field = AOT_COLLECTION_INSTANCES.with(|map| {
+        map.borrow().get(&obj_handle).and_then(|v| match v {
+            Value::Object(methods) => methods.get(&field_name).cloned(),
+            _ => None,
+        })
+    });
+    if let Some(val) = col_field {
+        match val {
+            Value::Function(_) => {
+                // Method references stay on the namespace; callers use aot_call_method.
+                return aot_store_value(RuntimeValue::Null);
+            }
+            other => return aot_store_value(ast_value_to_runtime_value(&other)),
+        }
+    }
+
     let resolved_obj = Some(unpack_aot_arg(obj_handle));
 
     match resolved_obj {
@@ -950,6 +969,128 @@ pub unsafe extern "C" fn aot_collections_new(
     aot_store_value(RuntimeValue::Null)
 }
 
+/// Store a `Value::Object` of NativeFn methods (and constants) in
+/// `AOT_COLLECTION_INSTANCES` so `aot_call_method` / `aot_get_field` can
+/// dispatch like Collections instances.
+fn store_nativefn_namespace(obj: Value) -> u64 {
+    let handle = aot_next_handle();
+    AOT_COLLECTION_INSTANCES.with(|map| {
+        map.borrow_mut().insert(handle, obj);
+    });
+    // Placeholder RuntimeValue so handle tagging / wrap_ptr identity works.
+    // Field reads prefer the NativeFn map below.
+    AOT_RUNTIME_VALUES.with(|values| {
+        values
+            .borrow_mut()
+            .insert(handle, RuntimeValue::Object(FastMap::default()));
+    });
+    handle
+}
+
+fn build_stdlib_namespace_object(name: &str) -> Option<Value> {
+    let registry = crate::stdlib::create_stdlib();
+    let mut env = crate::parsing::ast::NoopEnv;
+    if let Some(init) = registry.get(name) {
+        if let Ok(v) = init(&mut env, vec![]) {
+            return Some(v);
+        }
+    }
+    // Fall back: assemble `{ method: NativeFn }` from `Name.method` registry entries
+    // (used for JSON, which is registered as `JSON.parse` etc., not as a factory).
+    let prefix = format!("{name}.");
+    let mut methods: rustc_hash::FxHashMap<String, Value> = rustc_hash::FxHashMap::default();
+    for full in registry.all_names() {
+        if let Some(method) = full.strip_prefix(&prefix) {
+            if let Some(func) = registry.get(full) {
+                methods.insert(
+                    method.to_string(),
+                    Value::Function(crate::parsing::ast::NativeFn(func)),
+                );
+            }
+        }
+    }
+    if methods.is_empty() {
+        None
+    } else {
+        Some(Value::Object(std::sync::Arc::new(methods)))
+    }
+}
+
+fn aot_stdlib_ns_module(name: &str) -> u64 {
+    match build_stdlib_namespace_object(name) {
+        Some(obj) => store_nativefn_namespace(obj),
+        None => aot_store_value(RuntimeValue::Null),
+    }
+}
+
+pub extern "C" fn adesh_std_math_module() -> u64 {
+    aot_stdlib_ns_module("Math")
+}
+
+pub extern "C" fn adesh_std_cmath_module() -> u64 {
+    aot_stdlib_ns_module("cmath")
+}
+
+pub extern "C" fn adesh_std_json_module() -> u64 {
+    aot_stdlib_ns_module("JSON")
+}
+
+pub extern "C" fn adesh_std_regex_module() -> u64 {
+    aot_stdlib_ns_module("Regex")
+}
+
+pub extern "C" fn adesh_std_random_module() -> u64 {
+    aot_stdlib_ns_module("Random")
+}
+
+pub extern "C" fn adesh_std_encoding_module() -> u64 {
+    aot_stdlib_ns_module("Encoding")
+}
+
+pub extern "C" fn adesh_std_compression_module() -> u64 {
+    aot_stdlib_ns_module("Compression")
+}
+
+pub extern "C" fn adesh_std_crypto_module() -> u64 {
+    aot_stdlib_ns_module("Crypto")
+}
+
+pub extern "C" fn adesh_std_fs_module() -> u64 {
+    // Factory is registered as lowercase `fs`.
+    aot_stdlib_ns_module("fs")
+}
+
+/// Call a free function from `create_stdlib()` by name (path_sep, envGet, …).
+pub unsafe extern "C" fn aot_stdlib_builtin_call(
+    name_handle: u64,
+    args_ptr: *const u64,
+    arg_count: usize,
+) -> u64 {
+    let name = match get_string_val(name_handle) {
+        Some(s) => s,
+        None => return aot_store_value(RuntimeValue::Null),
+    };
+    let registry = crate::stdlib::create_stdlib();
+    let Some(func) = registry.get(&name) else {
+        return aot_store_value(RuntimeValue::Null);
+    };
+    let raw_args = if args_ptr.is_null() || arg_count == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(args_ptr, arg_count) }
+    };
+    let mut ast_args = Vec::with_capacity(raw_args.len());
+    for &h in raw_args {
+        let rv = unpack_aot_arg(h);
+        ast_args.push(runtime_value_to_ast_value(&rv));
+    }
+    let mut env = crate::parsing::ast::NoopEnv;
+    match func(&mut env, ast_args) {
+        Ok(v) => aot_store_value(ast_value_to_runtime_value(&v)),
+        Err(_) => aot_store_value(RuntimeValue::Null),
+    }
+}
+
 #[inline(always)]
 unsafe fn invoke_closure_1(cb_ptr: u64, arg: u64) -> u64 {
     if cb_ptr == 0 {
@@ -983,13 +1124,16 @@ unsafe fn invoke_closure_1(cb_ptr: u64, arg: u64) -> u64 {
     #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
     {
         // System V AMD64: arg0=rdi, static chain/closure env=r10.
+        // Before `call`, RSP must be 16-byte aligned (≡0 mod 16). The call
+        // pushes the return address so the callee sees RSP ≡8. Do NOT
+        // `sub rsp, 8` — that leaves the callee with RSP ≡0 and breaks SSE
+        // `movaps` in host print helpers (SEGV).
         let ret: u64;
         unsafe {
             std::arch::asm!(
                 "push r15",
                 "mov r15, rsp",
                 "and rsp, -16",
-                "sub rsp, 8",
                 "call rax",
                 "mov rsp, r15",
                 "pop r15",
@@ -1043,13 +1187,13 @@ unsafe fn invoke_closure_2(cb_ptr: u64, arg0: u64, arg1: u64) -> u64 {
     #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
     {
         // System V AMD64: arg0=rdi, arg1=rsi, closure env=r10.
+        // Same alignment rule as `invoke_closure_1`.
         let ret: u64;
         unsafe {
             std::arch::asm!(
                 "push r15",
                 "mov r15, rsp",
                 "and rsp, -16",
-                "sub rsp, 8",
                 "call rax",
                 "mov rsp, r15",
                 "pop r15",
@@ -2485,6 +2629,38 @@ pub extern "C" fn aot_input_method(
         } else {
             RuntimeValue::Null
         }
+    };
+    aot_store_value(res)
+}
+
+/// Dynamic `+`: numeric add or string concat (matches interpreter `runtime_add`).
+pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
+    let left = unpack_aot_arg(left_handle);
+    let right = unpack_aot_arg(right_handle);
+    let val_to_str = |rv: &RuntimeValue| -> String {
+        match rv {
+            RuntimeValue::String(s) => s.clone(),
+            RuntimeValue::Int(n) => n.to_string(),
+            RuntimeValue::Float(f) => f.to_string(),
+            RuntimeValue::Bool(b) => b.to_string(),
+            other => {
+                let ast = runtime_value_to_ast_value(other);
+                crate::execution::runtime_core::format::fmt(&ast)
+            }
+        }
+    };
+    let res = match (&left, &right) {
+        (RuntimeValue::String(a), _) => {
+            RuntimeValue::String(format!("{}{}", a, val_to_str(&right)))
+        }
+        (_, RuntimeValue::String(b)) => {
+            RuntimeValue::String(format!("{}{}", val_to_str(&left), b))
+        }
+        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(a + b),
+        (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::Float(a + b),
+        (RuntimeValue::Int(a), RuntimeValue::Float(b)) => RuntimeValue::Float(*a as f64 + b),
+        (RuntimeValue::Float(a), RuntimeValue::Int(b)) => RuntimeValue::Float(a + *b as f64),
+        _ => RuntimeValue::String(format!("{}{}", val_to_str(&left), val_to_str(&right))),
     };
     aot_store_value(res)
 }
