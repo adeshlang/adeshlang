@@ -1009,6 +1009,17 @@ pub unsafe extern "C" fn aot_set_index(
     let val = unpack_aot_arg(val_handle);
     let res =
         crate::backends::common::builtins::arrays::runtime_set_index(&[container, index, val]);
+    // Keep the caller's handle identity so `a[i] = v` mutates `a` in place.
+    if matches!(
+        res,
+        RuntimeValue::Array(_)
+            | RuntimeValue::DynArray { .. }
+            | RuntimeValue::RawArray(_, _)
+            | RuntimeValue::Object(_)
+    ) && aot_update_value(container_handle, res.clone())
+    {
+        return container_handle;
+    }
     aot_store_value(res)
 }
 

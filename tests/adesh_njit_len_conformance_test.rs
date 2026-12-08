@@ -82,3 +82,24 @@ fn main() {
     assert_eq!(interp, "3\n[1, 2, 3]\n5\n[1, 2, 3, 4, 5]");
     assert_eq!(adesh_njit, interp, "adesh-njit push/extend diverged");
 }
+
+#[test]
+fn array_index_assign_mutates_receiver() {
+    let f = write_temp(
+        r#"
+fn main() {
+    let a = [1, 2, 3, 4];
+    a[1] = 99;
+    print(a);
+    let b:[i32;4] = [1, 2, 3, 4];
+    b[1] = 99;
+    print(b);
+}
+"#,
+    );
+
+    let interp = run_backend(&["run", "--backend=interpreter", "--quiet"], f.path());
+    let adesh_njit = run_backend(&["run", "--adesh-njit", "--quiet"], f.path());
+    assert_eq!(interp, "[1, 99, 3, 4]\n[1, 99, 3, 4]");
+    assert_eq!(adesh_njit, interp, "adesh-njit index assign diverged");
+}
