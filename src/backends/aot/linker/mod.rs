@@ -95,7 +95,7 @@ impl LinkerDriver {
                 self.link_linux(obj_path, runtime_obj, output)
             }
             target_lexicon::OperatingSystem::MacOSX { .. }
-            | target_lexicon::OperatingSystem::Darwin => {
+            | target_lexicon::OperatingSystem::Darwin(_) => {
                 self.link_macos(obj_path, runtime_obj, output)
             }
             _ => self.link_generic(obj_path, runtime_obj, output),
@@ -306,7 +306,7 @@ impl LinkerDriver {
         // Try gcc first, then clang
         let compilers = match self.config.target_triple.operating_system {
             target_lexicon::OperatingSystem::MacOSX { .. }
-            | target_lexicon::OperatingSystem::Darwin => {
+            | target_lexicon::OperatingSystem::Darwin(_) => {
                 vec!["clang", "gcc"]
             }
             _ => vec!["gcc", "clang"],
@@ -389,7 +389,7 @@ impl LinkerDriver {
                     cmd.arg("-fdata-sections"); // Separate data sections
                     match self.config.target_triple.operating_system {
                         target_lexicon::OperatingSystem::MacOSX { .. }
-                        | target_lexicon::OperatingSystem::Darwin => {
+                        | target_lexicon::OperatingSystem::Darwin(_) => {
                             cmd.arg("-Wl,-dead_strip"); // macOS
                         }
                         _ => {
@@ -405,7 +405,7 @@ impl LinkerDriver {
                     cmd.arg("-fdata-sections");
                     match self.config.target_triple.operating_system {
                         target_lexicon::OperatingSystem::MacOSX { .. }
-                        | target_lexicon::OperatingSystem::Darwin => {
+                        | target_lexicon::OperatingSystem::Darwin(_) => {
                             cmd.arg("-Wl,-dead_strip");
                         }
                         _ => {
@@ -419,7 +419,7 @@ impl LinkerDriver {
                     cmd.arg("-fdata-sections");
                     match self.config.target_triple.operating_system {
                         target_lexicon::OperatingSystem::MacOSX { .. }
-                        | target_lexicon::OperatingSystem::Darwin => {
+                        | target_lexicon::OperatingSystem::Darwin(_) => {
                             cmd.arg("-Wl,-dead_strip");
                         }
                         _ => {
@@ -435,7 +435,7 @@ impl LinkerDriver {
             } else if !matches!(
                 self.config.target_triple.operating_system,
                 target_lexicon::OperatingSystem::MacOSX { .. }
-                    | target_lexicon::OperatingSystem::Darwin
+                    | target_lexicon::OperatingSystem::Darwin(_)
             ) {
                 // Strip symbols and debug info for smaller output (-s is unsupported on macOS clang)
                 cmd.arg("-s");
@@ -463,7 +463,7 @@ impl LinkerDriver {
                         }
                     }
                     target_lexicon::OperatingSystem::MacOSX { .. }
-                    | target_lexicon::OperatingSystem::Darwin => {
+                    | target_lexicon::OperatingSystem::Darwin(_) => {
                         // macOS dylib specific flags
                         cmd.arg("-fPIC");
                     }
@@ -496,7 +496,7 @@ impl LinkerDriver {
                         cmd.arg("-lc").arg("-lpthread").arg("-ldl").arg("-lm");
                     }
                     target_lexicon::OperatingSystem::MacOSX { .. }
-                    | target_lexicon::OperatingSystem::Darwin => {
+                    | target_lexicon::OperatingSystem::Darwin(_) => {
                         cmd.arg("-lSystem").arg("-lresolv");
                         cmd.arg("-framework").arg("CoreFoundation");
                         cmd.arg("-framework").arg("Security");

@@ -47,8 +47,9 @@ pub fn hash_scrypt(
     p: u32,
     key_len: usize,
 ) -> Result<Vec<u8>, String> {
-    let params = ScryptParams::new(log_n, r, p, key_len)
-        .map_err(|e| format!("Invalid scrypt params: {}", e))?;
+    // scrypt 0.12: Params::new(log_n, r, p) — output length is the key buffer size.
+    let params =
+        ScryptParams::new(log_n, r, p).map_err(|e| format!("Invalid scrypt params: {}", e))?;
     let mut key = vec![0u8; key_len];
     scrypt(password, salt, &params, &mut key).map_err(|e| format!("scrypt failed: {}", e))?;
     Ok(key)

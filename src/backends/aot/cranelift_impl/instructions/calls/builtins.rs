@@ -4783,7 +4783,7 @@ pub(crate) fn handle_call_builtin(
 
                 // Initialize loop
                 let const_0 = builder.ins().iconst(types::I64, 0);
-                builder.ins().jump(header_block, &[const_0]);
+                builder.ins().jump(header_block, &[const_0.into()]);
 
                 // Loop Header
                 builder.switch_to_block(header_block);
@@ -4810,7 +4810,7 @@ pub(crate) fn handle_call_builtin(
                 // Next iteration
                 let const_1 = builder.ins().iconst(types::I64, 1);
                 let next_i = builder.ins().iadd(i_phi, const_1);
-                builder.ins().jump(header_block, &[next_i]); // loop back
+                builder.ins().jump(header_block, &[next_i.into()]); // loop back
 
                 // Exit
                 builder.switch_to_block(exit_block);

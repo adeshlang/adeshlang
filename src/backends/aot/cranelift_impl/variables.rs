@@ -223,9 +223,8 @@ fn get_or_create_var(
     if let Some(&var) = var_map.get(name) {
         var
     } else {
-        let var = Variable::new(*next_var_index);
-        *next_var_index += 1;
-        builder.declare_var(var, cranelift_type);
+        let var = builder.declare_var(cranelift_type);
+        *next_var_index = (*next_var_index).max(var.index() + 1);
         var_cl_types.insert(name.to_string(), cranelift_type);
         var_map.insert(name.to_string(), var);
         var

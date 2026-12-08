@@ -1,0 +1,4 @@
+// Phase 25: bulk memory.copy
+// Requires: --features=bulk-memory
+__wasm_memory_copy(300, 400, 32);
+print(2);

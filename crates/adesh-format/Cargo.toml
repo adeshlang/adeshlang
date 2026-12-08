@@ -9,7 +9,7 @@ description = "Portable string formatting engine for AdeshLang, shared across in
 workspace = true
 
 [dependencies]
-num-bigint = "0.4"
+num-bigint = "0.5"
 num-traits = "0.2"
 serde_json = "1.0"
 unicode-width = "0.1"

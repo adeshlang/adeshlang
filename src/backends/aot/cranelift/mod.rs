@@ -215,6 +215,7 @@ impl FunctionCompileContext {
         }
     }
 
+    #[allow(dead_code)] // retained for manual Variable allocation if declare_var is bypassed
     fn alloc_variable(&mut self) -> Variable {
         let var = Variable::new(self.next_var_index);
         self.next_var_index += 1;
@@ -230,8 +231,9 @@ impl FunctionCompileContext {
         if let Some(&var) = self.var_map.get(name) {
             var
         } else {
-            let var = self.alloc_variable();
-            builder.declare_var(var, cranelift_type);
+            let var = builder.declare_var(cranelift_type);
+            // Keep alloc counter in sync with Cranelift's Variable numbering.
+            self.next_var_index = self.next_var_index.max(var.index() + 1);
             self.var_cl_types.insert(name.to_string(), cranelift_type);
             self.var_map.insert(name.to_string(), var);
             var
@@ -721,7 +723,7 @@ impl CraneliftAotCompiler {
                 Ok(isa::CallConv::WindowsFastcall)
             }
             target_lexicon::OperatingSystem::MacOSX { .. }
-            | target_lexicon::OperatingSystem::Darwin => {
+            | target_lexicon::OperatingSystem::Darwin(_) => {
                 // macOS uses System V
                 Ok(isa::CallConv::SystemV)
             }
@@ -1747,7 +1749,7 @@ impl CraneliftAotCompiler {
             OutputFormat::SharedLib => match target_os {
                 target_lexicon::OperatingSystem::Windows => ".dll",
                 target_lexicon::OperatingSystem::MacOSX { .. }
-                | target_lexicon::OperatingSystem::Darwin => ".dylib",
+                | target_lexicon::OperatingSystem::Darwin(_) => ".dylib",
                 _ => ".so",
             },
             OutputFormat::StaticLib => match target_os {

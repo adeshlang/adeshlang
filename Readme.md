@@ -43,7 +43,7 @@ has one meaning regardless of how it is run. Select a runtime with
 | **Interpreter** | `--backend=interpreter` (default) | Tree-walking evaluation of HIR. Broadest language-feature coverage; also the only runtime that resolves `extern`/`$cImport` declarations through libffi. | Yes — all three OS jobs |
 | **JIT** | `--backend=njit` (aliases `native-jit`, `jit-native`) | Generates native code at run time with Cranelift. The fastest runtime path on compute benchmarks. | Yes — x86-64 (Cranelift PLT support is x86-64-only, so this runtime compiles out on Apple Silicon) |
 | **AOT** | `--backend=aot` / `--backend=native`, `adesh build` | Ahead-of-time compilation through the **bundled native codegen** (Machine IR → x86-64) and the **`adeshlink` linker** → ADOB → executable. No external toolchain involved. | Windows PE and Linux ELF: yes. Mach-O: emitted, **not** executed. |
-| **WASM** | `--backend=wasm`, `--target wasm32-unknown-wasi` | Emits WebAssembly with a real **WASI Preview 1** compiler ABI; `adeshlink` links it — including multi-object links and indirect calls through a linker-defined function table. | Yes — on two engines: V8 (Node) and Cranelift (`wasmtime`) |
+| **WASM** | `--backend=wasm`, `--target wasm32-unknown-wasi` | Emits WebAssembly (Phases 24–26: opt levels, SIMD/bulk/tail/atomics feature gates, `adesh wasm` tooling) with a real **WASI Preview 1** compiler ABI; `adeshlink` links it — including multi-object links and indirect calls through a linker-defined function table. | Yes — on two engines: V8 (Node) and Cranelift (`wasmtime`) |
 
 Feature coverage is not identical across the four; the per-feature matrix lives in
 [`docs/backends-guide.md`](docs/backends-guide.md) and the per-target matrix in

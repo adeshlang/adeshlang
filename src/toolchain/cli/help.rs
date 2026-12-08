@@ -188,6 +188,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Project,
     },
     CommandSpec {
+        name: "wasm",
+        aliases: &[],
+        summary: "Inspect, validate, benchmark, and report WASM artifacts",
+        group: Group::Project,
+    },
+    CommandSpec {
         name: "toolchain",
         aliases: &[],
         summary: "Manage native and external toolchains",
@@ -606,6 +612,7 @@ pub fn help_for_command(command: &str, _subtopic: Option<&str>) -> Option<String
         "init" | "new" => init_help(),
         "clean" => clean_help(),
         "target" => target_help(),
+        "wasm" => wasm_help(),
         "toolchain" => toolchain_help(),
         "pkg" => pkg_help(),
         "update" => update_help(),
@@ -1337,6 +1344,27 @@ EXAMPLES:
     adesh target info aarch64-apple-darwin
     adesh build --target=aarch64-unknown-linux-gnu program.adesh"#;
     page("target", "cross-compilation targets", body)
+}
+
+fn wasm_help() -> String {
+    let body = r#"USAGE:
+    adesh wasm inspect <file.wasm>
+    adesh wasm validate <file.wasm>
+    adesh wasm benchmark <file.adesh> [--target TRIPLE] [-O0|-O1|-O2|-O3|-Os|-Oz] [--features LIST]
+    adesh wasm report [file.wasm]
+    adesh wasm features [TRIPLE]
+
+DESCRIPTION:
+    Inspect, validate, and benchmark AdeshLang-generated WebAssembly without
+    replacing the custom WASM compiler. Validation prefers the independent
+    `wasm-tools validate` tool when installed.
+
+EXAMPLES:
+    adesh wasm inspect app.wasm
+    adesh wasm validate app.wasm
+    adesh wasm benchmark app.adesh --target wasm32-unknown-wasi -O3
+    adesh wasm features wasm32-wasi-preview2"#;
+    page("wasm", "WebAssembly tooling", body)
 }
 
 fn gpu_check_help() -> String {

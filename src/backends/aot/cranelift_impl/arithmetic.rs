@@ -82,7 +82,7 @@ fn trap_shift_overflow(builder: &mut FunctionBuilder, count: Value, width: u32) 
     );
     builder
         .ins()
-        .trapnz(overflow, cranelift_codegen::ir::TrapCode::IntegerOverflow);
+        .trapnz(overflow, cranelift_codegen::ir::TrapCode::INTEGER_OVERFLOW);
 }
 
 /// Helper to convert integer or float values to f64 for float IR instructions.

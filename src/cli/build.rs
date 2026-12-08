@@ -124,6 +124,10 @@ pub struct AotBuildConfig {
     pub no_stdlib: bool,
     /// Explicit path to a precompiled native standard library `.adob` or `ADBB` bundle.
     pub stdlib_path: Option<PathBuf>,
+    /// Comma-separated WASM target features (`simd128`, `bulk-memory`, …).
+    pub wasm_features: String,
+    /// Print the WASM optimization report after codegen.
+    pub wasm_opt_report: bool,
 }
 
 impl Default for AotBuildConfig {
@@ -155,6 +159,8 @@ impl Default for AotBuildConfig {
             force_rebuild: false,
             clear_cache: false,
             deterministic: false,
+            wasm_features: String::new(),
+            wasm_opt_report: false,
             lto: false,
             pgo: None,
             external_linker: false,
@@ -563,6 +569,19 @@ pub fn parse_build_args(
             }
             "--deterministic" => {
                 config.deterministic = true;
+            }
+            "--wasm-opt-report" => {
+                config.wasm_opt_report = true;
+            }
+            "--features" => {
+                let feats = args.get(i + 1).cloned().ok_or_else(|| {
+                    "`--features` requires a comma-separated feature list".to_string()
+                })?;
+                config.wasm_features = feats;
+                i += 1;
+            }
+            _ if arg.starts_with("--features=") => {
+                config.wasm_features = arg["--features=".len()..].to_string();
             }
             "--strip" | "-s" => {
                 config.linker_args.push("-s".to_string());
@@ -1113,8 +1132,13 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
     }
 
     let compile_result = if config.codegen_backend == "wasm-standalone" {
-        crate::backends::wasm::standalone::compile(&validated_hir, config.emit == EmitType::Object)
-            .and_then(|bytes| fs::write(&output, bytes).map_err(|e| e.to_string()))
+        let mir_opt = crate::backends::wasm::standalone::mir_opt_level_from_u8(config.opt_level);
+        crate::backends::wasm::standalone::compile_with_opt(
+            &validated_hir,
+            config.emit == EmitType::Object,
+            mir_opt,
+        )
+        .and_then(|bytes| fs::write(&output, bytes).map_err(|e| e.to_string()))
     } else if is_wasm {
         // A WASI target gets a real `wasi_snapshot_preview1` import set; every
         // other wasm target keeps the `env.*` ABI served by the Node loader.
@@ -1133,8 +1157,22 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
         } else {
             crate::backends::wasm::WasmAbi::Env
         };
-        crate::backends::wasm::compiler::compile_ast_to_file_with_abi(linked_ast, &output, wasm_abi)
-            .map_err(|e| e.to_string())
+        let features = crate::backends::wasm::WasmFeatureSet::parse_list(&config.wasm_features)
+            .map_err(|e| e.to_string())?;
+        let options = crate::backends::wasm::WasmCompileOptions {
+            opt_level: config.opt_level,
+            features,
+            target_triple: config
+                .target
+                .clone()
+                .unwrap_or_else(|| "wasm32-unknown-unknown".into()),
+            emit_opt_report: config.wasm_opt_report,
+            deterministic: config.deterministic,
+        };
+        crate::backends::wasm::compiler::compile_ast_to_file_with_options(
+            linked_ast, &output, wasm_abi, options,
+        )
+        .map_err(|e| e.to_string())
     } else if config.emit == EmitType::Adob
         || config.emit == EmitType::Assembly
         || is_wasm

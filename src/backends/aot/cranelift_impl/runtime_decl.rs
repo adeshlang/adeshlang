@@ -17,7 +17,7 @@ fn get_calling_convention(triple: &Triple) -> Result<isa::CallConv, String> {
             Ok(isa::CallConv::WindowsFastcall)
         }
         target_lexicon::OperatingSystem::MacOSX { .. }
-        | target_lexicon::OperatingSystem::Darwin => {
+        | target_lexicon::OperatingSystem::Darwin(_) => {
             // macOS uses System V
             Ok(isa::CallConv::SystemV)
         }

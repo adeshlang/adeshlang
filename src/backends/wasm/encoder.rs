@@ -340,10 +340,30 @@ pub fn encode_code_section(funcs: &[(u32, u32, u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 pub fn encode_memory_section(min_pages: u32) -> Vec<u8> {
+    encode_memory_section_ex(min_pages, None, false)
+}
+
+/// Encode the memory section.
+///
+/// When `shared` is true, WebAssembly threads require a declared maximum
+/// (`limits` flag `0x02` or `0x03`). Callers must supply `max_pages`.
+pub fn encode_memory_section_ex(min_pages: u32, max_pages: Option<u32>, shared: bool) -> Vec<u8> {
     let mut payload = Vec::new();
     write_u32_leb(1, &mut payload); // one memory
-    payload.push(0x00); // limits: min only
-    write_u32_leb(min_pages, &mut payload);
+    if shared {
+        let max = max_pages.unwrap_or(min_pages.max(256));
+        // flags: has_max | shared  => 0x03
+        payload.push(0x03);
+        write_u32_leb(min_pages, &mut payload);
+        write_u32_leb(max.max(min_pages), &mut payload);
+    } else if let Some(max) = max_pages {
+        payload.push(0x01); // has max, not shared
+        write_u32_leb(min_pages, &mut payload);
+        write_u32_leb(max.max(min_pages), &mut payload);
+    } else {
+        payload.push(0x00); // min only
+        write_u32_leb(min_pages, &mut payload);
+    }
     let mut sec = Vec::new();
     sec.push(0x05);
     write_u32_leb(payload.len() as u32, &mut sec);
