@@ -103,3 +103,21 @@ fn main() {
     assert_eq!(interp, "[1, 99, 3, 4]\n[1, 99, 3, 4]");
     assert_eq!(adesh_njit, interp, "adesh-njit index assign diverged");
 }
+
+#[test]
+fn array_filter_map_reduce_agree() {
+    let f = write_temp(
+        r#"
+fn main() {
+    let arr = [10, 20, 30, 40, 50];
+    print(arr.filter(fn(x) { return x < 30; }));
+    print(arr.map(fn(x) { return x * 2; }));
+    print(arr.reduce(fn(acc, x) { return acc + x; }, 10));
+}
+"#,
+    );
+    let interp = run_backend(&["run", "--backend=interpreter", "--quiet"], f.path());
+    let adesh_njit = run_backend(&["run", "--adesh-njit", "--quiet"], f.path());
+    assert_eq!(interp, "[10, 20]\n[20, 40, 60, 80, 100]\n160");
+    assert_eq!(adesh_njit, interp, "adesh-njit filter/map/reduce diverged");
+}

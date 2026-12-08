@@ -9674,6 +9674,49 @@ impl<'a> FunctionLoweringContext<'a> {
                     return out_reg;
                 }
 
+                // Native closure higher-order array ops (stubs in runtime_filter/map
+                // would otherwise return the original array / seed unchanged).
+                if matches!(method_name.as_str(), "filter" | "map") && args.len() == 1 {
+                    let target_handle = self.lower_to_handle(target);
+                    let cb_reg = self.lower_expression(&args[0]);
+                    let helper = if method_name == "filter" {
+                        "aot_array_filter"
+                    } else {
+                        "aot_array_map"
+                    };
+                    self.emit_call_with_args(helper, &[target_handle, cb_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
+                    });
+                    return out_reg;
+                }
+                if method_name == "reduce" && args.len() == 2 {
+                    let target_handle = self.lower_to_handle(target);
+                    let cb_reg = self.lower_expression(&args[0]);
+                    let init_handle = self.lower_to_handle(&args[1]);
+                    self.emit_call_with_args(
+                        "aot_array_reduce",
+                        &[target_handle, cb_reg, init_handle],
+                    );
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
+                    });
+                    self.emit_call_with_args("aot_unbox", &[out_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(
+                            PhysicalRegister(0),
+                        )),
+                    });
+                    return out_reg;
+                }
+
                 // Fast path: collection/string length helpers return a raw i64
                 // from `aot_len`/`aot_capacity` (same as free-function `len(x)`).
                 // Avoids the aot_call_method → stdlib Number/Float round-trip.

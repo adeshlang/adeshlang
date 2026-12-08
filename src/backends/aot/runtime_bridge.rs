@@ -936,7 +936,7 @@ unsafe fn invoke_closure_1(cb_ptr: u64, arg: u64) -> u64 {
     if code_ptr == 0 {
         return 0;
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     {
         let ret: u64;
         unsafe {
@@ -957,11 +957,109 @@ unsafe fn invoke_closure_1(cb_ptr: u64, arg: u64) -> u64 {
         }
         ret
     }
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+    {
+        // System V AMD64: arg0=rdi, static chain/closure env=r10.
+        let ret: u64;
+        unsafe {
+            std::arch::asm!(
+                "push r15",
+                "mov r15, rsp",
+                "and rsp, -16",
+                "sub rsp, 8",
+                "call rax",
+                "mov rsp, r15",
+                "pop r15",
+                in("rax") code_ptr,
+                in("rdi") arg,
+                in("r10") cb_ptr,
+                lateout("rax") ret,
+                clobber_abi("C"),
+            );
+        }
+        ret
+    }
     #[cfg(not(target_arch = "x86_64"))]
     {
         let func: extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(code_ptr) };
         func(arg)
     }
+}
+
+#[inline(always)]
+unsafe fn invoke_closure_2(cb_ptr: u64, arg0: u64, arg1: u64) -> u64 {
+    if cb_ptr == 0 {
+        return 0;
+    }
+    let code_ptr = unsafe { *(cb_ptr as *const usize) };
+    if code_ptr == 0 {
+        return 0;
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    {
+        let ret: u64;
+        unsafe {
+            std::arch::asm!(
+                "push r15",
+                "mov r15, rsp",
+                "and rsp, -16",
+                "sub rsp, 32",
+                "call rax",
+                "mov rsp, r15",
+                "pop r15",
+                in("rax") code_ptr,
+                in("rcx") arg0,
+                in("rdx") arg1,
+                in("r10") cb_ptr,
+                lateout("rax") ret,
+                clobber_abi("C"),
+            );
+        }
+        ret
+    }
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+    {
+        // System V AMD64: arg0=rdi, arg1=rsi, closure env=r10.
+        let ret: u64;
+        unsafe {
+            std::arch::asm!(
+                "push r15",
+                "mov r15, rsp",
+                "and rsp, -16",
+                "sub rsp, 8",
+                "call rax",
+                "mov rsp, r15",
+                "pop r15",
+                in("rax") code_ptr,
+                in("rdi") arg0,
+                in("rsi") arg1,
+                in("r10") cb_ptr,
+                lateout("rax") ret,
+                clobber_abi("C"),
+            );
+        }
+        ret
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let func: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(code_ptr) };
+        func(arg0, arg1)
+    }
+}
+
+fn array_elements_raw(val: RuntimeValue) -> Vec<(u64, RuntimeValue)> {
+    let data = match val {
+        RuntimeValue::Array(arr) => arr,
+        RuntimeValue::DynArray { data, .. } => data,
+        RuntimeValue::RawArray(_, arr) => arr,
+        _ => return Vec::new(),
+    };
+    data.into_iter()
+        .map(|v| {
+            let raw = runtime_value_to_raw_or_handle(v.clone());
+            (raw, v)
+        })
+        .collect()
 }
 
 pub unsafe extern "C" fn aot_parallel_for_each(start: i64, end: i64, cb_ptr: u64) -> u64 {
@@ -980,16 +1078,76 @@ pub unsafe extern "C" fn aot_array_for_each(target_handle: u64, cb_ptr: u64) -> 
         return 0;
     }
     let val = unpack_aot_arg(target_handle);
-    let items: Vec<u64> = match val {
-        RuntimeValue::Array(arr) => arr.into_iter().map(aot_store_value).collect(),
-        RuntimeValue::DynArray { data, .. } => data.into_iter().map(aot_store_value).collect(),
-        RuntimeValue::RawArray(_, arr) => arr.into_iter().map(aot_store_value).collect(),
-        _ => Vec::new(),
-    };
-    for item in items {
-        unsafe { invoke_closure_1(cb_ptr, item) };
+    // Pass raw scalars (not boxed handles) so lambda params typed as Int/Bool
+    // print and compare correctly.
+    for (raw, _) in array_elements_raw(val) {
+        unsafe { invoke_closure_1(cb_ptr, raw) };
     }
     0
+}
+
+/// `arr.filter(cb)` — keep elements where `cb(elem)` is truthy. Returns a new
+/// DynArray handle. `cb_ptr` is a native closure pointer (code at offset 0).
+pub unsafe extern "C" fn aot_array_filter(target_handle: u64, cb_ptr: u64) -> u64 {
+    if cb_ptr == 0 {
+        return target_handle;
+    }
+    let val = unpack_aot_arg(target_handle);
+    let mut out = Vec::new();
+    for (raw, original) in array_elements_raw(val) {
+        let pred = unsafe { invoke_closure_1(cb_ptr, raw) };
+        if pred != 0 {
+            out.push(original);
+        }
+    }
+    let (element_type, concrete_type) =
+        crate::backends::common::builtins::arrays::infer_array_type(&out);
+    aot_store_value(RuntimeValue::DynArray {
+        data: out,
+        element_type,
+        concrete_type,
+        tracked_capacity: None,
+    })
+}
+
+/// `arr.map(cb)` — transform each element via `cb(elem)`.
+pub unsafe extern "C" fn aot_array_map(target_handle: u64, cb_ptr: u64) -> u64 {
+    if cb_ptr == 0 {
+        return target_handle;
+    }
+    let val = unpack_aot_arg(target_handle);
+    let mut out = Vec::new();
+    for (raw, _) in array_elements_raw(val) {
+        let mapped = unsafe { invoke_closure_1(cb_ptr, raw) };
+        // Prefer bridge lookup; otherwise treat as raw int word.
+        out.push(unpack_aot_arg(mapped));
+    }
+    let (element_type, concrete_type) =
+        crate::backends::common::builtins::arrays::infer_array_type(&out);
+    aot_store_value(RuntimeValue::DynArray {
+        data: out,
+        element_type,
+        concrete_type,
+        tracked_capacity: None,
+    })
+}
+
+/// `arr.reduce(cb, init)` — fold with `cb(acc, elem)`.
+pub unsafe extern "C" fn aot_array_reduce(
+    target_handle: u64,
+    cb_ptr: u64,
+    init_handle: u64,
+) -> u64 {
+    if cb_ptr == 0 {
+        return init_handle;
+    }
+    let val = unpack_aot_arg(target_handle);
+    let mut acc = runtime_value_to_raw_or_handle(unpack_aot_arg(init_handle));
+    for (raw, _) in array_elements_raw(val) {
+        acc = unsafe { invoke_closure_2(cb_ptr, acc, raw) };
+    }
+    // Return boxed so callers that unbox still see an Int/Float correctly.
+    aot_store_value(RuntimeValue::Int(acc as i64))
 }
 
 pub extern "C" fn aot_register_closure(closure_ptr: u64) -> u64 {
