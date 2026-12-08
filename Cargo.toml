@@ -85,8 +85,8 @@ adesh-monitor-platform = { path = "crates/adesh-monitor-platform", optional = tr
 adesh-monitor-core = { path = "crates/adesh-monitor-core", optional = true }
 adesh-monitor-cli = { path = "crates/adesh-monitor-cli", optional = true }
 adesh-monitor-tui = { path = "crates/adesh-monitor-tui", optional = true }
-colored = "2.0"
-regex = "1.9"
+colored = "2.2"
+regex = "1.13"
 num-bigint = "0.5"
 num-traits = "0.2"
 rustc-hash = "1.1"
@@ -104,14 +104,14 @@ once_cell = "1"
 unicode-width = "0.2"
 itoa = "1.0"
 ryu = "1.0"
-rayon = "1.10"
+rayon = "1.12"
 
 # Cryptography dependencies
 sha1 = "0.10"
 sha2 = "0.10"
 sha3 = "0.10"
 blake2 = "0.10"
-blake3 = "1.5"
+blake3 = "1.8"
 hmac = "0.12"
 hkdf = "0.12"
 argon2 = "0.5"
@@ -126,8 +126,8 @@ p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8"] }
 p384 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 p521 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 ecdsa = { version = "0.16", features = ["signing", "verifying", "der"] }
-subtle = "2.5"
-zeroize = { version = "1.7", features = ["zeroize_derive"] }
+subtle = "2.6"
+zeroize = { version = "1.9", features = ["zeroize_derive"] }
 hex = "0.4"
 base64 = "0.22"
 x509-parser = "0.16"
@@ -139,7 +139,7 @@ der = "0.7"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 # `uuid` v4/v7 need an RNG backend that wasm32-unknown-unknown cannot supply
 # without wasm-bindgen glue; its only use (ARO session IDs) is native-only.
-uuid = { version = "1.10", features = ["v4", "v7", "serde"] }
+uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
 # Wall-clock timezone support (iana-time-zone requires the wasm-bindgen glue
 # on wasm32); browser builds use the epoch fallbacks in `utils::clock`.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -147,35 +147,35 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # builtins are native-only (see runtime/stdlib_src/crypto/jwt_jwk.rs).
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 # Compression dependencies
-flate2 = "1.0"
+flate2 = "1.1"
 brotli = "7.0"
-zstd = "0.13.4"
+zstd = "0.13.6"
 lz4_flex = "0.14"
 lzma-rs = "0.3"
 # zip 9.x closes multiple critical extract/symlink advisories (RUSTSEC-2026-0367+).
-zip = "9.0"
+zip = "9.9"
 tar = "0.4"
-crc32fast = "1.4"
+crc32fast = "1.5"
 adler2 = "2.0"
 
 mimalloc = { version = "0.1", default-features = false, optional = true }
 rpassword = "7"
 crossterm = "0.27"
 ratatui = "0.30"
-num_cpus = "1.16"
+num_cpus = "1.17"
 libloading = "0.8"
 libc = "0.2"
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_System_Memory", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_System_Memory", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 
 # TLS and Networking dependencies
 rustls = { version = "0.23", features = ["ring", "std"] }
-rustls-pki-types = "1.7"
-rustls-pemfile = "2.1"
+rustls-pki-types = "1.16"
+rustls-pemfile = "2.2"
 webpki-roots = "1.0"
 rustls-native-certs = "0.7"
 rcgen = "0.13"
-quinn = "0.11.9"
-tokio = { version = "1.51.6", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "io-util"] }
+quinn = "0.11.12"
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "io-util"] }
 socket2 = "0.5"
 
 # Cranelift for AOT compilation and Native JIT
@@ -194,12 +194,12 @@ wasm-encoder = { version = "0.236.1", default-features = true }
 wit-parser = "0.236.1"
 
 [target.'cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))'.dependencies]
-libffi = "5.2"
+libffi = "5.3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# `js` would pull wasm-bindgen JS glue (incompatible with the glue-free C-ABI
-# web loader); `custom` keeps the browser build self-contained with the
-# deterministic entropy shim registered in crates/adesh-wasm.
+# `js` / `wasm_js` would pull wasm-bindgen JS glue (incompatible with the
+# glue-free C-ABI web loader). getrandom 0.4 removed the `custom` backend, so
+# wasm32 stays on 0.2 with `register_custom_getrandom!` (see crates/adesh-wasm).
 getrandom = { version = "0.2", features = ["custom"] }
 
 [dev-dependencies]
@@ -209,7 +209,7 @@ tempfile = "3"
 criterion = { version = "0.5", features = ["html_reports"] }
 
 [build-dependencies]
-cc = "1.0"
+cc = "1.13"
 
 [[bench]]
 name = "benchmarks"
