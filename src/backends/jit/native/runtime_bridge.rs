@@ -4034,6 +4034,19 @@ pub extern "C" fn jit_call_method(
     store_value(res)
 }
 
+/// Evaluate truthiness of a Cranelift JIT value or handle (`Bool(false)`,
+/// `Null`, `Int(0)` handles must be falsy rather than non-zero handle IDs).
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_is_truthy(val: u64) -> i64 {
+    if let Some(rv) = get_value(val) {
+        if rv.as_bool().unwrap_or(false) { 1 } else { 0 }
+    } else if val != 0 {
+        1
+    } else {
+        0
+    }
+}
+
 /// Look up a JIT-compiled function pointer by name. Used by call_indirect.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_lookup_func(name_ptr: *const c_char) -> *mut u8 {
@@ -4517,6 +4530,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_pop", jit_pop as *const u8),
         // Unified method & builtin dispatch
         ("jit_call_method", jit_call_method as *const u8),
+        ("jit_is_truthy", jit_is_truthy as *const u8),
         ("jit_is_null", jit_is_null as *const u8),
         ("jit_call_builtin", jit_call_builtin as *const u8),
     ]

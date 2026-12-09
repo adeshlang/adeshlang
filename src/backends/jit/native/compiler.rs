@@ -1034,12 +1034,17 @@ impl NativeJitCompiler {
                     .get(cond_id)
                     .copied()
                     .ok_or_else(|| format!("Condition value {} not found", cond_id))?;
-                let cond_ty = builder.func.dfg.value_type(cond);
+                let cond_val = if matches!(value_types.get(cond_id), Some(AotValueType::Handle)) {
+                    Self::call_runtime_fn_1(builder, module, "jit_is_truthy", cond)?
+                } else {
+                    cond
+                };
+                let cond_ty = builder.func.dfg.value_type(cond_val);
                 let cond_b1 = if cond_ty.is_int() {
-                    builder.ins().icmp_imm(IntCC::NotEqual, cond, 0)
+                    builder.ins().icmp_imm(IntCC::NotEqual, cond_val, 0)
                 } else {
                     // Fallback: treat non-bool values as truthy if non-zero.
-                    builder.ins().icmp_imm(IntCC::NotEqual, cond, 0)
+                    builder.ins().icmp_imm(IntCC::NotEqual, cond_val, 0)
                 };
                 let then_block = block_map
                     .get(true_block)

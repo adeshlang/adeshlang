@@ -1470,6 +1470,7 @@ pub(crate) fn type_from_annotation(ann: &str) -> HirType {
     match ann_lower.as_str() {
         "int" | "number" => HirType::Int,
         "array" => HirType::Array(Box::new(HirType::Any), ArrayKind::Dynamic),
+        "set" => HirType::Set(Box::new(HirType::Any)),
         "float" => HirType::Float,
         "f32" => HirType::F32,
         "f64" => HirType::F64,

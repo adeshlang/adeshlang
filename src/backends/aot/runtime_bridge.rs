@@ -1833,7 +1833,12 @@ pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
         return aot_store_value(RuntimeValue::Int(as_i));
     }
 
-    unsafe { aot_make_string(value as *const c_char) }
+    // Ambiguous ABI word: only box as a string when the CStr heuristic
+    // accepts the pointer; otherwise keep it as an integer (no AV).
+    if let Some(s) = adesh_runtime::try_cstr_abi_string(value) {
+        return aot_store_value(RuntimeValue::String(s));
+    }
+    aot_store_value(RuntimeValue::Int(as_i))
 }
 
 /// Create an unsigned 8-bit integer value (u8)

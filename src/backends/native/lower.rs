@@ -7986,7 +7986,16 @@ impl<'a> FunctionLoweringContext<'a> {
                             .arch_descriptor()
                             .runtime_capabilities
                             .allocation;
-                    let vreg = self.lower_expression(expr);
+                    let set_literal_override;
+                    let lowered_init = if matches!(ty, Some(HirType::Set(_)))
+                        && matches!(expr, HirExpr::ObjectLiteral(entries) if entries.is_empty())
+                    {
+                        set_literal_override = HirExpr::SetLiteral(Vec::new());
+                        &set_literal_override
+                    } else {
+                        expr
+                    };
+                    let vreg = self.lower_expression(lowered_init);
                     self.current_let_non_escaping = false;
                     let vreg = self.coerce_to_declared_float(ty.as_ref(), expr, vreg);
                     let src_ty = self.normalize_target_int_type(expr, self.infer_expr_type(expr));

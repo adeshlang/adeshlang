@@ -69,6 +69,11 @@ pub(super) fn lower_stmt(
                     } else {
                         lower_expr(lir, func, ctx, init_expr)?
                     }
+                } else if matches!(ty, Some(HirType::Set(_)))
+                    && matches!(init_expr, HirExpr::ObjectLiteral(entries) if entries.is_empty())
+                {
+                    let empty_set = HirExpr::SetLiteral(Vec::new());
+                    lower_expr(lir, func, ctx, &empty_set)?
                 } else {
                     lower_expr(lir, func, ctx, init_expr)?
                 };

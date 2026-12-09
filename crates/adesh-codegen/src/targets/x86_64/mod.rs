@@ -844,7 +844,123 @@ fn rewrite_win64_frame_operands(func: &mut MachineFunction, pushed_gpr_bytes: i3
         return;
     }
     for block in &mut func.blocks {
+        // Track registers/spill-slots holding raw RBP (`Move dst, rbp`) so
+        // stack-buffer address arithmetic (`sub dst, imm`) is shifted by
+        // `xmm_area` in lockstep with `[rbp - offset]` memory operands.
+        let mut rbp_reg_aliases = std::collections::HashSet::<u8>::new();
+        let mut rbp_slot_aliases = std::collections::HashSet::<i32>::new();
         for inst in &mut block.instructions {
+            if xmm_area != 0 {
+                match inst {
+                    MachineInstruction::Sub {
+                        dst,
+                        src: MachineOperand::Immediate(imm),
+                    } => {
+                        let is_alias = match dst {
+                            MachineOperand::Register(MachineRegister::Physical(p)) => {
+                                rbp_reg_aliases.remove(&p.0)
+                            }
+                            MachineOperand::StackSlot(s) => rbp_slot_aliases.remove(s),
+                            _ => false,
+                        };
+                        if is_alias && *imm > 0 {
+                            *imm += i64::from(xmm_area);
+                        }
+                    }
+                    MachineInstruction::Add {
+                        dst,
+                        src: MachineOperand::Immediate(imm),
+                    } => {
+                        let is_alias = match dst {
+                            MachineOperand::Register(MachineRegister::Physical(p)) => {
+                                rbp_reg_aliases.remove(&p.0)
+                            }
+                            MachineOperand::StackSlot(s) => rbp_slot_aliases.remove(s),
+                            _ => false,
+                        };
+                        if is_alias && *imm < 0 {
+                            *imm -= i64::from(xmm_area);
+                        }
+                    }
+                    MachineInstruction::Move { dst, src } => {
+                        let src_is_rbp = match src {
+                            MachineOperand::Register(MachineRegister::Physical(p)) => {
+                                p.0 == 5 || rbp_reg_aliases.contains(&p.0)
+                            }
+                            MachineOperand::StackSlot(s) => rbp_slot_aliases.contains(s),
+                            _ => false,
+                        };
+                        match dst {
+                            MachineOperand::Register(MachineRegister::Physical(p)) if p.0 != 5 => {
+                                if src_is_rbp {
+                                    rbp_reg_aliases.insert(p.0);
+                                } else {
+                                    rbp_reg_aliases.remove(&p.0);
+                                }
+                            }
+                            MachineOperand::StackSlot(s) => {
+                                if src_is_rbp {
+                                    rbp_slot_aliases.insert(*s);
+                                } else {
+                                    rbp_slot_aliases.remove(s);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    MachineInstruction::ParallelMove { moves } => {
+                        let old_regs = rbp_reg_aliases.clone();
+                        let old_slots = rbp_slot_aliases.clone();
+                        for m in moves.iter() {
+                            let src_is_rbp = match &m.src {
+                                crate::machine_ir::MoveLocation::PhysicalRegister(p) => {
+                                    p.0 == 5 || old_regs.contains(&p.0)
+                                }
+                                crate::machine_ir::MoveLocation::StackSlot { base, offset }
+                                    if base.0 == 5 =>
+                                {
+                                    old_slots.contains(offset)
+                                }
+                                _ => false,
+                            };
+                            match &m.dst {
+                                crate::machine_ir::MoveLocation::PhysicalRegister(p)
+                                    if p.0 != 5 =>
+                                {
+                                    if src_is_rbp {
+                                        rbp_reg_aliases.insert(p.0);
+                                    } else {
+                                        rbp_reg_aliases.remove(&p.0);
+                                    }
+                                }
+                                crate::machine_ir::MoveLocation::StackSlot { base, offset }
+                                    if base.0 == 5 =>
+                                {
+                                    if src_is_rbp {
+                                        rbp_slot_aliases.insert(*offset);
+                                    } else {
+                                        rbp_slot_aliases.remove(offset);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    MachineInstruction::Call { .. } => {
+                        // Win64 caller-saved GPRs: RAX(0), RCX(1), RDX(2), R8(8), R9(9), R10(10), R11(11).
+                        for r in [0u8, 1, 2, 8, 9, 10, 11] {
+                            rbp_reg_aliases.remove(&r);
+                        }
+                    }
+                    _ => {
+                        for def in inst.defs() {
+                            if let MachineRegister::Physical(p) = def {
+                                rbp_reg_aliases.remove(&p.0);
+                            }
+                        }
+                    }
+                }
+            }
             match inst {
                 MachineInstruction::Nop
                 | MachineInstruction::Return
