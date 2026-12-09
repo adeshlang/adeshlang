@@ -1,0 +1,30 @@
+enum Shape {
+    Circle(r),
+    Square(s),
+    Empty
+}
+
+fn classify(n: int): string {
+    let out = "many";
+    match n {
+        0 => { out = "zero"; },
+        1 => { out = "one"; },
+        _ => { out = "many"; },
+    }
+    return out;
+}
+
+fn area_approx(s: Shape): int {
+    let out = 0;
+    match s {
+        Shape.Circle(r) => { out = 3 * r * r; },
+        Shape.Square(side) => { out = side * side; },
+        Shape.Empty => { out = 0; },
+    }
+    return out;
+}
+
+fn main() {
+    print(classify(0), classify(1), classify(42));
+    print(area_approx(Shape.Circle(4)), area_approx(Shape.Square(5)), area_approx(Shape.Empty));
+}
