@@ -36,6 +36,34 @@ thread_local! {
     static RUNTIME_VALUES: RefCell<FastMap<u64, RuntimeValue>> = RefCell::new(FastMap::default());
     static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
     static JIT_CLOSURES: RefCell<FastMap<u64, (String, Vec<u64>)>> = RefCell::new(FastMap::default());
+    /// Imported stdlib/native module objects (`Value::Object` containing `NativeFn`s)
+    /// that cannot be losslessly converted to `RuntimeValue`.
+    static JIT_NATIVE_MODULES: RefCell<FastMap<u64, crate::parsing::ast::Value>> = RefCell::new(FastMap::default());
+}
+
+pub fn store_native_module_value(val: crate::parsing::ast::Value) -> u64 {
+    let rv = ast_value_to_runtime_value(&val);
+    let handle = store_value(rv);
+    JIT_NATIVE_MODULES.with(|mods| {
+        mods.borrow_mut().insert(handle, val);
+    });
+    handle
+}
+
+fn value_contains_native_fn(val: &crate::parsing::ast::Value) -> bool {
+    match val {
+        crate::parsing::ast::Value::Function(_) => true,
+        crate::parsing::ast::Value::Object(map) => map.values().any(value_contains_native_fn),
+        _ => false,
+    }
+}
+
+pub fn store_prebound_value(val: &crate::parsing::ast::Value) -> u64 {
+    if value_contains_native_fn(val) {
+        store_native_module_value(val.clone())
+    } else {
+        store_value(ast_value_to_runtime_value(val))
+    }
 }
 
 pub fn register_jit_function(name: String, ptr: usize) {
@@ -2141,6 +2169,13 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
         return store_value(RuntimeValue::Null);
     };
 
+    if let Some(crate::parsing::ast::Value::Object(map)) =
+        JIT_NATIVE_MODULES.with(|mods| mods.borrow().get(&obj_handle).cloned())
+        && let Some(val) = map.get(&field)
+    {
+        return store_prebound_value(val);
+    }
+
     // First check if obj_handle is a global ARC handle itself (raw u64 ARC ID)
     if let Ok(guard) = crate::execution::runtime_core::arc_bridge::arc_manager().lock() {
         if let Ok(val) = guard.get_value(obj_handle) {
@@ -3904,6 +3939,28 @@ pub extern "C" fn jit_call_method(
         return store_value(RuntimeValue::Null);
     };
 
+    if let Some(crate::parsing::ast::Value::Object(methods)) =
+        JIT_NATIVE_MODULES.with(|mods| mods.borrow().get(&obj_handle).cloned())
+        && let Some(crate::parsing::ast::Value::Function(crate::parsing::ast::NativeFn(f))) =
+            methods.get(&method_name)
+    {
+        let raw_args = [a0, a1, a2, a3];
+        let count = (argc as usize).min(4);
+        let mut ast_args = Vec::with_capacity(count);
+        for &arg_handle in &raw_args[..count] {
+            let rv = unpack_jit_arg(arg_handle);
+            ast_args.push(runtime_value_to_ast_value(&rv));
+        }
+        let mut env = crate::parsing::ast::NoopEnv;
+        match f(&mut env, ast_args) {
+            Ok(ret_val) => return store_prebound_value(&ret_val),
+            Err(e) => {
+                eprintln!("{e}");
+                return store_value(RuntimeValue::Null);
+            }
+        }
+    }
+
     let obj = unpack_jit_arg(obj_handle);
 
     // Check if it is a user class object method with a JIT function pointer
@@ -3963,7 +4020,8 @@ pub extern "C" fn jit_call_method(
                     let elem = runtime_value_to_raw_or_handle(item);
                     acc = callback(acc, elem);
                 }
-                return if acc >= HANDLE_TAG {
+                return if let Some(v) = get_value(acc) {
+                    let _ = v;
                     acc
                 } else {
                     store_value(RuntimeValue::Int(acc as i64))
@@ -3977,8 +4035,8 @@ pub extern "C" fn jit_call_method(
                     .map(|item| {
                         let raw = runtime_value_to_raw_or_handle(item);
                         let result = callback(raw);
-                        if result >= HANDLE_TAG {
-                            get_value(result).unwrap_or(RuntimeValue::Null)
+                        if let Some(v) = get_value(result) {
+                            v
                         } else {
                             RuntimeValue::Int(result as i64)
                         }

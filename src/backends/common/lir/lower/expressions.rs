@@ -496,6 +496,49 @@ pub(super) fn lower_expr(
         }
 
         HirExpr::BinaryOp(left, op, right) => {
+            if matches!(op, BinOp::And | BinOp::Or) {
+                let left_val = lower_expr(lir, func, ctx, left)?;
+                let tmp_id = func.alloc_value();
+                let tmp_var = format!("__sc_{tmp_id}");
+                let rhs_block = func.create_block(format!("sc_rhs_{tmp_id}"));
+                let merge_block = func.create_block(format!("sc_merge_{tmp_id}"));
+                let short_val = func.alloc_value();
+                let short_const = matches!(op, BinOp::Or);
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstBool(short_val, short_const),
+                );
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::StoreVar(tmp_var.clone(), short_val),
+                );
+                if matches!(op, BinOp::And) {
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::JumpIf(left_val, rhs_block, merge_block),
+                    );
+                } else {
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::JumpIf(left_val, merge_block, rhs_block),
+                    );
+                }
+
+                ctx.current_block = rhs_block;
+                let right_val = lower_expr(lir, func, ctx, right)?;
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::StoreVar(tmp_var.clone(), right_val),
+                );
+                func.push_to_block(ctx.current_block, LirInst::Jump(merge_block));
+
+                ctx.current_block = merge_block;
+                let result = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::LoadVar(result, tmp_var));
+                ctx.value_types.insert(result, LirType::Bool);
+                return Ok(result);
+            }
+
             let left_val = lower_expr(lir, func, ctx, left)?;
             let right_val = lower_expr(lir, func, ctx, right)?;
             let result = func.alloc_value();

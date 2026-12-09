@@ -346,8 +346,7 @@ impl NativeJitCompiler {
             }
             let data_name = format!("__global_{}", name);
             let mut data_desc = DataDescription::new();
-            let runtime_val = super::runtime_bridge::ast_value_to_runtime_value(value);
-            let handle = super::runtime_bridge::store_value(runtime_val);
+            let handle = super::runtime_bridge::store_prebound_value(value);
             data_desc.define(handle.to_le_bytes().to_vec().into_boxed_slice());
             data_desc.set_align(8);
 
