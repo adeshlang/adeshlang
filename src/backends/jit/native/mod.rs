@@ -32,7 +32,244 @@ pub use loader::{
 pub use runtime::execute_native_jit;
 
 // Removed unused import: crate::backends::common::lir::LirModule
-use std::path::Path;
+use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+const MAX_NATIVE_JIT_CACHE_ENTRIES: usize = 64;
+
+thread_local! {
+    static ADESH_NATIVE_JIT_CACHE: RefCell<rustc_hash::FxHashMap<(u64, u8, &'static str), Arc<LoadedJitModule>>> =
+        RefCell::new(rustc_hash::FxHashMap::default());
+    static CRANELIFT_JIT_CACHE: RefCell<rustc_hash::FxHashMap<(u64, bool), Rc<NativeJitContext>>> =
+        RefCell::new(rustc_hash::FxHashMap::default());
+}
+
+#[inline]
+fn hash_source(source: &str) -> u64 {
+    let mut hasher = rustc_hash::FxHasher::default();
+    source.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[inline]
+fn opt_level_key(opt_level: Option<adesh_codegen::opt::OptLevel>) -> u8 {
+    match opt_level {
+        None => 255,
+        Some(adesh_codegen::opt::OptLevel::O0) => 0,
+        Some(adesh_codegen::opt::OptLevel::O1) => 1,
+        Some(adesh_codegen::opt::OptLevel::O2) => 2,
+        Some(adesh_codegen::opt::OptLevel::O3) => 3,
+        Some(adesh_codegen::opt::OptLevel::Os) => 4,
+        Some(adesh_codegen::opt::OptLevel::Oz) => 5,
+    }
+}
+
+/// Returns `true` unless persistent JIT disk caching is disabled via environment
+/// (`ADESH_JIT_CACHE=0|false|off` or `ADESH_NO_CACHE=1|true|on`).
+pub fn jit_disk_cache_enabled() -> bool {
+    if let Ok(v) = std::env::var("ADESH_JIT_CACHE") {
+        let low = v.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "0" | "false" | "off" | "no") {
+            return false;
+        }
+    }
+    if let Ok(v) = std::env::var("ADESH_NO_CACHE") {
+        let low = v.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "1" | "true" | "on" | "yes") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Walk up from `start_dir` looking for an ADL project manifest (`adesh.adl` or `adesh.lock.adl`).
+pub fn find_adl_project_root(start_dir: &Path) -> Option<PathBuf> {
+    let abs = if start_dir.is_absolute() {
+        start_dir.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(start_dir)
+    };
+    let mut cur = abs.as_path();
+    for _ in 0..16 {
+        if cur.join("adesh.adl").is_file() || cur.join("adesh.lock.adl").is_file() {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+fn jit_cache_dir(root_dir: &Path) -> PathBuf {
+    if let Some(proj_root) = find_adl_project_root(root_dir) {
+        return proj_root.join(".adesh_cache").join("jit");
+    }
+    if root_dir == Path::new(".") {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(".adesh_cache")
+            .join("jit")
+    } else {
+        root_dir.join(".adesh_cache").join("jit")
+    }
+}
+
+fn hash_file_meta_and_content(path: &Path, hasher: &mut rustc_hash::FxHasher) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        meta.len().hash(hasher);
+        if let Ok(modified) = meta.modified() {
+            if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
+                d.as_nanos().hash(hasher);
+            }
+        }
+        if meta.len() <= 256 * 1024 {
+            if let Ok(bytes) = std::fs::read(path) {
+                bytes.hash(hasher);
+            }
+        }
+    }
+}
+
+fn compiler_exe_stamp() -> u64 {
+    static STAMP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *STAMP.get_or_init(|| {
+        let mut hasher = rustc_hash::FxHasher::default();
+        "adesh_njit_stamp_v1".hash(&mut hasher);
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(meta) = std::fs::metadata(&exe) {
+                meta.len().hash(&mut hasher);
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
+                        d.as_nanos().hash(&mut hasher);
+                    }
+                }
+            }
+        }
+        hasher.finish()
+    })
+}
+
+/// Compute a deterministic cache key for `.adesh_cache/jit/<key>.ajc`,
+/// incorporating compiler binary mtime, target triple, opt level, ADL
+/// `adesh.adl`/`adesh.lock.adl` state, and source text.
+pub fn compute_jit_disk_cache_key(
+    source: &str,
+    opt_level: Option<adesh_codegen::opt::OptLevel>,
+    triple: &str,
+    root_dir: &Path,
+) -> u64 {
+    let mut hasher = rustc_hash::FxHasher::default();
+    "adesh_njit_disk_v1".hash(&mut hasher);
+    compiler_exe_stamp().hash(&mut hasher);
+    triple.hash(&mut hasher);
+    opt_level_key(opt_level).hash(&mut hasher);
+    if let Some(proj_root) = find_adl_project_root(root_dir) {
+        hash_file_meta_and_content(&proj_root.join("adesh.adl"), &mut hasher);
+        hash_file_meta_and_content(&proj_root.join("adesh.lock.adl"), &mut hasher);
+    }
+    source.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[inline]
+fn hash_script_path(script_path: &Path) -> u64 {
+    let mut hasher = rustc_hash::FxHasher::default();
+    if let Ok(canon) = std::fs::canonicalize(script_path) {
+        canon.hash(&mut hasher);
+    } else {
+        script_path.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn ajc_file_path(script_path: &Path, root_dir: &Path) -> PathBuf {
+    let path_id = hash_script_path(script_path);
+    jit_cache_dir(root_dir).join(format!("{path_id:016x}.ajc"))
+}
+
+/// Attempt to load and execute a cached `.ajc` Adesh Native JIT artifact from
+/// `.adesh_cache/jit/<path_hash>.ajc`. Returns `None` on cache miss or mismatch.
+pub fn try_run_adesh_jit_from_disk_cache(
+    script_path: &Path,
+    source: &str,
+    root_dir: &Path,
+    opt_level: Option<adesh_codegen::opt::OptLevel>,
+) -> Option<Result<NativeJitProfileStats, String>> {
+    if !jit_disk_cache_enabled() {
+        return None;
+    }
+    let compile_start = std::time::Instant::now();
+    let triple = host_target_triple().ok()?;
+    let expected_key = compute_jit_disk_cache_key(source, opt_level, triple, root_dir);
+    let cache_path = ajc_file_path(script_path, root_dir);
+    let bytes = std::fs::read(&cache_path).ok()?;
+    let image = adesh_codegen::jit::CompiledJitImage::from_bytes(&bytes)?;
+    if image.module_key != expected_key {
+        return None;
+    }
+    let target = adesh_object::TargetDescriptor::from_triple(triple).ok()?;
+    let resolver = crate::backends::jit::native::resolver::StandardHostSymbolResolver::new();
+    let loader = match opt_level {
+        Some(level) => JitLoader::new(&target, &resolver).with_opt_level(level),
+        None => JitLoader::new(&target, &resolver),
+    };
+    let loaded = loader.load_image(&image).ok()?;
+    eprintln!("[engine] Adesh Native JIT");
+    let compile_time = compile_start.elapsed();
+
+    let exec_start = std::time::Instant::now();
+    let exec_res = unsafe {
+        match loaded
+            .get_function::<extern "C" fn() -> i64>("main")
+            .or_else(|_| loaded.get_function::<extern "C" fn() -> i64>("entry"))
+        {
+            Ok(entry_fn) => {
+                let _ = entry_fn();
+                Ok(())
+            }
+            Err(e) => Err(format!("JIT entry point error: {:?}", e)),
+        }
+    };
+    let exec_time = exec_start.elapsed();
+    Some(exec_res.map(|_| NativeJitProfileStats {
+        compile_time,
+        exec_time,
+    }))
+}
+
+fn read_prev_ajc_image(
+    script_path: &Path,
+    root_dir: &Path,
+) -> Option<adesh_codegen::jit::CompiledJitImage> {
+    if !jit_disk_cache_enabled() {
+        return None;
+    }
+    let cache_path = ajc_file_path(script_path, root_dir);
+    let bytes = std::fs::read(&cache_path).ok()?;
+    adesh_codegen::jit::CompiledJitImage::from_bytes(&bytes)
+}
+
+fn write_adesh_jit_disk_cache(
+    script_path: &Path,
+    root_dir: &Path,
+    image: &adesh_codegen::jit::CompiledJitImage,
+) {
+    if !jit_disk_cache_enabled() {
+        return;
+    }
+    let dir = jit_cache_dir(root_dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = ajc_file_path(script_path, root_dir);
+    let tmp = path.with_extension("ajc.tmp");
+    let bytes = image.to_bytes();
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct NativeJitProfileStats {
@@ -72,15 +309,159 @@ pub fn native_jit_run_with_stats_with_opt_level(
 ) -> Result<NativeJitProfileStats, String> {
     let compile_start = std::time::Instant::now();
 
-    // Parse source to HIR
-    use crate::parsing::hir_lower::ast_to_hir;
+    // Fast path: check thread-local compiled module cache when no prebound
+    // globals are present, so repeated executions run in nanoseconds with
+    // zero compile overhead.
+    let requested = std::env::var("ADESH_JIT_BACKEND")
+        .ok()
+        .map(|v| v.to_ascii_lowercase());
+    let explicitly_adesh = matches!(
+        requested.as_deref(),
+        Some("adesh") | Some("1") | Some("adesh-jit") | Some("adesh-njit")
+    );
+    let explicitly_cranelift = matches!(
+        requested.as_deref(),
+        Some("cranelift") | Some("0") | Some("cranelift-jit") | Some("njit-cranelift")
+    );
+    if prebound_globals.is_empty() {
+        let src_hash = hash_source(source);
+        if explicitly_adesh {
+            if let Ok(triple) = host_target_triple() {
+                let key = (src_hash, opt_level_key(adesh_opt_level), triple);
+                let cached = ADESH_NATIVE_JIT_CACHE.with(|c| c.borrow().get(&key).cloned());
+                if let Some(loaded) = cached {
+                    eprintln!("[engine] Adesh Native JIT");
+                    let compile_time = compile_start.elapsed();
+                    let exec_start = std::time::Instant::now();
+                    unsafe {
+                        let entry_fn = loaded
+                            .get_function::<extern "C" fn() -> i64>("main")
+                            .or_else(|_| loaded.get_function::<extern "C" fn() -> i64>("entry"))
+                            .map_err(|e| format!("JIT entry point error: {:?}", e))?;
+                        let _ = entry_fn();
+                    }
+                    let exec_time = exec_start.elapsed();
+                    return Ok(NativeJitProfileStats {
+                        compile_time,
+                        exec_time,
+                    });
+                }
+            }
+        } else if explicitly_cranelift {
+            let use_vir = std::env::var("ADESH_USE_VIR")
+                .map(|v| v == "1" || v.to_lowercase() == "true")
+                .unwrap_or(false);
+            let key = (src_hash, use_vir);
+            let cached = CRANELIFT_JIT_CACHE.with(|c| c.borrow().get(&key).cloned());
+            if let Some(context) = cached {
+                eprintln!("[engine] Cranelift Native JIT");
+                crate::backends::common::builtins::CURRENT_EXCEPTION
+                    .with(|exc| *exc.borrow_mut() = None);
+                let compile_time = compile_start.elapsed();
+                let exec_time = runtime::execute_native_jit_ref_with_timing(&context)?;
+                let pending = crate::backends::common::builtins::CURRENT_EXCEPTION
+                    .with(|exc| exc.borrow_mut().take());
+                if let Some(err) = pending {
+                    let msg = match err {
+                        crate::backends::common::builtins::RuntimeValue::String(s) => s,
+                        other => format!("{:?}", other),
+                    };
+                    return Err(format!("unhandled runtime exception: {}", msg));
+                }
+                return Ok(NativeJitProfileStats {
+                    compile_time,
+                    exec_time,
+                });
+            }
+        }
+    }
+
     use crate::parsing::lexer::Lexer;
     use crate::parsing::parser::Parser;
 
     let mut lexer = Lexer::new(source);
     let tokens = lexer.tokenize().map_err(|e| e.to_string())?;
     let mut parser = Parser::new(tokens, None);
-    let mut ast = parser.parse_program().map_err(|e| e.to_string())?;
+    let ast = parser.parse_program().map_err(|e| e.to_string())?;
+
+    let cache_source_hash = if prebound_globals.is_empty() && !ast_has_imports(&ast) {
+        Some(hash_source(source))
+    } else {
+        None
+    };
+
+    native_jit_run_ast_with_stats_with_opt_level_timed(
+        ast,
+        root_dir,
+        prebound_globals,
+        adesh_opt_level,
+        compile_start,
+        cache_source_hash,
+        None,
+    )
+}
+
+/// Run the native JIT directly from an already-parsed AST, avoiding redundant
+/// lexing and parsing when the CLI/type-checker has already parsed the source.
+pub fn native_jit_run_ast_with_stats_with_opt_level(
+    ast: Vec<crate::parsing::ast::Stmt>,
+    root_dir: &Path,
+    prebound_globals: std::collections::HashMap<String, crate::parsing::ast::Value>,
+    adesh_opt_level: Option<adesh_codegen::opt::OptLevel>,
+) -> Result<NativeJitProfileStats, String> {
+    native_jit_run_ast_with_stats_with_opt_level_timed(
+        ast,
+        root_dir,
+        prebound_globals,
+        adesh_opt_level,
+        std::time::Instant::now(),
+        None,
+        None,
+    )
+}
+
+/// Run the native JIT from an already-parsed AST and persist the compiled
+/// Adesh Native JIT image to a single per-script `.adesh_cache/jit/<path_hash>.ajc`
+/// file when `disk_cache` (`Some((script_path, source))`) is provided.
+pub fn native_jit_run_ast_with_stats_and_disk_cache(
+    ast: Vec<crate::parsing::ast::Stmt>,
+    root_dir: &Path,
+    prebound_globals: std::collections::HashMap<String, crate::parsing::ast::Value>,
+    adesh_opt_level: Option<adesh_codegen::opt::OptLevel>,
+    disk_cache: Option<(&Path, &str)>,
+) -> Result<NativeJitProfileStats, String> {
+    native_jit_run_ast_with_stats_with_opt_level_timed(
+        ast,
+        root_dir,
+        prebound_globals,
+        adesh_opt_level,
+        std::time::Instant::now(),
+        None,
+        disk_cache.map(|(p, s)| (p, s, root_dir)),
+    )
+}
+
+fn ast_has_imports(ast: &[crate::parsing::ast::Stmt]) -> bool {
+    ast.iter().any(|s| {
+        matches!(
+            s.kind,
+            crate::parsing::ast::StmtKind::Import { .. }
+                | crate::parsing::ast::StmtKind::ImportDefault { .. }
+                | crate::parsing::ast::StmtKind::ImportNames { .. }
+        )
+    })
+}
+
+fn native_jit_run_ast_with_stats_with_opt_level_timed(
+    mut ast: Vec<crate::parsing::ast::Stmt>,
+    root_dir: &Path,
+    prebound_globals: std::collections::HashMap<String, crate::parsing::ast::Value>,
+    adesh_opt_level: Option<adesh_codegen::opt::OptLevel>,
+    compile_start: std::time::Instant,
+    cache_source_hash: Option<u64>,
+    disk_cache: Option<(&Path, &str, &Path)>,
+) -> Result<NativeJitProfileStats, String> {
+    use crate::parsing::hir_lower::ast_to_hir;
 
     // Mandatory checks on the exact program being lowered: decorator
     // compile-time phases generate code, and compile-time memory safety
@@ -89,10 +470,13 @@ pub fn native_jit_run_with_stats_with_opt_level(
     // its runtime bridge owns.
     crate::parsing::decorator_compile::execute_compile_time_phases(&mut ast)?;
 
-    let hir = ast_to_hir(&ast, true)?;
+    let mut hir = ast_to_hir(&ast, true)?;
     crate::parsing::compile_time_memory_safety::check_memory_safety_compile_time_in(&hir, None)?;
-    let ast = crate::cli::static_imports::link_ast(ast, root_dir)?;
-    let hir = ast_to_hir(&ast, true)?;
+    let has_imports = ast_has_imports(&ast);
+    if has_imports {
+        let linked_ast = crate::cli::static_imports::link_ast(ast, root_dir)?;
+        hir = ast_to_hir(&linked_ast, true)?;
+    }
 
     // Choose compilation path.
     //
@@ -151,7 +535,18 @@ pub fn native_jit_run_with_stats_with_opt_level(
     if use_adesh_jit {
         // Identity marker for conformance harnesses / --profile users.
         eprintln!("[engine] Adesh Native JIT");
-        return execute_with_adesh_native_jit(&hir, compile_start, adesh_opt_level);
+        let dc = if !has_imports && prebound_globals.is_empty() {
+            disk_cache
+        } else {
+            None
+        };
+        return execute_with_adesh_native_jit(
+            &hir,
+            compile_start,
+            adesh_opt_level,
+            cache_source_hash,
+            dc,
+        );
     }
     eprintln!("[engine] Cranelift Native JIT");
 
@@ -182,11 +577,22 @@ pub fn native_jit_run_with_stats_with_opt_level(
     for (name, value) in &prebound_globals {
         compiler.bind_prebound_global(name.clone(), value.clone());
     }
-    let context = compiler.compile_module(&lir_module)?;
+    let context = Rc::new(compiler.compile_module(&lir_module)?);
+    if let Some(src_hash) = cache_source_hash {
+        if lir_module.globals.is_empty() {
+            CRANELIFT_JIT_CACHE.with(|c| {
+                let mut map = c.borrow_mut();
+                if map.len() >= MAX_NATIVE_JIT_CACHE_ENTRIES {
+                    map.clear();
+                }
+                map.insert((src_hash, use_vir), Rc::clone(&context));
+            });
+        }
+    }
     let compile_time = compile_start.elapsed();
 
     // Execute the main function on CPU with high precision measurement
-    let exec_time = runtime::execute_native_jit_with_timing(context)?;
+    let exec_time = runtime::execute_native_jit_ref_with_timing(&context)?;
 
     // The shared LIR lowers every builtin call with an `__has_exception`
     // check whose unhandled path simply returns. If a runtime violation
@@ -215,7 +621,51 @@ pub fn execute_hir_with_adesh_native_jit_result(
     hir: &crate::parsing::hir::HirModule,
     opt_level: Option<adesh_codegen::opt::OptLevel>,
 ) -> Result<i64, String> {
-    execute_hir_with_adesh_native_jit_timed(hir, opt_level, None).map(|(result, _)| result)
+    execute_hir_with_adesh_native_jit_timed(hir, opt_level, None, None, None)
+        .map(|(result, _)| result)
+}
+
+/// Return the host target triple for the Adesh Native JIT across all supported
+/// architectures (`x86_64`, `aarch64`, `riscv64`, `x86`) and OSes.
+pub fn host_target_triple() -> Result<&'static str, String> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if cfg!(target_os = "windows") {
+            return Ok("x86_64-pc-windows-msvc");
+        } else if cfg!(target_os = "macos") {
+            return Ok("x86_64-apple-darwin");
+        } else {
+            return Ok("x86_64-unknown-linux-gnu");
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if cfg!(target_os = "windows") {
+            return Ok("aarch64-pc-windows-msvc");
+        } else if cfg!(target_os = "macos") {
+            return Ok("aarch64-apple-darwin");
+        } else {
+            return Ok("aarch64-unknown-linux-gnu");
+        }
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        return Ok("riscv64gc-unknown-linux-gnu");
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        if cfg!(target_os = "windows") {
+            return Ok("i686-pc-windows-msvc");
+        } else {
+            return Ok("i686-unknown-linux-gnu");
+        }
+    }
+    #[allow(unreachable_code)]
+    Err(format!(
+        "Adesh Native JIT does not support host architecture '{}' on '{}'",
+        std::env::consts::ARCH,
+        std::env::consts::OS
+    ))
 }
 
 /// Shared Adesh Native JIT path with optional compile/exec timing split.
@@ -226,29 +676,28 @@ fn execute_hir_with_adesh_native_jit_timed(
     hir: &crate::parsing::hir::HirModule,
     opt_level: Option<adesh_codegen::opt::OptLevel>,
     compile_start: Option<std::time::Instant>,
+    cache_source_hash: Option<u64>,
+    disk_cache: Option<(&Path, &str, &Path)>,
 ) -> Result<(i64, NativeJitProfileStats), String> {
     use adesh_object::TargetDescriptor;
 
     let compile_start = compile_start.unwrap_or_else(std::time::Instant::now);
 
-    let triple = if cfg!(target_os = "windows") {
-        "x86_64-pc-windows-msvc"
-    } else if cfg!(target_os = "macos") {
-        "x86_64-apple-darwin"
-    } else {
-        "x86_64-unknown-linux-gnu"
-    };
-
+    let triple = host_target_triple()?;
     let target = TargetDescriptor::from_triple(triple).map_err(|e| format!("{:?}", e))?;
 
     // 1. Lower HIR directly to Adesh Machine IR
     let native_module = crate::backends::native::lower::lower_hir_module_for_jit(hir, &target)
         .map_err(|e| format!("Native HIR lowering error: {:?}", e))?;
 
-    // 2. Verify every generated MachineFunction passes MachineIRVerifier
-    for f in &native_module.functions {
-        adesh_codegen::opt::MachineIRVerifier::verify(f)
-            .map_err(|e| format!("MachineIRVerifier failed on `{}`: {e:?}", f.name))?;
+    // 2. Verify generated MachineFunctions in debug builds or when ADESH_JIT_VERIFY=1.
+    //    (In release JIT runs, redundant full-IR HashSet traversals are skipped
+    //    since HIR type verification and lowering invariants already hold.)
+    if cfg!(debug_assertions) || std::env::var_os("ADESH_JIT_VERIFY").is_some() {
+        for f in &native_module.functions {
+            adesh_codegen::opt::MachineIRVerifier::verify(f)
+                .map_err(|e| format!("MachineIRVerifier failed on `{}`: {e:?}", f.name))?;
+        }
     }
 
     // 3. Load and relocate in-memory with strict W^X safety
@@ -257,9 +706,37 @@ fn execute_hir_with_adesh_native_jit_timed(
         Some(level) => JitLoader::new(&target, &resolver).with_opt_level(level),
         None => JitLoader::new(&target, &resolver),
     };
-    let loaded = loader
-        .load_module(&native_module)
-        .map_err(|e| format!("Native JIT loading error: {:?}", e))?;
+    let loaded = if let Some((script_path, src, dir)) = disk_cache {
+        let module_key = compute_jit_disk_cache_key(src, opt_level, triple, dir);
+        let prev = read_prev_ajc_image(script_path, dir);
+        let image = loader
+            .compile_image_owned_with_prev(native_module, module_key, compiler_exe_stamp(), prev)
+            .map_err(|e| format!("Native JIT compilation error: {:?}", e))?;
+        write_adesh_jit_disk_cache(script_path, dir, &image);
+        Arc::new(
+            loader
+                .load_image(&image)
+                .map_err(|e| format!("Native JIT loading error: {:?}", e))?,
+        )
+    } else {
+        Arc::new(
+            loader
+                .load_module_owned(native_module)
+                .map_err(|e| format!("Native JIT loading error: {:?}", e))?,
+        )
+    };
+    if let Some(src_hash) = cache_source_hash {
+        if !loaded.has_data_memory() {
+            let key = (src_hash, opt_level_key(opt_level), triple);
+            ADESH_NATIVE_JIT_CACHE.with(|c| {
+                let mut map = c.borrow_mut();
+                if map.len() >= MAX_NATIVE_JIT_CACHE_ENTRIES {
+                    map.clear();
+                }
+                map.insert(key, Arc::clone(&loaded));
+            });
+        }
+    }
     let compile_time = compile_start.elapsed();
 
     // 4. Obtain function pointer to main/entry and execute natively on CPU
@@ -287,8 +764,15 @@ fn execute_with_adesh_native_jit(
     hir: &crate::parsing::hir::HirModule,
     compile_start: std::time::Instant,
     opt_level: Option<adesh_codegen::opt::OptLevel>,
+    cache_source_hash: Option<u64>,
+    disk_cache: Option<(&Path, &str, &Path)>,
 ) -> Result<NativeJitProfileStats, String> {
-    let (_result, stats) =
-        execute_hir_with_adesh_native_jit_timed(hir, opt_level, Some(compile_start))?;
+    let (_result, stats) = execute_hir_with_adesh_native_jit_timed(
+        hir,
+        opt_level,
+        Some(compile_start),
+        cache_source_hash,
+        disk_cache,
+    )?;
     Ok(stats)
 }

@@ -26,6 +26,8 @@ pub struct NativeJitCompiler {
     module: JITModule,
     /// Cranelift code generation context
     ctx: codegen::Context,
+    /// Reusable Cranelift function builder context
+    builder_ctx: FunctionBuilderContext,
     /// Function IDs for compiled functions
     functions: HashMap<String, cranelift_module::FuncId>,
     /// Data IDs for string constants
@@ -137,9 +139,17 @@ impl NativeJitCompiler {
         builder.symbol("file_write_i64", file_write_i64 as *const u8);
         builder.symbol("file_write_f64", file_write_f64 as *const u8);
 
-        // Register runtime bridge functions for complex value handling
-        for (name, ptr) in super::runtime_bridge::get_runtime_symbols() {
-            builder.symbol(name, ptr);
+        // Register runtime bridge functions for complex value handling (cached once per process).
+        static CACHED_RUNTIME_SYMBOLS: std::sync::OnceLock<Vec<(&'static str, usize)>> =
+            std::sync::OnceLock::new();
+        let runtime_syms = CACHED_RUNTIME_SYMBOLS.get_or_init(|| {
+            super::runtime_bridge::get_runtime_symbols()
+                .into_iter()
+                .map(|(name, ptr)| (name, ptr as usize))
+                .collect()
+        });
+        for &(name, addr) in runtime_syms {
+            builder.symbol(name, addr as *const u8);
         }
 
         // Register ARC FFI functions for native JIT execution
@@ -166,6 +176,7 @@ impl NativeJitCompiler {
         Ok(NativeJitCompiler {
             module,
             ctx: codegen::Context::new(),
+            builder_ctx: FunctionBuilderContext::new(),
             functions: HashMap::new(),
             string_data: HashMap::new(),
             string_pool: Vec::new(),
@@ -228,8 +239,10 @@ impl NativeJitCompiler {
 
     /// Collect all strings from the LIR module and declare them as data objects
     fn collect_strings(&mut self, lir_module: &LirModule) -> Result<(), String> {
-        // Extract string pool from LIR module
+        // Extract string pool from LIR module and deduplicate in O(N).
         self.string_pool = lir_module.string_pool.clone();
+        let mut seen_strings: rustc_hash::FxHashSet<String> =
+            self.string_pool.iter().cloned().collect();
 
         // Ensure all ConstString literals are present in the pool
         // (Some LIR producers may not populate string_pool.)
@@ -237,7 +250,7 @@ impl NativeJitCompiler {
             for block in &func.blocks {
                 for inst in &block.instructions {
                     if let LirInst::ConstString(_, s) = inst {
-                        if !self.string_pool.iter().any(|existing| existing == s) {
+                        if seen_strings.insert(s.clone()) {
                             self.string_pool.push(s.clone());
                         }
                     }
@@ -452,21 +465,25 @@ impl NativeJitCompiler {
         // Set function name for debugging
         self.ctx.func.name = cranelift_codegen::ir::UserFuncName::user(0, func_id.as_u32());
 
-        // Clone functions HashMap for use during compilation
-        let functions_clone = self.functions.clone();
-        let string_data = self.string_data.clone();
-        let string_pool = self.string_pool.clone();
-        let global_vars = self.global_vars.clone();
-        let global_types = self.global_types.clone();
+        // Borrow module-level maps directly without cloning per function.
+        let functions_ref = &self.functions;
+        let string_data = &self.string_data;
+        let string_pool = &self.string_pool;
+        let global_vars = &self.global_vars;
+        let global_types = &self.global_types;
+        let function_return_types = &self.function_return_types;
+        let module = &mut self.module;
+        let format_strings = &mut self.format_strings;
 
         // Compile the function body
         {
-            let mut builder_ctx = FunctionBuilderContext::new();
-            let mut builder = FunctionBuilder::new(&mut self.ctx.func, &mut builder_ctx);
+            let mut builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.builder_ctx);
 
             // Track value mappings (LIR ValueId -> Cranelift Value)
-            let mut value_map: HashMap<ValueId, Value> = HashMap::new();
-            let mut value_types: HashMap<ValueId, AotValueType> = HashMap::new();
+            let total_insts: usize = func.blocks.iter().map(|b| b.instructions.len()).sum();
+            let mut value_map: HashMap<ValueId, Value> = HashMap::with_capacity(total_insts);
+            let mut value_types: HashMap<ValueId, AotValueType> =
+                HashMap::with_capacity(total_insts);
             let mut const_strings: HashMap<ValueId, String> = HashMap::new();
             let mut const_bools: HashMap<ValueId, bool> = HashMap::new();
             let mut const_nulls: HashSet<ValueId> = HashSet::new();
@@ -485,7 +502,7 @@ impl NativeJitCompiler {
             let mut var_nulls: HashSet<String> = HashSet::new();
 
             // Track block mappings (LIR BlockId -> Cranelift Block)
-            let mut block_map: HashMap<BlockId, Block> = HashMap::new();
+            let mut block_map: HashMap<BlockId, Block> = HashMap::with_capacity(func.blocks.len());
 
             // Create Cranelift blocks for all LIR blocks
             for lir_block in &func.blocks {
@@ -494,8 +511,8 @@ impl NativeJitCompiler {
             }
 
             // Declare Cranelift Variable for each local / global variable name to support SSA variable resolution
-            let mut cranelift_vars: HashMap<String, (Variable, Variable)> = HashMap::new();
-            let mut next_var_id = 0u32;
+            let mut cranelift_vars: HashMap<String, (Variable, Variable)> =
+                HashMap::with_capacity(func.var_map.len() + func.params.len());
 
             // Collect all local variable names. Parameters and function-local
             // declarations shadow module globals with the same name.
@@ -526,7 +543,6 @@ impl NativeJitCompiler {
             for name in all_var_names {
                 let var_i64 = builder.declare_var(types::I64);
                 let var_f64 = builder.declare_var(types::F64);
-                next_var_id = next_var_id.max(var_f64.as_u32() + 1);
                 cranelift_vars.insert(name, (var_i64, var_f64));
             }
 
@@ -537,7 +553,6 @@ impl NativeJitCompiler {
                     if let LirInst::Phi(dst, _) = inst {
                         let var_i64 = builder.declare_var(types::I64);
                         let var_f64 = builder.declare_var(types::F64);
-                        next_var_id = next_var_id.max(var_f64.as_u32() + 1);
                         phi_vars.insert(*dst, (var_i64, var_f64));
                     }
                 }
@@ -630,14 +645,14 @@ impl NativeJitCompiler {
                         &block_map,
                         func,
                         inst,
-                        &functions_clone,
-                        &string_data,
-                        &string_pool,
-                        &global_vars,
-                        &global_types,
-                        &mut self.module,
-                        &mut self.format_strings,
-                        &self.function_return_types,
+                        &functions_ref,
+                        string_data,
+                        string_pool,
+                        global_vars,
+                        global_types,
+                        module,
+                        format_strings,
+                        function_return_types,
                     )?;
 
                     // Check if this was a terminator instruction
@@ -4069,17 +4084,23 @@ impl NativeJitCompiler {
 
                     // Propagate type, const nulls, etc.
                     let mut inferred_type = AotValueType::Int;
-                    let mut is_null = false;
+                    let mut all_null = !sources.is_empty();
                     for (_, src) in sources {
+                        if const_nulls.contains(src) {
+                            // A synthetic/explicit null source (e.g. the
+                            // no-arm-matched fallback of `match`) must not
+                            // override the type of the real value sources.
+                            continue;
+                        }
+                        all_null = false;
                         if let Some(ty) = value_types.get(src).cloned() {
                             inferred_type = ty;
                         }
-                        if const_nulls.contains(src) {
-                            is_null = true;
-                        }
                     }
                     value_types.insert(*dst, inferred_type.clone());
-                    if is_null {
+                    // Only a phi whose every source is null is a constant null;
+                    // a mixed (value | null) phi must keep its value type.
+                    if all_null {
                         const_nulls.insert(*dst);
                         if matches!(inferred_type, AotValueType::Int | AotValueType::Unknown) {
                             value_types.insert(*dst, AotValueType::Ptr);

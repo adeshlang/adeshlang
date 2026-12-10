@@ -30,10 +30,112 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-// Thread-local storage for runtime values created by JIT
-// We use handles (u64 IDs) to reference these values from JIT code
+// Thread-local generational slab for runtime values created by JIT.
+// Handle layout (64 bits):
+//   [63..62] HANDLE_TAG (0b01)
+//   [61..60] 0b00 (keeps payload < 2^60, distinct from adesh_runtime handles)
+//   [59..32] 28-bit non-zero generation (detects stale/forged handles)
+//   [31..0]  32-bit slot index (O(1) Vec lookup, zero hashing)
+const GEN_SHIFT: u32 = 32;
+const GEN_MASK: u64 = 0x0FFF_FFFF;
+const INDEX_MASK: u64 = 0xFFFF_FFFF;
+
+struct HandleSlot {
+    generation: u32,
+    value: Option<RuntimeValue>,
+}
+
+struct HandleSlab {
+    slots: Vec<HandleSlot>,
+    free_list: Vec<u32>,
+}
+
+impl HandleSlab {
+    fn new() -> Self {
+        Self {
+            slots: Vec::with_capacity(256),
+            free_list: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn encode(index: u32, generation: u32) -> u64 {
+        HANDLE_TAG | (((generation as u64) & GEN_MASK) << GEN_SHIFT) | (index as u64)
+    }
+
+    #[inline]
+    fn decode(handle: u64) -> Option<(usize, u32)> {
+        if !adesh_runtime::is_handle_tagged(handle) {
+            return None;
+        }
+        let generation = ((handle >> GEN_SHIFT) & GEN_MASK) as u32;
+        if generation == 0 {
+            return None;
+        }
+        let idx = (handle & INDEX_MASK) as usize;
+        Some((idx, generation))
+    }
+
+    #[inline]
+    fn insert(&mut self, value: RuntimeValue) -> u64 {
+        if let Some(idx) = self.free_list.pop() {
+            let slot = &mut self.slots[idx as usize];
+            slot.value = Some(value);
+            Self::encode(idx, slot.generation)
+        } else {
+            let idx = self.slots.len() as u32;
+            let generation = 1u32;
+            self.slots.push(HandleSlot {
+                generation,
+                value: Some(value),
+            });
+            Self::encode(idx, generation)
+        }
+    }
+
+    #[inline]
+    fn get_ref(&self, handle: u64) -> Option<&RuntimeValue> {
+        let (idx, generation) = Self::decode(handle)?;
+        let slot = self.slots.get(idx)?;
+        if slot.generation == generation {
+            slot.value.as_ref()
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn get_mut(&mut self, handle: u64) -> Option<&mut RuntimeValue> {
+        let (idx, generation) = Self::decode(handle)?;
+        let slot = self.slots.get_mut(idx)?;
+        if slot.generation == generation {
+            slot.value.as_mut()
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, handle: u64) -> Option<RuntimeValue> {
+        let (idx, generation) = Self::decode(handle)?;
+        let slot = self.slots.get_mut(idx)?;
+        if slot.generation == generation {
+            let val = slot.value.take();
+            if val.is_some() {
+                // Bump generation (wrapping in 1..=GEN_MASK) to invalidate stale handles.
+                let next_gen = (slot.generation + 1) & (GEN_MASK as u32);
+                slot.generation = if next_gen == 0 { 1 } else { next_gen };
+                self.free_list.push(idx as u32);
+            }
+            val
+        } else {
+            None
+        }
+    }
+}
+
 thread_local! {
-    static RUNTIME_VALUES: RefCell<FastMap<u64, RuntimeValue>> = RefCell::new(FastMap::default());
+    static RUNTIME_VALUES: RefCell<HandleSlab> = RefCell::new(HandleSlab::new());
     static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
     static JIT_CLOSURES: RefCell<FastMap<u64, (String, Vec<u64>)>> = RefCell::new(FastMap::default());
     /// Imported stdlib/native module objects (`Value::Object` containing `NativeFn`s)
@@ -74,52 +176,48 @@ pub fn register_jit_function(name: String, ptr: usize) {
 
 pub const HANDLE_TAG: u64 = adesh_runtime::HANDLE_TAG;
 
-// Global counter for generating unique handles
-static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-fn next_handle() -> u64 {
-    let id = HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed) & !adesh_runtime::HANDLE_TAG_MASK;
-    let id = if id == 0 { 1 } else { id };
-    HANDLE_TAG | id
-}
-
+#[inline]
 pub fn store_value(value: RuntimeValue) -> u64 {
-    let handle = next_handle();
-    RUNTIME_VALUES.with(|values| {
-        values.borrow_mut().insert(handle, value);
-    });
-    handle
+    RUNTIME_VALUES.with(|values| values.borrow_mut().insert(value))
 }
 
-fn get_value(handle: u64) -> Option<RuntimeValue> {
-    if adesh_runtime::is_handle_tagged(handle) {
-        RUNTIME_VALUES.with(|values| values.borrow().get(&handle).cloned())
-    } else {
-        None
+#[inline]
+fn with_value_ref<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Option<R> {
+    if !adesh_runtime::is_handle_tagged(handle) {
+        return None;
     }
+    RUNTIME_VALUES.with(|values| values.borrow().get_ref(handle).map(f))
+}
+
+#[inline]
+fn with_value_mut<R>(handle: u64, f: impl FnOnce(&mut RuntimeValue) -> R) -> Option<R> {
+    if !adesh_runtime::is_handle_tagged(handle) {
+        return None;
+    }
+    RUNTIME_VALUES.with(|values| values.borrow_mut().get_mut(handle).map(f))
+}
+
+#[inline]
+fn get_value(handle: u64) -> Option<RuntimeValue> {
+    with_value_ref(handle, |v| v.clone())
 }
 
 pub fn get_runtime_value(handle: u64) -> Option<RuntimeValue> {
     get_value(handle)
 }
 
+#[inline]
 fn remove_value(handle: u64) -> Option<RuntimeValue> {
     if adesh_runtime::is_handle_tagged(handle) {
-        RUNTIME_VALUES.with(|values| values.borrow_mut().remove(&handle))
+        RUNTIME_VALUES.with(|values| values.borrow_mut().remove(handle))
     } else {
         None
     }
 }
 
+#[inline]
 fn update_value(handle: u64, value: RuntimeValue) {
-    if adesh_runtime::is_handle_tagged(handle) {
-        RUNTIME_VALUES.with(|values| {
-            let mut map = values.borrow_mut();
-            if let Some(slot) = map.get_mut(&handle) {
-                *slot = value;
-            }
-        });
-    }
+    let _ = with_value_mut(handle, |slot| *slot = value);
 }
 
 pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
@@ -418,7 +516,7 @@ pub extern "C" fn jit_make_array_spread(
 fn push_elem_to_array(arr_handle: u64, elem: RuntimeValue) -> u64 {
     RUNTIME_VALUES.with(|values| {
         let mut map = values.borrow_mut();
-        if let Some(val) = map.get_mut(&arr_handle) {
+        if let Some(val) = map.get_mut(arr_handle) {
             match val {
                 RuntimeValue::Array(arr) => {
                     arr.push(elem);
@@ -2152,12 +2250,16 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
         RuntimeValue::Null
     };
 
-    if let Some(RuntimeValue::Object(mut obj)) = remove_value(obj_handle) {
-        obj.insert(field, val);
-        store_value(RuntimeValue::Object(obj))
-    } else {
-        0
-    }
+    let updated = with_value_mut(obj_handle, |v| {
+        if let RuntimeValue::Object(obj) = v {
+            obj.insert(field.clone(), val.clone());
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    if updated { obj_handle } else { 0 }
 }
 
 /// Get a field from an object and return it as a new runtime handle.
@@ -2176,7 +2278,44 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
         return store_prebound_value(val);
     }
 
-    // First check if obj_handle is a global ARC handle itself (raw u64 ARC ID)
+    // Fast path: check thread-local HandleSlab in-place BEFORE touching the global arc_manager mutex.
+    if adesh_runtime::is_handle_tagged(obj_handle) {
+        enum FastField {
+            Found(RuntimeValue),
+            Redirect(u64),
+            Fallback,
+        }
+        if let Some(res) = with_value_ref(obj_handle, |v| match v {
+            RuntimeValue::U64(h) => FastField::Redirect(*h),
+            RuntimeValue::Object(obj) => {
+                FastField::Found(obj.get(&field).cloned().unwrap_or(RuntimeValue::Null))
+            }
+            RuntimeValue::Array(arr) => {
+                if let Ok(idx) = field.parse::<usize>() {
+                    FastField::Found(arr.get(idx).cloned().unwrap_or(RuntimeValue::Null))
+                } else {
+                    match field.as_str() {
+                        "len" | "length" => FastField::Found(RuntimeValue::Int(arr.len() as i64)),
+                        "capacity" => FastField::Found(RuntimeValue::Int(arr.capacity() as i64)),
+                        _ => FastField::Fallback,
+                    }
+                }
+            }
+            RuntimeValue::String(s) => match field.as_str() {
+                "len" | "length" => FastField::Found(RuntimeValue::Int(s.len() as i64)),
+                _ => FastField::Fallback,
+            },
+            _ => FastField::Fallback,
+        }) {
+            match res {
+                FastField::Found(val) => return runtime_value_to_raw_or_handle(val),
+                FastField::Redirect(h) => return jit_get_field(h, field_handle),
+                FastField::Fallback => {}
+            }
+        }
+    }
+
+    // Fallback: check if obj_handle is a global ARC handle itself (raw u64 ARC ID)
     if let Ok(guard) = crate::execution::runtime_core::arc_bridge::arc_manager().lock() {
         if let Ok(val) = guard.get_value(obj_handle) {
             let convert_val = |v: &crate::parsing::ast::Value| -> RuntimeValue {
@@ -3572,6 +3711,24 @@ pub extern "C" fn jit_array_to_raw(arr_handle: u64, type_handle_or_ptr: u64) -> 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u64 {
+    // O(1) in-place mutation fast path for non-negative array indices (zero Vec clone).
+    if adesh_runtime::is_handle_tagged(arr_handle) && idx >= 0 {
+        let val = unpack_jit_arg(val_handle);
+        let updated = with_value_mut(arr_handle, |arr_val| {
+            if let RuntimeValue::Array(items) = arr_val {
+                let i = idx as usize;
+                if i < items.len() {
+                    items[i] = val.clone();
+                    return true;
+                }
+            }
+            false
+        })
+        .unwrap_or(false);
+        if updated {
+            return arr_handle;
+        }
+    }
     let arr = unpack_jit_arg(arr_handle);
     let val = unpack_jit_arg(val_handle);
     let res = crate::backends::common::builtins::arrays::runtime_set_index(&[
@@ -3585,6 +3742,18 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_get_index(arr_handle: u64, idx: i64) -> u64 {
+    // O(1) in-place borrow fast path for non-negative array indices (zero Vec clone).
+    if adesh_runtime::is_handle_tagged(arr_handle) && idx >= 0 {
+        if let Some(Some(elem)) = with_value_ref(arr_handle, |arr_val| {
+            if let RuntimeValue::Array(items) = arr_val {
+                items.get(idx as usize).cloned()
+            } else {
+                None
+            }
+        }) {
+            return store_value(elem);
+        }
+    }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_get_index(&[
         arr,
@@ -3875,6 +4044,19 @@ pub extern "C" fn jit_last(arr_handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
+    if let Some(len) = with_value_ref(arr_handle, |v| match v {
+        RuntimeValue::Array(arr) => Some(arr.len() as i64),
+        RuntimeValue::Tuple(tup) => Some(tup.len() as i64),
+        RuntimeValue::Set(set) => Some(set.len() as i64),
+        RuntimeValue::RawArray(_, arr) => Some(arr.len() as i64),
+        RuntimeValue::DynArray { data, .. } => Some(data.len() as i64),
+        RuntimeValue::String(s) => Some(s.len() as i64),
+        _ => None,
+    })
+    .flatten()
+    {
+        return len;
+    }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_len(&[arr]);
     match res {
@@ -4145,7 +4327,9 @@ pub extern "C" fn jit_make_closure(
         }
         unsafe { std::slice::from_raw_parts(caps_ptr, cap_count) }.to_vec()
     };
-    let handle = next_handle();
+    static CLOSURE_COUNTER: AtomicU64 = AtomicU64::new(1);
+    let id = CLOSURE_COUNTER.fetch_add(1, Ordering::Relaxed) & 0x0FFF_FFFF_FFFF_FFFF;
+    let handle = HANDLE_TAG | (if id == 0 { 1 } else { id });
     JIT_CLOSURES.with(|closures| {
         closures.borrow_mut().insert(handle, (name, captures));
     });

@@ -15,6 +15,14 @@ pub fn execute_native_jit(context: NativeJitContext) -> Result<(), String> {
 pub fn execute_native_jit_with_timing(
     context: NativeJitContext,
 ) -> Result<std::time::Duration, String> {
+    execute_native_jit_ref_with_timing(&context)
+}
+
+/// Execute a JIT-compiled program by reference (for cached `NativeJitContext`)
+/// and return precise CPU execution time.
+pub fn execute_native_jit_ref_with_timing(
+    context: &NativeJitContext,
+) -> Result<std::time::Duration, String> {
     // Prefer synthesized entry, then fall back to wrapper/user-main for partial modules.
     let main_ptr = context
         .get_function("main")

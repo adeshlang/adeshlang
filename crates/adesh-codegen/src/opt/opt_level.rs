@@ -43,7 +43,7 @@ impl OptLevel {
     pub fn max_pass_iterations(&self) -> usize {
         match self {
             Self::O0 => 0,
-            Self::O1 => 2,
+            Self::O1 => 1,
             Self::O2 => 4,
             Self::O3 => 8,
             Self::Os | Self::Oz => 3,

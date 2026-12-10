@@ -34,11 +34,107 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::os::raw::c_char;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+
+const AOT_GEN_SHIFT: u32 = 32;
+const AOT_GEN_MASK: u64 = 0x0FFF_FFFF;
+const AOT_INDEX_MASK: u64 = 0xFFFF_FFFF;
+
+struct AotHandleSlot {
+    generation: u32,
+    value: Option<RuntimeValue>,
+}
+
+struct AotHandleSlab {
+    slots: Vec<AotHandleSlot>,
+    free_list: Vec<u32>,
+}
+
+impl AotHandleSlab {
+    fn new() -> Self {
+        Self {
+            slots: Vec::with_capacity(256),
+            free_list: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn encode(index: u32, generation: u32) -> u64 {
+        HANDLE_TAG | (((generation as u64) & AOT_GEN_MASK) << AOT_GEN_SHIFT) | (index as u64)
+    }
+
+    #[inline]
+    fn decode(handle: u64) -> Option<(usize, u32)> {
+        if !adesh_runtime::is_handle_tagged(handle) {
+            return None;
+        }
+        let generation = ((handle >> AOT_GEN_SHIFT) & AOT_GEN_MASK) as u32;
+        if generation == 0 {
+            return None;
+        }
+        let idx = (handle & AOT_INDEX_MASK) as usize;
+        Some((idx, generation))
+    }
+
+    #[inline]
+    fn insert(&mut self, value: RuntimeValue) -> u64 {
+        if let Some(idx) = self.free_list.pop() {
+            let slot = &mut self.slots[idx as usize];
+            slot.value = Some(value);
+            Self::encode(idx, slot.generation)
+        } else {
+            let idx = self.slots.len() as u32;
+            let generation = 1u32;
+            self.slots.push(AotHandleSlot {
+                generation,
+                value: Some(value),
+            });
+            Self::encode(idx, generation)
+        }
+    }
+
+    #[inline]
+    fn get_ref(&self, handle: u64) -> Option<&RuntimeValue> {
+        let (idx, generation) = Self::decode(handle)?;
+        let slot = self.slots.get(idx)?;
+        if slot.generation == generation {
+            slot.value.as_ref()
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn get_mut(&mut self, handle: u64) -> Option<&mut RuntimeValue> {
+        let (idx, generation) = Self::decode(handle)?;
+        let slot = self.slots.get_mut(idx)?;
+        if slot.generation == generation {
+            slot.value.as_mut()
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, handle: u64) -> Option<RuntimeValue> {
+        let (idx, generation) = Self::decode(handle)?;
+        let slot = self.slots.get_mut(idx)?;
+        if slot.generation == generation {
+            let val = slot.value.take();
+            if val.is_some() {
+                let next_gen = (slot.generation + 1) & (AOT_GEN_MASK as u32);
+                slot.generation = if next_gen == 0 { 1 } else { next_gen };
+                self.free_list.push(idx as u32);
+            }
+            val
+        } else {
+            None
+        }
+    }
+}
 
 // Thread-local storage for runtime values created by AOT
 thread_local! {
-    static AOT_RUNTIME_VALUES: RefCell<FastMap<u64, RuntimeValue>> = RefCell::new(FastMap::default());
+    static AOT_RUNTIME_VALUES: RefCell<AotHandleSlab> = RefCell::new(AotHandleSlab::new());
     static AOT_COLLECTION_INSTANCES: RefCell<FastMap<u64, Value>> = RefCell::new(FastMap::default());
     /// Stable handles for object container fields so `obj.arr.push(x)` mutates
     /// the field (get_field used to clone into a fresh handle each time).
@@ -74,7 +170,7 @@ fn field_container_handle(obj_handle: u64, field_name: &str, value: RuntimeValue
             if let Some(live) = aot_get_value(existing) {
                 AOT_RUNTIME_VALUES.with(|values| {
                     let mut map = values.borrow_mut();
-                    if let Some(RuntimeValue::Object(obj)) = map.get_mut(&obj_handle) {
+                    if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
                         obj.insert(field_name.to_string(), live);
                     }
                 });
@@ -100,7 +196,7 @@ fn aot_update_value_raw(handle: u64, value: RuntimeValue) -> bool {
     }
     let ok = AOT_RUNTIME_VALUES.with(|values| {
         let mut map = values.borrow_mut();
-        if let Some(slot) = map.get_mut(&handle) {
+        if let Some(slot) = map.get_mut(handle) {
             *slot = value.clone();
             true
         } else {
@@ -113,7 +209,7 @@ fn aot_update_value_raw(handle: u64, value: RuntimeValue) -> bool {
             if let Some((obj_h, field)) = owners.borrow().get(&handle).cloned() {
                 AOT_RUNTIME_VALUES.with(|values| {
                     let mut map = values.borrow_mut();
-                    if let Some(RuntimeValue::Object(obj)) = map.get_mut(&obj_h) {
+                    if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_h) {
                         obj.insert(field, value);
                     }
                 });
@@ -123,22 +219,28 @@ fn aot_update_value_raw(handle: u64, value: RuntimeValue) -> bool {
     ok
 }
 
-// Global counter for generating unique handles with tag to prevent pointer collisions
+// Handle tag to prevent pointer collisions
 pub const HANDLE_TAG: u64 = adesh_runtime::HANDLE_TAG;
-static AOT_HANDLE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-fn aot_next_handle() -> u64 {
-    let id = AOT_HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed) & !adesh_runtime::HANDLE_TAG_MASK;
-    let id = if id == 0 { 1 } else { id };
-    HANDLE_TAG | id
+#[inline]
+pub fn aot_store_value(value: RuntimeValue) -> u64 {
+    AOT_RUNTIME_VALUES.with(|values| values.borrow_mut().insert(value))
 }
 
-pub fn aot_store_value(value: RuntimeValue) -> u64 {
-    let handle = aot_next_handle();
-    AOT_RUNTIME_VALUES.with(|values| {
-        values.borrow_mut().insert(handle, value);
-    });
-    handle
+#[inline]
+fn aot_with_value_ref<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Option<R> {
+    if !adesh_runtime::is_handle_tagged(handle) || adesh_runtime::is_adesh_runtime_handle(handle) {
+        return None;
+    }
+    AOT_RUNTIME_VALUES.with(|values| values.borrow().get_ref(handle).map(f))
+}
+
+#[inline]
+fn aot_with_value_mut<R>(handle: u64, f: impl FnOnce(&mut RuntimeValue) -> R) -> Option<R> {
+    if !adesh_runtime::is_handle_tagged(handle) || adesh_runtime::is_adesh_runtime_handle(handle) {
+        return None;
+    }
+    AOT_RUNTIME_VALUES.with(|values| values.borrow_mut().get_mut(handle).map(f))
 }
 
 /// Replace the value stored at an existing handle. Used so mutating methods
@@ -268,7 +370,7 @@ pub fn aot_get_value(handle: u64) -> Option<RuntimeValue> {
     if adesh_runtime::is_adesh_runtime_handle(handle) {
         return adesh_runtime::aot_get_value(handle).map(|v| adesh_rv_to_bridge_rv(&v));
     }
-    if let Some(v) = AOT_RUNTIME_VALUES.with(|values| values.borrow().get(&handle).cloned()) {
+    if let Some(v) = aot_with_value_ref(handle, |v| v.clone()) {
         return Some(v);
     }
     adesh_runtime::aot_value_as_string(handle).map(RuntimeValue::String)
@@ -400,7 +502,7 @@ fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     if !adesh_runtime::is_handle_tagged(handle) {
         return None;
     }
-    AOT_RUNTIME_VALUES.with(|values| values.borrow_mut().remove(&handle))
+    AOT_RUNTIME_VALUES.with(|values| values.borrow_mut().remove(handle))
 }
 
 fn infer_int_value_type(n: i64) -> Value {
@@ -669,7 +771,7 @@ pub extern "C" fn aot_set_field_str(
 
     AOT_RUNTIME_VALUES.with(|values| {
         let mut map = values.borrow_mut();
-        if let Some(RuntimeValue::Object(obj)) = map.get_mut(&obj_handle) {
+        if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
             obj.insert(field_name.clone(), value.clone());
         }
     });
@@ -728,7 +830,7 @@ pub extern "C" fn aot_set_class_tag(obj_handle: u64, cls_val: u64) -> u64 {
     };
     AOT_RUNTIME_VALUES.with(|values| {
         let mut map = values.borrow_mut();
-        if let Some(RuntimeValue::Object(obj)) = map.get_mut(&obj_handle) {
+        if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
             obj.insert("__class".to_string(), RuntimeValue::String(cls_name));
         }
     });
@@ -823,7 +925,7 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
 
     AOT_RUNTIME_VALUES.with(|values| {
         let mut map = values.borrow_mut();
-        if let Some(RuntimeValue::Object(obj)) = map.get_mut(&obj_handle) {
+        if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
             obj.insert(field_name.clone(), value.clone());
         }
     });
@@ -1167,14 +1269,9 @@ pub unsafe extern "C" fn aot_collections_new(
                 constructors.get(&type_name)
             {
                 if let Ok(inst) = ctor(&mut env, ast_args) {
-                    let handle = aot_next_handle();
+                    let handle = aot_store_value(RuntimeValue::Object(FastMap::default()));
                     AOT_COLLECTION_INSTANCES.with(|map| {
                         map.borrow_mut().insert(handle, inst);
-                    });
-                    AOT_RUNTIME_VALUES.with(|values| {
-                        values
-                            .borrow_mut()
-                            .insert(handle, RuntimeValue::Object(FastMap::default()));
                     });
                     return handle;
                 }
@@ -1189,16 +1286,11 @@ pub unsafe extern "C" fn aot_collections_new(
 /// `AOT_COLLECTION_INSTANCES` so `aot_call_method` / `aot_get_field` can
 /// dispatch like Collections instances.
 fn store_nativefn_namespace(obj: Value) -> u64 {
-    let handle = aot_next_handle();
-    AOT_COLLECTION_INSTANCES.with(|map| {
-        map.borrow_mut().insert(handle, obj);
-    });
     // Placeholder RuntimeValue so handle tagging / wrap_ptr identity works.
     // Field reads prefer the NativeFn map below.
-    AOT_RUNTIME_VALUES.with(|values| {
-        values
-            .borrow_mut()
-            .insert(handle, RuntimeValue::Object(FastMap::default()));
+    let handle = aot_store_value(RuntimeValue::Object(FastMap::default()));
+    AOT_COLLECTION_INSTANCES.with(|map| {
+        map.borrow_mut().insert(handle, obj);
     });
     handle
 }
@@ -1594,6 +1686,42 @@ pub unsafe extern "C" fn aot_set_index(
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
         return unsafe { adesh_runtime::aot_set_index(container_handle, index_handle, val_handle) };
     }
+    // Zero-clone in-place fast path for integer-indexed Array / DynArray.
+    let raw_idx = if !adesh_runtime::is_handle_tagged(index_handle) {
+        Some(index_handle as i64)
+    } else {
+        aot_with_value_ref(index_handle, |v| v.as_int()).flatten()
+    };
+    if let Some(idx) = raw_idx {
+        if idx >= 0 {
+            let val = unpack_aot_arg(val_handle);
+            let updated = aot_with_value_mut(container_handle, |c| match c {
+                RuntimeValue::Array(items) => {
+                    let i = idx as usize;
+                    if i < items.len() {
+                        items[i] = val.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                RuntimeValue::DynArray { data, .. } => {
+                    let i = idx as usize;
+                    if i < data.len() {
+                        data[i] = val.clone();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            })
+            .unwrap_or(false);
+            if updated {
+                return container_handle;
+            }
+        }
+    }
     let container = unpack_aot_arg(container_handle);
     let index = unpack_aot_arg(index_handle);
     let val = unpack_aot_arg(val_handle);
@@ -1617,9 +1745,140 @@ pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64)
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
         return unsafe { adesh_runtime::aot_get_index(container_handle, index_handle) };
     }
+    // Zero-clone in-place borrow fast path for integer-indexed Array / DynArray / Tuple.
+    let raw_idx = if !adesh_runtime::is_handle_tagged(index_handle) {
+        Some(index_handle as i64)
+    } else {
+        aot_with_value_ref(index_handle, |v| v.as_int()).flatten()
+    };
+    if let Some(idx) = raw_idx {
+        if idx >= 0 {
+            if let Some(Some(elem)) = aot_with_value_ref(container_handle, |c| match c {
+                RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+                    items.get(idx as usize).cloned()
+                }
+                RuntimeValue::DynArray { data, .. } => data.get(idx as usize).cloned(),
+                _ => None,
+            }) {
+                return aot_store_value(elem);
+            }
+        }
+    }
     let container = unpack_aot_arg(container_handle);
     let index = unpack_aot_arg(index_handle);
     let res = crate::backends::common::builtins::arrays::runtime_get_index(&[container, index]);
+    aot_store_value(res)
+}
+
+#[inline]
+fn unbox_or_store(val: RuntimeValue) -> u64 {
+    match val {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => n as u64,
+        RuntimeValue::U8(n) => n as u64,
+        RuntimeValue::U16(n) => n as u64,
+        RuntimeValue::U32(n) => n as u64,
+        RuntimeValue::I8(n) => n as u64,
+        RuntimeValue::I16(n) => n as u64,
+        RuntimeValue::I32(n) => n as u64,
+        RuntimeValue::Char(c) => c as u64,
+        other => aot_store_value(other),
+    }
+}
+
+/// Fast-path raw `i64` index read + unbox for Adesh Native JIT: avoids boxing the
+/// index, avoids cloning the container, and avoids boxing scalar integer results.
+pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(container_handle) {
+        let h = aot_store_value(RuntimeValue::Int(idx));
+        let boxed = unsafe { adesh_runtime::aot_get_index(container_handle, h) };
+        return aot_unbox(boxed);
+    }
+    if idx >= 0 {
+        if let Some(Some(raw)) = aot_with_value_ref(container_handle, |c| {
+            let elem = match c {
+                RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items.get(idx as usize),
+                RuntimeValue::DynArray { data, .. } => data.get(idx as usize),
+                _ => None,
+            }?;
+            Some(match elem {
+                RuntimeValue::Int(n) | RuntimeValue::I64(n) => *n as u64,
+                RuntimeValue::U8(n) => *n as u64,
+                RuntimeValue::U16(n) => *n as u64,
+                RuntimeValue::U32(n) => *n as u64,
+                RuntimeValue::I8(n) => *n as u64,
+                RuntimeValue::I16(n) => *n as u64,
+                RuntimeValue::I32(n) => *n as u64,
+                RuntimeValue::Char(c) => *c as u64,
+                other => aot_store_value(other.clone()),
+            })
+        }) {
+            return raw;
+        }
+    }
+    let container = unpack_aot_arg(container_handle);
+    let res = crate::backends::common::builtins::arrays::runtime_get_index(&[
+        container,
+        RuntimeValue::Int(idx),
+    ]);
+    unbox_or_store(res)
+}
+
+/// Fast-path raw `i64` index write for Adesh Native JIT: avoids boxing `idx` and
+/// mutates `Array` / `DynArray` in place without cloning.
+pub unsafe extern "C" fn aot_set_index_i64(
+    container_handle: u64,
+    idx: i64,
+    val_handle: u64,
+) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(container_handle) {
+        let h = aot_store_value(RuntimeValue::Int(idx));
+        return unsafe { adesh_runtime::aot_set_index(container_handle, h, val_handle) };
+    }
+    if idx >= 0 {
+        let val = unpack_aot_arg(val_handle);
+        let updated = aot_with_value_mut(container_handle, |c| match c {
+            RuntimeValue::Array(items) => {
+                let i = idx as usize;
+                if i < items.len() {
+                    items[i] = val.clone();
+                    true
+                } else {
+                    false
+                }
+            }
+            RuntimeValue::DynArray { data, .. } => {
+                let i = idx as usize;
+                if i < data.len() {
+                    data[i] = val.clone();
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        })
+        .unwrap_or(false);
+        if updated {
+            return container_handle;
+        }
+    }
+    let container = unpack_aot_arg(container_handle);
+    let val = unpack_aot_arg(val_handle);
+    let res = crate::backends::common::builtins::arrays::runtime_set_index(&[
+        container,
+        RuntimeValue::Int(idx),
+        val,
+    ]);
+    if matches!(
+        res,
+        RuntimeValue::Array(_)
+            | RuntimeValue::DynArray { .. }
+            | RuntimeValue::RawArray(_, _)
+            | RuntimeValue::Object(_)
+    ) && aot_update_value(container_handle, res.clone())
+    {
+        return container_handle;
+    }
     aot_store_value(res)
 }
 
@@ -1657,6 +1916,17 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
     });
     if let Some(n) = col_len {
         return n;
+    }
+    if let Some(len) = aot_with_value_ref(handle, |val| match val {
+        RuntimeValue::Array(v) => v.len() as i64,
+        RuntimeValue::Tuple(v) => v.len() as i64,
+        RuntimeValue::Set(v) => v.len() as i64,
+        RuntimeValue::RawArray(_, v) => v.len() as i64,
+        RuntimeValue::DynArray { data, .. } => data.len() as i64,
+        RuntimeValue::String(s) => s.len() as i64,
+        _ => 0,
+    }) {
+        return len;
     }
     let val = unpack_aot_arg(handle);
     match val {

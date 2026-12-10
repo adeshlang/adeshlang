@@ -3551,7 +3551,13 @@ impl CodegenBackend for X86_64Backend {
     }
 
     fn lower_module(&mut self, module: &NativeModule) -> Result<NativeModule, CodegenError> {
-        let mut lowered = module.clone();
+        self.lower_module_owned(module.clone())
+    }
+
+    fn lower_module_owned(
+        &mut self,
+        mut lowered: NativeModule,
+    ) -> Result<NativeModule, CodegenError> {
         let mut pipeline = OptimizationPipeline::new(self.opt_level);
         pipeline.optimize_module_pre_alloc(&mut lowered)?;
 

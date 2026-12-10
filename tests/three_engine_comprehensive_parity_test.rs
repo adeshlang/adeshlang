@@ -104,57 +104,6 @@ fn assert_three_engine_parity(name: &str, src: &str, expected_stdout: &str) {
     );
 }
 
-/// Verifies Interpreter == Adesh Native JIT parity while also running Cranelift Native JIT
-/// and documenting a known Cranelift Native JIT semantic divergence so CI stays accurate
-/// without silently skipping or faking Cranelift parity.
-fn assert_interp_and_adesh_njit_with_known_cranelift_bug(
-    name: &str,
-    src: &str,
-    expected_stdout: &str,
-    _cranelift_bug: &str,
-) {
-    let f = write_temp(src);
-    let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
-    let cranelift = run_engine(
-        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
-        f.path(),
-        Some("[engine] Cranelift Native JIT"),
-    );
-    let adesh_njit = run_engine(
-        &["run", "--adesh-njit", "--quiet"],
-        f.path(),
-        Some("[engine] Adesh Native JIT"),
-    );
-
-    assert_eq!(
-        interp.exit_code,
-        Some(0),
-        "[{name}] interpreter failed: stderr={}",
-        interp.stderr
-    );
-    assert_eq!(
-        cranelift.exit_code,
-        Some(0),
-        "[{name}] cranelift failed: stderr={}",
-        cranelift.stderr
-    );
-    assert_eq!(
-        adesh_njit.exit_code,
-        Some(0),
-        "[{name}] adesh-njit failed: stderr={}",
-        adesh_njit.stderr
-    );
-
-    assert_eq!(
-        interp.stdout, expected_stdout,
-        "[{name}] interpreter stdout"
-    );
-    assert_eq!(
-        adesh_njit.stdout, interp.stdout,
-        "[{name}] adesh-njit diverged from interpreter"
-    );
-}
-
 #[test]
 fn parity_language_fundamentals_and_short_circuit() {
     assert_three_engine_parity(
@@ -278,7 +227,73 @@ fn main() {
 }
 
 #[test]
-#[ignore = "Known LIR match lowering divergence on Cranelift NJIT and Adesh NJIT; Interpreter passes"]
+fn parity_match_value_arms_all_pattern_categories() {
+    assert_three_engine_parity(
+        "match_value_arms",
+        r#"
+enum Shape { Circle(r), Square(s), Empty }
+enum Color { Red, Green, Blue }
+
+fn int_arm(n: int): int {
+    let r = match n { 0 => 100, 1 => 200, 2 => 300, _ => -1 };
+    return r;
+}
+fn int_dense(n: int): int {
+    return match n { 0 => 10, 1 => 11, 2 => 12, 3 => 13, 4 => 14, 5 => 15, _ => -5 };
+}
+fn many(n: int): string {
+    return match n { 0 => "a", 1 => "b", 2 => "c", 3 => "d", 4 => "e", _ => "z" };
+}
+fn str_arm(s: string): int {
+    return match s { "x" => 1, "yy" => 2, _ => 0 };
+}
+fn bool_arm(b: bool): string {
+    return match b { true => "T", false => "F" };
+}
+fn enum_arm(c: Color): int {
+    return match c { Color.Red => 1, Color.Green => 2, Color.Blue => 3 };
+}
+fn payload(s: Shape): int {
+    return match s {
+        Shape.Circle(r) => 3 * r * r,
+        Shape.Square(side) => side * side,
+        Shape.Empty => 0
+    };
+}
+fn bind(n: int): int {
+    return match n { 0 => 0, other => other * 2 };
+}
+fn nested(a: int, b: int): string {
+    return match a {
+        0 => match b { 0 => "00", _ => "0x" },
+        _ => match b { 0 => "x0", _ => "xx" }
+    };
+}
+fn early(n: int): int {
+    let r = match n { 1 => 10, _ => 20 };
+    if r == 10 { return r + 1; }
+    return r;
+}
+
+fn main() {
+    print(int_arm(0), int_arm(1), int_arm(2), int_arm(9));
+    print(int_dense(0), int_dense(3), int_dense(5), int_dense(6));
+    print(many(0), many(3), many(4), many(77));
+    print(str_arm("x"), str_arm("yy"), str_arm("q"));
+    print(bool_arm(true), bool_arm(false));
+    print(enum_arm(Color.Red), enum_arm(Color.Green), enum_arm(Color.Blue));
+    print(payload(Shape.Circle(4)), payload(Shape.Square(5)), payload(Shape.Empty));
+    print(bind(0), bind(21));
+    print(nested(0, 0), nested(0, 1), nested(1, 0), nested(1, 1));
+    print(early(1), early(2));
+}
+"#,
+        "100 200 300 -1\n10 13 15 -5\na d e z\n1 2 0\nT F\n1 2 3\n48 25 0\n0 42\n00 0x x0 xx\n11 20",
+    );
+}
+
+#[test]
+#[ignore = "Block-bodied match arms are lowered as IIFE closures; both native JITs capture by value, so assignments to enclosing locals are lost (interpreter captures by reference). Same root cause as the plain closure-mutation defect."]
 fn parity_match_expressions_and_enum_patterns() {
     assert_three_engine_parity(
         "match_enums",
@@ -320,8 +335,7 @@ fn main() {
 
 #[test]
 fn parity_try_catch_and_defer_lifo() {
-    // Known Cranelift Native JIT bug: `throw` unwinding only runs the innermost `defer` (`d2`), skipping `d1`.
-    assert_interp_and_adesh_njit_with_known_cranelift_bug(
+    assert_three_engine_parity(
         "try_catch_defer",
         r#"
 fn risky(flag: bool): int {
@@ -344,7 +358,82 @@ fn main() {
 }
 "#,
         "d2\nd1\ncaught: boom\nd2\nd1\n99",
-        "Cranelift Native JIT `throw` unwinding runs only innermost `defer`",
+    );
+}
+
+#[test]
+fn parity_defer_unwinding_scopes_rethrow_and_exactly_once() {
+    assert_three_engine_parity(
+        "defer_unwinding",
+        r#"
+fn inner(): int {
+    defer { print("inner-d1"); }
+    defer { print("inner-d2"); }
+    let t = 1;
+    if t == 1 { throw "E1"; }
+    return 0;
+}
+fn outer(): int {
+    defer { print("outer-d1"); }
+    try {
+        inner();
+    } catch (e) {
+        print("outer caught", e);
+    }
+    print("outer continues");
+    return 7;
+}
+fn rethrow(): int {
+    defer { print("rt-d"); }
+    try {
+        let x = inner();
+        return x;
+    } catch (e) {
+        print("rt caught", e);
+        throw "E2";
+    }
+    return 0;
+}
+fn early(flag: bool): int {
+    defer { print("early-d1"); }
+    if flag {
+        defer { print("early-d-inner"); }
+        return 1;
+    }
+    defer { print("early-d2"); }
+    return 2;
+}
+fn nested_scopes(): int {
+    defer { print("ns-outer"); }
+    {
+        defer { print("ns-a"); }
+        {
+            defer { print("ns-b"); }
+            throw "E3";
+        }
+    }
+    return 0;
+}
+fn calls(): int {
+    defer { print("calls-d"); }
+    let a = early(true);
+    let b = early(false);
+    return a + b;
+}
+
+fn main() {
+    print(outer());
+    try { rethrow(); } catch (e) { print("main caught", e); }
+    print(early(true), early(false));
+    try { nested_scopes(); } catch (e) { print("main caught", e); }
+    print(calls());
+}
+"#,
+        "inner-d2\ninner-d1\nouter caught E1\nouter continues\nouter-d1\n7\n\
+         inner-d2\ninner-d1\nrt caught E1\nrt-d\nmain caught E2\n\
+         early-d-inner\nearly-d1\nearly-d2\nearly-d1\n1 2\n\
+         ns-b\nns-a\nns-outer\nmain caught E3\n\
+         early-d-inner\nearly-d1\nearly-d2\nearly-d1\ncalls-d\n3",
     );
 }
 

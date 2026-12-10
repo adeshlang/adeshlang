@@ -4,7 +4,8 @@
 //! to their physical host memory addresses.
 
 use crate::backends::common::builtins::RuntimeValue;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
+use std::sync::OnceLock;
 
 /// Universal symbol resolver interface for in-memory JIT execution.
 pub trait HostSymbolResolver {
@@ -12,10 +13,13 @@ pub trait HostSymbolResolver {
     fn resolve(&self, symbol: &str) -> Option<*const u8>;
 }
 
+static BASE_HOST_SYMBOLS: OnceLock<FxHashMap<String, usize>> = OnceLock::new();
+
 /// Standard Host Symbol Resolver populated with Adesh runtime bridges,
 /// ARC FFI, and C runtime symbols.
 pub struct StandardHostSymbolResolver {
-    symbols: HashMap<String, *const u8>,
+    base: &'static FxHashMap<String, usize>,
+    custom: FxHashMap<String, usize>,
 }
 
 unsafe impl Send for StandardHostSymbolResolver {}
@@ -28,9 +32,17 @@ impl Default for StandardHostSymbolResolver {
 }
 
 impl StandardHostSymbolResolver {
-    /// Create a new host symbol resolver with all standard runtime symbols registered.
+    /// Create a new host symbol resolver backed by the process-wide cached
+    /// runtime symbol table (zero per-run allocations).
     pub fn new() -> Self {
-        let mut symbols = HashMap::new();
+        Self {
+            base: BASE_HOST_SYMBOLS.get_or_init(Self::build_base_symbols),
+            custom: FxHashMap::default(),
+        }
+    }
+
+    fn build_base_symbols() -> FxHashMap<String, usize> {
+        let mut symbols: FxHashMap<String, *const u8> = FxHashMap::default();
 
         // Keep this list aligned with the symbols emitted by native/lower.rs.
         // The former resolver registered printing and composite helpers but
@@ -156,7 +168,9 @@ impl StandardHostSymbolResolver {
             aot_make_set,
             aot_make_range,
             aot_get_index,
+            aot_get_index_i64_unboxed,
             aot_set_index,
+            aot_set_index_i64,
             aot_len,
             aot_capacity,
             aot_metadata_size,
@@ -1828,12 +1842,12 @@ impl StandardHostSymbolResolver {
             }
         }
 
-        Self { symbols }
+        symbols.into_iter().map(|(k, v)| (k, v as usize)).collect()
     }
 
     /// Register a custom host symbol address.
     pub fn register(&mut self, name: impl Into<String>, ptr: *const u8) {
-        self.symbols.insert(name.into(), ptr);
+        self.custom.insert(name.into(), ptr as usize);
     }
 }
 
@@ -1899,13 +1913,19 @@ extern "C" fn jit_std_net_udp_send(sock_handle: i64, port: i64, str_handle: u64)
 
 impl HostSymbolResolver for StandardHostSymbolResolver {
     fn resolve(&self, symbol: &str) -> Option<*const u8> {
-        self.symbols.get(symbol).copied()
+        self.custom
+            .get(symbol)
+            .or_else(|| self.base.get(symbol))
+            .map(|&addr| addr as *const u8)
     }
 }
 
 impl adesh_codegen::jit::HostSymbolResolver for StandardHostSymbolResolver {
     fn resolve_symbol(&self, name: &str) -> Option<usize> {
-        self.symbols.get(name).map(|ptr| *ptr as usize)
+        self.custom
+            .get(name)
+            .or_else(|| self.base.get(name))
+            .copied()
     }
 }
 

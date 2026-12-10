@@ -2322,6 +2322,7 @@ fn lower_match_expr(
 
     let merge_block = func.create_block("match_merge".to_string());
     let mut phi_sources: Vec<(super::super::BlockId, ValueId)> = Vec::with_capacity(arms.len() + 1);
+    let mut arm_types: Vec<Option<LirType>> = Vec::with_capacity(arms.len());
 
     for (idx, (pattern, arm_expr)) in arms.iter().enumerate() {
         let arm_body_block = func.create_block(format!("match_arm_{}", idx));
@@ -2341,6 +2342,7 @@ fn lower_match_expr(
         let arm_end_block = ctx.current_block;
         func.push_to_block(ctx.current_block, LirInst::Jump(merge_block));
         phi_sources.push((arm_end_block, arm_val));
+        arm_types.push(ctx.value_types.get(&arm_val).copied());
 
         ctx.current_block = next_check_block;
     }
@@ -2352,9 +2354,25 @@ fn lower_match_expr(
     func.push_to_block(ctx.current_block, LirInst::Jump(merge_block));
     phi_sources.push((default_end_block, default_val));
 
+    // Place the merge block after every arm block in layout order. Backends
+    // compile blocks in layout order and infer a phi's type from its already
+    // compiled sources; the merge block was created before the arms, so
+    // without this the phi would be typed before any source was seen.
+    if let Some(pos) = func.blocks.iter().position(|b| b.id == merge_block) {
+        let block = func.blocks.remove(pos);
+        func.blocks.push(block);
+    }
+
     ctx.current_block = merge_block;
     let result = func.alloc_value();
     func.push_to_block(ctx.current_block, LirInst::Phi(result, phi_sources));
+    // Propagate a uniform arm type to the phi result so consumers (print,
+    // let-bindings) do not misinterpret e.g. string pointers as integers.
+    if let Some(Some(first)) = arm_types.first()
+        && arm_types.iter().all(|t| t.as_ref() == Some(first))
+    {
+        ctx.value_types.insert(result, *first);
+    }
     Ok(result)
 }
 

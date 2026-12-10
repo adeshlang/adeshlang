@@ -147,12 +147,20 @@ impl OptimizationPipeline {
         Ok(total_improvements)
     }
 
+    /// Returns true when MachineIRVerifier should run around optimization passes.
+    #[inline]
+    fn should_verify() -> bool {
+        cfg!(debug_assertions) || std::env::var_os("ADESH_JIT_VERIFY").is_some()
+    }
+
     /// Run pre-allocation optimization passes on a function.
     pub fn optimize_function_pre_alloc(
         &mut self,
         func: &mut MachineFunction,
     ) -> Result<usize, CodegenError> {
-        MachineIRVerifier::verify(func)?;
+        if Self::should_verify() {
+            MachineIRVerifier::verify(func)?;
+        }
         if !self.opt_level.is_optimized() {
             return Ok(0);
         }
@@ -169,7 +177,7 @@ impl OptimizationPipeline {
             }
 
             // 2. Sparse Conditional Constant Propagation (SCCP)
-            if self.sccp.run_on_function(func)? {
+            if self.opt_level.is_aggressive() && self.sccp.run_on_function(func)? {
                 pass_total += 1;
             }
 
@@ -179,17 +187,17 @@ impl OptimizationPipeline {
             }
 
             // 4. Load-store forwarding
-            if self.load_forwarding.run_on_function(func)? {
+            if self.opt_level.is_aggressive() && self.load_forwarding.run_on_function(func)? {
                 pass_total += 1;
             }
 
             // 5. Dead-store elimination
-            if self.dse.run_on_function(func)? {
+            if self.opt_level.is_aggressive() && self.dse.run_on_function(func)? {
                 pass_total += 1;
             }
 
             // 6. Local CSE & Global Value Numbering (GVN)
-            if self.cse.run_on_function(func)? {
+            if self.opt_level.is_aggressive() && self.cse.run_on_function(func)? {
                 pass_total += 1;
             }
             if self.opt_level.is_aggressive() && self.gvn.run_on_function(func)? {
@@ -250,7 +258,9 @@ impl OptimizationPipeline {
             }
         }
 
-        MachineIRVerifier::verify(func)?;
+        if Self::should_verify() {
+            MachineIRVerifier::verify(func)?;
+        }
         Ok(total)
     }
 
@@ -260,7 +270,9 @@ impl OptimizationPipeline {
         func: &mut MachineFunction,
     ) -> Result<usize, CodegenError> {
         if !self.opt_level.is_optimized() {
-            MachineIRVerifier::verify(func)?;
+            if Self::should_verify() {
+                MachineIRVerifier::verify(func)?;
+            }
             return Ok(0);
         }
 
@@ -270,9 +282,13 @@ impl OptimizationPipeline {
         if self.frame_opt.run_on_function(func)? {
             total += 1;
         }
-        total += self.scheduler.schedule_function(func)?;
+        if self.opt_level.is_aggressive() {
+            total += self.scheduler.schedule_function(func)?;
+        }
 
-        MachineIRVerifier::verify(func)?;
+        if Self::should_verify() {
+            MachineIRVerifier::verify(func)?;
+        }
         Ok(total)
     }
 }

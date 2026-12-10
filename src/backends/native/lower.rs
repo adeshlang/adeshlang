@@ -359,6 +359,10 @@ pub struct FunctionLoweringContext<'a> {
     pub escaping_vars: HashSet<String>,
     /// True only while lowering the top-level initializer of a non-escaping `let`.
     pub current_let_non_escaping: bool,
+    /// While lowering a `match`: (raw scrutinee vreg, boxed handle vreg) used
+    /// by literal patterns so typed scalar scrutinees (raw words) compare by
+    /// value instead of being misread as handle ids.
+    pub match_scrutinee_handle: Option<(VirtualRegister, VirtualRegister)>,
     /// Phase 20.3: Stack slot holding `*mut CoroFrameHeader` when lowering a
     /// coroutine poll state machine (`__coro_poll_<name>`).
     pub coro_frame_slot: Option<i32>,
@@ -2315,6 +2319,16 @@ fn hir_variant_name(node: &impl std::fmt::Debug) -> String {
 /// in arm order (first arm wins on duplicates) plus the catch-all arm.
 /// `None` when any arm needs general pattern testing, or when there are too
 /// few cases for a switch to beat the plain compare chain.
+/// True when a pattern (at any nesting depth) compares against a literal.
+fn pattern_has_literal(p: &HirPattern) -> bool {
+    match p {
+        HirPattern::Literal(_) => true,
+        HirPattern::Or(a, b) => pattern_has_literal(a) || pattern_has_literal(b),
+        HirPattern::EnumVariant(_, subs) => subs.iter().any(pattern_has_literal),
+        _ => false,
+    }
+}
+
 fn int_switch_plan(arms: &[(HirPattern, HirExpr)]) -> Option<(Vec<(i64, usize)>, Option<usize>)> {
     fn collect(p: &HirPattern, arm: usize, out: &mut Vec<(i64, usize)>) -> bool {
         match p {
@@ -2663,6 +2677,7 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             current_let_non_escaping: false,
+            match_scrutinee_handle: None,
             coro_frame_slot: None,
             coro_waker_slot: None,
             coro_live_slots: HashMap::new(),
@@ -2742,6 +2757,7 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             current_let_non_escaping: false,
+            match_scrutinee_handle: None,
             coro_frame_slot: None,
             coro_waker_slot: None,
             coro_live_slots: HashMap::new(),
@@ -5048,6 +5064,26 @@ impl<'a> FunctionLoweringContext<'a> {
                     return;
                 }
 
+                // Typed scalar scrutinees are raw words; compare through the
+                // boxed handle prepared by the enclosing `match` (if any).
+                let mut cmp_target = match self.match_scrutinee_handle {
+                    Some((raw, handle)) if raw == *target_reg => handle,
+                    _ => *target_reg,
+                };
+                // Bool literal vs a scrutinee whose static type was not
+                // inferred: `aot_make_bool` is idempotent on boxed Bools and
+                // boxes raw 0/1 words, so the comparison is always Bool-vs-Bool.
+                if matches!(lit, HirLiteral::Bool(_)) && cmp_target == *target_reg {
+                    let boxed = self.func.alloc_vreg();
+                    self.emit_call_with_args("aot_make_bool", &[*target_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    cmp_target = boxed;
+                }
                 let lit_handle = match lit {
                     HirLiteral::Float(_) | HirLiteral::F64(_) => {
                         let h = self.func.alloc_vreg();
@@ -5096,7 +5132,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     // Ints / null / chars: `aot_value_eq` unpacks raw words.
                     _ => lit_reg,
                 };
-                self.emit_call_with_args("aot_value_eq", &[*target_reg, lit_handle]);
+                self.emit_call_with_args("aot_value_eq", &[cmp_target, lit_handle]);
                 let eq_reg = self.func.alloc_vreg();
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(eq_reg)),
@@ -8399,6 +8435,27 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
                             size: word_bytes,
                         });
+                    } else if !self.scope.enable_native_unwind
+                        && matches!(
+                            self.infer_expr_type(index_expr),
+                            Some(
+                                HirType::Int
+                                    | HirType::I64
+                                    | HirType::I32
+                                    | HirType::I16
+                                    | HirType::I8
+                                    | HirType::U32
+                                    | HirType::U16
+                                    | HirType::U8
+                            )
+                        )
+                    {
+                        let idx_reg = self.lower_expression(index_expr);
+                        let val_handle = self.lower_to_handle(value);
+                        self.emit_call_with_args(
+                            "aot_set_index_i64",
+                            &[obj_reg, idx_reg, val_handle],
+                        );
                     } else {
                         let index_handle = self.lower_to_handle(index_expr);
                         let val_handle = self.lower_to_handle(value);
@@ -10181,6 +10238,31 @@ impl<'a> FunctionLoweringContext<'a> {
                             index: None,
                         },
                         size: word_bytes,
+                    });
+                    out_reg
+                } else if !self.scope.enable_native_unwind
+                    && matches!(
+                        self.infer_expr_type(index_expr),
+                        Some(
+                            HirType::Int
+                                | HirType::I64
+                                | HirType::I32
+                                | HirType::I16
+                                | HirType::I8
+                                | HirType::U32
+                                | HirType::U16
+                                | HirType::U8
+                        )
+                    )
+                {
+                    let idx_reg = self.lower_expression(index_expr);
+                    self.emit_call_with_args("aot_get_index_i64_unboxed", &[target_reg, idx_reg]);
+                    let out_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     out_reg
                 } else {
@@ -13324,6 +13406,41 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                 }
 
+                // Box typed scalar scrutinees once so literal patterns can use
+                // value equality (raw words are otherwise ambiguous with handle ids).
+                let prev_match_handle = self.match_scrutinee_handle.take();
+                let has_literal_pattern = arms.iter().any(|(p, _)| pattern_has_literal(p));
+                if has_literal_pattern
+                    && self
+                        .target
+                        .arch_descriptor()
+                        .runtime_capabilities
+                        .allocation
+                    && matches!(
+                        self.infer_expr_type(target),
+                        Some(
+                            HirType::Int
+                                | HirType::Bool
+                                | HirType::Char
+                                | HirType::I8
+                                | HirType::I16
+                                | HirType::I32
+                                | HirType::I64
+                                | HirType::U8
+                                | HirType::U16
+                                | HirType::U32
+                                | HirType::U64
+                                | HirType::F32
+                                | HirType::Float
+                                | HirType::F64
+                        )
+                    )
+                {
+                    let handle = self.wrap_vreg_to_handle(target, target_reg);
+                    self.match_scrutinee_handle = Some((target_reg, handle));
+                }
+
+                let prev_arm_handle = self.match_scrutinee_handle;
                 for (pattern, arm_expr) in arms {
                     let arm_body_lbl = self.fresh_label("match_body");
                     let next_arm_lbl = self.fresh_label("match_next");
@@ -13344,7 +13461,11 @@ impl<'a> FunctionLoweringContext<'a> {
 
                     let next_id = self.func.create_block(&next_arm_lbl);
                     self.current_block_id = next_id;
+                    // Arm bodies may contain nested matches that replace the
+                    // handle; re-establish ours for the remaining arms.
+                    self.match_scrutinee_handle = prev_arm_handle;
                 }
+                self.match_scrutinee_handle = prev_match_handle;
 
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -16667,6 +16788,15 @@ pub fn lower_hir_module_with_base(
     lower_hir_module_internal(hir, target, base_dir, true)
 }
 
+fn hir_has_imports(hir: &HirModule) -> bool {
+    hir.statements.iter().any(|s| {
+        matches!(
+            s,
+            HirStmt::Import { .. } | HirStmt::ImportDefault { .. } | HirStmt::ImportNames { .. }
+        )
+    })
+}
+
 fn lower_hir_module_internal(
     hir: &HirModule,
     target: &TargetDescriptor,
@@ -16681,23 +16811,30 @@ fn lower_hir_module_internal(
     let mut oop_named_members = HashMap::new();
     let mut visited = HashSet::new();
 
-    let mut resolved_hir = hir.clone();
-    resolve_hir_module_imports(
-        &mut resolved_hir,
-        base_dir,
-        &mut module_aliases,
-        &mut stdlib_aliases,
-        &mut async_stdlib_aliases,
-        &mut stdlib_named_fns,
-        &mut oop_named_members,
-        &diagnostics,
-        &mut visited,
-    );
-    let hir = &resolved_hir;
-    if let Err(type_errs) = crate::parsing::hir_type_verify::verify_hir_module(hir) {
-        let mut diag = diagnostics.borrow_mut();
-        for err in type_errs {
-            diag.push(err.to_string());
+    let resolved_hir_cow: std::borrow::Cow<'_, HirModule> = if hir_has_imports(hir) {
+        let mut resolved = hir.clone();
+        resolve_hir_module_imports(
+            &mut resolved,
+            base_dir,
+            &mut module_aliases,
+            &mut stdlib_aliases,
+            &mut async_stdlib_aliases,
+            &mut stdlib_named_fns,
+            &mut oop_named_members,
+            &diagnostics,
+            &mut visited,
+        );
+        std::borrow::Cow::Owned(resolved)
+    } else {
+        std::borrow::Cow::Borrowed(hir)
+    };
+    let hir = resolved_hir_cow.as_ref();
+    if enable_native_unwind || cfg!(debug_assertions) {
+        if let Err(type_errs) = crate::parsing::hir_type_verify::verify_hir_module(hir) {
+            let mut diag = diagnostics.borrow_mut();
+            for err in type_errs {
+                diag.push(err.to_string());
+            }
         }
     }
     let mut module = NativeModule::new("main_module");
