@@ -43,6 +43,11 @@ pub(super) struct LowerCtx {
     /// Records `defer_scopes.len()` at each loop body entry, so `break`/`continue`
     /// know how many scopes to unwind (emit defers) before jumping.
     pub(super) loop_defer_depths: Vec<usize>,
+    /// When true, `insert_exception_check` is a no-op. Set while inlining defer
+    /// bodies during throw/return unwinding so a pending exception does not
+    /// abort the remaining LIFO cleanup (Cranelift NJIT previously only ran
+    /// the innermost defer after `__throw`).
+    pub(super) suppress_exception_checks: bool,
 }
 
 pub(super) fn default_enum_variants() -> std::collections::HashMap<String, (String, String)> {
@@ -410,6 +415,7 @@ fn lower_main(
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         loop_defer_depths: Vec::new(),
+        suppress_exception_checks: false,
     };
 
     // First, lower class definitions so class variables are available

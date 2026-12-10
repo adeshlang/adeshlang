@@ -912,6 +912,7 @@ pub(super) fn lower_expr(
                             in_unsafe_context: false,
                             defer_scopes: vec![Vec::new()],
                             loop_defer_depths: Vec::new(),
+                            suppress_exception_checks: false,
                         };
 
                         for stmt in body.iter() {
@@ -1618,6 +1619,7 @@ pub(super) fn lower_expr(
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
                 loop_defer_depths: Vec::new(),
+                suppress_exception_checks: false,
             };
 
             // If the body is a single expression statement, capture its value as the return
@@ -2356,6 +2358,27 @@ fn lower_match_expr(
     Ok(result)
 }
 
+/// Emit semantic value equality for pattern matching.
+///
+/// Pattern checks must not use raw `CmpEqI64`: scrutinees are often tagged
+/// runtime handles (boxed ints, strings from `get_field`, enum tags) while
+/// pattern literals are raw constants / C-string pointers. Routing through
+/// the `eq` builtin matches interpreter `ops::equals` / `runtime_eq`.
+fn emit_pattern_value_eq(
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    left: ValueId,
+    right: ValueId,
+) -> ValueId {
+    let cond = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CallBuiltin(cond, "eq".to_string(), vec![left, right]),
+    );
+    ctx.value_types.insert(cond, LirType::Bool);
+    cond
+}
+
 fn lower_pattern_match(
     func: &mut LirFunction,
     ctx: &mut LowerCtx,
@@ -2379,145 +2402,61 @@ fn lower_pattern_match(
             Ok(())
         }
         HirPattern::Literal(lit) => {
-            let cond = func.alloc_value();
+            let lit_val = func.alloc_value();
             match lit {
                 HirLiteral::Int(i) | HirLiteral::I64(i) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *i));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::I8(i) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *i as i64));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::I16(i) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *i as i64));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::I32(i) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *i as i64));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::U8(u) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *u as i64));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::U16(u) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *u as i64));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::U32(u) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *u as i64));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::U64(u) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *u as i64));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::I128(v) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI128(lit_val, *v));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::U128(v) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstU128(lit_val, *v));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::Float(f) | HirLiteral::F64(f) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstF64(lit_val, *f));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqF64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::F32(f) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstF32(lit_val, *f));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqF64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::Bool(b) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstBool(lit_val, *b));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::String(s) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstString(lit_val, s.clone()));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::Char(c) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(lit_val, *c as i64));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::Null => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstNull(lit_val));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
                 HirLiteral::BigInt(b) => {
-                    let lit_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstBigInt(lit_val, b.clone()));
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CmpEqI64(cond, scrut_val, lit_val),
-                    );
                 }
             }
+            let cond = emit_pattern_value_eq(func, ctx, scrut_val, lit_val);
             func.push_to_block(ctx.current_block, LirInst::JumpIf(cond, on_match, on_fail));
             Ok(())
         }
@@ -2556,11 +2495,7 @@ fn lower_pattern_match(
                     ctx.current_block,
                     LirInst::ConstString(expected_enum_val, enum_name.to_string()),
                 );
-                let enum_eq = func.alloc_value();
-                func.push_to_block(
-                    ctx.current_block,
-                    LirInst::CmpEqI64(enum_eq, actual_enum, expected_enum_val),
-                );
+                let enum_eq = emit_pattern_value_eq(func, ctx, actual_enum, expected_enum_val);
                 let check_tag_block = func.create_block("match_enum_tag".to_string());
                 func.push_to_block(
                     ctx.current_block,
@@ -2588,11 +2523,7 @@ fn lower_pattern_match(
                 ctx.current_block,
                 LirInst::ConstString(expected_tag_val, expected_variant.to_string()),
             );
-            let tag_eq = func.alloc_value();
-            func.push_to_block(
-                ctx.current_block,
-                LirInst::CmpEqI64(tag_eq, actual_tag, expected_tag_val),
-            );
+            let tag_eq = emit_pattern_value_eq(func, ctx, actual_tag, expected_tag_val);
 
             if sub_pats.is_empty() {
                 func.push_to_block(

@@ -270,6 +270,12 @@ pub(super) fn collect_vars_from_expr(expr: &HirExpr, used: &mut HashSet<String>)
 
 /// Insert exception check after a call if inside try/catch
 pub(super) fn insert_exception_check(func: &mut LirFunction, ctx: &mut LowerCtx) {
+    // Defer bodies inlined during throw/return unwind must run to completion
+    // even though `__throw` already armed CURRENT_EXCEPTION.
+    if ctx.suppress_exception_checks {
+        return;
+    }
+
     let has_exc = func.alloc_value();
     func.push_to_block(
         ctx.current_block,
@@ -508,6 +514,7 @@ pub(super) fn lower_hir_function(
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         loop_defer_depths: Vec::new(),
+        suppress_exception_checks: false,
     };
 
     // Track parameter types

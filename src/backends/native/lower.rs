@@ -5024,12 +5024,90 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirPattern::Literal(lit) => {
                 let lit_reg = self.lower_literal(lit);
+                // Freestanding / no-allocation targets keep raw machine compare.
+                // Host NJIT must use value equality: params and loads are often
+                // tagged handles while pattern literals are raw immediates /
+                // C-string pointers (same bug class as BinOp::Eq).
+                if !self
+                    .target
+                    .arch_descriptor()
+                    .runtime_capabilities
+                    .allocation
+                {
+                    self.emit(MachineInstruction::Compare {
+                        lhs: MachineOperand::Register(MachineRegister::Virtual(*target_reg)),
+                        rhs: MachineOperand::Register(MachineRegister::Virtual(lit_reg)),
+                    });
+                    self.emit(MachineInstruction::BranchCc {
+                        cc: ConditionCode::Equal,
+                        target: match_lbl.to_string(),
+                    });
+                    self.emit(MachineInstruction::Branch {
+                        target: fail_lbl.to_string(),
+                    });
+                    return;
+                }
+
+                let lit_handle = match lit {
+                    HirLiteral::Float(_) | HirLiteral::F64(_) => {
+                        let h = self.func.alloc_vreg();
+                        self.emit_box_float_call("aot_make_f64", lit_reg, false);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        h
+                    }
+                    HirLiteral::F32(_) => {
+                        let h = self.func.alloc_vreg();
+                        self.emit_box_float_call("aot_make_f32", lit_reg, true);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        h
+                    }
+                    HirLiteral::String(_) => {
+                        let h = self.func.alloc_vreg();
+                        self.emit_call_with_args("aot_make_string", &[lit_reg]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        h
+                    }
+                    HirLiteral::Bool(_) => {
+                        let h = self.func.alloc_vreg();
+                        self.emit_call_with_args("aot_make_bool", &[lit_reg]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        h
+                    }
+                    // Ints / null / chars: `aot_value_eq` unpacks raw words.
+                    _ => lit_reg,
+                };
+                self.emit_call_with_args("aot_value_eq", &[*target_reg, lit_handle]);
+                let eq_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(eq_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
                 self.emit(MachineInstruction::Compare {
-                    lhs: MachineOperand::Register(MachineRegister::Virtual(*target_reg)),
-                    rhs: MachineOperand::Register(MachineRegister::Virtual(lit_reg)),
+                    lhs: MachineOperand::Register(MachineRegister::Virtual(eq_reg)),
+                    rhs: MachineOperand::Immediate(0),
                 });
                 self.emit(MachineInstruction::BranchCc {
-                    cc: ConditionCode::Equal,
+                    cc: ConditionCode::NotEqual,
                     target: match_lbl.to_string(),
                 });
                 self.emit(MachineInstruction::Branch {
