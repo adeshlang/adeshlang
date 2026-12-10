@@ -51,3 +51,4 @@ print("\nLoops All-In-One Test Summary:");
 print("  Passed:", PASS_COUNT);
 print("  Failed:", FAIL_COUNT);
 assert(FAIL_COUNT == 0);
+print(("O"));
