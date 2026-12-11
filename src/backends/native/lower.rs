@@ -5046,15 +5046,36 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirPattern::Literal(lit) => {
                 let lit_reg = self.lower_literal(lit);
-                // Freestanding / no-allocation targets keep raw machine compare.
-                // Host NJIT must use value equality: params and loads are often
-                // tagged handles while pattern literals are raw immediates /
-                // C-string pointers (same bug class as BinOp::Eq).
-                if !self
-                    .target
-                    .arch_descriptor()
-                    .runtime_capabilities
-                    .allocation
+                // Typed scalar scrutinees (and freestanding targets) keep a raw
+                // machine compare so static ELF links that omit the dynamic
+                // runtime stay freestanding. String/float / untyped-handle
+                // scrutinees still need `aot_value_eq` below.
+                let lit_is_raw_scalar = matches!(
+                    lit,
+                    HirLiteral::Int(_)
+                        | HirLiteral::I8(_)
+                        | HirLiteral::I16(_)
+                        | HirLiteral::I32(_)
+                        | HirLiteral::I64(_)
+                        | HirLiteral::U8(_)
+                        | HirLiteral::U16(_)
+                        | HirLiteral::U32(_)
+                        | HirLiteral::U64(_)
+                        | HirLiteral::Bool(_)
+                        | HirLiteral::Char(_)
+                        | HirLiteral::Null
+                );
+                let typed_raw_scrutinee = self
+                    .match_scrutinee_handle
+                    .as_ref()
+                    .is_some_and(|(raw, _)| *raw == *target_reg);
+                if lit_is_raw_scalar
+                    && (typed_raw_scrutinee
+                        || !self
+                            .target
+                            .arch_descriptor()
+                            .runtime_capabilities
+                            .allocation)
                 {
                     self.emit(MachineInstruction::Compare {
                         lhs: MachineOperand::Register(MachineRegister::Virtual(*target_reg)),
@@ -5070,8 +5091,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     return;
                 }
 
-                // Typed scalar scrutinees are raw words; compare through the
-                // boxed handle prepared by the enclosing `match` (if any).
+                // Untyped / handle scrutinees: compare through the boxed
+                // handle prepared by the enclosing `match` (if any).
                 let mut cmp_target = match self.match_scrutinee_handle {
                     Some((raw, handle)) if raw == *target_reg => handle,
                     _ => *target_reg,
@@ -5175,7 +5196,54 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     return;
                 }
-                // Object-shaped enums: compare `.tag` via runtime helper.
+                // Prefer packed-tag cells (`[tag i64][payload]`) when we know
+                // the discriminant — keeps Phase 19 ELF freestanding of
+                // `aot_enum_*` while NJIT still resolves those helpers.
+                if let Some(&(tag, _)) = self.variant_tags.get(name) {
+                    let tag_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Load {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
+                        src: MachineOperand::Memory {
+                            base: MachineRegister::Virtual(*target_reg),
+                            offset: 0,
+                            index: None,
+                        },
+                        size: 8,
+                    });
+                    self.emit(MachineInstruction::Compare {
+                        lhs: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
+                        rhs: MachineOperand::Immediate(tag),
+                    });
+                    let tag_match_lbl = if sub_pats.is_empty() {
+                        match_lbl.to_string()
+                    } else {
+                        self.fresh_label("enum_tag_match")
+                    };
+                    self.emit(MachineInstruction::BranchCc {
+                        cc: ConditionCode::Equal,
+                        target: tag_match_lbl.clone(),
+                    });
+                    self.emit(MachineInstruction::Branch {
+                        target: fail_lbl.to_string(),
+                    });
+                    if !sub_pats.is_empty() {
+                        let block_id = self.func.create_block(&tag_match_lbl);
+                        self.current_block_id = block_id;
+                        let payload_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Load {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
+                            src: MachineOperand::Memory {
+                                base: MachineRegister::Virtual(*target_reg),
+                                offset: 8,
+                                index: None,
+                            },
+                            size: 8,
+                        });
+                        self.lower_pattern_check(&payload_reg, &sub_pats[0], match_lbl, fail_lbl);
+                    }
+                    return;
+                }
+                // Object-shaped enums (no compile-time tag): compare `.tag`.
                 let (_, variant_name) = Self::split_variant_key(name);
                 let var_lit = self.lower_literal(&HirLiteral::String(variant_name));
                 let var_handle = self.func.alloc_vreg();
@@ -5250,25 +5318,39 @@ impl<'a> FunctionLoweringContext<'a> {
                     return;
                 }
                 if !sub_pats.is_empty() {
-                    self.emit_call_with_args("aot_enum_payload", &[val_reg]);
-                    let boxed = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
-                            0,
-                        ))),
-                    });
-                    // Payloads are stored as handles; unbox scalars (Int/Bool)
-                    // so `Ready(code) => code` returns a raw i32. Strings/objects
-                    // stay as handles (`aot_unbox` is identity for those).
-                    self.emit_call_with_args("aot_unbox", &[boxed]);
-                    let payload_reg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(payload_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
-                            0,
-                        ))),
-                    });
+                    let payload_reg = if self.variant_tags.contains_key(name) {
+                        // Packed-tag cell: payload word at offset 8.
+                        let r = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Load {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                            src: MachineOperand::Memory {
+                                base: MachineRegister::Virtual(val_reg),
+                                offset: 8,
+                                index: None,
+                            },
+                            size: 8,
+                        });
+                        r
+                    } else {
+                        self.emit_call_with_args("aot_enum_payload", &[val_reg]);
+                        let boxed = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        // Object-enum payloads are handles; unbox scalars.
+                        self.emit_call_with_args("aot_unbox", &[boxed]);
+                        let r = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        r
+                    };
                     self.bind_pattern_variables(&sub_pats[0], payload_reg);
                 }
             }
@@ -5276,48 +5358,106 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    /// Build an interpreter-compatible enum object `{ __enum, tag, value? }`.
-    /// `key` is any variant_tags lookup key (`Direction::North`, `None`, …).
+    /// Build a packed-tag enum cell `[tag i64][payload]` using Phase-19 tracked
+    /// allocation when possible. `key` is any variant_tags lookup key
+    /// (`Direction::North`, `None`, …).
     pub fn emit_construct_enum(
         &mut self,
         key: &str,
         payload_reg: Option<VirtualRegister>,
     ) -> VirtualRegister {
-        let _ = std::mem::take(&mut self.current_let_non_escaping);
-        let (enum_name, variant_name) = Self::split_variant_key(key);
-        let enum_lit = self.lower_literal(&HirLiteral::String(enum_name));
-        let enum_handle = self.func.alloc_vreg();
-        self.emit_call_with_args("aot_make_string", &[enum_lit]);
-        self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(enum_handle)),
-            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        let non_esc = std::mem::take(&mut self.current_let_non_escaping);
+        let (tag, _has_payload) = self.variant_tags.get(key).copied().unwrap_or_else(|| {
+            // Unknown key: still emit a cell with tag 0 so lowering stays total.
+            (0, payload_reg.is_some())
         });
-        let var_lit = self.lower_literal(&HirLiteral::String(variant_name));
-        let var_handle = self.func.alloc_vreg();
-        self.emit_call_with_args("aot_make_string", &[var_lit]);
-        self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(var_handle)),
-            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-        });
-        // Callers must pass a runtime handle (via `lower_to_handle`) or None.
-        // Raw immediates are accepted by `unpack_aot_arg` as Int values.
-        let payload_handle = if let Some(pay) = payload_reg {
-            pay
-        } else {
-            let zero = self.func.alloc_vreg();
+        if tag < 0 {
+            self.unsupported(format!("negative enum discriminant tag {tag}"));
+        }
+        // Spill payload before the alloc call. The payload is often the result
+        // of a Call still live in a vreg that coalesces with RAX; the alloc
+        // returns in RAX and would otherwise clobber it (`Opt::SomeVal(f(1))`).
+        let payload_slot = payload_reg.map(|pay_reg| {
+            let slot = self.alloc_stack_slot(8);
+            let off = -(slot + 8);
             self.emit(MachineInstruction::Move {
-                dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+                dst: MachineOperand::StackSlot(off),
+                src: MachineOperand::Register(MachineRegister::Virtual(pay_reg)),
+            });
+            off
+        });
+        let size_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(size_reg)),
+            src: MachineOperand::Immediate(16),
+        });
+        if self
+            .target
+            .arch_descriptor()
+            .runtime_capabilities
+            .allocation
+        {
+            if non_esc {
+                self.emit_tracked_alloc(size_reg);
+            } else {
+                self.emit_call_with_args("adesh_rt_alloc_enum", &[size_reg]);
+            }
+        } else {
+            self.emit_call_with_args("aot_alloc", &[size_reg]);
+        }
+        let ptr_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+
+        let tag_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
+            src: MachineOperand::Immediate(tag),
+        });
+        self.emit(MachineInstruction::Store {
+            dst: MachineOperand::Memory {
+                base: MachineRegister::Virtual(ptr_reg),
+                offset: 0,
+                index: None,
+            },
+            src: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
+            size: 8,
+        });
+
+        if let Some(off) = payload_slot {
+            let pay_reg = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(pay_reg)),
+                src: MachineOperand::StackSlot(off),
+            });
+            self.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(ptr_reg),
+                    offset: 8,
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(pay_reg)),
+                size: 8,
+            });
+        } else {
+            let zero_reg = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
                 src: MachineOperand::Immediate(0),
             });
-            zero
-        };
-        self.emit_call_with_args("aot_make_enum", &[enum_handle, var_handle, payload_handle]);
-        let out = self.func.alloc_vreg();
-        self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
-            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-        });
-        out
+            self.emit(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(ptr_reg),
+                    offset: 8,
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
+                size: 8,
+            });
+        }
+        ptr_reg
     }
 
     fn split_variant_key(key: &str) -> (String, String) {
@@ -5339,7 +5479,36 @@ impl<'a> FunctionLoweringContext<'a> {
     fn emit_enum_payload_handle(&mut self, args: &[HirExpr]) -> Option<VirtualRegister> {
         match args.len() {
             0 => None,
-            1 => Some(self.lower_to_handle(&args[0])),
+            1 => {
+                // Packed-tag cells store scalar payloads as raw words so match
+                // bindings stay freestanding (Load at +8, no `aot_unbox`). Only
+                // known heap types go through `lower_to_handle`. Untyped Call
+                // results (`Opt::SomeVal(f(1))`) must stay raw — wrapping them
+                // with `aot_wrap_ptr` made match bindings read handle bits.
+                let ty = self.infer_expr_type(&args[0]);
+                let heap_payload = matches!(
+                    ty,
+                    Some(
+                        HirType::String
+                            | HirType::Array(_, _)
+                            | HirType::Dict(_, _)
+                            | HirType::Set(_)
+                            | HirType::Object
+                            | HirType::Class(_)
+                            | HirType::Instance(_)
+                            | HirType::Shared(_)
+                            | HirType::Weak(_)
+                            | HirType::Tuple(_)
+                            | HirType::Function(_, _)
+                            | HirType::Promise(_)
+                    )
+                );
+                if heap_payload {
+                    Some(self.lower_to_handle(&args[0]))
+                } else {
+                    Some(self.lower_expression(&args[0]))
+                }
+            }
             _ => {
                 let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
                 let count = handles.len() as i32;
@@ -6705,6 +6874,29 @@ impl<'a> FunctionLoweringContext<'a> {
             // Positional tuple fields `t.0` / `t.1` are raw ints after unbox;
             // without this, `print(t.0)` treats 0 as a null handle.
             HirExpr::MemberAccess(_, field) if field.parse::<i64>().is_ok() => Some(HirType::Int),
+            // POD / class field types: needed so `pair.a + pair.b` uses a
+            // machine Add instead of `aot_wrap_ptr`/`aot_value_add` (i686
+            // Profile A refuses those helpers).
+            HirExpr::MemberAccess(target, field) => {
+                if let HirExpr::LoadVar(name) = target.as_ref() {
+                    if let Some(HirType::Class(struct_name)) = self.var_type(name) {
+                        if let Some(layout) = self.pod_layouts.get(&struct_name) {
+                            if let Some((_, _, bit_width)) =
+                                layout.fields.iter().find(|(f, _, _)| f == field)
+                            {
+                                return Some(match *bit_width {
+                                    8 => HirType::U8,
+                                    16 => HirType::U16,
+                                    32 => HirType::I32,
+                                    64 => HirType::I64,
+                                    _ => HirType::Int,
+                                });
+                            }
+                        }
+                    }
+                }
+                None
+            }
             HirExpr::MethodCall(target, method, _)
                 if matches!(&**target, HirExpr::LoadVar(name) if name == "Date")
                     && method == "now" =>
@@ -13563,38 +13755,62 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                 }
 
-                // Box typed scalar scrutinees once so literal patterns can use
-                // value equality (raw words are otherwise ambiguous with handle ids).
+                // Record typed scalar scrutinees so literal patterns can use a
+                // raw Compare (no `aot_make_*` / `aot_value_eq`). Only box when
+                // a string/float literal needs value equality against a typed
+                // scalar that would otherwise be ambiguous with handle ids.
                 let prev_match_handle = self.match_scrutinee_handle.take();
                 let has_literal_pattern = arms.iter().any(|(p, _)| pattern_has_literal(p));
-                if has_literal_pattern
-                    && self
-                        .target
-                        .arch_descriptor()
-                        .runtime_capabilities
-                        .allocation
-                    && matches!(
-                        self.infer_expr_type(target),
-                        Some(
-                            HirType::Int
-                                | HirType::Bool
-                                | HirType::Char
-                                | HirType::I8
-                                | HirType::I16
-                                | HirType::I32
-                                | HirType::I64
-                                | HirType::U8
-                                | HirType::U16
-                                | HirType::U32
-                                | HirType::U64
-                                | HirType::F32
-                                | HirType::Float
-                                | HirType::F64
-                        )
+                let scrut_is_typed_scalar = matches!(
+                    self.infer_expr_type(target),
+                    Some(
+                        HirType::Int
+                            | HirType::Bool
+                            | HirType::Char
+                            | HirType::I8
+                            | HirType::I16
+                            | HirType::I32
+                            | HirType::I64
+                            | HirType::U8
+                            | HirType::U16
+                            | HirType::U32
+                            | HirType::U64
+                            | HirType::F32
+                            | HirType::Float
+                            | HirType::F64
                     )
-                {
-                    let handle = self.wrap_vreg_to_handle(target, target_reg);
-                    self.match_scrutinee_handle = Some((target_reg, handle));
+                );
+                let needs_value_eq_box = arms.iter().any(|(p, _)| {
+                    fn lit_needs_box(p: &HirPattern) -> bool {
+                        match p {
+                            HirPattern::Literal(
+                                HirLiteral::String(_)
+                                | HirLiteral::Float(_)
+                                | HirLiteral::F64(_)
+                                | HirLiteral::F32(_),
+                            ) => true,
+                            HirPattern::Or(a, b) => lit_needs_box(a) || lit_needs_box(b),
+                            HirPattern::EnumVariant(_, subs) => subs.iter().any(lit_needs_box),
+                            _ => false,
+                        }
+                    }
+                    lit_needs_box(p)
+                });
+                if has_literal_pattern && scrut_is_typed_scalar {
+                    if needs_value_eq_box
+                        && self
+                            .target
+                            .arch_descriptor()
+                            .runtime_capabilities
+                            .allocation
+                    {
+                        let handle = self.wrap_vreg_to_handle(target, target_reg);
+                        self.match_scrutinee_handle = Some((target_reg, handle));
+                    } else {
+                        // Sentinel: same raw reg twice marks a typed scalar
+                        // without allocating a boxed handle.
+                        self.match_scrutinee_handle = Some((target_reg, target_reg));
+                    }
                 }
 
                 let prev_arm_handle = self.match_scrutinee_handle;
