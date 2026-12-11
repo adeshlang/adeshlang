@@ -272,6 +272,8 @@ impl StandardHostSymbolResolver {
             aot_array_filter,
             aot_array_map,
             aot_array_reduce,
+            aot_promise_from_executor,
+            aot_call_indirect,
             aot_register_closure,
             aot_contains,
             aot_has_exception,

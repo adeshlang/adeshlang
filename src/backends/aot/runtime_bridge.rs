@@ -3948,3 +3948,67 @@ pub extern "C" fn aot_to_string(h: u64) -> u64 {
     let val = unpack_aot_arg(h);
     aot_store_value(RuntimeValue::String(val.as_string()))
 }
+
+/// Call a first-class callable: `RuntimeValue::Function` (Promise resolve/
+/// reject) via the promise runtime, otherwise a native closure fat pointer.
+pub unsafe extern "C" fn aot_call_indirect(
+    callee: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    argc: u64,
+) -> u64 {
+    let count = (argc as usize).min(3);
+    if let Some(RuntimeValue::Function(_)) = aot_get_value(callee) {
+        let mut args = Vec::with_capacity(1 + count);
+        args.push(unpack_aot_arg(callee));
+        let raw = [a0, a1, a2];
+        for i in 0..count {
+            args.push(unpack_aot_arg(raw[i]));
+        }
+        let registry = crate::backends::common::builtins::BuiltinRegistry::new();
+        let res = registry
+            .get("call_indirect")
+            .map(|f| f(&args))
+            .unwrap_or(RuntimeValue::Null);
+        return aot_store_value(res);
+    }
+    match count {
+        0 => unsafe { invoke_closure_0(callee) },
+        1 => unsafe { invoke_closure_1(callee, a0) },
+        2 => unsafe { invoke_closure_2(callee, a0, a1) },
+        _ => unsafe { invoke_closure_2(callee, a0, a1) },
+    }
+}
+
+/// `Promise(executor)` for Adesh Native JIT: run the executor with
+/// resolve/reject callbacks, await settlement, and return an immediately
+/// ready async-future handle (i64 ABI) so coroutine `await` can take the
+/// result via `adesh_async_future_take_result`.
+pub unsafe extern "C" fn aot_promise_from_executor(cb_ptr: u64) -> u64 {
+    let registry = crate::backends::common::builtins::BuiltinRegistry::new();
+    let promise = registry
+        .get("Promise.new")
+        .map(|f| f(&[]))
+        .unwrap_or(RuntimeValue::Null);
+    let resolve = registry
+        .get("__make_resolve")
+        .map(|f| f(std::slice::from_ref(&promise)))
+        .unwrap_or(RuntimeValue::Null);
+    let reject = registry
+        .get("__make_reject")
+        .map(|f| f(std::slice::from_ref(&promise)))
+        .unwrap_or(RuntimeValue::Null);
+    let resolve_h = aot_store_value(resolve);
+    let reject_h = aot_store_value(reject);
+    unsafe { invoke_closure_2(cb_ptr, resolve_h, reject_h) };
+    let settled = registry
+        .get("await")
+        .map(|f| f(&[promise]))
+        .unwrap_or(RuntimeValue::Null);
+    let bits = match settled {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => n,
+        other => aot_store_value(other) as i64,
+    };
+    adesh_runtime::adesh_async_future_ready(bits) as u64
+}

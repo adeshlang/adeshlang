@@ -12949,6 +12949,18 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                         return out_reg;
                     }
+                    if fn_name == "Promise" && args.len() == 1 {
+                        // Promise(executor) → ready async future (Adesh await ABI).
+                        let cb = self.lower_expression(&args[0]);
+                        self.emit_call_with_args("aot_promise_from_executor", &[cb]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
                     if fn_name == "assert" && !args.is_empty() {
                         let cond_handle = self.lower_to_handle(&args[0]);
                         let msg_handle = if args.len() > 1 {
@@ -13950,8 +13962,37 @@ impl<'a> FunctionLoweringContext<'a> {
                         || self.param_names.contains(target_sym)
                         || matches!(self.var_type(target_sym), Some(HirType::Function(..)));
                     if is_value_callee {
-                        let callee_reg = self.lower_expression(callee);
-                        self.emit_indirect_call_with_args(callee_reg, &arg_regs);
+                        // First-class callables may be Promise resolve/reject
+                        // Function handles — route through `aot_call_indirect`
+                        // instead of treating the handle as a fat pointer.
+                        let callee_reg = self.lower_to_handle(callee);
+                        let mut handle_args = Vec::with_capacity(args.len().min(3));
+                        for arg in args.iter().take(3) {
+                            handle_args.push(self.lower_to_handle(arg));
+                        }
+                        while handle_args.len() < 3 {
+                            let z = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                                src: MachineOperand::Immediate(0),
+                            });
+                            handle_args.push(z);
+                        }
+                        let argc_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(argc_reg)),
+                            src: MachineOperand::Immediate(args.len().min(3) as i64),
+                        });
+                        self.emit_call_with_args(
+                            "aot_call_indirect",
+                            &[
+                                callee_reg,
+                                handle_args[0],
+                                handle_args[1],
+                                handle_args[2],
+                                argc_reg,
+                            ],
+                        );
                     } else {
                         self.emit_call_with_args_and_pops(target_sym, &arg_regs, callee_pops);
                     }
