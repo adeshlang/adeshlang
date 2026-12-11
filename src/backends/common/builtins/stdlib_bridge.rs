@@ -135,7 +135,10 @@ pub fn dispatch_stdlib_builtin(name: &str, args: &[RuntimeValue]) -> RuntimeValu
             .iter()
             // Skip a namespace/receiver object when present (`std.bit_count(x)`
             // via `__call_method` passes `[std_obj, x]`).
-            .skip(usize::from(matches!(args.first(), Some(RuntimeValue::Object(_))) && args.len() > intrinsic.arity()))
+            .skip(usize::from(
+                matches!(args.first(), Some(RuntimeValue::Object(_)))
+                    && args.len() > intrinsic.arity(),
+            ))
             .map(runtime_val_to_ast_val)
             .collect();
         // Prefer I64 for untyped Int so width-sensitive ops (byte_swap) match
@@ -143,7 +146,9 @@ pub fn dispatch_stdlib_builtin(name: &str, args: &[RuntimeValue]) -> RuntimeValu
         let ast_args: Vec<Value> = ast_args
             .into_iter()
             .map(|v| match v {
-                Value::Number(n) if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 => {
+                Value::Number(n)
+                    if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 =>
+                {
                     Value::I64(n as i64)
                 }
                 other => other,

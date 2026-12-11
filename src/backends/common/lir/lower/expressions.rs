@@ -34,10 +34,7 @@ fn enclosing_class_name(lir: &LirModule, func_name: &str) -> Option<String> {
     let mut consider = |cls: &str| {
         let prefix = format!("{cls}_");
         if func_name.starts_with(&prefix)
-            && best
-                .as_ref()
-                .map(|b| cls.len() > b.len())
-                .unwrap_or(true)
+            && best.as_ref().map(|b| cls.len() > b.len()).unwrap_or(true)
         {
             best = Some(cls.to_string());
         }
@@ -62,12 +59,13 @@ fn lower_super_call(
     method_name: &str,
     args: &[HirExpr],
 ) -> Result<ValueId, String> {
-    let cls = enclosing_class_name(lir, &func.name).ok_or_else(|| {
-        "`super(...)` / `super.method(...)` outside a class method".to_string()
-    })?;
-    let parent = lir.class_parents.get(&cls).cloned().ok_or_else(|| {
-        format!("`super(...)` in class '{cls}' which has no parent")
-    })?;
+    let cls = enclosing_class_name(lir, &func.name)
+        .ok_or_else(|| "`super(...)` / `super.method(...)` outside a class method".to_string())?;
+    let parent = lir
+        .class_parents
+        .get(&cls)
+        .cloned()
+        .ok_or_else(|| format!("`super(...)` in class '{cls}' which has no parent"))?;
 
     let this_val = func.alloc_value();
     func.push_to_block(
@@ -82,10 +80,7 @@ fn lower_super_call(
 
     let result = func.alloc_value();
     let symbol = format!("{parent}_{method_name}");
-    func.push_to_block(
-        ctx.current_block,
-        LirInst::Call(result, symbol, call_args),
-    );
+    func.push_to_block(ctx.current_block, LirInst::Call(result, symbol, call_args));
     insert_exception_check(func, ctx);
     Ok(result)
 }
@@ -2235,10 +2230,7 @@ pub(super) fn lower_expr(
                     let ctor_ret = func.alloc_value();
                     let mut ctor_args = vec![result];
                     ctor_args.extend(arg_vals);
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::Call(ctor_ret, ctor, ctor_args),
-                    );
+                    func.push_to_block(ctx.current_block, LirInst::Call(ctor_ret, ctor, ctor_args));
                     insert_exception_check(func, ctx);
                 }
             }

@@ -1003,11 +1003,7 @@ pub unsafe extern "C" fn jit_object_set_str(
         }
     })
     .unwrap_or(false);
-    if ok {
-        obj_handle
-    } else {
-        0
-    }
+    if ok { obj_handle } else { 0 }
 }
 
 /// Set a field on an object (int value)
@@ -1028,11 +1024,7 @@ pub unsafe extern "C" fn jit_object_set_int(
         }
     })
     .unwrap_or(false);
-    if ok {
-        obj_handle
-    } else {
-        0
-    }
+    if ok { obj_handle } else { 0 }
 }
 
 /// Set a field on an object (float value)
@@ -1053,11 +1045,7 @@ pub unsafe extern "C" fn jit_object_set_float(
         }
     })
     .unwrap_or(false);
-    if ok {
-        obj_handle
-    } else {
-        0
-    }
+    if ok { obj_handle } else { 0 }
 }
 
 /// Set a field on an object (bool value)
@@ -1078,11 +1066,7 @@ pub unsafe extern "C" fn jit_object_set_bool(
         }
     })
     .unwrap_or(false);
-    if ok {
-        obj_handle
-    } else {
-        0
-    }
+    if ok { obj_handle } else { 0 }
 }
 
 /// Set a field on an object (nested handle value)
@@ -1114,11 +1098,7 @@ pub unsafe extern "C" fn jit_object_set_handle(
         }
     })
     .unwrap_or(false);
-    if ok {
-        obj_handle
-    } else {
-        0
-    }
+    if ok { obj_handle } else { 0 }
 }
 
 /// Free a runtime value by its handle
@@ -3698,9 +3678,7 @@ pub fn ast_value_to_runtime_value(v: &crate::parsing::ast::Value) -> RuntimeValu
         Value::Str(s) => RuntimeValue::String(s.clone()),
         Value::Null => RuntimeValue::Null,
         Value::BigInt(bi) => RuntimeValue::BigInt(bi.clone()),
-        Value::Tuple(t) => {
-            RuntimeValue::Tuple(t.iter().map(ast_value_to_runtime_value).collect())
-        }
+        Value::Tuple(t) => RuntimeValue::Tuple(t.iter().map(ast_value_to_runtime_value).collect()),
         Value::Set(s) => RuntimeValue::Set(s.iter().map(ast_value_to_runtime_value).collect()),
         Value::Object(m) => {
             let mut map: FastMap<String, RuntimeValue> = FastMap::default();
@@ -4341,9 +4319,7 @@ pub extern "C" fn jit_call_method(
             // not shrink via `infer_int_value_type` (204 → U8 breaks rotate /
             // leading_zeros / bit_test on the `std` bit-intrinsic module).
             let ast = match rv {
-                RuntimeValue::Int(i) | RuntimeValue::I64(i) => {
-                    crate::parsing::ast::Value::I64(i)
-                }
+                RuntimeValue::Int(i) | RuntimeValue::I64(i) => crate::parsing::ast::Value::I64(i),
                 RuntimeValue::U64(u) => crate::parsing::ast::Value::U64(u),
                 other => runtime_value_to_ast_value(&other),
             };

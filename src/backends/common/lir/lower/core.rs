@@ -26,13 +26,13 @@ pub(super) fn next_lambda_name() -> String {
 fn seed_class_metadata(lir: &mut LirModule, class: &HirClass) {
     lir.class_names.insert(class.name.clone());
     if let Some(parent) = &class.extends {
-        lir.class_parents
-            .insert(class.name.clone(), parent.clone());
+        lir.class_parents.insert(class.name.clone(), parent.clone());
         lir.class_names.insert(parent.clone());
     }
-    let has_ctor = class.methods.iter().any(|m| {
-        m.name == "__ctor__" || m.name == "constructor" || m.name == class.name
-    });
+    let has_ctor = class
+        .methods
+        .iter()
+        .any(|m| m.name == "__ctor__" || m.name == "constructor" || m.name == class.name);
     if has_ctor {
         lir.class_ctors.insert(class.name.clone());
     }

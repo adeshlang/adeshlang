@@ -980,13 +980,14 @@ pub(super) fn lower_class_def(
     // constructors/methods can resolve to `{Parent}___ctor__` / `{Parent}_{m}`.
     lir.class_names.insert(class.name.clone());
     if let Some(parent) = &class.extends {
-        lir.class_parents
-            .insert(class.name.clone(), parent.clone());
+        lir.class_parents.insert(class.name.clone(), parent.clone());
         lir.class_names.insert(parent.clone());
     }
-    if class.methods.iter().any(|m| {
-        m.name == "__ctor__" || m.name == "constructor" || m.name == class.name
-    }) {
+    if class
+        .methods
+        .iter()
+        .any(|m| m.name == "__ctor__" || m.name == "constructor" || m.name == class.name)
+    {
         lir.class_ctors.insert(class.name.clone());
     }
 
