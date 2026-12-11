@@ -4,6 +4,9 @@
 - Clusters: **227**
 - Binary: `/agent/repos/adeshlang/target/debug/adesh`
 
+
+> **Agent update (local):** Stage-3 fixes landed for float Index/ALU, Parallel/array forEach (Cranelift), and Promise/await (both JITs). Remaining simd_vector / simple_promise diffs are typeof labels / sleep timing, not value crashes. Full inventory regen deferred to CI.
+
 ## By status
 
 | Status | Count |
