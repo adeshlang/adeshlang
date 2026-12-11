@@ -1012,6 +1012,8 @@ impl BuiltinRegistry {
         self.register("Env.has", runtime_env_has);
         self.register("Process.processId", runtime_process_id);
         self.register("Process.pid", runtime_process_id);
+        self.register("Process.run", runtime_process_run);
+        self.register("Process.exec", runtime_process_run);
         self.register("Time.now_ms", runtime_time_now_ms);
         self.register("Time.epochMillis", runtime_time_now_ms);
 

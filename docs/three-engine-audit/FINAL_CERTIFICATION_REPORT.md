@@ -83,15 +83,18 @@ Adesh Native JIT disk cache (`.adesh_cache/jit/<path_hash>.ajc`) is production-h
 
 `seeded_differential_fuzzing_three_engines` now covers additional families beyond `mixed_legacy`: short-circuit, recursion, enums/match, exceptions+defer, and stdlib NativeFn — all three engines, seeded LCG, **PASS**.
 
-## 7. Known Remaining Limitations
+## 7. Process.run argv + JSON.stringify parity
+
+- **Process.run argv:** `extract_string_array` now accepts `Array` / `DynArray` / `RawArray` / `Tuple` (previously only `Array`, which silently dropped argv for typed literals). NativeFn `Process.run` returns a CommandResult-shaped object; zero-arg `success()` / `stdoutText()` resolve as field reads after CallBuiltin bridges.
+- **JSON.stringify:** Interpreter whole `Number` values serialize as JSON integers (`{"a":1}`); Cranelift `RawArray`/`DynArray` literals stringify as JSON arrays (no longer `null`).
+- Regression tests: `parity_process_run_forwards_argv`, `parity_json_stringify_ints_and_arrays`.
+
+## 8. Known Remaining Limitations
 
 - **Cranelift Native JIT:**
   - Captured+mutated locals (including block-bodied `match` IIFE arms) are heap-cell boxed via 1-element arrays (`make_array` / `get_index` / `set_index` + `unwrap_i64` for scalars). `parity_match_expressions_and_enum_patterns` now passes on all three engines.
   - NativeFn namespaces (`Math`, `JSON`, `Encoding`, `Crypto`, `Random`, `Path`, `Env`, `Process`, `Time`) dispatch through shared NativeFn / LIR builtin paths.
   - Broader standalone-example exit/stdout identity vs Interpreter remains incomplete (see audit counts above); CI gate is the comprehensive parity suite.
-- **Interpreter:**
-  - `Process.run("git", ["--version"])` in `examples/Libraries/process/basic.adesh` fails to forward `["--version"]` (Adesh Native JIT succeeds).
-  - `JSON.stringify({a: 1})` formats `1` as `1.0` in Interpreter vs `1` in Adesh Native JIT.
 - **WASM/WASI:**
   - `phase22_differential_parity_test` (5/5), `phase23_wasi_platform_test` (3/3), `wasm_syntax_regressions` (5/5), `wasm_wasi_compiler_test` (3/3), `wasm_wasmtime_execution_test` (7/7) pass.
   - `wasm_standalone_source_test` previously listed failures are fixed on this branch (P4).

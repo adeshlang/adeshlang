@@ -476,6 +476,41 @@ fn main() {
 }
 
 #[test]
+fn parity_process_run_forwards_argv() {
+    // Regression: DynArray/RawArray argv used to be dropped by extract_string_array,
+    // and Cranelift CallBuiltin stripped CommandResult method callables.
+    assert_three_engine_parity(
+        "process_run_forwards_argv",
+        r#"
+import Process;
+fn main() {
+    let result = Process.run("/bin/echo", ["parity-argv"]);
+    print(result.success());
+    print(result.stdoutText().trim());
+}
+"#,
+        "true\nparity-argv",
+    );
+}
+
+#[test]
+fn parity_json_stringify_ints_and_arrays() {
+    // Interpreter Number whole-ints stringify as JSON ints; typed array
+    // literals stringify as JSON arrays on Cranelift (RawArray/DynArray).
+    assert_three_engine_parity(
+        "json_stringify_ints_and_arrays",
+        r#"
+fn main() {
+    print(JSON.stringify({a: 1}));
+    print(JSON.stringify({a: 1.5}));
+    print(JSON.stringify([1, 2, 3]));
+}
+"#,
+        "{\"a\":1}\n{\"a\":1.5}\n[1,2,3]",
+    );
+}
+
+#[test]
 fn parity_stdlib_encoding_crypto_random_native_modules() {
     // NativeFn-backed stdlib namespaces that previously resolved to Null on
     // Cranelift because BuiltinRegistry wrappers looked up lowercase names
@@ -687,5 +722,48 @@ fn main() {{
 "#
         );
         fuzz_assert_three_engines("stdlib_native", case_idx, start, &src);
+    }
+
+    for case_idx in 0..5 {
+        let start = seed.get();
+        let a = ((next_u64() % 6) as i64) + 1;
+        let b = ((next_u64() % 6) as i64) + 1;
+        let c = ((next_u64() % 6) as i64) + 1;
+        let src = format!(
+            r#"
+fn main() {{
+    let arr = [{a}, {b}, {c}];
+    let tup = ({a}, {b});
+    let s: set = {{}};
+    s.insert({a});
+    s.insert({b});
+    print(len(arr), arr[0] + arr[1] + arr[2]);
+    print(tup.0 + tup.1);
+    print(s.contains({a}));
+    print(JSON.stringify(arr));
+}}
+"#
+        );
+        fuzz_assert_three_engines("collections_json", case_idx, start, &src);
+    }
+
+    for case_idx in 0..4 {
+        let start = seed.get();
+        let n = ((next_u64() % 5) as i64) + 1;
+        let src = format!(
+            r#"
+fn add(x: int): int {{
+    return x + {n};
+}}
+fn mul2(x: int): int {{
+    return x * 2;
+}}
+fn main() {{
+    print(add(10));
+    print(mul2({n}) + add(1));
+}}
+"#
+        );
+        fuzz_assert_three_engines("closures_fn_values", case_idx, start, &src);
     }
 }

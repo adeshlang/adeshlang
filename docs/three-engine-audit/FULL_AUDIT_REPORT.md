@@ -32,7 +32,9 @@
 | Adesh Native JIT | 257 |
 | Cranelift Native JIT | 236 |
 
-Machine-readable detail: `docs/three-engine-audit/full_audit_summary.json`.
+Machine-readable detail:
+- `docs/three-engine-audit/full_audit_summary.json`
+- `docs/three-engine-audit/full_audit_summary.csv`
 
 ## Notes
 

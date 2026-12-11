@@ -4363,6 +4363,18 @@ pub extern "C" fn jit_call_method(
     // Build args list for runtime_call_method: [obj, method_name, arg0, arg1, ...]
     let raw_args = [a0, a1, a2, a3];
     let count = (argc as usize).min(4);
+
+    // Zero-arg method call on a plain data field (e.g. CommandResult.success /
+    // stdoutText from Process.run) → return the field value. CallBuiltin stdlib
+    // returns cannot carry NativeFn callables through the RuntimeValue bridge.
+    if count == 0
+        && let RuntimeValue::Object(ref map) = obj
+        && let Some(field) = map.get(&method_name)
+        && !matches!(field, RuntimeValue::Function(_) | RuntimeValue::Null)
+    {
+        return store_value(field.clone());
+    }
+
     let mut method_args = Vec::with_capacity(2 + count);
     method_args.push(obj);
     method_args.push(RuntimeValue::String(method_name.clone()));

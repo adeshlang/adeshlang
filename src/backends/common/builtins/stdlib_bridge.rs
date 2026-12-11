@@ -206,6 +206,7 @@ stdlib_wrapper!(runtime_path_normalize, "Path.normalize");
 stdlib_wrapper!(runtime_env_get, "Env.get");
 stdlib_wrapper!(runtime_env_has, "Env.has");
 stdlib_wrapper!(runtime_process_id, "Process.processId");
+stdlib_wrapper!(runtime_process_run, "Process.run");
 stdlib_wrapper!(runtime_time_now_ms, "Time.now_ms");
 
 // HTTP & Network Wrappers

@@ -435,6 +435,17 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Object(m)
     };
 
+    // Zero-arg `obj.field()` on plain data fields (CommandResult from Process.run,
+    // etc.). Prefer this before numeric/net dispatch so Bool/String/Int fields
+    // remain callable after CallBuiltin bridges strip NativeFn callables.
+    if args.len() == 2
+        && let RuntimeValue::Object(m) = obj
+        && let Some(field) = m.get(&method_name)
+        && !matches!(field, RuntimeValue::Function(_) | RuntimeValue::Null)
+    {
+        return field.clone();
+    }
+
     if let Some(result) = runtime_numeric_method(obj, &method_name, &args[2..]) {
         return result;
     }

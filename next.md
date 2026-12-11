@@ -160,6 +160,6 @@ I did not edit that file in this session. It was not in the original `git status
 2. Run the parity tests, fmt and clippy.
 3. Commit and push.
 4. P1b cell boxing — done (kept IIFE semantics; shared heap cells).
-5. P3 NativeFn stdlib + P4 WASM — done on this branch; Path/Process `.adesh` inlining still open.
-6. Run the audit and fuzzing (P5).
-7. Update the report and verify CI.
+5. P3 NativeFn stdlib + P4 WASM — done (Path/Env/Process/Time NativeFn; Process.run argv + JSON.stringify parity).
+6. P5 audit/fuzzing — done (JSON/CSV/MD reports; expanded seeded fuzz families).
+7. Update the report and verify CI — in progress on `fix/three-engine-parity-ci`.
