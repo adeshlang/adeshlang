@@ -599,6 +599,28 @@ fn main() {
 }
 
 #[test]
+fn parity_raw_pointer_byte_index() {
+    // Adesh treated `*u8` (HirType::Class("*u8")) as a runtime array handle,
+    // so `p[i]` used aot_get_index and printed null.
+    assert_three_engine_parity(
+        "raw_pointer_byte_index",
+        r#"
+fn main() {
+    unsafe {
+        let p: *u8 = alloc(4);
+        p[0] = 65;
+        p[1] = 66;
+        print(p[0]);
+        print(p[1]);
+        free(p);
+    }
+}
+"#,
+        "65\n66",
+    );
+}
+
+#[test]
 fn parity_untyped_shift_width64() {
     // ConstI64 used to shrink `1` to U8 so `1 << 8` hit trap_shift_overflow (SIGILL).
     assert_three_engine_parity(

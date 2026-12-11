@@ -7145,13 +7145,17 @@ impl<'a> FunctionLoweringContext<'a> {
     /// i64-slot loads/stores; everything else goes through the runtime's
     /// handle-based array operations.
     fn is_raw_pointer_expr(&self, expr: &HirExpr) -> bool {
-        matches!(
-            self.infer_expr_type(expr),
+        match self.infer_expr_type(expr) {
             Some(HirType::Array(
                 _,
-                crate::ir::hir::ArrayKind::Raw | crate::ir::hir::ArrayKind::FixedRaw(_)
-            ))
-        )
+                crate::ir::hir::ArrayKind::Raw | crate::ir::hir::ArrayKind::FixedRaw(_),
+            )) => true,
+            // `*u8` / `*i32` … lower as `HirType::Class("*u8")` (see hir_lower).
+            // Without this, `p[i]` went through `aot_get_index` on a raw
+            // pointer word and printed `null` instead of the stored byte.
+            Some(HirType::Class(name)) if name.starts_with('*') => true,
+            _ => false,
+        }
     }
 
     /// Emit `base + index * 8` into a fresh register for raw i64-slot memory
