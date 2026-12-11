@@ -78,14 +78,15 @@ fn test_aot_value_to_string_embedded_nul_does_not_panic() {
 
 #[test]
 fn test_aot_wrap_ptr_null_and_small_int_never_dereference() {
-    // Null wraps to the null value.
-    let null_handle = aot_wrap_ptr(0);
-    assert!(matches!(
-        aot_get_value(null_handle),
-        Some(RuntimeValue::Null)
-    ));
+    // Small immediates (including 0) wrap as Int — never Null and never
+    // dereferenced as C strings. Treating 0 as Null broke `assert_eq(t.0, 0)`
+    // and `print(0)` after unbox (see aot_wrap_ptr).
+    let zero_handle = aot_wrap_ptr(0);
+    match aot_get_value(zero_handle) {
+        Some(RuntimeValue::Int(n)) => assert_eq!(n, 0),
+        other => panic!("expected Int(0), got {:?}", other),
+    }
 
-    // Small ints wrap as integers, not dereferenced.
     let int_handle = aot_wrap_ptr(42);
     match aot_get_value(int_handle) {
         Some(RuntimeValue::Int(n)) => assert_eq!(n, 42),

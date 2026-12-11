@@ -2081,8 +2081,9 @@ pub unsafe extern "C" fn aot_make_string(string_ptr: *const c_char) -> u64 {
 
 /// Wrap a raw pointer-like value into a runtime handle.
 /// - Returns existing handle as-is if already known to runtime store.
-/// - Converts null to RuntimeValue::Null.
-/// - Otherwise interprets pointer as C string and wraps as RuntimeValue::String.
+/// - Small immediates (including 0) and small negative i64 words become
+///   `RuntimeValue::Int` — never `Null` and never C-string dereferences.
+/// - Otherwise tries the CStr ABI heuristic; on failure keeps the word as Int.
 pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
     if aot_get_value(value).is_some() {
         return value;
