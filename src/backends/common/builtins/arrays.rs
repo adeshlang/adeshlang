@@ -792,6 +792,15 @@ pub(crate) fn runtime_set_index(args: &[RuntimeValue]) -> RuntimeValue {
             }
         }
         RuntimeValue::Tuple(_) => args[0].clone(),
+        RuntimeValue::Object(obj) => {
+            let key = match &args[1] {
+                RuntimeValue::String(s) => s.clone(),
+                other => other.as_string(),
+            };
+            let mut out = obj.clone();
+            out.insert(key, val);
+            RuntimeValue::Object(out)
+        }
         _ => RuntimeValue::Null,
     }
 }

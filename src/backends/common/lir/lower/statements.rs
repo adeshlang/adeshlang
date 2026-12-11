@@ -109,6 +109,56 @@ pub(super) fn lower_stmt(
                 if let Some(value_type) = ctx.value_types.get(&converted_val) {
                     ctx.var_types.insert(name.clone(), *value_type);
                 }
+            } else if let Some(hir_type) = ty {
+                // Typed `let x: dict;` / `let s: set;` without initializer — match
+                // interpreter default-empty containers so Cranelift/Adesh don't
+                // LoadVar an unbound null.
+                let default_expr = match hir_type {
+                    HirType::Dict(_, _) | HirType::Object => {
+                        Some(HirExpr::ObjectLiteral(Vec::new()))
+                    }
+                    HirType::Set(_) => Some(HirExpr::SetLiteral(Vec::new())),
+                    HirType::Array(_, _) => Some(HirExpr::ArrayLiteral(Vec::new())),
+                    // Frontend often lowers `dict` / `set` annotations as Class("dict").
+                    HirType::Class(name)
+                        if matches!(
+                            name.as_str(),
+                            "dict" | "Dict" | "map" | "Map" | "object" | "Object"
+                        ) =>
+                    {
+                        Some(HirExpr::ObjectLiteral(Vec::new()))
+                    }
+                    HirType::Class(name) if matches!(name.as_str(), "set" | "Set") => {
+                        Some(HirExpr::SetLiteral(Vec::new()))
+                    }
+                    HirType::String => Some(HirExpr::Literal(HirLiteral::String(String::new()))),
+                    HirType::Bool => Some(HirExpr::Literal(HirLiteral::Bool(false))),
+                    HirType::Int
+                    | HirType::I64
+                    | HirType::I32
+                    | HirType::I16
+                    | HirType::I8
+                    | HirType::U64
+                    | HirType::U32
+                    | HirType::U16
+                    | HirType::U8 => Some(HirExpr::Literal(HirLiteral::Int(0))),
+                    HirType::Float | HirType::F64 | HirType::F32 => {
+                        Some(HirExpr::Literal(HirLiteral::Float(0.0)))
+                    }
+                    _ => None,
+                };
+                if let Some(expr) = default_expr {
+                    let val = lower_expr(lir, func, ctx, &expr)?;
+                    let converted_val = apply_type_conversion(func, ctx, val, hir_type)?;
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::StoreVar(name.clone(), converted_val),
+                    );
+                    func.set_var(name.clone(), converted_val);
+                    if let Some(value_type) = ctx.value_types.get(&converted_val) {
+                        ctx.var_types.insert(name.clone(), *value_type);
+                    }
+                }
             }
             emit_drops_for_location(func, ctx, drop_plan, loc);
             Ok(())
@@ -1299,6 +1349,34 @@ pub(super) fn lower_stmt(
 
         // Handle extend - add methods to an existing class
         HirStmt::Extend { target, methods } => {
+            // Structs may not have a class object yet; ensure one exists so
+            // `extend on Person { fn init() }` can register methods that
+            // struct literals find via `__class__`.
+            if !lir.globals.contains_key(target) && func.get_var(target).is_none() {
+                let class_obj = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(class_obj, "__make_class_object".to_string(), vec![]),
+                );
+                let name_val = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstString(name_val, target.clone()),
+                );
+                let named = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(
+                        named,
+                        "__set_class_name".to_string(),
+                        vec![class_obj, name_val],
+                    ),
+                );
+                func.push_to_block(ctx.current_block, LirInst::StoreVar(target.clone(), named));
+                func.set_var(target.clone(), named);
+                lir.globals.insert(target.clone(), LirType::Ptr);
+            }
+
             // For each method in the extension, we register it as a method on the target class
             for method in methods {
                 // Lower like a class method: mangled `Target_name` with a leading

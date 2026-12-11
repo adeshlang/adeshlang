@@ -754,6 +754,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "join" => super::runtime_join(&method_args),
         "includes" | "contains" => match &method_args[0] {
             RuntimeValue::String(_) => super::runtime_includes(&method_args),
+            RuntimeValue::Set(_) => super::runtime_set_has(&method_args),
             _ => super::runtime_array_includes(&method_args),
         },
         "flat" => super::runtime_array_flat(&method_args),
@@ -806,6 +807,56 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "add" => super::runtime_set_add(&method_args),
         "has" => super::runtime_set_has(&method_args),
         "delete" => super::runtime_set_delete(&method_args),
+        // Dict / object / set size & key enumeration (Interpreter parity).
+        "size" => match &method_args[0] {
+            RuntimeValue::Object(m) => {
+                RuntimeValue::Int(m.keys().filter(|k| !k.starts_with("__")).count() as i64)
+            }
+            RuntimeValue::Set(s) => RuntimeValue::Int(s.len() as i64),
+            _ => super::runtime_len(&method_args),
+        },
+        "keys" => match &method_args[0] {
+            RuntimeValue::Object(m) => RuntimeValue::Array(
+                m.keys()
+                    .filter(|k| !k.starts_with("__"))
+                    .cloned()
+                    .map(RuntimeValue::String)
+                    .collect(),
+            ),
+            _ => RuntimeValue::Array(vec![]),
+        },
+        "values" => match &method_args[0] {
+            RuntimeValue::Object(m) => RuntimeValue::Array(
+                m.iter()
+                    .filter(|(k, _)| !k.starts_with("__"))
+                    .map(|(_, v)| v.clone())
+                    .collect(),
+            ),
+            RuntimeValue::Set(s) => RuntimeValue::Array(s.clone()),
+            _ => RuntimeValue::Array(vec![]),
+        },
+        "get" => {
+            if method_args.len() < 2 {
+                RuntimeValue::Null
+            } else if let RuntimeValue::Object(m) = &method_args[0] {
+                m.get(&method_args[1].as_string())
+                    .cloned()
+                    .unwrap_or(RuntimeValue::Null)
+            } else {
+                RuntimeValue::Null
+            }
+        }
+        "set" => {
+            if method_args.len() < 3 {
+                method_args[0].clone()
+            } else if let RuntimeValue::Object(m) = &method_args[0] {
+                let mut out = m.clone();
+                out.insert(method_args[1].as_string(), method_args[2].clone());
+                RuntimeValue::Object(out)
+            } else {
+                method_args[0].clone()
+            }
+        }
         // Promise methods
         "then" => super::runtime_promise_then(&method_args),
         "catch" => super::runtime_promise_catch(&method_args),

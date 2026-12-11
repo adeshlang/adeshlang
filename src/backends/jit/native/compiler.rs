@@ -1997,7 +1997,7 @@ impl NativeJitCompiler {
                         value_map.insert(*dst, current_handle);
                         value_types.insert(*dst, AotValueType::Handle);
                     }
-                    "make_set" | "makeSet" => {
+                    "make_set" | "makeSet" | "make_set_from" => {
                         let source_is_composite = args.len() == 1
                             && matches!(value_types.get(&args[0]), Some(AotValueType::Handle));
                         let mut current_handle = if source_is_composite {

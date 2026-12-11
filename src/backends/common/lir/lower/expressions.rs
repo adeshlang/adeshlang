@@ -1009,6 +1009,37 @@ pub(super) fn lower_expr(
                 if let Some((e_name, v_name)) = ctx.enum_variants.get(name).cloned() {
                     return lower_enum_construct(lir, func, ctx, &e_name, &v_name, args);
                 }
+                // `Set(arr)` / `makeSet(arr)` → set from array (Adesh: aot_make_set_from).
+                if (name == "Set" || name == "makeSet" || name == "make_set") && args.len() == 1 {
+                    let arr_val = lower_expr(lir, func, ctx, &args[0])?;
+                    let result = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(result, "make_set_from".to_string(), vec![arr_val]),
+                    );
+                    ctx.value_types.insert(result, LirType::Ptr);
+                    insert_exception_check(func, ctx);
+                    return Ok(result);
+                }
+                // `Dict()` / `dict()` → empty dict; `Dict(obj)` copy/from object.
+                if name == "Dict" || name == "dict" || name == "makeDict" || name == "make_dict" {
+                    let result = func.alloc_value();
+                    if args.is_empty() {
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(result, "make_dict".to_string(), vec![]),
+                        );
+                    } else {
+                        let src = lower_expr(lir, func, ctx, &args[0])?;
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(result, "make_dict_from".to_string(), vec![src]),
+                        );
+                    }
+                    ctx.value_types.insert(result, LirType::Ptr);
+                    insert_exception_check(func, ctx);
+                    return Ok(result);
+                }
                 // Special handling for Promise(executor)
                 if name == "Promise" && args.len() == 1 {
                     if let HirExpr::Lambda(params, body, _is_async) = &args[0] {
@@ -1517,15 +1548,37 @@ pub(super) fn lower_expr(
             Ok(current_obj)
         }
 
-        HirExpr::StructLiteral(_name, fields) => {
+        HirExpr::StructLiteral(name, fields) => {
             let result = func.alloc_value();
             func.push_to_block(
                 ctx.current_block,
                 LirInst::CallBuiltin(result, "make_object".to_string(), vec![]),
             );
 
-            // Populate the object with fields
+            // Attach `__class__` so `extend on Struct { fn m() }` methods resolve
+            // through `__call_method` / `jit_get_method` (same as class instances).
             let mut current_obj = result;
+            if !name.is_empty() {
+                let class_val = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::LoadVar(class_val, name.clone()));
+                let class_key = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstString(class_key, "__class__".to_string()),
+                );
+                let tagged = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(
+                        tagged,
+                        "set_field".to_string(),
+                        vec![current_obj, class_key, class_val],
+                    ),
+                );
+                current_obj = tagged;
+            }
+
+            // Populate the object with fields
             for (key, value) in fields {
                 let key_val = func.alloc_value();
                 func.push_to_block(

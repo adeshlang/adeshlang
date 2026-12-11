@@ -345,17 +345,12 @@ pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
         RuntimeValue::U32(u) => u as u64,
         RuntimeValue::U16(u) => u as u64,
         RuntimeValue::U8(u) => u as u64,
-        RuntimeValue::Bool(b) => {
-            if b {
-                1
-            } else {
-                0
-            }
-        }
+        // Keep Bool/Null/String as handles so `print` / `typeof` stay correct;
+        // numeric unboxing is what dict/array index arithmetic needs.
         RuntimeValue::Char(c) => c as u64,
         RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
         RuntimeValue::F32(f) => f.to_bits() as u64,
-        _ => store_value(val),
+        other => store_value(other),
     }
 }
 
@@ -3884,14 +3879,28 @@ pub extern "C" fn jit_array_to_raw(arr_handle: u64, type_handle_or_ptr: u64) -> 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u64 {
+    let idx_u = idx as u64;
+    // Object / map keys arrive as string handles (same as `jit_get_index`).
+    // Treating them as raw i64 indices made `obj["k"] = v` wipe the object.
+    let index_val = if adesh_runtime::is_handle_tagged(idx_u) {
+        unpack_jit_arg(idx_u)
+    } else if let Some(s) = get_string_val(idx_u) {
+        RuntimeValue::String(s)
+    } else {
+        RuntimeValue::Int(idx)
+    };
+
     // O(1) in-place mutation fast path for non-negative array indices (zero Vec clone).
-    if adesh_runtime::is_handle_tagged(arr_handle) && idx >= 0 {
+    if adesh_runtime::is_handle_tagged(arr_handle)
+        && let RuntimeValue::Int(i) = &index_val
+        && *i >= 0
+    {
         let val = unpack_jit_arg(val_handle);
         let updated = with_value_mut(arr_handle, |arr_val| {
             if let RuntimeValue::Array(items) = arr_val {
-                let i = idx as usize;
-                if i < items.len() {
-                    items[i] = val.clone();
+                let ui = *i as usize;
+                if ui < items.len() {
+                    items[ui] = val.clone();
                     return true;
                 }
             }
@@ -3902,13 +3911,29 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
             return arr_handle;
         }
     }
+
+    // In-place object/dict key update (stable handle, matches AOT/interpreter).
+    if adesh_runtime::is_handle_tagged(arr_handle) {
+        if let RuntimeValue::String(key) = &index_val {
+            let val = unpack_jit_arg(val_handle);
+            let updated = with_value_mut(arr_handle, |slot| {
+                if let RuntimeValue::Object(obj) = slot {
+                    obj.insert(key.clone(), val.clone());
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+            if updated {
+                return arr_handle;
+            }
+        }
+    }
+
     let arr = unpack_jit_arg(arr_handle);
     let val = unpack_jit_arg(val_handle);
-    let res = crate::backends::common::builtins::arrays::runtime_set_index(&[
-        arr,
-        RuntimeValue::Int(idx),
-        val,
-    ]);
+    let res = crate::backends::common::builtins::arrays::runtime_set_index(&[arr, index_val, val]);
     update_value(arr_handle, res.clone());
     store_value(res)
 }
@@ -3938,12 +3963,13 @@ pub extern "C" fn jit_get_index(arr_handle: u64, idx: i64) -> u64 {
                 None
             }
         }) {
-            return store_value(elem);
+            // Scalars as raw i64 so `freq[k] > maxCount` works; containers stay handles.
+            return runtime_value_to_raw_or_handle(elem);
         }
     }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_get_index(&[arr, index_val]);
-    store_value(res)
+    runtime_value_to_raw_or_handle(res)
 }
 
 // ============================================================================

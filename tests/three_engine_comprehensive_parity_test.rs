@@ -730,6 +730,30 @@ fn main() {
     );
 }
 
+#[test]
+fn parity_dict_index_set_ctor_and_keys() {
+    // Cranelift previously: Set() unresolved, obj["k"]= wiped via i64 index,
+    // typed `let d: dict` unbound, and dict get returned handles so `>` broke.
+    assert_three_engine_parity(
+        "dict_set_keys",
+        r#"
+fn main() {
+    let freq: dict;
+    freq["apple"] = 1;
+    freq["apple"] = freq["apple"] + 2;
+    freq["banana"] = 1;
+    print(freq["apple"]);
+    print(freq.keys().len());
+    let s = Set(["a", "b", "a"]);
+    print(s.size());
+    print(s.contains("a"));
+    print(s.contains("z"));
+}
+"#,
+        "3\n2\n2\ntrue\nfalse",
+    );
+}
+
 fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src: &str) {
     let f = write_temp(src);
     let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
