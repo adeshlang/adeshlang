@@ -5751,7 +5751,6 @@ mod audit_tests {
         });
     }
 
-    
     #[test]
     fn audit_f64_as_string_keeps_trailing_dot() {
         locked(|| {
@@ -5764,7 +5763,7 @@ mod audit_tests {
         });
     }
 
-extern "C" fn audit_indirect_add(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
+    extern "C" fn audit_indirect_add(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
         a.wrapping_add(b)
     }
 

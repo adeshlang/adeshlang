@@ -1607,8 +1607,35 @@ pub(super) fn lower_expr(
 
             // Attach `__class__` so `extend on Struct { fn m() }` methods resolve
             // through `__call_method` / `jit_get_method` (same as class instances).
+            // Plain `struct Foo { ... }` decls only register type metadata — they
+            // do not StoreVar a runtime class object — so materialize one here
+            // when missing (mirrors `HirStmt::Extend`).
             let mut current_obj = result;
             if !name.is_empty() {
+                if !lir.globals.contains_key(name) && func.get_var(name).is_none() {
+                    let class_obj = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(class_obj, "__make_class_object".to_string(), vec![]),
+                    );
+                    let name_val = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::ConstString(name_val, name.clone()),
+                    );
+                    let named = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            named,
+                            "__set_class_name".to_string(),
+                            vec![class_obj, name_val],
+                        ),
+                    );
+                    func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), named));
+                    func.set_var(name.clone(), named);
+                    lir.globals.insert(name.clone(), LirType::Ptr);
+                }
                 let class_val = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::LoadVar(class_val, name.clone()));
                 let class_key = func.alloc_value();
