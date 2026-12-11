@@ -10690,13 +10690,14 @@ impl<'a> FunctionLoweringContext<'a> {
                             return self.emit_native_thread_spawn(callable);
                         }
                         // Prefer C-ABI Specs for:
-                        // - AOT/ELF (`enable_native_unwind`) linking `libadesh_std.adob`
-                        // - async namespaces (Net/Async/… need Spec even under NJIT)
-                        // - modules without a NativeFn init symbol
-                        // Otherwise prefer NativeFn module objects for in-memory NJIT
-                        // (`adesh_std_math_module`, …).
-                        let prefer_spec = self.scope.enable_native_unwind
-                            || self.scope.async_stdlib_aliases.contains(name)
+                        // - `import "std:…"` async aliases (Net/Async/Io/… need Spec
+                        //   under both NJIT and AOT; bare `import ATP`/`Math` must
+                        //   stay NativeFn so instance methods like `server.localPort`
+                        //   keep working)
+                        // - modules without a NativeFn init symbol (Path/Time/…)
+                        // Otherwise prefer NativeFn module objects
+                        // (`adesh_std_math_module`, `adesh_std_atp_module`, …).
+                        let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
                             || stdlib_module_init_symbol(stdlib_mod).is_none();
                         if prefer_spec {
                             if let Some(spec) =
@@ -12483,8 +12484,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         if stdlib_alias_live
                             && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name)
                         {
-                            let prefer_spec = self.scope.enable_native_unwind
-                                || self.scope.async_stdlib_aliases.contains(name)
+                            let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
                                 || stdlib_module_init_symbol(stdlib_mod).is_none();
                             if prefer_spec {
                                 if let Some(spec) =
