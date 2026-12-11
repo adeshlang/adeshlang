@@ -181,15 +181,21 @@ fn test_fp_mixed_abi_and_spill_lowering() {
         });
     }
 
-    // Accumulate sum of all 18 FP variables
-    let mut acc: HirExpr = HirExpr::LoadVar("v0".to_string());
-    for i in 1..18 {
-        acc = HirExpr::BinaryOp(
-            Box::new(acc),
+    // Accumulate sum of all 18 FP variables. Use a balanced reduction tree
+    // (not a left-skewed chain) so lowering recursion stays within the default
+    // 8 MiB test-thread stack while still keeping all values live for spills.
+    fn sum_range(lo: usize, hi: usize) -> HirExpr {
+        if hi - lo == 1 {
+            return HirExpr::LoadVar(format!("v{lo}"));
+        }
+        let mid = lo + (hi - lo) / 2;
+        HirExpr::BinaryOp(
+            Box::new(sum_range(lo, mid)),
             BinOp::Add,
-            Box::new(HirExpr::LoadVar(format!("v{}", i))),
-        );
+            Box::new(sum_range(mid, hi)),
+        )
     }
+    let acc = sum_range(0, 18);
 
     stmts.push(HirStmt::Return(Some(HirExpr::Cast(
         Box::new(acc),
