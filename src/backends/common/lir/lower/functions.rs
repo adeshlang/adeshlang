@@ -976,6 +976,20 @@ pub(super) fn lower_class_def(
     ctx: &mut LowerCtx,
     class: &HirClass,
 ) -> Result<(), String> {
+    // Record inheritance before lowering methods so `super(...)` inside
+    // constructors/methods can resolve to `{Parent}___ctor__` / `{Parent}_{m}`.
+    lir.class_names.insert(class.name.clone());
+    if let Some(parent) = &class.extends {
+        lir.class_parents
+            .insert(class.name.clone(), parent.clone());
+        lir.class_names.insert(parent.clone());
+    }
+    if class.methods.iter().any(|m| {
+        m.name == "__ctor__" || m.name == "constructor" || m.name == class.name
+    }) {
+        lir.class_ctors.insert(class.name.clone());
+    }
+
     // Create a class object with the class name for instanceof checks
     let class_obj_val = func.alloc_value();
     // Store class as an object with name property: { __type__: "class", name: "ClassName" }
@@ -1063,6 +1077,31 @@ pub(super) fn lower_class_def(
             ),
         );
         current_class_hand = next_class_hand;
+    }
+
+    // Link subclass → parent class object so `__call_method` / `jit_get_method`
+    // can walk inherited methods (`emp.getAge()`, `this.toString()`, …).
+    if let Some(parent) = &class.extends {
+        let parent_val = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::LoadVar(parent_val, parent.clone()),
+        );
+        let parent_key = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::ConstString(parent_key, "__parent__".to_string()),
+        );
+        let linked = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::CallBuiltin(
+                linked,
+                "set_field".to_string(),
+                vec![current_class_hand, parent_key, parent_val],
+            ),
+        );
+        current_class_hand = linked;
     }
 
     // Store the updated class object (latest handle)

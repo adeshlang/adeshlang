@@ -23,6 +23,21 @@ pub(super) fn next_lambda_name() -> String {
     format!("__lambda_{}", id)
 }
 
+fn seed_class_metadata(lir: &mut LirModule, class: &HirClass) {
+    lir.class_names.insert(class.name.clone());
+    if let Some(parent) = &class.extends {
+        lir.class_parents
+            .insert(class.name.clone(), parent.clone());
+        lir.class_names.insert(parent.clone());
+    }
+    let has_ctor = class.methods.iter().any(|m| {
+        m.name == "__ctor__" || m.name == "constructor" || m.name == class.name
+    });
+    if has_ctor {
+        lir.class_ctors.insert(class.name.clone());
+    }
+}
+
 /// Context for lowering HIR to LIR
 pub(super) struct LowerCtx {
     pub(super) current_block: BlockId,
@@ -298,6 +313,15 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
 
     for class in &hir.classes {
         lir.globals.insert(class.name.clone(), LirType::Ptr);
+        seed_class_metadata(&mut lir, class);
+    }
+    // Also seed inheritance / ctor presence from top-level ClassDef statements
+    // so `super` / `new Class` resolve even when `fn main` lowers before class
+    // method bodies are appended to `lir.functions`.
+    for stmt in &hir.statements {
+        if let HirStmt::ClassDef(class) = stmt {
+            seed_class_metadata(&mut lir, class);
+        }
     }
 
     let collected_enums = collect_enum_variants(hir);

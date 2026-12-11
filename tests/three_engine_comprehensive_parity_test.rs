@@ -680,6 +680,56 @@ fn main() {
     );
 }
 
+#[test]
+fn parity_oop_super_ctor_and_inherited_methods() {
+    // Cranelift previously failed to resolve `super`, skipped constructors in
+    // `__new_class`, and could not walk subclass→parent method links.
+    assert_three_engine_parity(
+        "oop_super_and_inheritance",
+        r#"
+class Person {
+    Person(name, age) {
+        this.name = name;
+        this.age = age;
+    }
+    fn greet() {
+        print("Hello", this.name);
+    }
+    fn getAge() {
+        return this.age;
+    }
+    fn toString() {
+        return this.name + " (" + this.age + ")";
+    }
+}
+
+class Employee extends Person {
+    Employee(name, age, department) {
+        super(name, age);
+        this.department = department;
+    }
+    fn greet() {
+        print("Hello", this.name, "from", this.department);
+    }
+    fn getInfo() {
+        return this.toString() + " - " + this.department;
+    }
+}
+
+fn main() {
+    let p = new Person("Alice", 30);
+    p.greet();
+    print(p.toString());
+    let e = new Employee("Bob", 25, "Engineering");
+    e.greet();
+    print(e.getInfo());
+    print(e.getAge());
+}
+"#,
+        "Hello Alice\nAlice (30)\nHello Bob from Engineering\nBob (25) - Engineering\n25",
+    );
+}
+
 fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src: &str) {
     let f = write_temp(src);
     let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);

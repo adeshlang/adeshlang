@@ -992,9 +992,19 @@ pub unsafe extern "C" fn jit_object_set_str(
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
     let field_value = get_string_val(value as usize as u64).unwrap_or_default();
 
-    if let Some(RuntimeValue::Object(mut obj)) = remove_value(obj_handle) {
-        obj.insert(field_name, RuntimeValue::String(field_value));
-        store_value(RuntimeValue::Object(obj))
+    // Mutate in place so callers that keep the original handle (e.g. `new`
+    // after `Class___ctor__`) still see field updates — matching AOT/Adesh.
+    let ok = with_value_mut(obj_handle, |slot| {
+        if let RuntimeValue::Object(obj) = slot {
+            obj.insert(field_name, RuntimeValue::String(field_value));
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    if ok {
+        obj_handle
     } else {
         0
     }
@@ -1009,9 +1019,17 @@ pub unsafe extern "C" fn jit_object_set_int(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    if let Some(RuntimeValue::Object(mut obj)) = remove_value(obj_handle) {
-        obj.insert(field_name, RuntimeValue::Int(value));
-        store_value(RuntimeValue::Object(obj))
+    let ok = with_value_mut(obj_handle, |slot| {
+        if let RuntimeValue::Object(obj) = slot {
+            obj.insert(field_name, RuntimeValue::Int(value));
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    if ok {
+        obj_handle
     } else {
         0
     }
@@ -1026,9 +1044,17 @@ pub unsafe extern "C" fn jit_object_set_float(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    if let Some(RuntimeValue::Object(mut obj)) = remove_value(obj_handle) {
-        obj.insert(field_name, RuntimeValue::Float(value));
-        store_value(RuntimeValue::Object(obj))
+    let ok = with_value_mut(obj_handle, |slot| {
+        if let RuntimeValue::Object(obj) = slot {
+            obj.insert(field_name, RuntimeValue::Float(value));
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    if ok {
+        obj_handle
     } else {
         0
     }
@@ -1043,9 +1069,17 @@ pub unsafe extern "C" fn jit_object_set_bool(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    if let Some(RuntimeValue::Object(mut obj)) = remove_value(obj_handle) {
-        obj.insert(field_name, RuntimeValue::Bool(value != 0));
-        store_value(RuntimeValue::Object(obj))
+    let ok = with_value_mut(obj_handle, |slot| {
+        if let RuntimeValue::Object(obj) = slot {
+            obj.insert(field_name, RuntimeValue::Bool(value != 0));
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    if ok {
+        obj_handle
     } else {
         0
     }
@@ -1071,9 +1105,17 @@ pub unsafe extern "C" fn jit_object_set_handle(
         RuntimeValue::Null
     };
 
-    if let Some(RuntimeValue::Object(mut obj)) = remove_value(obj_handle) {
-        obj.insert(field_name, nested_value);
-        store_value(RuntimeValue::Object(obj))
+    let ok = with_value_mut(obj_handle, |slot| {
+        if let RuntimeValue::Object(obj) = slot {
+            obj.insert(field_name, nested_value);
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    if ok {
+        obj_handle
     } else {
         0
     }
@@ -2667,7 +2709,7 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
         return 0;
     };
 
-    // Helper to look up in object or chain
+    // Helper to look up in object or chain (`__class__` then `__parent__`).
     fn find_method_name(val: &RuntimeValue, name: &str) -> Option<String> {
         if let RuntimeValue::Object(map) = val {
             if let Some(field) = map.get(name) {
@@ -2675,9 +2717,15 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
                     return Some(mangled.clone());
                 }
             }
-            // Check prototype/__class__
+            // Instance → class object
             if let Some(proto) = map.get("__class__") {
-                return find_method_name(proto, name);
+                if let Some(m) = find_method_name(proto, name) {
+                    return Some(m);
+                }
+            }
+            // Subclass → parent class object
+            if let Some(parent) = map.get("__parent__") {
+                return find_method_name(parent, name);
             }
         }
         None
@@ -4346,7 +4394,12 @@ pub extern "C" fn jit_call_method(
                     }
                 }
                 if let Some(proto) = m.get("__class__") {
-                    return find_method_name(proto, name);
+                    if let Some(found) = find_method_name(proto, name) {
+                        return Some(found);
+                    }
+                }
+                if let Some(parent) = m.get("__parent__") {
+                    return find_method_name(parent, name);
                 }
             }
             None

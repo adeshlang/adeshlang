@@ -20,6 +20,76 @@ pub(super) fn unwrap_hir_expr(expr: &HirExpr) -> &HirExpr {
     }
 }
 
+fn is_super_expr(expr: &HirExpr) -> bool {
+    match unwrap_hir_expr(expr) {
+        HirExpr::Super => true,
+        HirExpr::LoadVar(n) if n == "super" => true,
+        _ => false,
+    }
+}
+
+/// Longest class-name prefix of `func_name` (`Employee___ctor__` → `Employee`).
+fn enclosing_class_name(lir: &LirModule, func_name: &str) -> Option<String> {
+    let mut best: Option<String> = None;
+    let mut consider = |cls: &str| {
+        let prefix = format!("{cls}_");
+        if func_name.starts_with(&prefix)
+            && best
+                .as_ref()
+                .map(|b| cls.len() > b.len())
+                .unwrap_or(true)
+        {
+            best = Some(cls.to_string());
+        }
+    };
+    for cls in &lir.class_names {
+        consider(cls);
+    }
+    for cls in lir.class_parents.keys() {
+        consider(cls);
+    }
+    for cls in lir.class_parents.values() {
+        consider(cls);
+    }
+    best
+}
+
+/// `super(args)` → `{Parent}___ctor__(this, args)`; `super.m(args)` → `{Parent}_m(this, args)`.
+fn lower_super_call(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    method_name: &str,
+    args: &[HirExpr],
+) -> Result<ValueId, String> {
+    let cls = enclosing_class_name(lir, &func.name).ok_or_else(|| {
+        "`super(...)` / `super.method(...)` outside a class method".to_string()
+    })?;
+    let parent = lir.class_parents.get(&cls).cloned().ok_or_else(|| {
+        format!("`super(...)` in class '{cls}' which has no parent")
+    })?;
+
+    let this_val = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::LoadVar(this_val, "this".to_string()),
+    );
+
+    let mut call_args = vec![this_val];
+    for arg in args {
+        call_args.push(lower_expr(lir, func, ctx, arg)?);
+    }
+
+    let result = func.alloc_value();
+    let symbol = format!("{parent}_{method_name}");
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::Call(result, symbol, call_args),
+    );
+    insert_exception_check(func, ctx);
+    Ok(result)
+}
+
 /// Expand call arguments for spread handling: a spread of an array literal is
 /// expanded into its elements (known at compile time). Dynamic spreads are
 /// kept as-is and handled by rest packing.
@@ -922,7 +992,16 @@ pub(super) fn lower_expr(
         HirExpr::Call(callee, args, type_args) => {
             let result = func.alloc_value();
 
+            // Constructor chaining: `super(args)` → Parent___ctor__(this, args)
+            if is_super_expr(callee.as_ref()) {
+                return lower_super_call(lir, func, ctx, "__ctor__", args);
+            }
+
             if let HirExpr::MemberAccess(target, method) = unwrap_hir_expr(callee.as_ref()) {
+                // `super.method(args)` via Call(MemberAccess(...))
+                if is_super_expr(target) {
+                    return lower_super_call(lir, func, ctx, method, args);
+                }
                 if let HirExpr::LoadVar(name) = unwrap_hir_expr(target) {
                     let qualified = format!("{}::{}", name, method);
                     if let Some((e_name, v_name)) = ctx.enum_variants.get(&qualified).cloned() {
@@ -1790,6 +1869,10 @@ pub(super) fn lower_expr(
 
         // Handle new HIR expressions
         HirExpr::MethodCall(obj, method, args) => {
+            // `super.method(args)` → Parent_method(this, args)
+            if is_super_expr(obj) {
+                return lower_super_call(lir, func, ctx, method, args);
+            }
             if let HirExpr::LoadVar(name) = unwrap_hir_expr(obj) {
                 let qualified = format!("{}::{}", name, method);
                 if let Some((e_name, v_name)) = ctx.enum_variants.get(&qualified).cloned() {
@@ -2091,9 +2174,6 @@ pub(super) fn lower_expr(
                 );
             }
 
-            let mut all_args = vec![class_name_val];
-            all_args.extend(arg_vals);
-
             let result = func.alloc_value();
             // Try specific constructor first (like __new_Date), fall back to generic
             let builtin_name = if class_name == "Date" {
@@ -2106,15 +2186,61 @@ pub(super) fn lower_expr(
 
             if builtin_name == "__new_Date" {
                 // Date doesn't need class name
+                let mut all_args = vec![class_name_val];
+                all_args.extend(arg_vals);
                 func.push_to_block(
                     ctx.current_block,
                     LirInst::CallBuiltin(result, builtin_name, all_args[1..].to_vec()),
                 );
-            } else {
+            } else if is_net_builtin {
+                let mut all_args = vec![class_name_val];
+                all_args.extend(arg_vals);
                 func.push_to_block(
                     ctx.current_block,
                     LirInst::CallBuiltin(result, builtin_name, all_args),
                 );
+            } else {
+                // User class: allocate instance, then call `{Class}___ctor__(this, args)`
+                // so Cranelift/LIR engines match Interpreter/Adesh constructor semantics.
+                // `__new_class` only receives the class handle (no ctor args).
+                //
+                // Emit the ctor call even when the mangled function is not yet in
+                // `lir.functions` (e.g. `fn main` is lowered before class bodies):
+                // the Cranelift/native backends resolve all module functions later.
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(result, builtin_name, vec![class_name_val]),
+                );
+                let ctor_candidates = [
+                    format!("{class_name}___ctor__"),
+                    format!("{class_name}_constructor"),
+                    format!("{class_name}_{class_name}"),
+                    format!("{class_name}_init"),
+                ];
+                let ctor = ctor_candidates
+                    .iter()
+                    .find(|c| lir.functions.iter().any(|f| f.name == **c))
+                    .cloned()
+                    .or_else(|| {
+                        // `fn main` may lower before class methods are appended;
+                        // still emit the standard mangled ctor when metadata
+                        // says this class declares one.
+                        if lir.class_ctors.contains(class_name) {
+                            Some(format!("{class_name}___ctor__"))
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(ctor) = ctor {
+                    let ctor_ret = func.alloc_value();
+                    let mut ctor_args = vec![result];
+                    ctor_args.extend(arg_vals);
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::Call(ctor_ret, ctor, ctor_args),
+                    );
+                    insert_exception_check(func, ctx);
+                }
             }
             Ok(result)
         }

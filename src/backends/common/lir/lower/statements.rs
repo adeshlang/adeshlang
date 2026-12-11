@@ -218,35 +218,31 @@ pub(super) fn lower_stmt(
                         ctx.current_block,
                         LirInst::ConstString(field_val, field.clone()),
                     );
-                    if let HirExpr::LoadVar(name) = obj.as_ref() {
-                        let obj_val = lower_expr(lir, func, ctx, obj)?;
-                        let updated_obj = func.alloc_value();
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                updated_obj,
-                                "set_field".to_string(),
-                                vec![obj_val, field_val, val],
-                            ),
-                        );
+                    // `set_field` returns a new object handle (runtime remove+store).
+                    // Rebind LoadVar targets and `this` so subsequent loads see the update.
+                    let rebind_name: Option<String> = match obj.as_ref() {
+                        HirExpr::LoadVar(name) => Some(name.clone()),
+                        HirExpr::This => Some("this".to_string()),
+                        _ => None,
+                    };
+                    let obj_val = lower_expr(lir, func, ctx, obj)?;
+                    let updated_obj = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            updated_obj,
+                            "set_field".to_string(),
+                            vec![obj_val, field_val, val],
+                        ),
+                    );
+                    if let Some(name) = rebind_name {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(name.clone(), updated_obj),
                         );
-                        if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
-                            func.set_var(name.clone(), updated_obj);
+                        if func.var_map.contains_key(&name) || !lir.globals.contains_key(&name) {
+                            func.set_var(name, updated_obj);
                         }
-                    } else {
-                        let obj_val = lower_expr(lir, func, ctx, obj)?;
-                        let dummy = func.alloc_value();
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                dummy,
-                                "set_field".to_string(),
-                                vec![obj_val, field_val, val],
-                            ),
-                        );
                     }
                 }
                 _ => {
