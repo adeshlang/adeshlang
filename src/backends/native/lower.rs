@@ -13963,20 +13963,18 @@ impl<'a> FunctionLoweringContext<'a> {
                         || matches!(self.var_type(target_sym), Some(HirType::Function(..)));
                     if is_value_callee {
                         // First-class callables may be Promise resolve/reject
-                        // Function handles — route through `aot_call_indirect`
-                        // instead of treating the handle as a fat pointer.
-                        let callee_reg = self.lower_to_handle(callee);
-                        let mut handle_args = Vec::with_capacity(args.len().min(3));
-                        for arg in args.iter().take(3) {
-                            handle_args.push(self.lower_to_handle(arg));
-                        }
-                        while handle_args.len() < 3 {
+                        // Function handles or native closure fat pointers.
+                        // Pass raw arg words (same as emit_indirect_call);
+                        // `aot_call_indirect` disambiguates.
+                        let callee_reg = self.lower_expression(callee);
+                        let mut call_args = arg_regs.clone();
+                        while call_args.len() < 3 {
                             let z = self.func.alloc_vreg();
                             self.emit(MachineInstruction::Move {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(z)),
                                 src: MachineOperand::Immediate(0),
                             });
-                            handle_args.push(z);
+                            call_args.push(z);
                         }
                         let argc_reg = self.func.alloc_vreg();
                         self.emit(MachineInstruction::Move {
@@ -13987,9 +13985,9 @@ impl<'a> FunctionLoweringContext<'a> {
                             "aot_call_indirect",
                             &[
                                 callee_reg,
-                                handle_args[0],
-                                handle_args[1],
-                                handle_args[2],
+                                call_args[0],
+                                call_args[1],
+                                call_args[2],
                                 argc_reg,
                             ],
                         );
