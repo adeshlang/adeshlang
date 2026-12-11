@@ -598,6 +598,50 @@ fn main() {
     );
 }
 
+#[test]
+fn parity_runtime_decorators_log_cache_validate() {
+    // Decorator defs were dropped in HIR (empty Block), so Cranelift called
+    // jit_call_closure on 0 and Adesh silently skipped wrappers. Rewrite now
+    // binds Runtime phases as functions and expands `@dec` into top-level lets.
+    assert_three_engine_parity(
+        "runtime_decorators",
+        r#"
+decorator log(target, meta) {
+    return fn(a, b) {
+        print("calling", meta.name);
+        return target(a, b);
+    };
+}
+
+decorator validate(target, meta) {
+    return fn(x) {
+        if (x < 0) {
+            return null;
+        }
+        return target(x);
+    };
+}
+
+@log
+fn add(x, y) {
+    return x + y;
+}
+
+@validate
+fn double(n) {
+    return n * 2;
+}
+
+fn main() {
+    print(add(2, 3));
+    print(double(4));
+    print(double(-1));
+}
+"#,
+        "calling add\n5\n8\nnull",
+    );
+}
+
 fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src: &str) {
     let f = write_temp(src);
     let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);

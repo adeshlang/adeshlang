@@ -489,6 +489,21 @@ pub(super) fn lower_expr(
             if let Some((e_name, v_name)) = ctx.enum_variants.get(name).cloned() {
                 return lower_enum_construct(lir, func, ctx, &e_name, &v_name, &[]);
             }
+            // Function referenced as a value (e.g. passed into a decorator):
+            // emit ConstFunc so Cranelift gets a callable name pointer instead of
+            // an uninitialized LoadVar (0) — top-level `fn`s are not StoreVar'd.
+            if !ctx.var_types.contains_key(name)
+                && !ctx.boxed_vars.contains(name)
+                && func.get_var(name).is_none()
+                && lir.functions.iter().any(|f| f.name == *name)
+            {
+                let v = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstFunc(v, name.clone(), vec![], false),
+                );
+                return Ok(v);
+            }
             // Always emit LoadVar to ensure we get the latest value (important for loops)
             let cell_or_val = func.alloc_value();
             func.push_to_block(

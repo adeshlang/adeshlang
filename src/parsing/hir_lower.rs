@@ -123,7 +123,83 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
         }
     }
 
+    // Expand `@decorator` applications into top-level lets so every backend
+    // (interpreter already does this at runtime; Cranelift LIR and Adesh NJIT
+    // need the binding in HIR) shares one semantic: `name` holds the wrapped
+    // callable, `__decorated_original_name` is the undecorated body.
+    rewrite_runtime_decorators(&mut module);
+
     Ok(module)
+}
+
+/// Rewrite decorated `HirFunction`s into mangled originals + binding statements.
+fn rewrite_runtime_decorators(module: &mut HirModule) {
+    let mut bind_stmts: Vec<HirStmt> = Vec::new();
+    for func in &mut module.functions {
+        if func.decorators.is_empty() {
+            continue;
+        }
+        let original_name = func.name.clone();
+        let mangled = format!("__decorated_original_{original_name}");
+        let decorators = std::mem::take(&mut func.decorators);
+        func.name = mangled.clone();
+
+        let param_literals: Vec<HirExpr> = func
+            .params
+            .iter()
+            .map(|(pname, pty, _)| {
+                let label = match pty {
+                    Some(ty) => format!("{pname}: {ty:?}"),
+                    None => pname.clone(),
+                };
+                HirExpr::Literal(HirLiteral::String(label))
+            })
+            .collect();
+        let meta = HirExpr::ObjectLiteral(vec![
+            (
+                "name".into(),
+                HirExpr::Literal(HirLiteral::String(original_name.clone())),
+            ),
+            (
+                "type".into(),
+                HirExpr::Literal(HirLiteral::String("function".into())),
+            ),
+            ("params".into(), HirExpr::ArrayLiteral(param_literals)),
+        ]);
+
+        // Apply decorators innermost-first (nearest to the function).
+        let mut current = HirExpr::LoadVar(mangled);
+        for decorator in decorators.iter().rev() {
+            current = HirExpr::Call(
+                Box::new(decorator.clone()),
+                vec![current, meta.clone()],
+                vec![],
+            );
+        }
+        bind_stmts.push(HirStmt::Let {
+            name: original_name,
+            ty: None,
+            init: Some(current),
+            is_const: false,
+            is_borrowed: None,
+            is_atomic: false,
+        });
+    }
+    if bind_stmts.is_empty() {
+        return;
+    }
+    // Prefer injecting into `fn main` so decorated names are bound before any
+    // call inside main. Top-level-only programs keep the binds as statements
+    // (executed by `__top_level_wrapper` / Adesh synthetic main).
+    if let Some(main_fn) = module.functions.iter_mut().find(|f| f.name == "main") {
+        let mut body = bind_stmts;
+        body.extend(main_fn.body.iter().cloned());
+        main_fn.body = Arc::new(body);
+    } else {
+        let mut stmts = bind_stmts;
+        stmts.append(&mut module.statements);
+        module.statements = stmts;
+    }
 }
 
 enum LoweredStmt {

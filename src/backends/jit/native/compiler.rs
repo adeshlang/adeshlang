@@ -972,10 +972,11 @@ impl NativeJitCompiler {
                 return Ok(());
             }
             LirInst::ConstNull(dst) => {
-                // Null pointer - use 0
-                let v = builder.ins().iconst(types::I64, 0);
+                // Real `null` must be a tagged Null handle so print/equality match
+                // the interpreter (`return null` → "null", not "0").
+                let v = Self::call_runtime_fn_0(builder, module, "jit_wrap_null")?;
                 value_map.insert(*dst, v);
-                value_types.insert(*dst, AotValueType::Ptr);
+                value_types.insert(*dst, AotValueType::Handle);
                 const_nulls.insert(*dst);
                 return Ok(());
             }
