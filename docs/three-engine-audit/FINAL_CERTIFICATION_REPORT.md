@@ -65,9 +65,9 @@ Executed against `examples/` via recursive `.adesh` discovery:
 ## 4. Known Remaining Limitations
 
 - **Cranelift Native JIT:**
-  - `match` expression/statement arm dispatch falls through to `_` / `0` on integer and enum patterns (`parity_control_flow_loops_match_and_early_return`, `parity_collections_sets_tuples_enums_and_nested_mutation`).
-  - `defer` LIFO unwinding on `throw` executes only the innermost `defer` (`parity_try_catch_and_defer_lifo`).
-  - Built-in `create_stdlib()` modules (`Random`, `Encoding`, `Crypto`, `Path`, `Process`) that are not in `prebound_globals` resolve to `Null` in Cranelift NJIT.
+  - Block-bodied `match` arms stay IIFE closures with by-value capture (shared with Adesh NJIT; see ignored `parity_match_expressions_and_enum_patterns`).
+  - `.adesh`-source stdlib modules (`Path`, `Process`, `Env`, `Time`, `System`, `IO`) are not yet inlined into the Cranelift compile unit; `Path.current` / `Process.processId` still raise unsupported-builtin on Cranelift while Interpreter and Adesh NJIT succeed.
+  - NativeFn namespaces (`Math`, `JSON`, `Encoding`, `Crypto`, `Random`) now dispatch through shared LIR `CallBuiltin("Encoding.base64Encode")` + `create_stdlib()` / title-cased `dispatch_stdlib_builtin` lookup.
 - **Interpreter:**
   - `Process.run("git", ["--version"])` in `examples/Libraries/process/basic.adesh` fails to forward `["--version"]` (Adesh Native JIT succeeds).
   - `JSON.stringify({a: 1})` formats `1` as `1.0` in Interpreter vs `1` in Adesh Native JIT.

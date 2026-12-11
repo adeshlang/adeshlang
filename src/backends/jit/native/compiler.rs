@@ -3957,7 +3957,50 @@ impl NativeJitCompiler {
                     object_properties.insert(*dst, props);
                 }
 
-                if let Some(data_id) = global_vars
+                // Stdlib namespaces must resolve before cranelift locals: any
+                // LoadVar of `Encoding`/`JSON`/… was previously declared as an
+                // uninitialized Cranelift variable (default 0), which shadowed
+                // `jit_get_stdlib_module` and made method dispatch see a null
+                // receiver.
+                if matches!(
+                    var_name.as_str(),
+                    "Math"
+                        | "cmath"
+                        | "JSON"
+                        | "Regex"
+                        | "Random"
+                        | "Encoding"
+                        | "Compression"
+                        | "Crypto"
+                        | "Path"
+                        | "path"
+                        | "Process"
+                        | "Env"
+                        | "System"
+                        | "Time"
+                        | "Date"
+                        | "FS"
+                        | "fs"
+                        | "HTTP"
+                        | "http"
+                        | "IO"
+                        | "io"
+                ) && !var_types.contains_key(var_name)
+                {
+                    let name_ptr =
+                        Self::get_or_create_string_ptr(module, format_strings, builder, var_name)?;
+                    let handle = Self::call_runtime_fn_1(
+                        builder,
+                        module,
+                        "jit_get_stdlib_module",
+                        name_ptr,
+                    )?;
+                    value_map.insert(*dst, handle);
+                    value_types.insert(*dst, AotValueType::Handle);
+                    if let Some(&(v_i64, _)) = cranelift_vars.get(var_name) {
+                        builder.def_var(v_i64, handle);
+                    }
+                } else if let Some(data_id) = global_vars
                     .get(var_name)
                     .filter(|_| !cranelift_vars.contains_key(var_name))
                 {
@@ -3992,42 +4035,6 @@ impl NativeJitCompiler {
                     let var = if is_float { v_f64 } else { v_i64 };
                     let val = builder.use_var(var);
                     value_map.insert(*dst, val);
-                } else if matches!(
-                    var_name.as_str(),
-                    "Math"
-                        | "cmath"
-                        | "JSON"
-                        | "Regex"
-                        | "Random"
-                        | "Encoding"
-                        | "Compression"
-                        | "Crypto"
-                        | "Path"
-                        | "path"
-                        | "Process"
-                        | "Env"
-                        | "System"
-                        | "Time"
-                        | "Date"
-                        | "FS"
-                        | "fs"
-                        | "HTTP"
-                        | "http"
-                ) {
-                    let name_ptr = Self::get_or_create_string_ptr(
-                        module,
-                        format_strings,
-                        builder,
-                        var_name,
-                    )?;
-                    let handle = Self::call_runtime_fn_1(
-                        builder,
-                        module,
-                        "jit_get_stdlib_module",
-                        name_ptr,
-                    )?;
-                    value_map.insert(*dst, handle);
-                    value_types.insert(*dst, AotValueType::Handle);
                 } else {
                     // Fallback to default zero if not found
                     let val = if matches!(aot_type, AotValueType::F64) {

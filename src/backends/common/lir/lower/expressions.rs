@@ -226,26 +226,41 @@ fn builtin_return_type(name: &str) -> LirType {
     }
 }
 
+fn normalize_stdlib_namespace(path: &str) -> Option<String> {
+    let raw = path
+        .strip_prefix("std:")
+        .or_else(|| path.strip_prefix("std::"))
+        .unwrap_or(path);
+    if is_namespace(raw) {
+        // Canonicalize common lowercase aliases to the registry spellings.
+        Some(match raw {
+            "random" => "Random".to_string(),
+            "encoding" => "Encoding".to_string(),
+            "crypto" => "Crypto".to_string(),
+            "compression" => "Compression".to_string(),
+            "process" => "Process".to_string(),
+            "env" => "Env".to_string(),
+            "io" => "IO".to_string(),
+            "http" => "HTTP".to_string(),
+            "path" => "Path".to_string(),
+            "fs" => "fs".to_string(),
+            other => other.to_string(),
+        })
+    } else {
+        None
+    }
+}
+
 fn resolve_namespace_prefix(
     expr: &HirExpr,
     imports: &crate::utils::collections::FastMap<String, String>,
 ) -> Option<String> {
     match expr {
         HirExpr::LoadVar(name) => {
-            if is_namespace(name) {
-                Some(name.clone())
-            } else if name == "fs" || name == "std:fs" {
-                Some("fs".to_string())
-            } else if name == "Regex" || name == "std:Regex" {
-                Some("Regex".to_string())
+            if let Some(ns) = normalize_stdlib_namespace(name) {
+                Some(ns)
             } else if let Some(imported_path) = imports.get(name) {
-                if imported_path == "fs" || imported_path == "std:fs" {
-                    Some("fs".to_string())
-                } else if imported_path == "Regex" || imported_path == "std:Regex" {
-                    Some("Regex".to_string())
-                } else {
-                    None
-                }
+                normalize_stdlib_namespace(imported_path)
             } else {
                 None
             }
@@ -912,7 +927,7 @@ pub(super) fn lower_expr(
                             in_unsafe_context: false,
                             defer_scopes: vec![Vec::new()],
                             loop_defer_depths: Vec::new(),
-        try_defer_depths: Vec::new(),
+                            try_defer_depths: Vec::new(),
                             suppress_exception_checks: false,
                         };
 
@@ -1139,6 +1154,22 @@ pub(super) fn lower_expr(
                     insert_exception_check(func, ctx);
                 }
             } else if let HirExpr::MemberAccess(target, method) = callee.as_ref() {
+                // Stdlib namespace calls (`Encoding.base64Encode(...)`, `JSON.parse(...)`)
+                // lower to qualified builtin names so every backend shares one dispatch
+                // path via `create_stdlib()` / the JIT builtin registry.
+                if let Some(ns_prefix) = resolve_namespace_prefix(target, &lir.imports) {
+                    let builtin_name = format!("{}.{}", ns_prefix, method);
+                    let arg_vals: Result<Vec<_>, _> =
+                        args.iter().map(|a| lower_expr(lir, func, ctx, a)).collect();
+                    let arg_vals = arg_vals?;
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(result, builtin_name, arg_vals),
+                    );
+                    insert_exception_check(func, ctx);
+                    return Ok(result);
+                }
+
                 let target_val = lower_expr(lir, func, ctx, target)?;
                 match method.as_str() {
                     "metadata_size" => {
@@ -1620,7 +1651,7 @@ pub(super) fn lower_expr(
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
                 loop_defer_depths: Vec::new(),
-        try_defer_depths: Vec::new(),
+                try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
             };
 

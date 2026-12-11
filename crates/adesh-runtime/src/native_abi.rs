@@ -200,18 +200,22 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
                 let a = value_as_string(left_handle);
                 RuntimeValue::String(format!("{a}{b}"))
             }
-            (RuntimeValue::Int(a) | RuntimeValue::I64(a), RuntimeValue::Int(b) | RuntimeValue::I64(b)) => {
-                RuntimeValue::Int(a.wrapping_add(*b))
-            }
-            (RuntimeValue::Float(a) | RuntimeValue::F64(a), RuntimeValue::Float(b) | RuntimeValue::F64(b)) => {
-                RuntimeValue::Float(a + b)
-            }
-            (RuntimeValue::Int(a) | RuntimeValue::I64(a), RuntimeValue::Float(b) | RuntimeValue::F64(b)) => {
-                RuntimeValue::Float(*a as f64 + b)
-            }
-            (RuntimeValue::Float(a) | RuntimeValue::F64(a), RuntimeValue::Int(b) | RuntimeValue::I64(b)) => {
-                RuntimeValue::Float(a + *b as f64)
-            }
+            (
+                RuntimeValue::Int(a) | RuntimeValue::I64(a),
+                RuntimeValue::Int(b) | RuntimeValue::I64(b),
+            ) => RuntimeValue::Int(a.wrapping_add(*b)),
+            (
+                RuntimeValue::Float(a) | RuntimeValue::F64(a),
+                RuntimeValue::Float(b) | RuntimeValue::F64(b),
+            ) => RuntimeValue::Float(a + b),
+            (
+                RuntimeValue::Int(a) | RuntimeValue::I64(a),
+                RuntimeValue::Float(b) | RuntimeValue::F64(b),
+            ) => RuntimeValue::Float(*a as f64 + b),
+            (
+                RuntimeValue::Float(a) | RuntimeValue::F64(a),
+                RuntimeValue::Int(b) | RuntimeValue::I64(b),
+            ) => RuntimeValue::Float(a + *b as f64),
             _ => {
                 let a = value_as_string(left_handle);
                 let b = value_as_string(right_handle);

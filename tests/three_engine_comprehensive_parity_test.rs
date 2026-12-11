@@ -439,25 +439,42 @@ fn main() {
 
 #[test]
 fn parity_stdlib_json_and_path_and_math_constants() {
-    // JSON.parse parity across Interpreter and Adesh Native JIT
-    let f = write_temp(
+    // JSON.parse + Math constants on all three engines (Path/Process remain
+    // .adesh-source modules on Cranelift and are covered separately).
+    assert_three_engine_parity(
+        "stdlib_json_math",
         r#"
-import JSON;
+import Math;
 fn main() {
     let obj = JSON.parse("{\"k\":42,\"ok\":true}");
     print(obj["k"], obj["ok"]);
+    print(Math.PI > 3.14, Math.sqrt(16.0));
 }
 "#,
+        "42 true\ntrue 4",
     );
-    let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
-    let adesh_njit = run_engine(
-        &["run", "--adesh-njit", "--quiet"],
-        f.path(),
-        Some("[engine] Adesh Native JIT"),
+}
+
+#[test]
+fn parity_stdlib_encoding_crypto_random_native_modules() {
+    // NativeFn-backed stdlib namespaces that previously resolved to Null on
+    // Cranelift because BuiltinRegistry wrappers looked up lowercase names
+    // (`encoding.base64Encode`) while create_stdlib registers PascalCase.
+    assert_three_engine_parity(
+        "stdlib_encoding_crypto_random",
+        r#"
+import Encoding;
+import Crypto;
+import Random;
+fn main() {
+    print(Encoding.base64Encode("hi"));
+    print(Encoding.hexEncode("ab"));
+    print(Crypto.sha256("a"));
+    print(Random.int(5, 6));
+}
+"#,
+        "aGk=\n6162\nca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\n5",
     );
-    assert_eq!(interp.exit_code, Some(0));
-    assert_eq!(adesh_njit.exit_code, Some(0));
-    assert_eq!(adesh_njit.stdout, interp.stdout);
 }
 
 #[test]

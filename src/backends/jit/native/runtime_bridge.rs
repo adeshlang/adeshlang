@@ -180,9 +180,7 @@ fn set_pending_exception(msg: String) {
     });
 }
 
-fn with_stdlib_registry<R>(
-    f: impl FnOnce(&crate::stdlib::registry::BuiltinRegistry) -> R,
-) -> R {
+fn with_stdlib_registry<R>(f: impl FnOnce(&crate::stdlib::registry::BuiltinRegistry) -> R) -> R {
     STDLIB_REGISTRY.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let reg = borrow.get_or_insert_with(crate::stdlib::create_stdlib);
@@ -191,6 +189,33 @@ fn with_stdlib_registry<R>(
 }
 
 fn build_stdlib_namespace_value(name: &str) -> Option<crate::parsing::ast::Value> {
+    // Prefer the same module object builders the interpreter uses so
+    // NativeFn identities stay shared across engines.
+    match name {
+        "Encoding" | "encoding" => {
+            return Some(crate::runtime::stdlib_src::encoding::api::build_encoding_module_object());
+        }
+        "Random" | "random" => {
+            return Some(crate::runtime::stdlib_src::random::api::build_random_module_object());
+        }
+        "Crypto" | "crypto" => {
+            return Some(crate::runtime::stdlib_src::crypto::api::build_crypto_module_object());
+        }
+        "Compression" | "compression" => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                return Some(
+                    crate::runtime::stdlib_src::compression::api::build_compression_module_object(),
+                );
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                return None;
+            }
+        }
+        _ => {}
+    }
+
     with_stdlib_registry(|registry| {
         let mut env = crate::parsing::ast::NoopEnv;
         if let Some(init) = registry.get(name)
@@ -3814,11 +3839,25 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_get_index(arr_handle: u64, idx: i64) -> u64 {
+    let idx_u = idx as u64;
+    // Object / map keys arrive as string handles (or const C-string pointers),
+    // not raw i64 indices. Preserve them so `obj["k"]` matches the interpreter.
+    let index_val = if adesh_runtime::is_handle_tagged(idx_u) {
+        unpack_jit_arg(idx_u)
+    } else if let Some(s) = get_string_val(idx_u) {
+        RuntimeValue::String(s)
+    } else {
+        RuntimeValue::Int(idx)
+    };
+
     // O(1) in-place borrow fast path for non-negative array indices (zero Vec clone).
-    if adesh_runtime::is_handle_tagged(arr_handle) && idx >= 0 {
+    if adesh_runtime::is_handle_tagged(arr_handle)
+        && let RuntimeValue::Int(i) = &index_val
+        && *i >= 0
+    {
         if let Some(Some(elem)) = with_value_ref(arr_handle, |arr_val| {
             if let RuntimeValue::Array(items) = arr_val {
-                items.get(idx as usize).cloned()
+                items.get(*i as usize).cloned()
             } else {
                 None
             }
@@ -3827,10 +3866,7 @@ pub extern "C" fn jit_get_index(arr_handle: u64, idx: i64) -> u64 {
         }
     }
     let arr = unpack_jit_arg(arr_handle);
-    let res = crate::backends::common::builtins::arrays::runtime_get_index(&[
-        arr,
-        RuntimeValue::Int(idx),
-    ]);
+    let res = crate::backends::common::builtins::arrays::runtime_get_index(&[arr, index_val]);
     store_value(res)
 }
 
