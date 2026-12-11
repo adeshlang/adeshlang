@@ -754,6 +754,45 @@ fn main() {
     );
 }
 
+#[test]
+fn parity_float_array_index_and_arithmetic() {
+    // Adesh previously left float Index bits in GPRs (denormals / wrong ALU)
+    // and boxed dotted literals as Float so typeof(1.0) collapsed to u8.
+    // (Array-element typeof still differs: interp f32 / Cranelift u8 / Adesh f64.)
+    assert_three_engine_parity(
+        "float_array_index",
+        r#"
+fn main() {
+    print(typeof(1.0), typeof(1.5));
+    let v = [1.0, 2.0, 3.0];
+    print(v[0], v[1]);
+    print(v[0] + v[1]);
+    print(1.0 + v[1]);
+    print(v[0] * 2.0);
+}
+"#,
+        "f64 f64\n1 2\n3\n3\n2",
+    );
+}
+
+#[test]
+fn parity_parallel_and_array_foreach() {
+    assert_three_engine_parity(
+        "parallel_foreach",
+        r#"
+import Parallel;
+fn main() {
+    print(Parallel.sum([1, 2, 3, 4]));
+    print(Parallel.workers() > 0);
+    let items = ["a", "b"];
+    items.forEach(fn(x) { print(x); });
+    Parallel.forEach(0, 3, fn(i) { print(i); });
+}
+"#,
+        "10\ntrue\na\nb\n0\n1\n2",
+    );
+}
+
 fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src: &str) {
     let f = write_temp(src);
     let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
