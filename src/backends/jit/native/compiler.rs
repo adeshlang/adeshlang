@@ -3540,6 +3540,32 @@ impl NativeJitCompiler {
                         value_map.insert(*dst, handle);
                         value_types.insert(*dst, AotValueType::Handle);
                     }
+                    "unwrap_i64" => {
+                        let handle = args
+                            .get(0)
+                            .and_then(|id| value_map.get(id))
+                            .copied()
+                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let raw =
+                            Self::call_runtime_fn_1(builder, module, "jit_unwrap_i64", handle)?;
+                        value_map.insert(*dst, raw);
+                        value_types.insert(*dst, AotValueType::Int);
+                    }
+                    "unwrap_f64" => {
+                        let handle = args
+                            .get(0)
+                            .and_then(|id| value_map.get(id))
+                            .copied()
+                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let raw = Self::call_runtime_fn_1_ret_f64(
+                            builder,
+                            module,
+                            "jit_unwrap_f64",
+                            handle,
+                        )?;
+                        value_map.insert(*dst, raw);
+                        value_types.insert(*dst, AotValueType::F64);
+                    }
                     "first" => {
                         let arr = args
                             .get(0)

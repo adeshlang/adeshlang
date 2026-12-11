@@ -490,8 +490,49 @@ pub(super) fn lower_expr(
                 return lower_enum_construct(lir, func, ctx, &e_name, &v_name, &[]);
             }
             // Always emit LoadVar to ensure we get the latest value (important for loops)
-            let val = func.alloc_value();
-            func.push_to_block(ctx.current_block, LirInst::LoadVar(val, name.clone()));
+            let cell_or_val = func.alloc_value();
+            func.push_to_block(
+                ctx.current_block,
+                LirInst::LoadVar(cell_or_val, name.clone()),
+            );
+            let val = if ctx.boxed_vars.contains(name) {
+                // Unbox heap cell: payload lives at index 0 as a runtime handle.
+                let zero = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                let handle = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(handle, "get_index".to_string(), vec![cell_or_val, zero]),
+                );
+                // Scalar locals are stored as boxed runtime values; unwrap to
+                // raw words so Cranelift arithmetic/returns match Int typing.
+                // Strings/objects stay as handles (unwrap is a no-op identity
+                // only for numeric payloads).
+                match ctx.var_types.get(name).copied() {
+                    Some(LirType::F32) | Some(LirType::F64) => {
+                        let raw = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(raw, "unwrap_f64".to_string(), vec![handle]),
+                        );
+                        raw
+                    }
+                    Some(LirType::I8) | Some(LirType::I16) | Some(LirType::I32)
+                    | Some(LirType::I64) | Some(LirType::U8) | Some(LirType::U16)
+                    | Some(LirType::U32) | Some(LirType::U64) | Some(LirType::Bool) => {
+                        let raw = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(raw, "unwrap_i64".to_string(), vec![handle]),
+                        );
+                        raw
+                    }
+                    // Ptr (strings/objects) and unknown: keep the runtime handle.
+                    _ => handle,
+                }
+            } else {
+                cell_or_val
+            };
             // Track the type of this loaded value if we know the variable's type
             if let Some(var_type) = ctx.var_types.get(name) {
                 ctx.value_types.insert(val, *var_type);
@@ -501,8 +542,21 @@ pub(super) fn lower_expr(
 
         HirExpr::StoreVar(name, value) => {
             let val = lower_expr(lir, func, ctx, value)?;
-            func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
-            func.set_var(name.clone(), val);
+            if ctx.boxed_vars.contains(name) {
+                let cell = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
+                let zero = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                let updated = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(updated, "set_index".to_string(), vec![cell, zero, val]),
+                );
+                let _ = updated;
+            } else {
+                func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
+                func.set_var(name.clone(), val);
+            }
             // Track the type of this variable based on the stored value
             if let Some(value_type) = ctx.value_types.get(&val) {
                 ctx.var_types.insert(name.clone(), *value_type);
@@ -929,6 +983,11 @@ pub(super) fn lower_expr(
                             loop_defer_depths: Vec::new(),
                             try_defer_depths: Vec::new(),
                             suppress_exception_checks: false,
+                            boxed_vars: captured_vars
+                                .iter()
+                                .filter(|v| ctx.boxed_vars.contains(*v))
+                                .cloned()
+                                .collect(),
                         };
 
                         for stmt in body.iter() {
@@ -1653,6 +1712,13 @@ pub(super) fn lower_expr(
                 loop_defer_depths: Vec::new(),
                 try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
+                // Captured cells must keep unboxing/assignment semantics inside
+                // the lambda (the capture param is the cell handle).
+                boxed_vars: captured_vars
+                    .iter()
+                    .filter(|v| ctx.boxed_vars.contains(*v))
+                    .cloned()
+                    .collect(),
             };
 
             // If the body is a single expression statement, capture its value as the return
@@ -2189,11 +2255,28 @@ pub(super) fn lower_expr(
 
             // Store back to the variable (if target is a variable)
             if let HirExpr::LoadVar(var_name) = target.as_ref() {
-                func.push_to_block(
-                    ctx.current_block,
-                    LirInst::StoreVar(var_name.clone(), new_val),
-                );
-                func.set_var(var_name.clone(), new_val);
+                if ctx.boxed_vars.contains(var_name) {
+                    let cell = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, var_name.clone()));
+                    let zero = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                    let updated = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            updated,
+                            "set_index".to_string(),
+                            vec![cell, zero, new_val],
+                        ),
+                    );
+                    let _ = updated;
+                } else {
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::StoreVar(var_name.clone(), new_val),
+                    );
+                    func.set_var(var_name.clone(), new_val);
+                }
             }
 
             // Return the appropriate value based on prefix/postfix

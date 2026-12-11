@@ -71,7 +71,7 @@ You are continuing work on **AdeshLang** at `D:\Projects\AdeshLang` (Windows, Po
   - `parity_try_catch_and_defer_lifo` now uses `assert_three_engine_parity`.
   - Added `parity_match_value_arms_all_pattern_categories`.
   - Added `parity_defer_unwinding_scopes_rethrow_and_exactly_once`.
-  - Kept `parity_match_expressions_and_enum_patterns` as `#[ignore]` with a precise reason (see P1b).
+  - Unignored `parity_match_expressions_and_enum_patterns` after P1b cell boxing.
 - The scratch directory `_dbg/` has been deleted. Check that nothing similar remains.
 
 **Investigation results**
@@ -111,17 +111,13 @@ I did not edit that file in this session. It was not in the original `git status
   - the tests.
 - Push without force to `fix/three-engine-parity-ci`.
 
-**2. P1b: block-arm match assignment**
-- Root cause: both JITs capture closure variables by value. This also breaks plain closure mutation: a counter `inc()` prints 0 instead of 2.
-  - Cranelift captures by value into hidden `__capture_x` params.
-  - Adesh copies slot values into a heap closure environment (`collect_lambda_captures` around line 2843, `HirExpr::Lambda` around line 10738 of `native/lower.rs`, `captured_vars` field around line 318).
-- A proper fix is heap "cell" boxing of variables that are both captured and mutated, in both backends:
-  - Cranelift: a 1-element array handle via `get_index` and `set_index`, with `LowerCtx.boxed_vars` hooking `Let`, `LoadVar`, `Assign`, `StoreVar` and `Update`.
-  - Adesh: an equivalent in `native/lower.rs`. Pointers to stack slots are unsafe for escaping closures such as `make_counter`.
-- **Decide with the user first** (use `AskQuestion`). Either match-arm blocks stay closure-like, or they become lexical blocks so that `return` exits the enclosing function and assignments work natively.
-  - The second option is a language-semantics change that also touches the interpreter.
-  - Report that this interpreter behavior looks like a defect.
-- Remove `#[ignore]` only after real three-engine parity is demonstrated. If the fix is infeasible, document the exact technical cause with evidence.
+**2. P1b: block-arm match assignment — DONE**
+- Heap-cell boxed captured+mutated locals in both JITs (1-element arrays).
+  - Shared LIR: `LowerCtx.boxed_vars` + `compute_boxed_vars`; `Let`/`LoadVar`/`Assign`/`StoreVar`/`Update` use `make_array`/`get_index`/`set_index`; Cranelift `unwrap_i64`/`unwrap_f64` after scalar cell loads.
+  - Adesh NJIT: same analysis + `emit_make_cell` / `emit_unbox_cell_payload` / `emit_store_cell_payload`.
+- Kept match-arm IIFE desugaring (no language-semantics change); assignments work via shared cells.
+- Unignored `parity_match_expressions_and_enum_patterns` — passes on all three engines (11/11 comprehensive parity).
+- Remaining language quirk (unchanged): `return` inside a match block arm still returns only from the IIFE, not the enclosing function (interpreter + both JITs).
 
 **3. P3: Cranelift stdlib bindings**
 - Relevant items are `JIT_NATIVE_MODULES`, `store_prebound_value`, `jit_get_field`, `jit_call_method` and `prebound_globals`.
@@ -163,7 +159,7 @@ I did not edit that file in this session. It was not in the original `git status
 1. Diagnose and fix the build state.
 2. Run the parity tests, fmt and clippy.
 3. Commit and push.
-4. Ask the user about the P1b semantics.
-5. Do P3 (smaller and well-scoped), then P4, then P1b implementation.
-6. Run the audit and fuzzing.
+4. P1b cell boxing — done (kept IIFE semantics; shared heap cells).
+5. P3 NativeFn stdlib + P4 WASM — done on this branch; Path/Process `.adesh` inlining still open.
+6. Run the audit and fuzzing (P5).
 7. Update the report and verify CI.

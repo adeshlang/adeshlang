@@ -13,6 +13,337 @@ use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirStmt, HirType};
 use std::collections::HashSet;
 
+/// Names that appear as assignment targets (`x = ...`) anywhere in `body`.
+fn collect_assigned_names(body: &[HirStmt]) -> HashSet<String> {
+    let mut assigned = HashSet::new();
+    for stmt in body {
+        collect_assigned_from_stmt(stmt, &mut assigned);
+    }
+    assigned
+}
+
+fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
+    match stmt {
+        HirStmt::Assign { target, value, .. } => {
+            if let HirExpr::LoadVar(name) = target {
+                assigned.insert(name.clone());
+            }
+            collect_assigned_from_expr(value, assigned);
+            collect_assigned_from_expr(target, assigned);
+        }
+        HirStmt::Let { init: Some(e), .. } | HirStmt::LetTuple { init: Some(e), .. } => {
+            collect_assigned_from_expr(e, assigned);
+        }
+        HirStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_assigned_from_expr(cond, assigned);
+            collect_assigned_from_stmt(then_branch, assigned);
+            if let Some(else_stmt) = else_branch {
+                collect_assigned_from_stmt(else_stmt, assigned);
+            }
+        }
+        HirStmt::While { cond, body, .. } => {
+            collect_assigned_from_expr(cond, assigned);
+            collect_assigned_from_stmt(body, assigned);
+        }
+        HirStmt::ForIn { iter, body, .. } => {
+            collect_assigned_from_expr(iter, assigned);
+            collect_assigned_from_stmt(body, assigned);
+        }
+        HirStmt::Block(stmts) => {
+            for s in stmts {
+                collect_assigned_from_stmt(s, assigned);
+            }
+        }
+        HirStmt::Unsafe(inner) | HirStmt::Defer(inner) | HirStmt::Region { body: inner, .. } => {
+            collect_assigned_from_stmt(inner, assigned);
+        }
+        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::Throw(e) | HirStmt::Jump(e) => {
+            collect_assigned_from_expr(e, assigned);
+        }
+        HirStmt::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => {
+            collect_assigned_from_stmt(try_block, assigned);
+            collect_assigned_from_stmt(catch_block, assigned);
+        }
+        HirStmt::FunctionDef { body, .. } => {
+            for s in body.iter() {
+                collect_assigned_from_stmt(s, assigned);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut HashSet<String>) {
+    match expr {
+        HirExpr::Lambda(_, body, _) => {
+            for s in body.iter() {
+                collect_assigned_from_stmt(s, assigned);
+            }
+        }
+        HirExpr::StoreVar(name, value) => {
+            assigned.insert(name.clone());
+            collect_assigned_from_expr(value, assigned);
+        }
+        HirExpr::Update(target, _, _) => {
+            if let HirExpr::LoadVar(name) = target.as_ref() {
+                assigned.insert(name.clone());
+            }
+            collect_assigned_from_expr(target, assigned);
+        }
+        HirExpr::Call(callee, args, _) => {
+            collect_assigned_from_expr(callee, assigned);
+            for a in args {
+                collect_assigned_from_expr(a, assigned);
+            }
+        }
+        HirExpr::BinaryOp(l, _, r)
+        | HirExpr::Index(l, r)
+        | HirExpr::Range(l, r, _)
+        | HirExpr::SetMember(l, _, r) => {
+            collect_assigned_from_expr(l, assigned);
+            collect_assigned_from_expr(r, assigned);
+        }
+        HirExpr::MemberAccess(inner, _)
+        | HirExpr::UnaryOp(_, inner)
+        | HirExpr::Await(inner)
+        | HirExpr::Spawn(inner)
+        | HirExpr::Spread(inner)
+        | HirExpr::OptionalGet(inner, _)
+        | HirExpr::NonNull(inner)
+        | HirExpr::Format(inner, _)
+        | HirExpr::Borrow(inner, _)
+        | HirExpr::BorrowImmut(inner)
+        | HirExpr::BorrowMut(inner)
+        | HirExpr::Deref(inner)
+        | HirExpr::Share(inner)
+        | HirExpr::Downgrade(inner)
+        | HirExpr::Free(inner)
+        | HirExpr::Move(inner)
+        | HirExpr::Cast(inner, _) => collect_assigned_from_expr(inner, assigned),
+        HirExpr::MethodCall(obj, _, args) => {
+            collect_assigned_from_expr(obj, assigned);
+            for a in args {
+                collect_assigned_from_expr(a, assigned);
+            }
+        }
+        HirExpr::Match(scrut, arms) => {
+            collect_assigned_from_expr(scrut, assigned);
+            for (_, arm) in arms {
+                collect_assigned_from_expr(arm, assigned);
+            }
+        }
+        HirExpr::ArrayLiteral(elems)
+        | HirExpr::TupleLiteral(elems)
+        | HirExpr::SetLiteral(elems) => {
+            for e in elems {
+                collect_assigned_from_expr(e, assigned);
+            }
+        }
+        HirExpr::DictLiteral(entries) => {
+            for (k, v) in entries {
+                collect_assigned_from_expr(k, assigned);
+                collect_assigned_from_expr(v, assigned);
+            }
+        }
+        HirExpr::ObjectLiteral(entries) | HirExpr::StructLiteral(_, entries) => {
+            for (_, v) in entries {
+                collect_assigned_from_expr(v, assigned);
+            }
+        }
+        HirExpr::Conditional(c, t, e) => {
+            collect_assigned_from_expr(c, assigned);
+            collect_assigned_from_expr(t, assigned);
+            collect_assigned_from_expr(e, assigned);
+        }
+        HirExpr::NewInstance(_, args) => {
+            for a in args {
+                collect_assigned_from_expr(a, assigned);
+            }
+        }
+        HirExpr::AssignTuple(_, inner) | HirExpr::AssignObject(_, inner) => {
+            collect_assigned_from_expr(inner, assigned);
+        }
+        HirExpr::Alloc(_, size) => collect_assigned_from_expr(size, assigned),
+        _ => {}
+    }
+}
+
+type LambdaInfo = (Vec<(String, Option<HirType>)>, std::sync::Arc<Vec<HirStmt>>);
+
+fn collect_lambdas_from_stmt(stmt: &HirStmt, out: &mut Vec<LambdaInfo>) {
+    match stmt {
+        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::Throw(e) | HirStmt::Jump(e) => {
+            collect_lambdas_from_expr(e, out);
+        }
+        HirStmt::Assign { target, value, .. } => {
+            collect_lambdas_from_expr(target, out);
+            collect_lambdas_from_expr(value, out);
+        }
+        HirStmt::Let { init: Some(e), .. } | HirStmt::LetTuple { init: Some(e), .. } => {
+            collect_lambdas_from_expr(e, out);
+        }
+        HirStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_lambdas_from_expr(cond, out);
+            collect_lambdas_from_stmt(then_branch, out);
+            if let Some(e) = else_branch {
+                collect_lambdas_from_stmt(e, out);
+            }
+        }
+        HirStmt::While { cond, body, .. } => {
+            collect_lambdas_from_expr(cond, out);
+            collect_lambdas_from_stmt(body, out);
+        }
+        HirStmt::ForIn { iter, body, .. } => {
+            collect_lambdas_from_expr(iter, out);
+            collect_lambdas_from_stmt(body, out);
+        }
+        HirStmt::Block(stmts) => {
+            for s in stmts {
+                collect_lambdas_from_stmt(s, out);
+            }
+        }
+        HirStmt::Unsafe(inner) | HirStmt::Defer(inner) | HirStmt::Region { body: inner, .. } => {
+            collect_lambdas_from_stmt(inner, out);
+        }
+        HirStmt::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => {
+            collect_lambdas_from_stmt(try_block, out);
+            collect_lambdas_from_stmt(catch_block, out);
+        }
+        HirStmt::FunctionDef { body, .. } => {
+            for s in body.iter() {
+                collect_lambdas_from_stmt(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_lambdas_from_expr(expr: &HirExpr, out: &mut Vec<LambdaInfo>) {
+    match expr {
+        HirExpr::Lambda(params, body, _) => {
+            out.push((params.clone(), body.clone()));
+            for s in body.iter() {
+                collect_lambdas_from_stmt(s, out);
+            }
+        }
+        HirExpr::Call(callee, args, _) => {
+            collect_lambdas_from_expr(callee, out);
+            for a in args {
+                collect_lambdas_from_expr(a, out);
+            }
+        }
+        HirExpr::BinaryOp(l, _, r)
+        | HirExpr::Index(l, r)
+        | HirExpr::Range(l, r, _)
+        | HirExpr::SetMember(l, _, r) => {
+            collect_lambdas_from_expr(l, out);
+            collect_lambdas_from_expr(r, out);
+        }
+        HirExpr::MemberAccess(inner, _)
+        | HirExpr::UnaryOp(_, inner)
+        | HirExpr::Await(inner)
+        | HirExpr::Spawn(inner)
+        | HirExpr::Spread(inner)
+        | HirExpr::OptionalGet(inner, _)
+        | HirExpr::NonNull(inner)
+        | HirExpr::Format(inner, _)
+        | HirExpr::Borrow(inner, _)
+        | HirExpr::BorrowImmut(inner)
+        | HirExpr::BorrowMut(inner)
+        | HirExpr::Deref(inner)
+        | HirExpr::Share(inner)
+        | HirExpr::Downgrade(inner)
+        | HirExpr::Free(inner)
+        | HirExpr::Move(inner)
+        | HirExpr::Cast(inner, _)
+        | HirExpr::StoreVar(_, inner)
+        | HirExpr::Update(inner, _, _)
+        | HirExpr::AssignTuple(_, inner)
+        | HirExpr::AssignObject(_, inner) => collect_lambdas_from_expr(inner, out),
+        HirExpr::MethodCall(obj, _, args) => {
+            collect_lambdas_from_expr(obj, out);
+            for a in args {
+                collect_lambdas_from_expr(a, out);
+            }
+        }
+        HirExpr::Match(scrut, arms) => {
+            collect_lambdas_from_expr(scrut, out);
+            for (_, arm) in arms {
+                collect_lambdas_from_expr(arm, out);
+            }
+        }
+        HirExpr::ArrayLiteral(elems)
+        | HirExpr::TupleLiteral(elems)
+        | HirExpr::SetLiteral(elems) => {
+            for e in elems {
+                collect_lambdas_from_expr(e, out);
+            }
+        }
+        HirExpr::DictLiteral(entries) => {
+            for (k, v) in entries {
+                collect_lambdas_from_expr(k, out);
+                collect_lambdas_from_expr(v, out);
+            }
+        }
+        HirExpr::ObjectLiteral(entries) | HirExpr::StructLiteral(_, entries) => {
+            for (_, v) in entries {
+                collect_lambdas_from_expr(v, out);
+            }
+        }
+        HirExpr::Conditional(c, t, e) => {
+            collect_lambdas_from_expr(c, out);
+            collect_lambdas_from_expr(t, out);
+            collect_lambdas_from_expr(e, out);
+        }
+        HirExpr::NewInstance(_, args) => {
+            for a in args {
+                collect_lambdas_from_expr(a, out);
+            }
+        }
+        HirExpr::Alloc(_, size) => collect_lambdas_from_expr(size, out),
+        _ => {}
+    }
+}
+
+/// Locals that must be heap-cell boxed: captured by a nested lambda/IIFE and
+/// mutated either in the enclosing function or inside that lambda.
+pub(super) fn compute_boxed_vars(body: &[HirStmt]) -> HashSet<String> {
+    let assigned_in_fn = collect_assigned_names(body);
+    let mut lambdas = Vec::new();
+    for stmt in body {
+        collect_lambdas_from_stmt(stmt, &mut lambdas);
+    }
+    let mut boxed = HashSet::new();
+    for (params, lambda_body) in lambdas {
+        let free = collect_free_vars(&params, lambda_body.as_slice());
+        let mutated_in_lambda = collect_assigned_names(lambda_body.as_slice());
+        for v in free {
+            if mutated_in_lambda.contains(&v) || assigned_in_fn.contains(&v) {
+                boxed.insert(v);
+            }
+        }
+    }
+    boxed
+}
+
 /// Collect free variables from a lambda body
 /// Returns variables that are used but not defined locally or as parameters
 pub(super) fn collect_free_vars(
@@ -516,7 +847,9 @@ pub(super) fn lower_hir_function(
         loop_defer_depths: Vec::new(),
         try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
+        boxed_vars: HashSet::new(),
     };
+    ctx.boxed_vars = compute_boxed_vars(&hir_func.body);
 
     // Track parameter types
     for (param_name, param_type, _) in &hir_func.params {

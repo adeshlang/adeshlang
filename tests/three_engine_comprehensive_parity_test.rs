@@ -293,7 +293,6 @@ fn main() {
 }
 
 #[test]
-#[ignore = "Block-bodied match arms are lowered as IIFE closures; both native JITs capture by value, so assignments to enclosing locals are lost (interpreter captures by reference). Same root cause as the plain closure-mutation defect."]
 fn parity_match_expressions_and_enum_patterns() {
     assert_three_engine_parity(
         "match_enums",

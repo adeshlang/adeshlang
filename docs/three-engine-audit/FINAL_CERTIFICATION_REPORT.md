@@ -65,7 +65,7 @@ Executed against `examples/` via recursive `.adesh` discovery:
 ## 4. Known Remaining Limitations
 
 - **Cranelift Native JIT:**
-  - Block-bodied `match` arms stay IIFE closures with by-value capture (shared with Adesh NJIT; see ignored `parity_match_expressions_and_enum_patterns`).
+  - Captured+mutated locals (including block-bodied `match` IIFE arms) are heap-cell boxed via 1-element arrays (`make_array` / `get_index` / `set_index` + `unwrap_i64` for scalars). `parity_match_expressions_and_enum_patterns` now passes on all three engines.
   - `.adesh`-source stdlib modules (`Path`, `Process`, `Env`, `Time`, `System`, `IO`) are not yet inlined into the Cranelift compile unit; `Path.current` / `Process.processId` still raise unsupported-builtin on Cranelift while Interpreter and Adesh NJIT succeed.
   - NativeFn namespaces (`Math`, `JSON`, `Encoding`, `Crypto`, `Random`) now dispatch through shared LIR `CallBuiltin("Encoding.base64Encode")` + `create_stdlib()` / title-cased `dispatch_stdlib_builtin` lookup.
 - **Interpreter:**
@@ -73,4 +73,4 @@ Executed against `examples/` via recursive `.adesh` discovery:
   - `JSON.stringify({a: 1})` formats `1` as `1.0` in Interpreter vs `1` in Adesh Native JIT.
 - **WASM/WASI:**
   - `phase22_differential_parity_test` (5/5), `phase23_wasi_platform_test` (3/3), `wasm_syntax_regressions` (5/5), `wasm_wasi_compiler_test` (3/3), `wasm_wasmtime_execution_test` (7/7) pass.
-  - `wasm_standalone_source_test` has 4/5 failures (`call lacks explicit arguments/results` and `0` return on linked Wasmtime execution).
+  - `wasm_standalone_source_test` previously listed failures are fixed on this branch (P4).

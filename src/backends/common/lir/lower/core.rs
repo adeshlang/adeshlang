@@ -51,6 +51,10 @@ pub(super) struct LowerCtx {
     /// abort the remaining LIFO cleanup (Cranelift NJIT previously only ran
     /// the innermost defer after `__throw`).
     pub(super) suppress_exception_checks: bool,
+    /// Locals that are both captured by a nested lambda/IIFE and mutated.
+    /// Stored as 1-element array "cells" so captures share the binding
+    /// (interpreter-style by-reference capture) instead of by-value copies.
+    pub(super) boxed_vars: HashSet<String>,
 }
 
 pub(super) fn default_enum_variants() -> std::collections::HashMap<String, (String, String)> {
@@ -420,6 +424,7 @@ fn lower_main(
         loop_defer_depths: Vec::new(),
         try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
+        boxed_vars: HashSet::new(),
     };
 
     // First, lower class definitions so class variables are available

@@ -357,6 +357,10 @@ pub struct FunctionLoweringContext<'a> {
     /// (returned, captured by a lambda, stored in a global/field/collection,
     /// passed to a call, or thrown).
     pub escaping_vars: HashSet<String>,
+    /// Locals captured by a nested lambda/IIFE and mutated somewhere in the
+    /// capture chain. Stored as 1-element heap arrays so assignments inside
+    /// the closure are visible to the enclosing frame (and vice versa).
+    pub boxed_vars: HashSet<String>,
     /// True only while lowering the top-level initializer of a non-escaping `let`.
     pub current_let_non_escaping: bool,
     /// While lowering a `match`: (raw scrutinee vreg, boxed handle vreg) used
@@ -2676,6 +2680,7 @@ impl<'a> FunctionLoweringContext<'a> {
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
+            boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             match_scrutinee_handle: None,
             coro_frame_slot: None,
@@ -2756,6 +2761,7 @@ impl<'a> FunctionLoweringContext<'a> {
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
+            boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             match_scrutinee_handle: None,
             coro_frame_slot: None,
@@ -6052,6 +6058,84 @@ impl<'a> FunctionLoweringContext<'a> {
         out_reg
     }
 
+    /// Build a 1-element heap cell holding `payload_handle`.
+    fn emit_make_cell(&mut self, payload_handle: VirtualRegister) -> VirtualRegister {
+        self.pack_handles_into_array(&[payload_handle], &[false])
+    }
+
+    /// Boxed i64 handle for index 0 (used with `aot_get_index` / `aot_set_index`).
+    fn emit_index_zero_handle(&mut self) -> VirtualRegister {
+        let zero = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+            src: MachineOperand::Immediate(0),
+        });
+        let handle = self.func.alloc_vreg();
+        self.emit_call_with_args(self.signed_boxing_fn("aot_make_i64"), &[zero]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        handle
+    }
+
+    /// Load the cell handle for a boxed local or captured var.
+    fn emit_load_boxed_cell(&mut self, name: &str) -> VirtualRegister {
+        let cell = self.func.alloc_vreg();
+        if let Some((slot, _)) = self.local_vars.get(name).cloned() {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(cell)),
+                src: MachineOperand::StackSlot(slot),
+            });
+        } else if let Some(&env_off) = self.captured_vars.get(name) {
+            let env_ptr_reg = self.func.alloc_vreg();
+            let env_slot = self.closure_env_slot.expect("closure_env_slot must be set");
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(env_ptr_reg)),
+                src: MachineOperand::StackSlot(env_slot),
+            });
+            let word_bytes = self.scalar_slot_size() as u8;
+            self.emit(MachineInstruction::Load {
+                dst: MachineOperand::Register(MachineRegister::Virtual(cell)),
+                src: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(env_ptr_reg),
+                    offset: env_off,
+                    index: None,
+                },
+                size: word_bytes,
+            });
+        } else {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(cell)),
+                src: MachineOperand::Immediate(0),
+            });
+        }
+        cell
+    }
+
+    /// Read payload from a heap cell and unbox scalars to raw words.
+    fn emit_unbox_cell_payload(&mut self, cell: VirtualRegister) -> VirtualRegister {
+        let zero = self.emit_index_zero_handle();
+        let elem = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_get_index", &[cell, zero]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(elem)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        self.emit_call_with_args("aot_unbox", &[elem]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(elem)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        elem
+    }
+
+    /// Write `payload_handle` into a heap cell at index 0 (in place).
+    fn emit_store_cell_payload(&mut self, cell: VirtualRegister, payload_handle: VirtualRegister) {
+        let zero = self.emit_index_zero_handle();
+        self.emit_call_with_args("aot_set_index", &[cell, zero, payload_handle]);
+    }
+
     pub fn emit_call_with_typed_args(
         &mut self,
         symbol: &str,
@@ -8160,9 +8244,16 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Immediate(0),
                         });
                     }
+                    let store_reg = if self.boxed_vars.contains(name) {
+                        // Heap-cell box so nested lambdas/IIFEs share mutation.
+                        let payload = self.wrap_vreg_to_handle(expr, vreg);
+                        self.emit_make_cell(payload)
+                    } else {
+                        vreg
+                    };
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::StackSlot(off),
-                        src: MachineOperand::Register(MachineRegister::Virtual(vreg)),
+                        src: MachineOperand::Register(MachineRegister::Virtual(store_reg)),
                     });
                 }
                 if let Some(HirExpr::Spawn(inner)) = init
@@ -8280,97 +8371,114 @@ impl<'a> FunctionLoweringContext<'a> {
                     } else {
                         self.thread_handles.remove(name);
                     }
-                    let val_vreg = self.lower_expression(value);
-                    if let Some((slot, var_ty)) = self.local_vars.get(name).cloned() {
-                        let src_ty =
-                            self.normalize_target_int_type(value, self.infer_expr_type(value));
-                        let mut val_vreg =
-                            self.widen_to_32_if_needed(val_vreg, src_ty.as_ref(), var_ty.as_ref());
-                        if matches!(var_ty, Some(HirType::Shared(_)))
-                            && matches!(
-                                value,
-                                HirExpr::LoadVar(_)
-                                    | HirExpr::MemberAccess(_, _)
-                                    | HirExpr::Index(_, _)
-                            )
-                        {
-                            self.emit_call_with_args("adesh_rt_arc_clone", &[val_vreg]);
-                            let cloned = self.func.alloc_vreg();
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(cloned)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
-                            val_vreg = cloned;
-                        } else if matches!(var_ty, Some(HirType::Weak(_)))
-                            && matches!(
-                                value,
-                                HirExpr::LoadVar(_)
-                                    | HirExpr::MemberAccess(_, _)
-                                    | HirExpr::Index(_, _)
-                            )
-                        {
-                            self.emit_call_with_args("adesh_rt_weak_clone", &[val_vreg]);
-                            let cloned = self.func.alloc_vreg();
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(cloned)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
-                            val_vreg = cloned;
-                        }
-                        if let HirExpr::Move(inner) = value
-                            && let HirExpr::LoadVar(src_name) = &**inner
-                            && src_name != name
-                            && let Some(&(src_slot, ref src_ty)) = self.local_vars.get(src_name)
-                            && self.is_owned_handle_type(src_ty.as_ref())
-                        {
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::StackSlot(src_slot),
-                                src: MachineOperand::Immediate(0),
-                            });
-                        }
-                        if matches!(var_ty, Some(HirType::Shared(_)) | Some(HirType::Weak(_))) {
-                            self.emit_release_local(var_ty.as_ref(), slot);
-                        }
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::StackSlot(slot),
-                            src: MachineOperand::Register(MachineRegister::Virtual(val_vreg)),
-                        });
+                    if self.boxed_vars.contains(name)
+                        && (self.local_vars.contains_key(name)
+                            || self.captured_vars.contains_key(name))
+                    {
+                        let cell = self.emit_load_boxed_cell(name);
+                        let payload = self.lower_to_handle(value);
+                        self.emit_store_cell_payload(cell, payload);
                         let assigned_type = self.infer_expr_type(value);
                         self.refine_null_local_type(name, assigned_type);
-                    } else if let Some(&env_offset) = self.captured_vars.get(name) {
-                        let env_ptr_reg = self.func.alloc_vreg();
-                        let env_slot = self.closure_env_slot.expect("closure_env_slot must be set");
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(env_ptr_reg)),
-                            src: MachineOperand::StackSlot(env_slot),
-                        });
-                        let word_bytes = self.scalar_slot_size() as u8;
-                        self.emit(MachineInstruction::Store {
-                            dst: MachineOperand::Memory {
-                                base: MachineRegister::Virtual(env_ptr_reg),
-                                offset: env_offset,
-                                index: None,
-                            },
-                            src: MachineOperand::Register(MachineRegister::Virtual(val_vreg)),
-                            size: word_bytes,
-                        });
-                    } else if let Some((sym, _, is_tls)) = self.global_for(name) {
-                        self.emit_global_store(&sym, val_vreg, is_tls);
                     } else {
-                        self.check_capture(name);
-                        let word_bytes = self.scalar_slot_size();
-                        let slot = self.alloc_stack_slot(word_bytes);
-                        let off = -(slot + word_bytes);
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::StackSlot(off),
-                            src: MachineOperand::Register(MachineRegister::Virtual(val_vreg)),
-                        });
-                        let ty = self.infer_expr_type(value);
-                        self.declare_local(name, off, ty);
+                        let val_vreg = self.lower_expression(value);
+                        if let Some((slot, var_ty)) = self.local_vars.get(name).cloned() {
+                            let src_ty =
+                                self.normalize_target_int_type(value, self.infer_expr_type(value));
+                            let mut val_vreg = self.widen_to_32_if_needed(
+                                val_vreg,
+                                src_ty.as_ref(),
+                                var_ty.as_ref(),
+                            );
+                            if matches!(var_ty, Some(HirType::Shared(_)))
+                                && matches!(
+                                    value,
+                                    HirExpr::LoadVar(_)
+                                        | HirExpr::MemberAccess(_, _)
+                                        | HirExpr::Index(_, _)
+                                )
+                            {
+                                self.emit_call_with_args("adesh_rt_arc_clone", &[val_vreg]);
+                                let cloned = self.func.alloc_vreg();
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(cloned)),
+                                    src: MachineOperand::Register(MachineRegister::Physical(
+                                        PhysicalRegister(0),
+                                    )),
+                                });
+                                val_vreg = cloned;
+                            } else if matches!(var_ty, Some(HirType::Weak(_)))
+                                && matches!(
+                                    value,
+                                    HirExpr::LoadVar(_)
+                                        | HirExpr::MemberAccess(_, _)
+                                        | HirExpr::Index(_, _)
+                                )
+                            {
+                                self.emit_call_with_args("adesh_rt_weak_clone", &[val_vreg]);
+                                let cloned = self.func.alloc_vreg();
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(cloned)),
+                                    src: MachineOperand::Register(MachineRegister::Physical(
+                                        PhysicalRegister(0),
+                                    )),
+                                });
+                                val_vreg = cloned;
+                            }
+                            if let HirExpr::Move(inner) = value
+                                && let HirExpr::LoadVar(src_name) = &**inner
+                                && src_name != name
+                                && let Some(&(src_slot, ref src_ty)) = self.local_vars.get(src_name)
+                                && self.is_owned_handle_type(src_ty.as_ref())
+                            {
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::StackSlot(src_slot),
+                                    src: MachineOperand::Immediate(0),
+                                });
+                            }
+                            if matches!(var_ty, Some(HirType::Shared(_)) | Some(HirType::Weak(_))) {
+                                self.emit_release_local(var_ty.as_ref(), slot);
+                            }
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::StackSlot(slot),
+                                src: MachineOperand::Register(MachineRegister::Virtual(val_vreg)),
+                            });
+                            let assigned_type = self.infer_expr_type(value);
+                            self.refine_null_local_type(name, assigned_type);
+                        } else if let Some(&env_offset) = self.captured_vars.get(name) {
+                            let env_ptr_reg = self.func.alloc_vreg();
+                            let env_slot =
+                                self.closure_env_slot.expect("closure_env_slot must be set");
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(
+                                    env_ptr_reg,
+                                )),
+                                src: MachineOperand::StackSlot(env_slot),
+                            });
+                            let word_bytes = self.scalar_slot_size() as u8;
+                            self.emit(MachineInstruction::Store {
+                                dst: MachineOperand::Memory {
+                                    base: MachineRegister::Virtual(env_ptr_reg),
+                                    offset: env_offset,
+                                    index: None,
+                                },
+                                src: MachineOperand::Register(MachineRegister::Virtual(val_vreg)),
+                                size: word_bytes,
+                            });
+                        } else if let Some((sym, _, is_tls)) = self.global_for(name) {
+                            self.emit_global_store(&sym, val_vreg, is_tls);
+                        } else {
+                            self.check_capture(name);
+                            let word_bytes = self.scalar_slot_size();
+                            let slot = self.alloc_stack_slot(word_bytes);
+                            let off = -(slot + word_bytes);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::StackSlot(off),
+                                src: MachineOperand::Register(MachineRegister::Virtual(val_vreg)),
+                            });
+                            let ty = self.infer_expr_type(value);
+                            self.declare_local(name, off, ty);
+                        }
                     }
                 }
                 HirExpr::MemberAccess(obj_expr, field_name) => {
@@ -9498,6 +9606,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 if let Some((sym, ty, is_tls)) = self.global_for(name) {
                     return self.emit_global_load(&sym, is_float_type(ty.as_ref()), is_tls);
                 }
+                if self.boxed_vars.contains(name)
+                    && (self.local_vars.contains_key(name) || self.captured_vars.contains_key(name))
+                {
+                    let cell = self.emit_load_boxed_cell(name);
+                    return self.emit_unbox_cell_payload(cell);
+                }
                 let is_fp = if let Some(&(_, Some(ref ty))) = self.local_vars.get(name) {
                     is_float_type(Some(ty))
                 } else {
@@ -9664,6 +9778,15 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::StoreVar(name, expr) => {
+                if self.boxed_vars.contains(name)
+                    && (self.local_vars.contains_key(name) || self.captured_vars.contains_key(name))
+                {
+                    let cell = self.emit_load_boxed_cell(name);
+                    let val_reg = self.lower_expression(expr);
+                    let payload = self.wrap_vreg_to_handle(expr, val_reg);
+                    self.emit_store_cell_payload(cell, payload);
+                    return val_reg;
+                }
                 let val_reg = self.lower_expression(expr);
                 let ty = self.infer_expr_type(expr);
                 if let Some((slot, existing_ty)) = self.local_vars.get(name).cloned() {
@@ -10875,6 +10998,15 @@ impl<'a> FunctionLoweringContext<'a> {
                         lambda_ctx.param_names.insert(p_name.clone());
                     }
                     lambda_ctx.escaping_vars = compute_escaping_vars(body);
+                    // Captured cells keep box/unbox semantics inside the lambda;
+                    // also box any locals this lambda itself nests further.
+                    let mut lambda_boxed = compute_boxed_vars(body);
+                    for name in &captured {
+                        if self.boxed_vars.contains(name) {
+                            lambda_boxed.insert(name.clone());
+                        }
+                    }
+                    lambda_ctx.boxed_vars = lambda_boxed;
                     lambda_ctx.enter_tracked_scope();
                     for stmt in body.iter() {
                         lambda_ctx.lower_statement(stmt);
@@ -11044,7 +11176,32 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirExpr::Update(inner, is_inc, is_prefix) => {
                 if let HirExpr::LoadVar(name) = &**inner {
-                    if let Some((slot, existing_ty)) = self.local_vars.get(name).cloned() {
+                    if self.boxed_vars.contains(name)
+                        && (self.local_vars.contains_key(name)
+                            || self.captured_vars.contains_key(name))
+                    {
+                        let cell = self.emit_load_boxed_cell(name);
+                        let val_reg = self.emit_unbox_cell_payload(cell);
+                        let new_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
+                            src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
+                        });
+                        if *is_inc {
+                            self.emit(MachineInstruction::Add {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
+                                src: MachineOperand::Immediate(1),
+                            });
+                        } else {
+                            self.emit(MachineInstruction::Sub {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
+                                src: MachineOperand::Immediate(1),
+                            });
+                        }
+                        let payload = self.wrap_vreg_to_handle(inner, new_reg);
+                        self.emit_store_cell_payload(cell, payload);
+                        if *is_prefix { new_reg } else { val_reg }
+                    } else if let Some((slot, existing_ty)) = self.local_vars.get(name).cloned() {
                         let val_reg = self.func.alloc_vreg();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
@@ -15125,6 +15282,7 @@ fn lower_async_hir_function(
             // All frame-persisted locals escape the poll invocation so tracked scopes
             // never prematurely free heap values held across a suspension point.
             ctx.escaping_vars = compute_escaping_vars(&plan.prepared_body);
+            ctx.boxed_vars = compute_boxed_vars(&plan.prepared_body);
             for (var_name, _) in &plan.frame_slots {
                 ctx.escaping_vars.insert(var_name.clone());
             }
@@ -15733,6 +15891,7 @@ fn lower_hir_function_inner(
         // associates with this frame (or a nested block scope) and is freed
         // on return / fallthrough even if RAII free insertion missed a path.
         ctx.escaping_vars = compute_escaping_vars(&hir_func.body);
+        ctx.boxed_vars = compute_boxed_vars(&hir_func.body);
         ctx.enter_tracked_scope();
 
         for stmt in top_level_init_stmts {
@@ -16056,6 +16215,531 @@ fn collect_fn_var_refs_stmt(stmt: &HirStmt, in_fn: bool, out: &mut HashSet<Strin
         | HirStmt::Import { .. }
         | HirStmt::ImportDefault { .. }
         | HirStmt::ImportNames { .. } => {}
+    }
+}
+
+/// Locals that must be heap-cell boxed: captured by a nested lambda/IIFE and
+/// mutated either in the enclosing function or inside that lambda.
+fn compute_boxed_vars(body: &[HirStmt]) -> HashSet<String> {
+    let assigned = collect_assigned_names(body);
+    let mut lambdas: Vec<(Vec<(String, Option<HirType>)>, std::sync::Arc<Vec<HirStmt>>)> =
+        Vec::new();
+    for stmt in body {
+        collect_lambdas_for_boxing(stmt, &mut lambdas);
+    }
+    let mut boxed = HashSet::new();
+    for (params, lambda_body) in lambdas {
+        let free = free_vars_for_boxing(&params, lambda_body.as_slice());
+        let mutated_in_lambda = collect_assigned_names(lambda_body.as_slice());
+        for v in free {
+            if mutated_in_lambda.contains(&v) || assigned.contains(&v) {
+                boxed.insert(v);
+            }
+        }
+    }
+    boxed
+}
+
+fn collect_assigned_names(body: &[HirStmt]) -> HashSet<String> {
+    let mut assigned = HashSet::new();
+    for stmt in body {
+        collect_assigned_names_stmt(stmt, &mut assigned);
+    }
+    assigned
+}
+
+fn collect_assigned_names_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
+    match stmt {
+        HirStmt::Assign { target, value, .. } => {
+            if let HirExpr::LoadVar(name) = target {
+                assigned.insert(name.clone());
+            }
+            collect_assigned_names_expr(value, assigned);
+            collect_assigned_names_expr(target, assigned);
+        }
+        HirStmt::Let { init: Some(e), .. } | HirStmt::LetTuple { init: Some(e), .. } => {
+            collect_assigned_names_expr(e, assigned);
+        }
+        HirStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_assigned_names_expr(cond, assigned);
+            collect_assigned_names_stmt(then_branch, assigned);
+            if let Some(e) = else_branch {
+                collect_assigned_names_stmt(e, assigned);
+            }
+        }
+        HirStmt::While { cond, body, .. } => {
+            collect_assigned_names_expr(cond, assigned);
+            collect_assigned_names_stmt(body, assigned);
+        }
+        HirStmt::ForIn { iter, body, .. } => {
+            collect_assigned_names_expr(iter, assigned);
+            collect_assigned_names_stmt(body, assigned);
+        }
+        HirStmt::Block(stmts) => {
+            for s in stmts {
+                collect_assigned_names_stmt(s, assigned);
+            }
+        }
+        HirStmt::Unsafe(inner) | HirStmt::Defer(inner) | HirStmt::Region { body: inner, .. } => {
+            collect_assigned_names_stmt(inner, assigned);
+        }
+        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::Throw(e) | HirStmt::Jump(e) => {
+            collect_assigned_names_expr(e, assigned);
+        }
+        HirStmt::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => {
+            collect_assigned_names_stmt(try_block, assigned);
+            collect_assigned_names_stmt(catch_block, assigned);
+        }
+        HirStmt::FunctionDef { body, .. } => {
+            for s in body.iter() {
+                collect_assigned_names_stmt(s, assigned);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_assigned_names_expr(expr: &HirExpr, assigned: &mut HashSet<String>) {
+    match expr {
+        HirExpr::Lambda(_, body, _) => {
+            for s in body.iter() {
+                collect_assigned_names_stmt(s, assigned);
+            }
+        }
+        HirExpr::StoreVar(name, value) => {
+            assigned.insert(name.clone());
+            collect_assigned_names_expr(value, assigned);
+        }
+        HirExpr::Update(target, _, _) => {
+            if let HirExpr::LoadVar(name) = target.as_ref() {
+                assigned.insert(name.clone());
+            }
+            collect_assigned_names_expr(target, assigned);
+        }
+        HirExpr::Call(callee, args, _) => {
+            collect_assigned_names_expr(callee, assigned);
+            for a in args {
+                collect_assigned_names_expr(a, assigned);
+            }
+        }
+        HirExpr::BinaryOp(l, _, r)
+        | HirExpr::Index(l, r)
+        | HirExpr::Range(l, r, _)
+        | HirExpr::SetMember(l, _, r) => {
+            collect_assigned_names_expr(l, assigned);
+            collect_assigned_names_expr(r, assigned);
+        }
+        HirExpr::MemberAccess(inner, _)
+        | HirExpr::UnaryOp(_, inner)
+        | HirExpr::Await(inner)
+        | HirExpr::Spawn(inner)
+        | HirExpr::Spread(inner)
+        | HirExpr::OptionalGet(inner, _)
+        | HirExpr::NonNull(inner)
+        | HirExpr::Format(inner, _)
+        | HirExpr::Borrow(inner, _)
+        | HirExpr::BorrowImmut(inner)
+        | HirExpr::BorrowMut(inner)
+        | HirExpr::Deref(inner)
+        | HirExpr::Share(inner)
+        | HirExpr::Downgrade(inner)
+        | HirExpr::Free(inner)
+        | HirExpr::Move(inner)
+        | HirExpr::Cast(inner, _)
+        | HirExpr::AssignTuple(_, inner)
+        | HirExpr::AssignObject(_, inner) => collect_assigned_names_expr(inner, assigned),
+        HirExpr::MethodCall(obj, _, args) => {
+            collect_assigned_names_expr(obj, assigned);
+            for a in args {
+                collect_assigned_names_expr(a, assigned);
+            }
+        }
+        HirExpr::Match(scrut, arms) => {
+            collect_assigned_names_expr(scrut, assigned);
+            for (_, arm) in arms {
+                collect_assigned_names_expr(arm, assigned);
+            }
+        }
+        HirExpr::ArrayLiteral(elems)
+        | HirExpr::TupleLiteral(elems)
+        | HirExpr::SetLiteral(elems) => {
+            for e in elems {
+                collect_assigned_names_expr(e, assigned);
+            }
+        }
+        HirExpr::DictLiteral(entries) => {
+            for (k, v) in entries {
+                collect_assigned_names_expr(k, assigned);
+                collect_assigned_names_expr(v, assigned);
+            }
+        }
+        HirExpr::ObjectLiteral(entries) | HirExpr::StructLiteral(_, entries) => {
+            for (_, v) in entries {
+                collect_assigned_names_expr(v, assigned);
+            }
+        }
+        HirExpr::Conditional(c, t, e) => {
+            collect_assigned_names_expr(c, assigned);
+            collect_assigned_names_expr(t, assigned);
+            collect_assigned_names_expr(e, assigned);
+        }
+        HirExpr::NewInstance(_, args) => {
+            for a in args {
+                collect_assigned_names_expr(a, assigned);
+            }
+        }
+        HirExpr::Alloc(_, size) => collect_assigned_names_expr(size, assigned),
+        _ => {}
+    }
+}
+
+fn collect_lambdas_for_boxing(
+    stmt: &HirStmt,
+    out: &mut Vec<(Vec<(String, Option<HirType>)>, std::sync::Arc<Vec<HirStmt>>)>,
+) {
+    match stmt {
+        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::Throw(e) | HirStmt::Jump(e) => {
+            collect_lambdas_for_boxing_expr(e, out);
+        }
+        HirStmt::Assign { target, value, .. } => {
+            collect_lambdas_for_boxing_expr(target, out);
+            collect_lambdas_for_boxing_expr(value, out);
+        }
+        HirStmt::Let { init: Some(e), .. } | HirStmt::LetTuple { init: Some(e), .. } => {
+            collect_lambdas_for_boxing_expr(e, out);
+        }
+        HirStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_lambdas_for_boxing_expr(cond, out);
+            collect_lambdas_for_boxing(then_branch, out);
+            if let Some(e) = else_branch {
+                collect_lambdas_for_boxing(e, out);
+            }
+        }
+        HirStmt::While { cond, body, .. } => {
+            collect_lambdas_for_boxing_expr(cond, out);
+            collect_lambdas_for_boxing(body, out);
+        }
+        HirStmt::ForIn { iter, body, .. } => {
+            collect_lambdas_for_boxing_expr(iter, out);
+            collect_lambdas_for_boxing(body, out);
+        }
+        HirStmt::Block(stmts) => {
+            for s in stmts {
+                collect_lambdas_for_boxing(s, out);
+            }
+        }
+        HirStmt::Unsafe(inner) | HirStmt::Defer(inner) | HirStmt::Region { body: inner, .. } => {
+            collect_lambdas_for_boxing(inner, out);
+        }
+        HirStmt::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => {
+            collect_lambdas_for_boxing(try_block, out);
+            collect_lambdas_for_boxing(catch_block, out);
+        }
+        HirStmt::FunctionDef { body, .. } => {
+            for s in body.iter() {
+                collect_lambdas_for_boxing(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_lambdas_for_boxing_expr(
+    expr: &HirExpr,
+    out: &mut Vec<(Vec<(String, Option<HirType>)>, std::sync::Arc<Vec<HirStmt>>)>,
+) {
+    match expr {
+        HirExpr::Lambda(params, body, _) => {
+            out.push((params.clone(), body.clone()));
+            for s in body.iter() {
+                collect_lambdas_for_boxing(s, out);
+            }
+        }
+        HirExpr::Call(callee, args, _) => {
+            collect_lambdas_for_boxing_expr(callee, out);
+            for a in args {
+                collect_lambdas_for_boxing_expr(a, out);
+            }
+        }
+        HirExpr::BinaryOp(l, _, r)
+        | HirExpr::Index(l, r)
+        | HirExpr::Range(l, r, _)
+        | HirExpr::SetMember(l, _, r) => {
+            collect_lambdas_for_boxing_expr(l, out);
+            collect_lambdas_for_boxing_expr(r, out);
+        }
+        HirExpr::MemberAccess(inner, _)
+        | HirExpr::UnaryOp(_, inner)
+        | HirExpr::Await(inner)
+        | HirExpr::Spawn(inner)
+        | HirExpr::Spread(inner)
+        | HirExpr::OptionalGet(inner, _)
+        | HirExpr::NonNull(inner)
+        | HirExpr::Format(inner, _)
+        | HirExpr::Borrow(inner, _)
+        | HirExpr::BorrowImmut(inner)
+        | HirExpr::BorrowMut(inner)
+        | HirExpr::Deref(inner)
+        | HirExpr::Share(inner)
+        | HirExpr::Downgrade(inner)
+        | HirExpr::Free(inner)
+        | HirExpr::Move(inner)
+        | HirExpr::Cast(inner, _)
+        | HirExpr::StoreVar(_, inner)
+        | HirExpr::Update(inner, _, _)
+        | HirExpr::AssignTuple(_, inner)
+        | HirExpr::AssignObject(_, inner) => collect_lambdas_for_boxing_expr(inner, out),
+        HirExpr::MethodCall(obj, _, args) => {
+            collect_lambdas_for_boxing_expr(obj, out);
+            for a in args {
+                collect_lambdas_for_boxing_expr(a, out);
+            }
+        }
+        HirExpr::Match(scrut, arms) => {
+            collect_lambdas_for_boxing_expr(scrut, out);
+            for (_, arm) in arms {
+                collect_lambdas_for_boxing_expr(arm, out);
+            }
+        }
+        HirExpr::ArrayLiteral(elems)
+        | HirExpr::TupleLiteral(elems)
+        | HirExpr::SetLiteral(elems) => {
+            for e in elems {
+                collect_lambdas_for_boxing_expr(e, out);
+            }
+        }
+        HirExpr::DictLiteral(entries) => {
+            for (k, v) in entries {
+                collect_lambdas_for_boxing_expr(k, out);
+                collect_lambdas_for_boxing_expr(v, out);
+            }
+        }
+        HirExpr::ObjectLiteral(entries) | HirExpr::StructLiteral(_, entries) => {
+            for (_, v) in entries {
+                collect_lambdas_for_boxing_expr(v, out);
+            }
+        }
+        HirExpr::Conditional(c, t, e) => {
+            collect_lambdas_for_boxing_expr(c, out);
+            collect_lambdas_for_boxing_expr(t, out);
+            collect_lambdas_for_boxing_expr(e, out);
+        }
+        HirExpr::NewInstance(_, args) => {
+            for a in args {
+                collect_lambdas_for_boxing_expr(a, out);
+            }
+        }
+        HirExpr::Alloc(_, size) => collect_lambdas_for_boxing_expr(size, out),
+        _ => {}
+    }
+}
+
+fn free_vars_for_boxing(params: &[(String, Option<HirType>)], body: &[HirStmt]) -> HashSet<String> {
+    let mut defined: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+    let mut used = HashSet::new();
+    for stmt in body {
+        collect_free_var_refs_stmt(stmt, &mut defined, &mut used);
+    }
+    used.into_iter().filter(|v| !defined.contains(v)).collect()
+}
+
+fn collect_free_var_refs_stmt(
+    stmt: &HirStmt,
+    defined: &mut HashSet<String>,
+    used: &mut HashSet<String>,
+) {
+    match stmt {
+        HirStmt::Let { name, init, .. } => {
+            if let Some(e) = init {
+                collect_free_var_refs_expr(e, defined, used);
+            }
+            defined.insert(name.clone());
+        }
+        HirStmt::LetTuple { names, init, .. } => {
+            if let Some(e) = init {
+                collect_free_var_refs_expr(e, defined, used);
+            }
+            for n in names {
+                defined.insert(n.clone());
+            }
+        }
+        HirStmt::Assign { target, value, .. } => {
+            collect_free_var_refs_expr(value, defined, used);
+            if let HirExpr::LoadVar(name) = target {
+                if !defined.contains(name) {
+                    used.insert(name.clone());
+                }
+            } else {
+                collect_free_var_refs_expr(target, defined, used);
+            }
+        }
+        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::Throw(e) | HirStmt::Jump(e) => {
+            collect_free_var_refs_expr(e, defined, used);
+        }
+        HirStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_free_var_refs_expr(cond, defined, used);
+            collect_free_var_refs_stmt(then_branch, defined, used);
+            if let Some(e) = else_branch {
+                collect_free_var_refs_stmt(e, defined, used);
+            }
+        }
+        HirStmt::While { cond, body, .. } => {
+            collect_free_var_refs_expr(cond, defined, used);
+            collect_free_var_refs_stmt(body, defined, used);
+        }
+        HirStmt::ForIn {
+            var, iter, body, ..
+        } => {
+            collect_free_var_refs_expr(iter, defined, used);
+            defined.insert(var.clone());
+            collect_free_var_refs_stmt(body, defined, used);
+        }
+        HirStmt::Block(stmts) => {
+            for s in stmts {
+                collect_free_var_refs_stmt(s, defined, used);
+            }
+        }
+        HirStmt::Unsafe(inner) | HirStmt::Defer(inner) | HirStmt::Region { body: inner, .. } => {
+            collect_free_var_refs_stmt(inner, defined, used);
+        }
+        HirStmt::TryCatch {
+            try_block,
+            error_name,
+            catch_block,
+            ..
+        } => {
+            collect_free_var_refs_stmt(try_block, defined, used);
+            defined.insert(error_name.clone());
+            collect_free_var_refs_stmt(catch_block, defined, used);
+        }
+        _ => {}
+    }
+}
+
+fn collect_free_var_refs_expr(
+    expr: &HirExpr,
+    defined: &HashSet<String>,
+    used: &mut HashSet<String>,
+) {
+    match expr {
+        HirExpr::LoadVar(name) => {
+            if !defined.contains(name) {
+                used.insert(name.clone());
+            }
+        }
+        HirExpr::StoreVar(name, value) => {
+            if !defined.contains(name) {
+                used.insert(name.clone());
+            }
+            collect_free_var_refs_expr(value, defined, used);
+        }
+        HirExpr::Lambda(params, body, _) => {
+            let mut nested_defined = defined.clone();
+            for (n, _) in params {
+                nested_defined.insert(n.clone());
+            }
+            for s in body.iter() {
+                collect_free_var_refs_stmt(s, &mut nested_defined, used);
+            }
+        }
+        HirExpr::Call(callee, args, _) => {
+            collect_free_var_refs_expr(callee, defined, used);
+            for a in args {
+                collect_free_var_refs_expr(a, defined, used);
+            }
+        }
+        HirExpr::BinaryOp(l, _, r)
+        | HirExpr::Index(l, r)
+        | HirExpr::Range(l, r, _)
+        | HirExpr::SetMember(l, _, r) => {
+            collect_free_var_refs_expr(l, defined, used);
+            collect_free_var_refs_expr(r, defined, used);
+        }
+        HirExpr::MemberAccess(inner, _)
+        | HirExpr::UnaryOp(_, inner)
+        | HirExpr::Await(inner)
+        | HirExpr::Spawn(inner)
+        | HirExpr::Spread(inner)
+        | HirExpr::OptionalGet(inner, _)
+        | HirExpr::NonNull(inner)
+        | HirExpr::Format(inner, _)
+        | HirExpr::Borrow(inner, _)
+        | HirExpr::BorrowImmut(inner)
+        | HirExpr::BorrowMut(inner)
+        | HirExpr::Deref(inner)
+        | HirExpr::Share(inner)
+        | HirExpr::Downgrade(inner)
+        | HirExpr::Free(inner)
+        | HirExpr::Move(inner)
+        | HirExpr::Cast(inner, _)
+        | HirExpr::Update(inner, _, _)
+        | HirExpr::AssignTuple(_, inner)
+        | HirExpr::AssignObject(_, inner) => collect_free_var_refs_expr(inner, defined, used),
+        HirExpr::MethodCall(obj, _, args) => {
+            collect_free_var_refs_expr(obj, defined, used);
+            for a in args {
+                collect_free_var_refs_expr(a, defined, used);
+            }
+        }
+        HirExpr::Match(scrut, arms) => {
+            collect_free_var_refs_expr(scrut, defined, used);
+            for (_, arm) in arms {
+                collect_free_var_refs_expr(arm, defined, used);
+            }
+        }
+        HirExpr::ArrayLiteral(elems)
+        | HirExpr::TupleLiteral(elems)
+        | HirExpr::SetLiteral(elems) => {
+            for e in elems {
+                collect_free_var_refs_expr(e, defined, used);
+            }
+        }
+        HirExpr::DictLiteral(entries) => {
+            for (k, v) in entries {
+                collect_free_var_refs_expr(k, defined, used);
+                collect_free_var_refs_expr(v, defined, used);
+            }
+        }
+        HirExpr::ObjectLiteral(entries) | HirExpr::StructLiteral(_, entries) => {
+            for (_, v) in entries {
+                collect_free_var_refs_expr(v, defined, used);
+            }
+        }
+        HirExpr::Conditional(c, t, e) => {
+            collect_free_var_refs_expr(c, defined, used);
+            collect_free_var_refs_expr(t, defined, used);
+            collect_free_var_refs_expr(e, defined, used);
+        }
+        HirExpr::NewInstance(_, args) => {
+            for a in args {
+                collect_free_var_refs_expr(a, defined, used);
+            }
+        }
+        HirExpr::Alloc(_, size) => collect_free_var_refs_expr(size, defined, used),
+        _ => {}
     }
 }
 
@@ -17220,6 +17904,7 @@ fn lower_hir_module_internal(
             ctx.pod_layouts = pod_layouts.clone();
             ctx.scope = scope.clone();
             ctx.escaping_vars = compute_escaping_vars(&hir.statements);
+            ctx.boxed_vars = compute_boxed_vars(&hir.statements);
             ctx.enter_tracked_scope();
             for stmt in &hir.statements {
                 match stmt {

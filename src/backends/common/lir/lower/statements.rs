@@ -85,13 +85,27 @@ pub(super) fn lower_stmt(
                     val
                 };
 
+                // Captured+mutated locals are stored as 1-element heap cells so
+                // nested lambdas/IIFEs share a mutable binding.
+                let stored_val = if ctx.boxed_vars.contains(name) {
+                    let cell = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(cell, "make_array".to_string(), vec![converted_val]),
+                    );
+                    cell
+                } else {
+                    converted_val
+                };
+
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::StoreVar(name.clone(), converted_val),
+                    LirInst::StoreVar(name.clone(), stored_val),
                 );
-                func.set_var(name.clone(), converted_val);
+                func.set_var(name.clone(), stored_val);
 
                 // Track the variable's type for proper operation selection (e.g., SubF64 vs SubI64)
+                // For boxed cells, remember the payload type (not the cell array).
                 if let Some(value_type) = ctx.value_types.get(&converted_val) {
                     ctx.var_types.insert(name.clone(), *value_type);
                 }
@@ -138,9 +152,27 @@ pub(super) fn lower_stmt(
             match target {
                 HirExpr::LoadVar(name) => {
                     let val = lower_expr(lir, func, ctx, value)?;
-                    func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
-                    if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
-                        func.set_var(name.clone(), val);
+                    if ctx.boxed_vars.contains(name) {
+                        let cell = func.alloc_value();
+                        func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
+                        let zero = func.alloc_value();
+                        func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                        let updated = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                updated,
+                                "set_index".to_string(),
+                                vec![cell, zero, val],
+                            ),
+                        );
+                        // Keep the same cell binding; mutation is in-place.
+                        let _ = updated;
+                    } else {
+                        func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
+                        if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
+                            func.set_var(name.clone(), val);
+                        }
                     }
                 }
                 HirExpr::Index(obj, idx) => {
@@ -1083,6 +1115,7 @@ pub(super) fn lower_stmt(
                 loop_defer_depths: Vec::new(),
                 try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
+                boxed_vars: HashSet::new(),
             };
 
             for (pname, _ty, default) in params {
