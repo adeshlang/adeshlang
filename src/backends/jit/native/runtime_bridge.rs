@@ -366,6 +366,39 @@ fn get_string_val(handle_or_ptr: u64) -> Option<String> {
     }
 }
 
+/// Resolve a Cranelift lambda/closure argument to a JIT function pointer.
+/// `ConstFunc` with no captures is a C-string name pointer; captured lambdas
+/// are `jit_make_closure` handles. Both must not go through `unpack_jit_arg`
+/// (name pointers become `RuntimeValue::String` and break `call_fn`).
+fn resolve_jit_callback_ptr(raw: u64) -> Option<usize> {
+    if adesh_runtime::is_handle_tagged(raw) {
+        if let Some((name, _)) = JIT_CLOSURES.with(|c| c.borrow().get(&raw).cloned()) {
+            return JIT_FUNCTIONS
+                .with(|funcs| funcs.borrow().get(&name).copied())
+                .filter(|p| *p != 0);
+        }
+    }
+    let name = get_string_val(raw)?;
+    JIT_FUNCTIONS
+        .with(|funcs| funcs.borrow().get(&name).copied())
+        .filter(|p| *p != 0)
+}
+
+fn jit_as_i64(val: &RuntimeValue) -> Option<i64> {
+    match val {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n),
+        RuntimeValue::I32(n) => Some(*n as i64),
+        RuntimeValue::I16(n) => Some(*n as i64),
+        RuntimeValue::I8(n) => Some(*n as i64),
+        RuntimeValue::U32(n) => Some(*n as i64),
+        RuntimeValue::U16(n) => Some(*n as i64),
+        RuntimeValue::U8(n) => Some(*n as i64),
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) if n.fract() == 0.0 => Some(*n as i64),
+        RuntimeValue::F32(n) if (*n as f64).fract() == 0.0 => Some(*n as i64),
+        _ => None,
+    }
+}
+
 // ============================================================================
 // C-callable runtime functions for JIT
 // ============================================================================
@@ -4438,13 +4471,13 @@ pub extern "C" fn jit_call_method(
     }
 
     // Native JIT lambdas are represented by their function-name string
-    // pointer. Execute the common unary array callbacks here, where the
-    // runtime array elements can be converted back to the JIT's raw ABI.
-    if matches!(method_name.as_str(), "map" | "filter" | "reduce") {
-        let callback_name = get_string_val(a0);
-        let callback_ptr = callback_name
-            .as_ref()
-            .and_then(|name| JIT_FUNCTIONS.with(|funcs| funcs.borrow().get(name).copied()));
+    // pointer (or a `jit_make_closure` handle). Execute common array
+    // callbacks here so elements convert back to the JIT's raw ABI.
+    if matches!(
+        method_name.as_str(),
+        "map" | "filter" | "reduce" | "forEach"
+    ) {
+        let callback_ptr = resolve_jit_callback_ptr(a0);
         let items = match &obj {
             RuntimeValue::Array(values)
             | RuntimeValue::Set(values)
@@ -4477,6 +4510,13 @@ pub extern "C" fn jit_call_method(
             }
             type UnaryJitFunction = extern "C" fn(u64) -> u64;
             let callback = unsafe { std::mem::transmute::<usize, UnaryJitFunction>(func_ptr) };
+            if method_name == "forEach" {
+                for item in items {
+                    let raw = runtime_value_to_raw_or_handle(item);
+                    let _ = callback(raw);
+                }
+                return store_value(RuntimeValue::Null);
+            }
             if method_name == "map" {
                 let mapped = items
                     .into_iter()
@@ -4847,10 +4887,52 @@ pub extern "C" fn jit_call_builtin(
                         }
                     }
                 }
+                // Parallel.forEach(start, end, lambda): ConstFunc args are
+                // name pointers / closure handles — invoke via JIT ABI, not
+                // the interpreter stdlib bridge (which sees them as strings).
+                if name == "Parallel.forEach" {
+                    if count >= 3 {
+                        if let (Some(start), Some(end), Some(func_ptr)) = (
+                            jit_as_i64(&args[0]),
+                            jit_as_i64(&args[1]),
+                            resolve_jit_callback_ptr(raw_args[2]),
+                        ) {
+                            type UnaryJitFunction = extern "C" fn(u64) -> u64;
+                            let callback =
+                                unsafe { std::mem::transmute::<usize, UnaryJitFunction>(func_ptr) };
+                            if start < end {
+                                for i in start..end {
+                                    let _ = callback(i as u64);
+                                }
+                            }
+                            return store_value(RuntimeValue::Null);
+                        }
+                    } else if count == 2 {
+                        // Parallel.forEach(array, fn)
+                        let items = match &args[0] {
+                            RuntimeValue::Array(v)
+                            | RuntimeValue::Set(v)
+                            | RuntimeValue::Tuple(v)
+                            | RuntimeValue::RawArray(_, v) => Some(v.clone()),
+                            RuntimeValue::DynArray { data, .. } => Some(data.clone()),
+                            _ => None,
+                        };
+                        if let (Some(items), Some(func_ptr)) =
+                            (items, resolve_jit_callback_ptr(raw_args[1]))
+                        {
+                            type UnaryJitFunction = extern "C" fn(u64) -> u64;
+                            let callback =
+                                unsafe { std::mem::transmute::<usize, UnaryJitFunction>(func_ptr) };
+                            for item in items {
+                                let raw = runtime_value_to_raw_or_handle(item);
+                                let _ = callback(raw);
+                            }
+                            return store_value(RuntimeValue::Null);
+                        }
+                    }
+                }
                 // Factory namespaces (Parallel.*, …) are not flat registry
                 // entries — route through the shared stdlib dispatcher.
-                // Note: Parallel.forEach(lambda) still needs closure ABI work on
-                // Cranelift; Adesh NJIT uses aot_parallel_for_each directly.
                 if name.contains('.') {
                     let res =
                         crate::backends::common::builtins::stdlib_bridge::dispatch_stdlib_builtin(
