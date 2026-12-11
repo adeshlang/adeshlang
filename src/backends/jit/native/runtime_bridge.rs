@@ -4657,7 +4657,7 @@ pub extern "C" fn jit_make_closure(
 /// Invoke either a closure handle (prepending captured values) or a plain function name pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_call_closure(callee_val: u64, args_ptr: *const u64, arg_count: usize) -> u64 {
-    let call_args: &[u64] = if arg_count == 0 || args_ptr.is_null() {
+    let raw_call_args: &[u64] = if arg_count == 0 || args_ptr.is_null() {
         &[]
     } else {
         let bytes = arg_count.saturating_mul(std::mem::size_of::<u64>());
@@ -4667,6 +4667,26 @@ pub extern "C" fn jit_call_closure(callee_val: u64, args_ptr: *const u64, arg_co
         }
         unsafe { std::slice::from_raw_parts(args_ptr, arg_count) }
     };
+
+    // Promise resolve/reject callbacks are `RuntimeValue::Function` handles
+    // (`__resolve` / `__reject`), not JIT_CLOSURES entries. Route them through
+    // `runtime_call_indirect` so `resolve(42)` settles the promise.
+    if adesh_runtime::is_handle_tagged(callee_val)
+        && matches!(get_value(callee_val), Some(RuntimeValue::Function(_)))
+    {
+        let mut call_vals = Vec::with_capacity(1 + raw_call_args.len());
+        call_vals.push(unpack_jit_arg(callee_val));
+        for &raw in raw_call_args.iter() {
+            call_vals.push(unpack_jit_arg(raw));
+        }
+        let registry = crate::backends::common::builtins::BuiltinRegistry::new();
+        let res = if let Some(func) = registry.get("call_indirect") {
+            func(&call_vals)
+        } else {
+            RuntimeValue::Null
+        };
+        return store_value(res);
+    }
 
     let (func_name, captures) = if adesh_runtime::is_handle_tagged(callee_val) {
         match JIT_CLOSURES.with(|closures| closures.borrow().get(&callee_val).cloned()) {
@@ -4702,9 +4722,9 @@ pub extern "C" fn jit_call_closure(callee_val: u64, args_ptr: *const u64, arg_co
         }
     };
 
-    let mut all_args = Vec::with_capacity(captures.len() + call_args.len());
+    let mut all_args = Vec::with_capacity(captures.len() + raw_call_args.len());
     all_args.extend_from_slice(&captures);
-    all_args.extend_from_slice(call_args);
+    all_args.extend_from_slice(raw_call_args);
 
     unsafe {
         match all_args.len() {
