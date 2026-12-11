@@ -117,17 +117,16 @@ fn jit_cache_dir(root_dir: &Path) -> PathBuf {
 }
 
 fn hash_file_meta_and_content(path: &Path, hasher: &mut rustc_hash::FxHasher) {
+    // Always fold content (streaming) so large ADL edits cannot skip invalidation.
     if let Ok(meta) = std::fs::metadata(path) {
-        meta.len().hash(hasher);
-        if let Ok(modified) = meta.modified() {
-            if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
-                d.as_nanos().hash(hasher);
-            }
+        if meta.file_type().is_symlink() {
+            "symlink".hash(hasher);
+            return;
         }
-        if meta.len() <= 256 * 1024 {
-            if let Ok(bytes) = std::fs::read(path) {
-                bytes.hash(hasher);
-            }
+        meta.len().hash(hasher);
+        if let Ok(bytes) = std::fs::read(path) {
+            // blake3 content stamp — adversarial collision resistance for shared caches.
+            blake3::hash(&bytes).as_bytes().hash(hasher);
         }
     }
 }
@@ -136,15 +135,15 @@ fn compiler_exe_stamp() -> u64 {
     static STAMP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *STAMP.get_or_init(|| {
         let mut hasher = rustc_hash::FxHasher::default();
-        "adesh_njit_stamp_v1".hash(&mut hasher);
+        "adesh_njit_stamp_v2_content".hash(&mut hasher);
+        "AJIT0003".hash(&mut hasher);
+        env!("CARGO_PKG_VERSION").hash(&mut hasher);
         if let Ok(exe) = std::env::current_exe() {
-            if let Ok(meta) = std::fs::metadata(&exe) {
+            if let Ok(bytes) = std::fs::read(&exe) {
+                blake3::hash(&bytes).as_bytes().hash(&mut hasher);
+            } else if let Ok(meta) = std::fs::metadata(&exe) {
+                // Fallback if the binary cannot be read (e.g. special mounts).
                 meta.len().hash(&mut hasher);
-                if let Ok(modified) = meta.modified() {
-                    if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
-                        d.as_nanos().hash(&mut hasher);
-                    }
-                }
             }
         }
         hasher.finish()
@@ -152,8 +151,8 @@ fn compiler_exe_stamp() -> u64 {
 }
 
 /// Compute a deterministic cache key for `.adesh_cache/jit/<key>.ajc`,
-/// incorporating compiler binary mtime, target triple, opt level, ADL
-/// `adesh.adl`/`adesh.lock.adl` state, and source text.
+/// incorporating compiler binary content stamp, AJIT schema, target triple,
+/// opt level, ADL manifests, and source text.
 pub fn compute_jit_disk_cache_key(
     source: &str,
     opt_level: Option<adesh_codegen::opt::OptLevel>,
@@ -161,7 +160,7 @@ pub fn compute_jit_disk_cache_key(
     root_dir: &Path,
 ) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
-    "adesh_njit_disk_v1".hash(&mut hasher);
+    "adesh_njit_disk_v2".hash(&mut hasher);
     compiler_exe_stamp().hash(&mut hasher);
     triple.hash(&mut hasher);
     opt_level_key(opt_level).hash(&mut hasher);
@@ -169,7 +168,7 @@ pub fn compute_jit_disk_cache_key(
         hash_file_meta_and_content(&proj_root.join("adesh.adl"), &mut hasher);
         hash_file_meta_and_content(&proj_root.join("adesh.lock.adl"), &mut hasher);
     }
-    source.hash(&mut hasher);
+    blake3::hash(source.as_bytes()).as_bytes().hash(&mut hasher);
     hasher.finish()
 }
 
@@ -204,6 +203,12 @@ pub fn try_run_adesh_jit_from_disk_cache(
     let triple = host_target_triple().ok()?;
     let expected_key = compute_jit_disk_cache_key(source, opt_level, triple, root_dir);
     let cache_path = ajc_file_path(script_path, root_dir);
+    // Refuse symlink cache plants (cache-jacking via redirected path).
+    if let Ok(meta) = std::fs::symlink_metadata(&cache_path) {
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
     let bytes = std::fs::read(&cache_path).ok()?;
     let image = adesh_codegen::jit::CompiledJitImage::from_bytes(&bytes)?;
     if image.module_key != expected_key {
@@ -242,13 +247,26 @@ pub fn try_run_adesh_jit_from_disk_cache(
 fn read_prev_ajc_image(
     script_path: &Path,
     root_dir: &Path,
+    expected_key: u64,
 ) -> Option<adesh_codegen::jit::CompiledJitImage> {
     if !jit_disk_cache_enabled() {
         return None;
     }
     let cache_path = ajc_file_path(script_path, root_dir);
+    // Refuse symlink cache plants (cache-jacking via redirected path).
+    if let Ok(meta) = std::fs::symlink_metadata(&cache_path) {
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
     let bytes = std::fs::read(&cache_path).ok()?;
-    adesh_codegen::jit::CompiledJitImage::from_bytes(&bytes)
+    let image = adesh_codegen::jit::CompiledJitImage::from_bytes(&bytes)?;
+    // Incremental reuse requires an authenticated image whose module_key matches
+    // the current source/toolchain key (otherwise poisoned prev blobs apply).
+    if image.module_key != expected_key {
+        return None;
+    }
+    Some(image)
 }
 
 fn write_adesh_jit_disk_cache(
@@ -263,11 +281,49 @@ fn write_adesh_jit_disk_cache(
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
     let path = ajc_file_path(script_path, root_dir);
-    let tmp = path.with_extension("ajc.tmp");
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return;
+        }
+    }
     let bytes = image.to_bytes();
-    if std::fs::write(&tmp, &bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    let tmp = path.with_extension(format!(
+        "ajc.{}.{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+    {
+        Ok(mut f) => {
+            use std::io::Write;
+            if f.write_all(&bytes).is_err() || f.sync_all().is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            }
+            if std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -708,7 +764,7 @@ fn execute_hir_with_adesh_native_jit_timed(
     };
     let loaded = if let Some((script_path, src, dir)) = disk_cache {
         let module_key = compute_jit_disk_cache_key(src, opt_level, triple, dir);
-        let prev = read_prev_ajc_image(script_path, dir);
+        let prev = read_prev_ajc_image(script_path, dir, module_key);
         let image = loader
             .compile_image_owned_with_prev(native_module, module_key, compiler_exe_stamp(), prev)
             .map_err(|e| format!("Native JIT compilation error: {:?}", e))?;

@@ -4,9 +4,41 @@
 //! - `args`, `execName`, `argsCount`, `argsSlice`, `argsJoin`, `argsIndexOf`
 //! - `parseArgs`, `argGet`, `argHas` for flag parsing
 //! - `env*` for process and runtime environment access and `.env` files
-use crate::parsing::ast::{BuiltinEnv, Value};
+//! - `Env` NativeFn namespace (`Env.get` / `Env.has`) for three-engine parity
+use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
 use rustc_hash::FxHashMap as HashMap;
+use std::sync::Arc;
+
+/// Shared NativeFn module for `import Env` / Cranelift stdlib lookup.
+pub fn build_env_module_object() -> Value {
+    let mut methods = HashMap::default();
+    methods.insert(
+        "get".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_env_get))),
+    );
+    methods.insert(
+        "has".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_env_has))),
+    );
+    methods.insert(
+        "contains".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_env_has))),
+    );
+    methods.insert(
+        "set".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_env_set))),
+    );
+    methods.insert(
+        "remove".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_env_remove))),
+    );
+    methods.insert(
+        "unset".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_env_remove))),
+    );
+    Value::Object(Arc::new(methods))
+}
 
 pub fn register(registry: &mut BuiltinRegistry) {
     registry.register("execName", "system", "Executable name", builtin_exec_name);
@@ -25,6 +57,24 @@ pub fn register(registry: &mut BuiltinRegistry) {
     );
     registry.register("argHas", "system", "Check if flag present", builtin_arg_has);
     registry.register("env", "system", "Get environment variable", builtin_env);
+    registry.register(
+        "Env",
+        "system",
+        "Env namespace for environment helpers",
+        |_env, _args| Ok(build_env_module_object()),
+    );
+    registry.register(
+        "Env.get",
+        "system",
+        "Get environment variable with default",
+        builtin_env_get,
+    );
+    registry.register(
+        "Env.has",
+        "system",
+        "Check environment variable presence",
+        builtin_env_has,
+    );
     registry.register(
         "envGet",
         "system",

@@ -342,6 +342,22 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::adesh_std_io_module as *const u8,
         );
         symbols.insert(
+            "adesh_std_path_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_path_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_env_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_env_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_process_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_process_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_time_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_time_module as *const u8,
+        );
+        symbols.insert(
             "aot_stdlib_builtin_call".to_string(),
             crate::backends::aot::runtime_bridge::aot_stdlib_builtin_call as *const u8,
         );

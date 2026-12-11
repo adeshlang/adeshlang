@@ -1008,6 +1008,13 @@ impl BuiltinRegistry {
         self.register("Path.isAbsolute", runtime_path_is_absolute);
         self.register("Path.normalize", runtime_path_normalize);
 
+        self.register("Env.get", runtime_env_get);
+        self.register("Env.has", runtime_env_has);
+        self.register("Process.processId", runtime_process_id);
+        self.register("Process.pid", runtime_process_id);
+        self.register("Time.now_ms", runtime_time_now_ms);
+        self.register("Time.epochMillis", runtime_time_now_ms);
+
         self.register("pathJoin", runtime_path_join);
         self.register("pathResolve", runtime_path_resolve);
         self.register("pathDirname", runtime_path_dirname);

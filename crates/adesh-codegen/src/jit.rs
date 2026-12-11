@@ -728,7 +728,10 @@ impl LoadedJitModule {
     }
 }
 
-const AJIT_MAGIC: &[u8; 8] = b"AJIT0002";
+/// Authenticated disk-cache image magic. `AJIT0002` (no payload digest) is
+/// rejected on load so planted/unauthenticated machine code cannot execute.
+const AJIT_MAGIC: &[u8; 8] = b"AJIT0003";
+const AJIT_DIGEST_LEN: usize = 32;
 const AFN_MAGIC: &[u8; 8] = b"AFN_0001";
 
 /// Zero-allocation `std::fmt::Write` adapter that feeds `Debug` output directly
@@ -1063,10 +1066,24 @@ impl CompiledJitImage {
             out.extend_from_slice(&(*off as u64).to_le_bytes());
         }
 
+        // Trailing BLAKE3 digest authenticates the payload against cache-jacking:
+        // a matching `module_key` alone must not make arbitrary code executable.
+        let digest = blake3::hash(&out);
+        out.extend_from_slice(digest.as_bytes());
         out
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 8 + AJIT_DIGEST_LEN {
+            return None;
+        }
+        let (body, digest_bytes) = bytes.split_at(bytes.len() - AJIT_DIGEST_LEN);
+        let expected = blake3::Hash::from_bytes(digest_bytes.try_into().ok()?);
+        if blake3::hash(body) != expected {
+            return None;
+        }
+        // Parse the authenticated body only.
+        let bytes = body;
         struct Reader<'a> {
             buf: &'a [u8],
             pos: usize,
@@ -1101,7 +1118,9 @@ impl CompiledJitImage {
         }
 
         let mut r = Reader { buf: bytes, pos: 0 };
-        if r.take(8)? != AJIT_MAGIC {
+        let magic = r.take(8)?;
+        if magic != AJIT_MAGIC {
+            // Refuse legacy unauthenticated AJIT0002 images.
             return None;
         }
         let module_key = r.u64()?;
@@ -1991,6 +2010,14 @@ mod tests {
             total_reloc_count: 1,
         };
         let bytes = img.to_bytes();
+        assert!(
+            bytes.starts_with(AJIT_MAGIC),
+            "AJIT0003 magic must lead authenticated cache images"
+        );
+        assert!(
+            bytes.len() > AJIT_DIGEST_LEN + 8,
+            "image must carry payload + trailing BLAKE3 digest"
+        );
         let decoded = CompiledJitImage::from_bytes(&bytes).expect("valid image");
         assert_eq!(decoded.module_key, img.module_key);
         assert_eq!(decoded.fn_hashes, img.fn_hashes);
@@ -1999,7 +2026,39 @@ mod tests {
         assert_eq!(decoded.functions[0].1, img.functions[0].1);
         assert_eq!(decoded.rodata_bytes, img.rodata_bytes);
         assert_eq!(decoded.data_bytes, img.data_bytes);
+
+        // Truncation / garbage magic.
         assert!(CompiledJitImage::from_bytes(&bytes[..bytes.len() - 1]).is_none());
         assert!(CompiledJitImage::from_bytes(b"BADMAGIC").is_none());
+
+        // Tamper payload while keeping trailing digest bytes — must refuse.
+        let mut flipped_payload = bytes.clone();
+        let flip_at = 8; // first byte after magic
+        flipped_payload[flip_at] ^= 0xFF;
+        assert!(
+            CompiledJitImage::from_bytes(&flipped_payload).is_none(),
+            "payload tampering must fail BLAKE3 authenticity check"
+        );
+
+        // Tamper digest while keeping payload — must refuse.
+        let mut flipped_digest = bytes.clone();
+        let dig_i = flipped_digest.len() - 1;
+        flipped_digest[dig_i] ^= 0xFF;
+        assert!(
+            CompiledJitImage::from_bytes(&flipped_digest).is_none(),
+            "digest tampering must fail authenticity check"
+        );
+
+        // Legacy AJIT0002 (no digest) must never load, even with a forged trailer.
+        let mut legacy = bytes.clone();
+        legacy[..8].copy_from_slice(b"AJIT0002");
+        // Recompute a matching digest over the forged body so only magic rejects.
+        let body_end = legacy.len() - AJIT_DIGEST_LEN;
+        let digest = blake3::hash(&legacy[..body_end]);
+        legacy[body_end..].copy_from_slice(digest.as_bytes());
+        assert!(
+            CompiledJitImage::from_bytes(&legacy).is_none(),
+            "unauthenticated AJIT0002 schema must be rejected"
+        );
     }
 }

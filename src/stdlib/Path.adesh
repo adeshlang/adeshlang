@@ -564,6 +564,23 @@ export class Path {
         if (p4 != null) { res = res.join(p4); }
         return res;
     }
+
+    // Flat string APIs shared with Cranelift/Adesh NativeFn Path.* helpers.
+    static fn basename(p: string): string {
+        return new Path(p).fileName();
+    }
+    static fn dirname(p: string): string {
+        return new Path(p).parent().toString();
+    }
+    static fn extname(p: string): string {
+        return new Path(p).extension();
+    }
+    static fn normalize(p: string): string {
+        return new Path(p).normalize().toString();
+    }
+    static fn isAbsolute(p: string): boolean {
+        return new Path(p).isAbsolute();
+    }
 }
 
 export fn new(raw_val): Path {

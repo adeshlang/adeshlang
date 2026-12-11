@@ -43,7 +43,7 @@
 
 ## 3. Full 1,110-Example Recursive Audit (`scripts/full_example_audit.py`)
 
-Executed against `examples/` via recursive `.adesh` discovery:
+Refreshed on this branch against `examples/` via recursive `.adesh` discovery (see also `FULL_AUDIT_REPORT.md`):
 
 | Metric | Count |
 |---|---:|
@@ -53,21 +53,42 @@ Executed against `examples/` via recursive `.adesh` discovery:
 | Skipped with justification (MODULE 404 + FIXTURE 146 + EXTERNAL_DEPENDENCY 63 + BENCHMARK 47 + MULTI_FILE helpers 7 + DEPRECATED 2) | 669 |
 
 **Executed Outcomes (384):**
-- `PASS` + `PASS_VISIBLE`: **115** (107 + 8)
-- `STDOUT_MISMATCH`: **94**
-- `EXIT_MISMATCH`: **119**
+- `PASS` + `PASS_VISIBLE`: **117** (109 + 8)
+- `STDOUT_MISMATCH`: **72**
+- `EXIT_MISMATCH`: **144**
 - `BACKEND_IDENTITY_FAILURE` (front-end compile/type/memory-safety errors before `[engine]` banner): **47**
-- `TIMEOUT`: **9**
-- Per-engine `exit == 0 & identity_ok`: Interpreter **303 / 384**, Adesh Native JIT **268 / 384**, Cranelift Native JIT **254 / 384**.
+- `TIMEOUT`: **4**
+- Per-engine `exit == 0 & identity_ok`: Interpreter **303 / 384**, Adesh Native JIT **257 / 384**, Cranelift Native JIT **236 / 384**.
 
 ---
 
-## 4. Known Remaining Limitations
+## 4. Path / Env / Process / Time Three-Engine Parity
+
+`Path`, `Env`, `Process`, and `Time` no longer depend on Cranelift inlining of `.adesh` stdlib sources. Shared NativeFn factories + init-symbol dispatch give identical observable behavior on Interpreter, Cranelift (`--njit`), and Adesh Native JIT (`--adesh-njit`):
+
+- `parity_stdlib_path_env_process_time` — PASS on all three engines
+- Seeded fuzz family `stdlib_native` exercises `Math` + `Path` across engines
+- Un-embed of Path/Time/Io/Env/Process from Cranelift compile units; AOT continues to use `libadesh_std.adob` Specs where appropriate
+
+## 5. JIT Cache Authenticity (anti cache-jacking)
+
+Adesh Native JIT disk cache (`.adesh_cache/jit/<path_hash>.ajc`) is production-hardened:
+
+- Schema **`AJIT0003`**: trailing **BLAKE3** digest over the full image body; legacy `AJIT0002` refused on load
+- Cache key folds compiler exe blake3 stamp, schema id, triple, opt level, ADL manifests, and source blake3
+- Symlink cache plants refused on load/read-prev/write; atomic temp+rename writes with `0600` files / `0700` dirs
+- Unit test `test_compiled_jit_image_roundtrip_and_corruption_rejection` covers payload/digest tamper and AJIT0002 rejection
+
+## 6. Differential Fuzz Expansion (P5)
+
+`seeded_differential_fuzzing_three_engines` now covers additional families beyond `mixed_legacy`: short-circuit, recursion, enums/match, exceptions+defer, and stdlib NativeFn — all three engines, seeded LCG, **PASS**.
+
+## 7. Known Remaining Limitations
 
 - **Cranelift Native JIT:**
   - Captured+mutated locals (including block-bodied `match` IIFE arms) are heap-cell boxed via 1-element arrays (`make_array` / `get_index` / `set_index` + `unwrap_i64` for scalars). `parity_match_expressions_and_enum_patterns` now passes on all three engines.
-  - `.adesh`-source stdlib modules (`Path`, `Process`, `Env`, `Time`, `System`, `IO`) are not yet inlined into the Cranelift compile unit; `Path.current` / `Process.processId` still raise unsupported-builtin on Cranelift while Interpreter and Adesh NJIT succeed.
-  - NativeFn namespaces (`Math`, `JSON`, `Encoding`, `Crypto`, `Random`) now dispatch through shared LIR `CallBuiltin("Encoding.base64Encode")` + `create_stdlib()` / title-cased `dispatch_stdlib_builtin` lookup.
+  - NativeFn namespaces (`Math`, `JSON`, `Encoding`, `Crypto`, `Random`, `Path`, `Env`, `Process`, `Time`) dispatch through shared NativeFn / LIR builtin paths.
+  - Broader standalone-example exit/stdout identity vs Interpreter remains incomplete (see audit counts above); CI gate is the comprehensive parity suite.
 - **Interpreter:**
   - `Process.run("git", ["--version"])` in `examples/Libraries/process/basic.adesh` fails to forward `["--version"]` (Adesh Native JIT succeeds).
   - `JSON.stringify({a: 1})` formats `1` as `1.0` in Interpreter vs `1` in Adesh Native JIT.

@@ -201,6 +201,20 @@ fn build_stdlib_namespace_value(name: &str) -> Option<crate::parsing::ast::Value
         "Crypto" | "crypto" => {
             return Some(crate::runtime::stdlib_src::crypto::api::build_crypto_module_object());
         }
+        "Path" | "path" => {
+            return Some(crate::runtime::stdlib_src::path::build_path_module_object());
+        }
+        "Env" | "env" => {
+            return Some(crate::runtime::stdlib_src::system::args::build_env_module_object());
+        }
+        "Process" | "process" => {
+            return Some(
+                crate::runtime::stdlib_src::system::process::build_process_module_object(),
+            );
+        }
+        "Time" => {
+            return Some(crate::runtime::stdlib_src::system::time::build_time_module_object());
+        }
         "Compression" | "compression" => {
             #[cfg(not(target_arch = "wasm32"))]
             {

@@ -193,14 +193,20 @@ stdlib_wrapper!(runtime_crypto_random_bytes, "crypto.randomBytes");
 stdlib_wrapper!(runtime_crypto_encrypt, "crypto.encrypt");
 stdlib_wrapper!(runtime_crypto_decrypt, "crypto.decrypt");
 
-// Path Wrappers
-stdlib_wrapper!(runtime_path_join, "path.join");
-stdlib_wrapper!(runtime_path_resolve, "path.resolve");
-stdlib_wrapper!(runtime_path_dirname, "path.dirname");
-stdlib_wrapper!(runtime_path_basename, "path.basename");
-stdlib_wrapper!(runtime_path_extname, "path.extname");
-stdlib_wrapper!(runtime_path_is_absolute, "path.isAbsolute");
-stdlib_wrapper!(runtime_path_normalize, "path.normalize");
+// Path Wrappers (create_stdlib registers both Path.* and path.*)
+stdlib_wrapper!(runtime_path_join, "Path.join");
+stdlib_wrapper!(runtime_path_resolve, "Path.resolve");
+stdlib_wrapper!(runtime_path_dirname, "Path.dirname");
+stdlib_wrapper!(runtime_path_basename, "Path.basename");
+stdlib_wrapper!(runtime_path_extname, "Path.extname");
+stdlib_wrapper!(runtime_path_is_absolute, "Path.isAbsolute");
+stdlib_wrapper!(runtime_path_normalize, "Path.normalize");
+
+// Env / Process / Time Wrappers
+stdlib_wrapper!(runtime_env_get, "Env.get");
+stdlib_wrapper!(runtime_env_has, "Env.has");
+stdlib_wrapper!(runtime_process_id, "Process.processId");
+stdlib_wrapper!(runtime_time_now_ms, "Time.now_ms");
 
 // HTTP & Network Wrappers
 stdlib_wrapper!(runtime_http_get, "http.get");

@@ -438,8 +438,6 @@ fn main() {
 
 #[test]
 fn parity_stdlib_json_and_path_and_math_constants() {
-    // JSON.parse + Math constants on all three engines (Path/Process remain
-    // .adesh-source modules on Cranelift and are covered separately).
     assert_three_engine_parity(
         "stdlib_json_math",
         r#"
@@ -451,6 +449,29 @@ fn main() {
 }
 "#,
         "42 true\ntrue 4",
+    );
+}
+
+#[test]
+fn parity_stdlib_path_env_process_time() {
+    // Flat NativeFn / Spec / .adesh-static APIs shared across Interpreter,
+    // Cranelift Native JIT, and Adesh Native JIT.
+    assert_three_engine_parity(
+        "stdlib_path_env_process_time",
+        r#"
+import Path;
+import Env;
+import Process;
+import Time;
+fn main() {
+    print(Path.basename("/tmp/note.txt"));
+    print(Path.dirname("/tmp/note.txt"));
+    print(Env.has("PATH"));
+    print(Process.processId() > 0);
+    print(Time.now_ms() > 0);
+}
+"#,
+        "note.txt\n/tmp\ntrue\ntrue\ntrue",
     );
 }
 
@@ -476,25 +497,70 @@ fn main() {
     );
 }
 
+fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src: &str) {
+    let f = write_temp(src);
+    let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
+    let cranelift = run_engine(
+        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
+        f.path(),
+        Some("[engine] Cranelift Native JIT"),
+    );
+    let adesh_njit = run_engine(
+        &["run", "--adesh-njit", "--quiet"],
+        f.path(),
+        Some("[engine] Adesh Native JIT"),
+    );
+    assert_eq!(
+        interp.exit_code,
+        Some(0),
+        "{family}/{case_idx} start=0x{start_seed:x} interp failed: {}",
+        interp.stderr
+    );
+    assert_eq!(
+        cranelift.exit_code,
+        Some(0),
+        "{family}/{case_idx} start=0x{start_seed:x} cranelift failed: {}",
+        cranelift.stderr
+    );
+    assert_eq!(
+        adesh_njit.exit_code,
+        Some(0),
+        "{family}/{case_idx} start=0x{start_seed:x} adesh-njit failed: {}",
+        adesh_njit.stderr
+    );
+    assert_eq!(
+        cranelift.stdout, interp.stdout,
+        "{family}/{case_idx} start=0x{start_seed:x} cranelift diverged:\nsrc:\n{src}"
+    );
+    assert_eq!(
+        adesh_njit.stdout, interp.stdout,
+        "{family}/{case_idx} start=0x{start_seed:x} adesh-njit diverged:\nsrc:\n{src}"
+    );
+}
+
 #[test]
 fn seeded_differential_fuzzing_three_engines() {
-    // Deterministic LCG generator producing valid Adesh programs across
-    // integer arithmetic, conditionals, loops, arrays, and closures.
-    let mut seed: u64 = 0x5EED_2026_1208;
-    let mut next_u64 = || -> u64 {
-        seed = seed
+    // Deterministic LCG covering mixed smoke + short-circuit, loops,
+    // recursion, closures, collections, enums/match, exceptions/defer, stdlib.
+    use std::cell::Cell;
+    let seed = Cell::new(0x5EED_2026_1208_u64);
+    let next_u64 = || -> u64 {
+        let next = seed
+            .get()
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
-        seed
+        seed.set(next);
+        next
     };
 
+    // Family: mixed_legacy (kept for reproducibility of historical seeds).
     for case_idx in 0..15 {
+        let start = seed.get();
         let a = ((next_u64() % 40) as i64) - 20;
         let b = ((next_u64() % 19) as i64) + 1;
         let c = ((next_u64() % 30) as i64) - 10;
         let limit = ((next_u64() % 8) as i64) + 2;
         let thresh = ((next_u64() % 20) as i64) - 5;
-
         let src = format!(
             r#"
 fn step(x: int, y: int): int {{
@@ -504,7 +570,6 @@ fn step(x: int, y: int): int {{
         return x + y * 3;
     }}
 }}
-
 fn main() {{
     let acc: int = {a};
     let arr = [{a}, {b}, {c}];
@@ -522,44 +587,105 @@ fn main() {{
 }}
 "#
         );
+        fuzz_assert_three_engines("mixed_legacy", case_idx, start, &src);
+    }
 
-        let f = write_temp(&src);
-        let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
-        let cranelift = run_engine(
-            &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
-            f.path(),
-            Some("[engine] Cranelift Native JIT"),
+    for case_idx in 0..6 {
+        let start = seed.get();
+        let a = ((next_u64() % 7) as i64) + 1;
+        let b = ((next_u64() % 7) as i64) + 1;
+        let src = format!(
+            r#"
+fn bump(c: int): boolean {{
+    print("b", c);
+    return c > 0;
+}}
+fn main() {{
+    let x = bump({a}) && bump({b});
+    let y = bump(0) || bump({a});
+    print(x, y);
+}}
+"#
         );
-        let adesh_njit = run_engine(
-            &["run", "--adesh-njit", "--quiet"],
-            f.path(),
-            Some("[engine] Adesh Native JIT"),
-        );
+        fuzz_assert_three_engines("short_circuit", case_idx, start, &src);
+    }
 
-        assert_eq!(
-            interp.exit_code,
-            Some(0),
-            "fuzz case {case_idx} interp failed"
+    for case_idx in 0..4 {
+        let start = seed.get();
+        let n = ((next_u64() % 8) as i64) + 1;
+        let src = format!(
+            r#"
+fn sum(k: int): int {{
+    if k <= 0 {{
+        return 0;
+    }}
+    return k + sum(k - 1);
+}}
+fn main() {{
+    print(sum({n}));
+}}
+"#
         );
-        assert_eq!(
-            cranelift.exit_code,
-            Some(0),
-            "fuzz case {case_idx} cranelift failed: {}",
-            cranelift.stderr
+        fuzz_assert_three_engines("recursion", case_idx, start, &src);
+    }
+
+    for case_idx in 0..6 {
+        let start = seed.get();
+        let a = ((next_u64() % 9) as i64) - 4;
+        let b = ((next_u64() % 9) as i64) - 4;
+        let src = format!(
+            r#"
+enum Choice {{ A, B(int) }}
+fn main() {{
+    let c = Choice.B({a});
+    let r = match c {{
+        Choice.A => 0,
+        Choice.B(v) => v + {b},
+        _ => -1,
+    }};
+    print(r);
+}}
+"#
         );
-        assert_eq!(
-            adesh_njit.exit_code,
-            Some(0),
-            "fuzz case {case_idx} adesh-njit failed: {}",
-            adesh_njit.stderr
+        fuzz_assert_three_engines("enums_match", case_idx, start, &src);
+    }
+
+    for case_idx in 0..4 {
+        let start = seed.get();
+        let tag = ((next_u64() % 3) as i64) + 1;
+        let src = format!(
+            r#"
+fn main() {{
+    defer {{ print("d1"); }}
+    defer {{ print("d2"); }}
+    try {{
+        if {tag} == 1 {{
+            throw "E1";
+        }}
+        print("ok");
+    }} catch (e) {{
+        print("caught", e);
+    }}
+    print("done");
+}}
+"#
         );
-        assert_eq!(
-            cranelift.stdout, interp.stdout,
-            "fuzz case {case_idx} (seed=0x{seed:x}) cranelift diverged:\nsrc:\n{src}"
+        fuzz_assert_three_engines("exceptions_defer", case_idx, start, &src);
+    }
+
+    for case_idx in 0..4 {
+        let start = seed.get();
+        let n = ((next_u64() % 5) as i64) + 2;
+        let src = format!(
+            r#"
+import Math;
+import Path;
+fn main() {{
+    print(Math.sqrt({n}.0 * {n}.0) == {n}.0);
+    print(Path.basename("/x/y{n}.txt"));
+}}
+"#
         );
-        assert_eq!(
-            adesh_njit.stdout, interp.stdout,
-            "fuzz case {case_idx} (seed=0x{seed:x}) adesh-njit diverged:\nsrc:\n{src}"
-        );
+        fuzz_assert_three_engines("stdlib_native", case_idx, start, &src);
     }
 }

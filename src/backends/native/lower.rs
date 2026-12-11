@@ -439,6 +439,10 @@ fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
         NativeStdlibModule::Thread => Some("adesh_std_thread_module"),
         NativeStdlibModule::Collections => Some("adesh_std_collections_module"),
         NativeStdlibModule::Io => Some("adesh_std_io_module"),
+        NativeStdlibModule::Path => Some("adesh_std_path_module"),
+        NativeStdlibModule::Env => Some("adesh_std_env_module"),
+        NativeStdlibModule::Process => Some("adesh_std_process_module"),
+        NativeStdlibModule::Time => Some("adesh_std_time_module"),
         _ => None,
     }
 }
@@ -468,16 +472,11 @@ fn stdlib_module_keeps_boxed_results(m: NativeStdlibModule) -> bool {
 /// matching interpreter / Cranelift `include_str!` loading.
 fn embedded_stdlib_adesh(m: NativeStdlibModule) -> Option<(&'static str, &'static str)> {
     match m {
-        // Path / Time / Io use C ABI symbols from `libadesh_std.adob`
-        // (`adesh_std_path_*`, `adesh_std_time_*`, `adesh_std_io_*`). Inlining the
-        // `.adesh` class sources here made namespace calls (`p.basename`, `t.now_ms`,
-        // `io.println`) emit bare imports / JIT-only `aot_stdlib_builtin_call`,
-        // breaking Phase 19.7 AOT links. Class-heavy APIs can still be pulled in
-        // via file imports of those modules when needed.
-        NativeStdlibModule::Env => Some(("std:Env", include_str!("../../stdlib/Env.adesh"))),
-        NativeStdlibModule::Process => {
-            Some(("std:Process", include_str!("../../stdlib/Process.adesh")))
-        }
+        // Path / Time / Io / Env / Process use C ABI Specs and/or NativeFn
+        // module objects (`adesh_std_*_module`). Inlining `.adesh` class sources
+        // here made namespace calls emit bare imports / JIT-only helpers and
+        // broke Phase 19.7 AOT links (and Env→Path.new after Path stopped
+        // embedding). Class-heavy APIs can still be pulled in via file imports.
         NativeStdlibModule::System => {
             Some(("std:System", include_str!("../../stdlib/System.adesh")))
         }
@@ -975,11 +974,13 @@ fn stdlib_call_spec(
             args: &[],
             ret: R::Float,
         }),
-        (NativeStdlibModule::Time, "now_ms" | "now") => Some(StdlibCallSpec {
-            symbol: "adesh_std_time_now_ms",
-            args: &[],
-            ret: R::Int,
-        }),
+        (NativeStdlibModule::Time, "now_ms" | "now" | "epochMillis" | "epoch") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_std_time_now_ms",
+                args: &[],
+                ret: R::Int,
+            })
+        }
         // std::fs
         (NativeStdlibModule::Fs, "read" | "read_text" | "readText") => Some(StdlibCallSpec {
             symbol: "adesh_std_fs_read",

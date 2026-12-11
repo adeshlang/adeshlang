@@ -1382,6 +1382,22 @@ pub extern "C" fn adesh_std_io_module() -> u64 {
     aot_stdlib_ns_module("IO")
 }
 
+pub extern "C" fn adesh_std_path_module() -> u64 {
+    aot_stdlib_ns_module("Path")
+}
+
+pub extern "C" fn adesh_std_env_module() -> u64 {
+    aot_stdlib_ns_module("Env")
+}
+
+pub extern "C" fn adesh_std_process_module() -> u64 {
+    aot_stdlib_ns_module("Process")
+}
+
+pub extern "C" fn adesh_std_time_module() -> u64 {
+    aot_stdlib_ns_module("Time")
+}
+
 /// Call a free function from `create_stdlib()` by name (path_sep, envGet, …).
 pub unsafe extern "C" fn aot_stdlib_builtin_call(
     name_handle: u64,

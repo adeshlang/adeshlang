@@ -3,16 +3,38 @@
 //! Provides native cross-platform process creation, stream piping, lifecycle
 //! tracking, process information, signal handling, and pipeline support.
 
-use crate::parsing::ast::{BuiltinEnv, Value};
+use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
 use once_cell::sync::Lazy;
 use rustc_hash::FxHashMap as HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn builtin_process_id(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
+    Ok(Value::Number(std::process::id() as f64))
+}
+
+/// Shared NativeFn module for `import Process` / Cranelift stdlib lookup.
+pub fn build_process_module_object() -> Value {
+    let mut methods = HashMap::default();
+    methods.insert(
+        "processId".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_process_id))),
+    );
+    methods.insert(
+        "pid".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_process_id))),
+    );
+    methods.insert(
+        "info".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_process_get_info))),
+    );
+    Value::Object(Arc::new(methods))
+}
 
 static NEXT_HANDLE_ID: AtomicI64 = AtomicI64::new(1);
 
@@ -33,6 +55,24 @@ static PROCESS_TABLE: Lazy<Mutex<HashMap<i64, ProcessState>>> =
     Lazy::new(|| Mutex::new(HashMap::default()));
 
 pub fn register(registry: &mut BuiltinRegistry) {
+    registry.register(
+        "Process",
+        "system",
+        "Process namespace for identity helpers",
+        |_env, _args| Ok(build_process_module_object()),
+    );
+    registry.register(
+        "Process.processId",
+        "system",
+        "Current process id",
+        builtin_process_id,
+    );
+    registry.register(
+        "Process.pid",
+        "system",
+        "Current process id",
+        builtin_process_id,
+    );
     registry.register(
         "processSpawn",
         "system",
