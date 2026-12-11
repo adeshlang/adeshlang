@@ -4303,8 +4303,8 @@ pub unsafe extern "C" fn aot_call_indirect(
         let count = (argc as usize).min(3);
         let raw = [a0, a1, a2];
         let mut args = Vec::with_capacity(count);
-        for i in 0..count {
-            args.push(raw[i] as i64);
+        for &item in raw.iter().take(count) {
+            args.push(item as i64);
         }
         if let Some(RuntimeValue::Function(fp)) = aot_get_value(callee) {
             return native_abi::call_callable(fp, &args);
