@@ -9,10 +9,10 @@
 | Status | Count |
 |---|---:|
 | BACKEND_IDENTITY_FAILURE | 48 |
-| EXIT_MISMATCH | 85 |
+| EXIT_MISMATCH | 84 |
 | PASS | 37 |
 | PASS_VISIBLE | 2 |
-| STDOUT_MISMATCH | 92 |
+| STDOUT_MISMATCH | 93 |
 | TIMEOUT | 3 |
 
 ## By suspected subsystem
@@ -20,12 +20,12 @@
 | Subsystem | Count |
 |---|---:|
 | stdout_formatting_or_eval_order | 76 |
-| jit_runtime | 56 |
+| jit_runtime | 59 |
 | uncategorized | 56 |
 | memory_safety/ownership | 40 |
-| stdlib_dispatch | 11 |
 | type_system | 8 |
 | parser | 8 |
+| stdlib_dispatch | 8 |
 | json | 5 |
 | frontend_or_identity | 4 |
 | timeout_or_hang | 3 |
@@ -65,13 +65,13 @@ BACKEND_IDENTITY_FAILURE || interpreter:exit=1:id=True:t=False:error: struct dec
 ### Cluster 3 — size 2 — `EXIT_MISMATCH`
 
 Samples:
-- `examples/parallel/matrix_parallel.adesh`
+- `examples/01_Basics/loops.adesh`
 - `examples/parallel/parallel_for.adesh`
 
 Signature (truncated):
 
 ```
-EXIT_MISMATCH || interpreter:exit=0:id=True:t=False: || cranelift-njit:exit=1:id=True:t=False:[engine] Cranelift Native JIT Native JIT error: unhandled runtime exception: unsupported stdlib builtin 'workers' || adesh-njit:exit=1:id=True:t=False:[engine] Adesh Native JIT Native JIT error: Native HIR lowering error: NativeLoweringError { target: "x86_64-linux-gnu", diagnostics: ["in `main`: import o
+EXIT_MISMATCH || interpreter:exit=0:id=True:t=False: || cranelift-njit:exit=1:id=True:t=False:[engine] Cranelift Native JIT Native JIT error: unhandled runtime exception: expected function, got "string" || adesh-njit:exit=0:id=True:t=False:[engine] Adesh Native JIT
 ```
 
 ### Cluster 4 — size 2 — `EXIT_MISMATCH`
