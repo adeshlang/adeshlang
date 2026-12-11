@@ -4847,6 +4847,32 @@ pub extern "C" fn jit_call_builtin(
                         }
                     }
                 }
+                // Factory namespaces (Parallel.*, …) are not flat registry
+                // entries — route through the shared stdlib dispatcher.
+                // Note: Parallel.forEach(lambda) still needs closure ABI work on
+                // Cranelift; Adesh NJIT uses aot_parallel_for_each directly.
+                if name.contains('.') {
+                    let res =
+                        crate::backends::common::builtins::stdlib_bridge::dispatch_stdlib_builtin(
+                            &name, &args,
+                        );
+                    if crate::backends::common::builtins::CURRENT_EXCEPTION
+                        .with(|exc| exc.borrow().is_some())
+                    {
+                        if let Some(msg) = crate::backends::common::builtins::CURRENT_EXCEPTION
+                            .with(|exc| {
+                                exc.borrow_mut().take().and_then(|v| match v {
+                                    RuntimeValue::String(s) => Some(s),
+                                    _ => None,
+                                })
+                            })
+                        {
+                            set_pending_exception(msg);
+                        }
+                        return store_value(RuntimeValue::Null);
+                    }
+                    return store_value(res);
+                }
                 set_pending_exception(format!(
                     "unsupported runtime builtin '{}' in Cranelift JIT",
                     name

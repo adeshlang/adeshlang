@@ -647,5 +647,11 @@ pub(super) fn is_namespace(name: &str) -> bool {
             | "io"
             | "HTTP"
             | "http"
+            | "Parallel"
+            | "parallel"
+            | "Collections"
+            | "collections"
+            | "Simd"
+            | "simd"
     )
 }

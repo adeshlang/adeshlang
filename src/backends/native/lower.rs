@@ -414,6 +414,7 @@ pub enum NativeStdlibModule {
     Compression,
     Crypto,
     System,
+    Parallel,
 }
 
 fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
@@ -443,6 +444,7 @@ fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
         NativeStdlibModule::Env => Some("adesh_std_env_module"),
         NativeStdlibModule::Process => Some("adesh_std_process_module"),
         NativeStdlibModule::Time => Some("adesh_std_time_module"),
+        NativeStdlibModule::Parallel => Some("adesh_std_parallel_module"),
         _ => None,
     }
 }
@@ -465,6 +467,7 @@ fn stdlib_module_keeps_boxed_results(m: NativeStdlibModule) -> bool {
             | NativeStdlibModule::Thread
             | NativeStdlibModule::Collections
             | NativeStdlibModule::Io
+            | NativeStdlibModule::Parallel
     )
 }
 
@@ -676,6 +679,9 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         }
         "system" if has_std_prefix || path == "System" || path == "system" => {
             Some(NativeStdlibModule::System)
+        }
+        "parallel" if has_std_prefix || path == "Parallel" || path == "parallel" => {
+            Some(NativeStdlibModule::Parallel)
         }
         _ => None,
     };

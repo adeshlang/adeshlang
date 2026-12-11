@@ -199,6 +199,42 @@ pub fn dispatch_stdlib_builtin(name: &str, args: &[RuntimeValue]) -> RuntimeValu
                 RuntimeValue::Null
             }
         }
+    } else if let Some((ns, method)) = name.split_once('.') {
+        // Factory namespaces (Parallel, Collections, …) register a module
+        // object, not flat `Ns.method` entries. Resolve via the factory.
+        let mut env = NoopEnv;
+        let factory = stdlib.get(ns).or_else(|| {
+            let titled = title_case_namespace(ns);
+            stdlib
+                .get(titled.as_str())
+                .or_else(|| stdlib.get(&ns.to_lowercase()))
+        });
+        if let Some(init) = factory {
+            match init(&mut env, vec![]) {
+                Ok(Value::Object(map)) => {
+                    if let Some(Value::Function(native)) = map.get(method) {
+                        let ast_args: Vec<Value> =
+                            args.iter().map(runtime_val_to_ast_val).collect();
+                        return match native.0(&mut env, ast_args) {
+                            Ok(ret) => ast_val_to_runtime_val(&ret),
+                            Err(e) => {
+                                super::CURRENT_EXCEPTION.with(|exc| {
+                                    *exc.borrow_mut() = Some(RuntimeValue::String(e));
+                                });
+                                RuntimeValue::Null
+                            }
+                        };
+                    }
+                }
+                Ok(_) | Err(_) => {}
+            }
+        }
+        super::CURRENT_EXCEPTION.with(|exc| {
+            *exc.borrow_mut() = Some(RuntimeValue::String(format!(
+                "unsupported stdlib builtin '{name}'"
+            )));
+        });
+        RuntimeValue::Null
     } else {
         super::CURRENT_EXCEPTION.with(|exc| {
             *exc.borrow_mut() = Some(RuntimeValue::String(format!(

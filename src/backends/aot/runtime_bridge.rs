@@ -1398,6 +1398,10 @@ pub extern "C" fn adesh_std_time_module() -> u64 {
     aot_stdlib_ns_module("Time")
 }
 
+pub extern "C" fn adesh_std_parallel_module() -> u64 {
+    aot_stdlib_ns_module("Parallel")
+}
+
 /// Call a free function from `create_stdlib()` by name (path_sep, envGet, …).
 pub unsafe extern "C" fn aot_stdlib_builtin_call(
     name_handle: u64,

@@ -444,6 +444,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::adesh_std_time_module as *const u8,
         );
         symbols.insert(
+            "adesh_std_parallel_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_parallel_module as *const u8,
+        );
+        symbols.insert(
             "aot_stdlib_builtin_call".to_string(),
             crate::backends::aot::runtime_bridge::aot_stdlib_builtin_call as *const u8,
         );

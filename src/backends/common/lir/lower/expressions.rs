@@ -309,6 +309,9 @@ fn normalize_stdlib_namespace(path: &str) -> Option<String> {
             "http" => "HTTP".to_string(),
             "path" => "Path".to_string(),
             "fs" => "fs".to_string(),
+            "parallel" => "Parallel".to_string(),
+            "collections" => "Collections".to_string(),
+            "simd" => "Simd".to_string(),
             other => other.to_string(),
         })
     } else {

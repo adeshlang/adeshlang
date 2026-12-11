@@ -1051,8 +1051,14 @@ fn as_u64(v: &Value, name: &str) -> Result<u64, String> {
         Value::F32(f) => Ok(*f as u64),
         Value::I64(i) => Ok(*i as u64),
         Value::I32(i) => Ok(*i as u64),
+        Value::I16(i) => Ok(*i as u64),
+        Value::I8(i) => Ok(*i as u64),
+        Value::I128(i) => Ok(*i as u64),
         Value::U64(u) => Ok(*u),
         Value::U32(u) => Ok(*u as u64),
+        Value::U16(u) => Ok(*u as u64),
+        Value::U8(u) => Ok(*u as u64),
+        Value::U128(u) => Ok(*u as u64),
         _ => Err(format!(
             "Parallel: {} must be a positive number (got {:?})",
             name, v
@@ -1067,8 +1073,14 @@ fn as_i64(v: &Value, name: &str) -> Result<i64, String> {
         Value::F32(f) => Ok(*f as i64),
         Value::I64(i) => Ok(*i),
         Value::I32(i) => Ok(*i as i64),
+        Value::I16(i) => Ok(*i as i64),
+        Value::I8(i) => Ok(*i as i64),
+        Value::I128(i) => Ok(*i as i64),
         Value::U64(u) => Ok(*u as i64),
         Value::U32(u) => Ok(*u as i64),
+        Value::U16(u) => Ok(*u as i64),
+        Value::U8(u) => Ok(*u as i64),
+        Value::U128(u) => Ok(*u as i64),
         _ => Err(format!(
             "Parallel: {} must be an integer number (got {:?})",
             name, v
