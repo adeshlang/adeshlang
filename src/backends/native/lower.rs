@@ -10663,6 +10663,34 @@ impl<'a> FunctionLoweringContext<'a> {
                         return reg;
                     }
                 }
+                // Match LIR/interpreter: `expr.mock(values)` seeds the input
+                // playback queue, then evaluates `expr` (which consumes mocks).
+                // `input.mock(...)` alone only seeds and returns null.
+                if method_name == "mock" || method_name == "play" {
+                    let is_ns = matches!(
+                        target.as_ref(),
+                        HirExpr::LoadVar(v) if v == "input" || v == "Input"
+                    );
+                    let mock_arg = if let Some(a) = args.first() {
+                        self.lower_to_handle(a)
+                    } else {
+                        let zero = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+                            src: MachineOperand::Immediate(0),
+                        });
+                        zero
+                    };
+                    self.emit_call_with_args("aot_input_mock", &[mock_arg]);
+                    if is_ns {
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Immediate(0),
+                        });
+                        return out_reg;
+                    }
+                    return self.lower_expression(target);
+                }
                 if let HirExpr::LoadVar(name) = &**target {
                     // Interpreter-seeded `std` bit-intrinsic namespace.
                     if matches!(name.as_str(), "std" | "Std" | "STD") {
@@ -10762,6 +10790,53 @@ impl<'a> FunctionLoweringContext<'a> {
                             &handles,
                             false,
                         );
+                    }
+                    // `input` / `Input` is a bare global namespace (select/pin/confirm/…).
+                    // Do not LoadVar it — that used to abort with undefined variable.
+                    // Match Cranelift's dedicated `aot_input_*` ABI (not create_stdlib).
+                    if name == "input" || name == "Input" {
+                        let (aot_fn, arity) = match method_name.as_str() {
+                            "mock" | "play" => ("aot_input_mock", 1usize),
+                            "confirm" => ("aot_input_confirm", 2),
+                            "password" => ("aot_input_password", 2),
+                            "select" => ("aot_input_select", 3),
+                            "selectEnum" => ("aot_input_select_enum", 2),
+                            "selectKey" => ("aot_input_select_key", 2),
+                            "checkbox" => ("aot_input_checkbox", 3),
+                            "radio" => ("aot_input_radio", 3),
+                            "fuzzy" => ("aot_input_fuzzy", 2),
+                            "slider" => ("aot_input_slider", 5),
+                            "tree" => ("aot_input_tree", 3),
+                            "table" => ("aot_input_table", 4),
+                            "datepicker" => ("aot_input_datepicker", 2),
+                            "datetime" | "datetimepicker" => ("aot_input_datetime", 2),
+                            "timepicker" => ("aot_input_timepicker", 2),
+                            "color" => ("aot_input_color", 2),
+                            "pin" => ("aot_input_pin", 3),
+                            "diff" => ("aot_input_diff", 3),
+                            "hotkey" => ("aot_input_hotkey", 2),
+                            "form" => ("aot_input_form", 2),
+                            _ => ("aot_input_mock", 1),
+                        };
+                        let mut handles: Vec<_> =
+                            args.iter().map(|a| self.lower_to_handle(a)).collect();
+                        while handles.len() < arity {
+                            let zero = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+                                src: MachineOperand::Immediate(0),
+                            });
+                            handles.push(zero);
+                        }
+                        handles.truncate(arity);
+                        self.emit_call_with_args(aot_fn, &handles);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
                     }
                     if name == "Date" && method_name == "now" {
                         self.emit_call_with_args("aot_date_now", &[]);

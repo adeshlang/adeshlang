@@ -1352,6 +1352,8 @@ pub(crate) fn handle_call_builtin(
                 "confirm" => "aot_input_confirm",
                 "password" => "aot_input_password",
                 "select" => "aot_input_select",
+                "selectEnum" => "aot_input_select_enum",
+                "selectKey" => "aot_input_select_key",
                 "checkbox" => "aot_input_checkbox",
                 "radio" => "aot_input_radio",
                 "fuzzy" => "aot_input_fuzzy",
@@ -1395,7 +1397,7 @@ pub(crate) fn handle_call_builtin(
                 "table" => 4,
                 "checkbox" | "radio" | "select" | "diff" | "tree" | "pin" => 3,
                 "confirm" | "password" | "fuzzy" | "datepicker" | "datetime" | "datetimepicker"
-                | "timepicker" | "color" | "hotkey" | "form" => 2,
+                | "timepicker" | "color" | "hotkey" | "form" | "selectEnum" | "selectKey" => 2,
                 _ => 1, // mock
             };
 

@@ -103,6 +103,86 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_input_mock as *const u8,
         );
         symbols.insert(
+            "aot_input_confirm".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_confirm as *const u8,
+        );
+        symbols.insert(
+            "aot_input_password".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_password as *const u8,
+        );
+        symbols.insert(
+            "aot_input_select".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_select as *const u8,
+        );
+        symbols.insert(
+            "aot_input_select_enum".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_select_enum as *const u8,
+        );
+        symbols.insert(
+            "aot_input_select_key".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_select_key as *const u8,
+        );
+        symbols.insert(
+            "aot_input_checkbox".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_checkbox as *const u8,
+        );
+        symbols.insert(
+            "aot_input_radio".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_radio as *const u8,
+        );
+        symbols.insert(
+            "aot_input_fuzzy".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_fuzzy as *const u8,
+        );
+        symbols.insert(
+            "aot_input_slider".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_slider as *const u8,
+        );
+        symbols.insert(
+            "aot_input_tree".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_tree as *const u8,
+        );
+        symbols.insert(
+            "aot_input_table".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_table as *const u8,
+        );
+        symbols.insert(
+            "aot_input_datepicker".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_datepicker as *const u8,
+        );
+        symbols.insert(
+            "aot_input_datetime".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_datetime as *const u8,
+        );
+        symbols.insert(
+            "aot_input_timepicker".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_timepicker as *const u8,
+        );
+        symbols.insert(
+            "aot_input_color".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_color as *const u8,
+        );
+        symbols.insert(
+            "aot_input_pin".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_pin as *const u8,
+        );
+        symbols.insert(
+            "aot_input_diff".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_diff as *const u8,
+        );
+        symbols.insert(
+            "aot_input_hotkey".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_hotkey as *const u8,
+        );
+        symbols.insert(
+            "aot_input_form".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_form as *const u8,
+        );
+        symbols.insert(
+            "aot_input_method".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_method as *const u8,
+        );
+        symbols.insert(
             "aot_string_concat_cstr".to_string(),
             jit_aot_string_concat_cstr as *const u8,
         );
