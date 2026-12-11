@@ -6751,6 +6751,48 @@ impl<'a> FunctionLoweringContext<'a> {
         out
     }
 
+    /// Reinterpret IEEE float bits held in a GPR as an FP vreg (movq → XMM).
+    /// Used after `aot_get_index_i64_unboxed` so `aot_print_f64` / FAdd see an
+    /// XMM operand instead of a GPR (SysV would otherwise pass bits in rdi).
+    fn bitcast_gpr_bits_to_fp(&mut self, vreg: VirtualRegister) -> VirtualRegister {
+        if self.func.vreg_class(vreg) == RegisterClass::Float {
+            return vreg;
+        }
+        let fp = self.func.alloc_fp_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(fp)),
+            src: MachineOperand::Register(MachineRegister::Virtual(vreg)),
+        });
+        fp
+    }
+
+    /// When `container[index]` yields a float element, unboxed payload is IEEE
+    /// bits in a GPR — promote to an FP vreg so typed float ABI/ops work.
+    fn maybe_bitcast_index_float_result(
+        &mut self,
+        target: &HirExpr,
+        index_expr: &HirExpr,
+        out_reg: VirtualRegister,
+    ) -> VirtualRegister {
+        let elem_ty = match self.infer_expr_type(target) {
+            Some(HirType::Array(elem, _)) => Some(*elem),
+            Some(HirType::Tuple(elems)) => tuple_elem_type_at(&elems, index_expr),
+            Some(HirType::Borrow(inner, _))
+            | Some(HirType::BorrowImmut(inner))
+            | Some(HirType::BorrowMut(inner)) => match *inner {
+                HirType::Array(elem, _) => Some(*elem),
+                HirType::Tuple(elems) => tuple_elem_type_at(&elems, index_expr),
+                other => Some(other),
+            },
+            other => other,
+        };
+        if is_float_type(elem_ty.as_ref()) {
+            self.bitcast_gpr_bits_to_fp(out_reg)
+        } else {
+            out_reg
+        }
+    }
+
     /// Call a float boxing helper (`aot_make_f32`/`aot_make_f64`). Both take a
     /// C `f64`, which the ABI passes in an FP register, so the value must be
     /// in an FP vreg holding double precision. `single` marks a source that
@@ -6759,12 +6801,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let fp = if self.func.vreg_class(vreg) == RegisterClass::Float {
             vreg
         } else {
-            let fp = self.func.alloc_fp_vreg();
-            self.emit(MachineInstruction::Move {
-                dst: MachineOperand::Register(MachineRegister::Virtual(fp)),
-                src: MachineOperand::Register(MachineRegister::Virtual(vreg)),
-            });
-            fp
+            self.bitcast_gpr_bits_to_fp(vreg)
         };
         let fp = if single {
             let wide = self.func.alloc_fp_vreg();
@@ -10678,7 +10715,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             0,
                         ))),
                     });
-                    out_reg
+                    self.maybe_bitcast_index_float_result(target, index_expr, out_reg)
                 } else {
                     let index_handle = self.lower_to_handle(index_expr);
 
@@ -10698,7 +10735,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             0,
                         ))),
                     });
-                    out_reg
+                    self.maybe_bitcast_index_float_result(target, index_expr, out_reg)
                 }
             }
             HirExpr::SetMember(target, field_name, val_expr) => {
@@ -13479,7 +13516,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                     printable_args.push(("aot_print_cstr", string_reg));
                                 } else {
                                     let ty = self.infer_expr_type(arg);
-                                    let value_reg = self.lower_expression(arg);
+                                    let mut value_reg = self.lower_expression(arg);
                                     let print_fn = match ty {
                                         Some(HirType::Bool) => "aot_print_bool",
                                         Some(HirType::F32) => "aot_print_f32",
@@ -13534,6 +13571,14 @@ impl<'a> FunctionLoweringContext<'a> {
                                         _ if self.is_word32_target() => "aot_print_i32_narrow",
                                         _ => "aot_print_i64",
                                     };
+                                    // Float print helpers take SysV XMM args; Index
+                                    // unbox leaves IEEE bits in a GPR — bitcast.
+                                    if matches!(
+                                        print_fn,
+                                        "aot_print_f32" | "aot_print_f64" | "aot_print_f64_narrow"
+                                    ) {
+                                        value_reg = self.bitcast_gpr_bits_to_fp(value_reg);
+                                    }
                                     printable_args.push((print_fn, value_reg));
                                 }
                             }

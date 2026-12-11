@@ -2313,7 +2313,9 @@ pub extern "C" fn aot_make_f32(value: f64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_make_f64(value: f64) -> u64 {
-    aot_store_value(RuntimeValue::Float(value))
+    // Match interpreter dotted-literal tagging (`Value::F64` → typeof "f64").
+    // `RuntimeValue::Float` collapses integer-valued floats in `runtime_type`.
+    aot_store_value(RuntimeValue::F64(value))
 }
 
 #[unsafe(no_mangle)]

@@ -1813,7 +1813,9 @@ pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
         let h = aot_store_value(RuntimeValue::Int(idx));
         let boxed = unsafe { adesh_runtime::aot_get_index(container_handle, h) };
-        return aot_unbox(boxed);
+        // Use bit-unbox for floats (not `aot_unbox`, which leaves Float/F64 as
+        // handle words that typed FP print/ALU misread as denormals).
+        return unbox_or_store(unpack_aot_arg(boxed));
     }
     if idx >= 0 {
         // Clone the element out first — never call `aot_store_value` while
@@ -2199,9 +2201,13 @@ pub extern "C" fn aot_make_f32(value: f64) -> u64 {
     aot_store_value(RuntimeValue::F32(value as f32))
 }
 
-/// Create a float value (f64)
+/// Create a float value (f64).
+///
+/// Box as `F64`, not `Float`: interpreter/`typeof` treat dotted literals as
+/// `f64`, while `Float` (legacy `Number`) collapses integer-valued floats to
+/// `u8`/`u16`/… and breaks three-engine typeof parity (`1.0` → `u8`).
 pub extern "C" fn aot_make_f64(value: f64) -> u64 {
-    aot_store_value(RuntimeValue::Float(value))
+    aot_store_value(RuntimeValue::F64(value))
 }
 
 /// Create a boolean value
@@ -3335,7 +3341,7 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
         match rv {
             RuntimeValue::String(s) => s.clone(),
             RuntimeValue::Int(n) => n.to_string(),
-            RuntimeValue::Float(f) => f.to_string(),
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_string(),
             RuntimeValue::Bool(b) => b.to_string(),
             other => {
                 let ast = runtime_value_to_ast_value(other);
@@ -3353,9 +3359,14 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
         }
         (_, RuntimeValue::String(b)) => RuntimeValue::String(format!("{}{}", val_to_str(&left), b)),
         (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(a + b),
-        (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::Float(a + b),
-        (RuntimeValue::Int(a), RuntimeValue::Float(b)) => RuntimeValue::Float(*a as f64 + b),
-        (RuntimeValue::Float(a), RuntimeValue::Int(b)) => RuntimeValue::Float(a + *b as f64),
+        (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::F64(a + b),
+        (RuntimeValue::F64(a), RuntimeValue::F64(b)) => RuntimeValue::F64(a + b),
+        (RuntimeValue::Float(a), RuntimeValue::F64(b))
+        | (RuntimeValue::F64(a), RuntimeValue::Float(b)) => RuntimeValue::F64(a + b),
+        (RuntimeValue::Int(a), RuntimeValue::Float(b))
+        | (RuntimeValue::Int(a), RuntimeValue::F64(b)) => RuntimeValue::F64(*a as f64 + b),
+        (RuntimeValue::Float(a), RuntimeValue::Int(b))
+        | (RuntimeValue::F64(a), RuntimeValue::Int(b)) => RuntimeValue::F64(a + *b as f64),
         _ => RuntimeValue::String(format!("{}{}", val_to_str(&left), val_to_str(&right))),
     };
     aot_store_value(res)
