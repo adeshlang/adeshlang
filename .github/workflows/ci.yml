@@ -16,6 +16,8 @@ env:
   ADESH_REPO: adeshlang/adeshlang
   CARGO_INCREMENTAL: "0"
   RUST_TOOLCHAIN: "1.100.1"
+  # Keep in sync with `.github/workflows/ci-cache.yml` (ubuntu-pr-gate prime).
+  RUST_CACHE_PREFIX: "adesh-ci-v2"
 
 permissions:
   contents: read
@@ -60,14 +62,19 @@ jobs:
           echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
-      # Shared with workspace-gate so PR re-runs reuse the same Ubuntu target/registry.
+      # Shared with workspace-gate + ci-cache.yml prime so PR re-runs stay warm.
+      # Prefer completing `CI Cache Prime` on the PR branch before relying on a
+      # warm Light/Workspace run; cancel-in-progress on this workflow can skip
+      # the rust-cache save if a newer push lands mid-job.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
         with:
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
           shared-key: ubuntu-pr-gate
           cache-all-crates: "true"
           cache-on-failure: "true"
           cache-targets: "true"
+          save-if: "true"
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -168,14 +175,16 @@ jobs:
           echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
-      # Shared with light-gate (same host / lockfile / overlapping crates).
+      # Shared with light-gate + ci-cache.yml (same host / lockfile / crates).
       - name: Cache Cargo
         uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
         with:
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
           shared-key: ubuntu-pr-gate
           cache-all-crates: "true"
           cache-on-failure: "true"
           cache-targets: "true"
+          save-if: "true"
 
       - name: Workspace compile
         run: cargo check --workspace
