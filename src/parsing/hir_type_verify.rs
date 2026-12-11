@@ -1343,7 +1343,7 @@ pub fn types_compatible(expected: &HirType, actual: &HirType) -> bool {
     match (classify_hir_type(expected), classify_hir_type(actual)) {
         // Signed/unsigned integers can initialize fixed-width integer slots from unsuffixed Int literals.
         (HirTypeClass::SignedInt(_), HirTypeClass::SignedInt(_))
-        | (HirTypeClass::UnsignedInt(_), HirTypeClass::SignedInt(32))
+        | (HirTypeClass::UnsignedInt(_), HirTypeClass::SignedInt(_))
         | (HirTypeClass::UnsignedInt(_), HirTypeClass::UnsignedInt(_)) => true,
         // Floats accept float or integer promotions in gradual AdeshLang typing.
         (HirTypeClass::Float(_), HirTypeClass::Float(_))

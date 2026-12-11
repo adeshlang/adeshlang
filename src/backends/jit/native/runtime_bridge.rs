@@ -345,11 +345,11 @@ pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
         RuntimeValue::U32(u) => u as u64,
         RuntimeValue::U16(u) => u as u64,
         RuntimeValue::U8(u) => u as u64,
-        // Keep Bool/Null/String as handles so `print` / `typeof` stay correct;
-        // numeric unboxing is what dict/array index arithmetic needs.
+        // Keep Bool/Null/String/Float as handles so `print` / `typeof` /
+        // `vec[i] + vec[j]` stay correct. Unboxing floats to raw IEEE bits made
+        // Cranelift treat `1.0` as the integer `4607182418800017408`.
+        // Integer unboxing is what dict/array index arithmetic needs.
         RuntimeValue::Char(c) => c as u64,
-        RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
-        RuntimeValue::F32(f) => f.to_bits() as u64,
         other => store_value(other),
     }
 }
@@ -3139,10 +3139,30 @@ pub extern "C" fn jit_args_index_of(val_handle: u64) -> i64 {
     -1
 }
 
+fn is_arrayish_runtime_value(v: &RuntimeValue) -> bool {
+    matches!(
+        v,
+        RuntimeValue::Array(_)
+            | RuntimeValue::DynArray { .. }
+            | RuntimeValue::RawArray(_, _)
+            | RuntimeValue::Tuple(_)
+    )
+}
+
 /// jit_str_concat_typed(a, a_type, b, b_type) - Concatenate two values as strings with type info
 /// Type tags: 0=int, 1=float, 2=string/ptr, 3=bool, 4=handle
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_str_concat_typed(a: u64, a_type: i64, b: u64, b_type: i64) -> u64 {
+    // LIR routes untyped/`Ptr` `+` through str_concat; arrays must still concat
+    // like the interpreter (`[] + [x]` → `[x]`), not stringify.
+    let left = unpack_jit_arg(a);
+    let right = unpack_jit_arg(b);
+    if is_arrayish_runtime_value(&left) || is_arrayish_runtime_value(&right) {
+        return store_value(
+            crate::backends::common::builtins::arrays::runtime_array_concat(&[left, right]),
+        );
+    }
+
     let str_a = get_string_val_typed(a, a_type);
     let str_b = get_string_val_typed(b, b_type);
 

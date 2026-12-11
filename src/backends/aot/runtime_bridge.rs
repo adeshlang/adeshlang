@@ -1797,6 +1797,8 @@ fn unbox_or_store(val: RuntimeValue) -> u64 {
         RuntimeValue::I16(n) => n as u64,
         RuntimeValue::I32(n) => n as u64,
         RuntimeValue::Char(c) => c as u64,
+        RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
+        RuntimeValue::F32(f) => f.to_bits() as u64,
         other => aot_store_value(other),
     }
 }
@@ -1831,6 +1833,10 @@ pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i
                 RuntimeValue::I16(n) => UnboxOrOwned::Raw(*n as u64),
                 RuntimeValue::I32(n) => UnboxOrOwned::Raw(*n as u64),
                 RuntimeValue::Char(c) => UnboxOrOwned::Raw(*c as u64),
+                // Typed float Index paths (`aot_print_f64` / machine FAdd) expect
+                // IEEE bits in a register, not a heap handle word.
+                RuntimeValue::Float(f) | RuntimeValue::F64(f) => UnboxOrOwned::Raw(f.to_bits()),
+                RuntimeValue::F32(f) => UnboxOrOwned::Raw(f.to_bits() as u64),
                 other => UnboxOrOwned::Owned(other.clone()),
             })
         })
@@ -2219,8 +2225,11 @@ pub unsafe extern "C" fn aot_make_tuple(args_ptr: *const u64, arg_count: usize) 
     }
     let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
     let mut arr = Vec::with_capacity(arg_count);
+    // Match `aot_make_array`: untyped/raw integer params arrive as immediates,
+    // not store handles. `aot_resolve_value` mapped those to Null and broke
+    // `return (first, second)` for generic helpers.
     for &handle in args {
-        arr.push(aot_resolve_value(handle));
+        arr.push(unpack_aot_arg(handle));
     }
     aot_store_value(RuntimeValue::Tuple(arr))
 }
@@ -2233,7 +2242,7 @@ pub unsafe extern "C" fn aot_make_set(args_ptr: *const u64, arg_count: usize) ->
     let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
     let mut arr = Vec::with_capacity(arg_count);
     for &handle in args {
-        arr.push(aot_resolve_value(handle));
+        arr.push(unpack_aot_arg(handle));
     }
     aot_store_value(RuntimeValue::Set(arr))
 }
@@ -3309,6 +3318,15 @@ pub extern "C" fn aot_input_method(
 pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
     let left = unpack_aot_arg(left_handle);
     let right = unpack_aot_arg(right_handle);
+    let is_arrayish = |v: &RuntimeValue| {
+        matches!(
+            v,
+            RuntimeValue::Array(_)
+                | RuntimeValue::DynArray { .. }
+                | RuntimeValue::RawArray(_, _)
+                | RuntimeValue::Tuple(_)
+        )
+    };
     let val_to_str = |rv: &RuntimeValue| -> String {
         match rv {
             RuntimeValue::String(s) => s.clone(),
@@ -3322,6 +3340,10 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
         }
     };
     let res = match (&left, &right) {
+        // Interpreter parity: `arr + arr` concatenates, it does not stringify.
+        _ if is_arrayish(&left) || is_arrayish(&right) => {
+            crate::backends::common::builtins::arrays::runtime_array_concat(&[left, right])
+        }
         (RuntimeValue::String(a), _) => {
             RuntimeValue::String(format!("{}{}", a, val_to_str(&right)))
         }
@@ -3339,6 +3361,20 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
 pub extern "C" fn aot_string_concat(left_handle: u64, right_handle: u64) -> u64 {
     let left_val = unpack_aot_arg(left_handle);
     let right_val = unpack_aot_arg(right_handle);
+    let is_arrayish = |v: &RuntimeValue| {
+        matches!(
+            v,
+            RuntimeValue::Array(_)
+                | RuntimeValue::DynArray { .. }
+                | RuntimeValue::RawArray(_, _)
+                | RuntimeValue::Tuple(_)
+        )
+    };
+    if is_arrayish(&left_val) || is_arrayish(&right_val) {
+        return aot_store_value(
+            crate::backends::common::builtins::arrays::runtime_array_concat(&[left_val, right_val]),
+        );
+    }
 
     let val_to_str = |rv: &RuntimeValue| -> String {
         match rv {

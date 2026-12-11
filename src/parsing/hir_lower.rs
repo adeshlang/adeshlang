@@ -1657,6 +1657,50 @@ pub(crate) fn type_from_annotation(ann: &str) -> HirType {
                 HirType::Class(ann.to_string())
             }
         }
+        _ if ann.starts_with('(') && ann.ends_with(')') => {
+            // Tuple type: `(u8, i32, f64, string)` / `()`.
+            let inner = &ann[1..ann.len() - 1].trim();
+            if inner.is_empty() {
+                HirType::Tuple(Vec::new())
+            } else {
+                let mut depth_sq = 0i32;
+                let mut depth_angle = 0i32;
+                let mut depth_paren = 0i32;
+                let mut depth_brace = 0i32;
+                let mut parts = Vec::new();
+                let mut last_idx = 0usize;
+                for (i, ch) in inner.char_indices() {
+                    match ch {
+                        '[' => depth_sq += 1,
+                        ']' => depth_sq -= 1,
+                        '<' => depth_angle += 1,
+                        '>' => depth_angle -= 1,
+                        '(' => depth_paren += 1,
+                        ')' => depth_paren -= 1,
+                        '{' => depth_brace += 1,
+                        '}' => depth_brace -= 1,
+                        ',' if depth_sq == 0
+                            && depth_angle == 0
+                            && depth_paren == 0
+                            && depth_brace == 0 =>
+                        {
+                            parts.push(inner[last_idx..i].trim());
+                            last_idx = i + 1;
+                        }
+                        _ => {}
+                    }
+                }
+                if last_idx < inner.len() {
+                    parts.push(inner[last_idx..].trim());
+                }
+                // Single `(T)` is a parenthesized type, not a 1-tuple.
+                if parts.len() == 1 {
+                    type_from_annotation(parts[0])
+                } else {
+                    HirType::Tuple(parts.into_iter().map(type_from_annotation).collect())
+                }
+            }
+        }
         _ if ann.starts_with('[') && ann.ends_with(']') => {
             // Parse [T], [T;N], [T;raw], [T;N;raw] and nested array/matrix forms
             let inner = &ann[1..ann.len() - 1];

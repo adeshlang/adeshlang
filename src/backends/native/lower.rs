@@ -2405,7 +2405,12 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             ))
         }
         HirExpr::ObjectLiteral(_) => Some(HirType::Object),
-        HirExpr::TupleLiteral(elems) => Some(HirType::Tuple(vec![HirType::Any; elems.len()])),
+        HirExpr::TupleLiteral(elems) => Some(HirType::Tuple(
+            elems
+                .iter()
+                .map(|e| infer_hir_expr_type(e).unwrap_or(HirType::Any))
+                .collect(),
+        )),
         HirExpr::SetLiteral(_) => Some(HirType::Set(Box::new(HirType::Any))),
         HirExpr::BinaryOp(lhs, op, rhs) => {
             if matches!(
@@ -2456,9 +2461,9 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             infer_hir_expr_type(inner)
         }
         HirExpr::Cast(_, ty) => Some(ty.clone()),
-        HirExpr::Index(target, _) => match infer_hir_expr_type(target) {
+        HirExpr::Index(target, index) => match infer_hir_expr_type(target) {
             Some(HirType::Array(elem, _)) => Some(*elem),
-            Some(HirType::Tuple(elems)) if !elems.is_empty() => Some(elems[0].clone()),
+            Some(HirType::Tuple(elems)) => tuple_elem_type_at(&elems, index),
             other => other,
         },
         HirExpr::Share(inner) => match infer_hir_expr_type(inner) {
@@ -2569,6 +2574,30 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
         HirExpr::Format(..) => Some(HirType::String),
         _ => None,
     }
+}
+
+/// Element type for `tuple[index]`. Const indexes pick the concrete slot;
+/// dynamic indexes fall back to a common type, else `Any` (keep handle).
+///
+/// Keep `Any` as `Any` — coercing to `Int` re-boxes string/object handles via
+/// `aot_make_int` and corrupts heterogeneous tuples like `(100, "ok")`.
+fn tuple_elem_type_at(elems: &[HirType], index: &HirExpr) -> Option<HirType> {
+    if elems.is_empty() {
+        return Some(HirType::Any);
+    }
+    if let Some(idx) = eval_const_expr(index) {
+        if idx >= 0 {
+            if let Some(ty) = elems.get(idx as usize) {
+                return Some(ty.clone());
+            }
+        }
+        return Some(HirType::Any);
+    }
+    let first = &elems[0];
+    if elems.iter().all(|t| t == first) {
+        return Some(first.clone());
+    }
+    Some(HirType::Any)
 }
 
 fn eval_const_expr(expr: &HirExpr) -> Option<i64> {
@@ -7106,23 +7135,16 @@ impl<'a> FunctionLoweringContext<'a> {
             // scalar after `aot_unbox` (see HirExpr::Index lowering). Without
             // this, `let a = arr[i]` records no type and `a == 16` wraps via
             // `aot_wrap_ptr` → value-eq fails against Int handles.
-            HirExpr::Index(target, _) => match self.infer_expr_type(target) {
+            // Heterogeneous tuples must use the *indexed* element type (or
+            // Any) — assuming elems[0] corrupts `pair[1]` string handles.
+            HirExpr::Index(target, index) => match self.infer_expr_type(target) {
                 Some(HirType::Array(elem, _)) => Some(*elem),
-                Some(HirType::Tuple(elems)) => {
-                    // Prefer a concrete element type; `Tuple` of `Any` still
-                    // yields unboxed ints after `aot_unbox`, so default to Int
-                    // (avoids wrap_ptr / aot_value_add SEGV on `t[0] + 1`).
-                    let first = elems.first().cloned().unwrap_or(HirType::Any);
-                    if matches!(first, HirType::Any) {
-                        Some(HirType::Int)
-                    } else {
-                        Some(first)
-                    }
-                }
+                Some(HirType::Tuple(elems)) => tuple_elem_type_at(&elems, index),
                 Some(HirType::Borrow(inner, _))
                 | Some(HirType::BorrowImmut(inner))
                 | Some(HirType::BorrowMut(inner)) => match *inner {
                     HirType::Array(elem, _) => Some(*elem),
+                    HirType::Tuple(elems) => tuple_elem_type_at(&elems, index),
                     other => Some(other),
                 },
                 other => other.or_else(|| infer_hir_expr_type(expr)),
@@ -8293,19 +8315,16 @@ impl<'a> FunctionLoweringContext<'a> {
                 let value = self.lower_expression(expr);
                 self.wrap_vreg_to_handle(expr, value)
             }
-            HirExpr::Index(target, index_expr) => {
+            HirExpr::Index(target, _) => {
                 if self.is_raw_pointer_expr(target) {
                     return self.lower_expression(expr);
                 }
-                let target_reg = self.lower_expression(target);
-                let index_handle = self.lower_to_handle(index_expr);
-                self.emit_call_with_args("aot_get_index_handle", &[target_reg, index_handle]);
-                let out = self.func.alloc_vreg();
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(out)),
-                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-                });
-                out
+                // Reuse expression lowering (i64_unboxed for int indexes, which
+                // returns raw ints/float bits) then box for handle consumers.
+                // Direct `aot_get_index_handle` skipped DynArray and left float
+                // handle words for `aot_print_f64` to misinterpret.
+                let value = self.lower_expression(expr);
+                self.wrap_vreg_to_handle(expr, value)
             }
             HirExpr::Call(..) | HirExpr::MethodCall(..) => {
                 let value = self.lower_expression(expr);
@@ -10626,21 +10645,24 @@ impl<'a> FunctionLoweringContext<'a> {
                         size: word_bytes,
                     });
                     out_reg
-                } else if !self.scope.enable_native_unwind
-                    && matches!(
-                        self.infer_expr_type(index_expr),
-                        Some(
-                            HirType::Int
-                                | HirType::I64
-                                | HirType::I32
-                                | HirType::I16
-                                | HirType::I8
-                                | HirType::U32
-                                | HirType::U16
-                                | HirType::U8
-                        )
+                } else if matches!(
+                    self.infer_expr_type(index_expr),
+                    Some(
+                        HirType::Int
+                            | HirType::I64
+                            | HirType::I32
+                            | HirType::I16
+                            | HirType::I8
+                            | HirType::U32
+                            | HirType::U16
+                            | HirType::U8
                     )
-                {
+                ) {
+                    // Prefer i64_unboxed even when native unwind is on (debug
+                    // always sets enable_native_unwind). The old aot_get_index
+                    // + aot_unbox path left Float as a handle word, so
+                    // `aot_print_f64` / FAdd reinterpreted handle tags as
+                    // denormals.
                     let idx_reg = self.lower_expression(index_expr);
                     self.emit_call_with_args("aot_get_index_i64_unboxed", &[target_reg, idx_reg]);
                     let out_reg = self.func.alloc_vreg();
