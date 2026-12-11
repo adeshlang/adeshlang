@@ -1811,11 +1811,9 @@ fn unbox_or_store(val: RuntimeValue) -> u64 {
 /// index, avoids cloning the container, and avoids boxing scalar integer results.
 pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
-        let h = aot_store_value(RuntimeValue::Int(idx));
-        let boxed = unsafe { adesh_runtime::aot_get_index(container_handle, h) };
-        // Use bit-unbox for floats (not `aot_unbox`, which leaves Float/F64 as
-        // handle words that typed FP print/ALU misread as denormals).
-        return unbox_or_store(unpack_aot_arg(boxed));
+        // Prefer the runtime export (same symbol AOT-linked binaries resolve)
+        // so float Index payloads stay IEEE bits, not handle tags.
+        return unsafe { adesh_runtime::aot_get_index_i64_unboxed(container_handle, idx) };
     }
     if idx >= 0 {
         // Clone the element out first — never call `aot_store_value` while
@@ -1870,8 +1868,7 @@ pub unsafe extern "C" fn aot_set_index_i64(
     val_handle: u64,
 ) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
-        let h = aot_store_value(RuntimeValue::Int(idx));
-        return unsafe { adesh_runtime::aot_set_index(container_handle, h, val_handle) };
+        return unsafe { adesh_runtime::aot_set_index_i64(container_handle, idx, val_handle) };
     }
     if idx >= 0 {
         let val = unpack_aot_arg(val_handle);

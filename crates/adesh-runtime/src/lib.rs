@@ -3182,6 +3182,63 @@ fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64)
     }
 }
 
+/// Fast-path raw `i64` index read that returns unboxed scalar payloads
+/// (ints / bools / float IEEE bits) for Adesh Native / AOT lowering.
+///
+/// # Safety
+/// `container_handle` is an opaque runtime handle or raw buffer pointer.
+/// Only generated code calls this entry point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
+    ffi_guard(0, || {
+        if idx >= 0
+            && let Some(container) = aot_get_value(container_handle)
+        {
+            let elem = match &container {
+                RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+                    items.get(idx as usize).cloned()
+                }
+                _ => None,
+            };
+            if let Some(e) = elem {
+                return runtime_value_to_raw_or_handle(e);
+            }
+        }
+        let idx_h = aot_store_value(RuntimeValue::Int(idx));
+        let got = aot_get_index_impl(container_handle, idx_h);
+        aot_remove_value(idx_h);
+        // `aot_get_index_impl` already returns raw words for Array/Tuple
+        // scalars (including float bits). For handle-tagged results, unbox.
+        if is_handle_tagged(got) {
+            match aot_get_value(got) {
+                Some(v) => runtime_value_to_raw_or_handle(v),
+                None => 0,
+            }
+        } else {
+            got
+        }
+    })
+}
+
+/// Fast-path raw `i64` index write for Adesh Native / AOT lowering.
+///
+/// # Safety
+/// Handles are opaque ids owned by the runtime slab. Only generated code
+/// calls this entry point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_set_index_i64(
+    container_handle: u64,
+    idx: i64,
+    val_handle: u64,
+) -> u64 {
+    ffi_guard(0, || {
+        let idx_h = aot_store_value(RuntimeValue::Int(idx));
+        let out = aot_set_index_impl(container_handle, idx_h, val_handle);
+        aot_remove_value(idx_h);
+        out
+    })
+}
+
 // ============================================================================
 // ARC / Reference Counting Runtime
 // ============================================================================
@@ -4221,6 +4278,39 @@ pub extern "C" fn aot_array_for_each(arr_handle: u64, callback_fn: u64) -> u64 {
             }
         }
         0
+    })
+}
+
+/// Call a first-class callable for AOT-linked native code: a tagged
+/// `RuntimeValue::Function` handle, a registered native closure fat pointer,
+/// or a raw C-ABI function pointer.
+///
+/// # Safety
+/// `callee` / `a0`..`a2` are opaque ABI words produced by generated code.
+/// Only the native/AOT backends call this entry point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_call_indirect(
+    callee: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    argc: u64,
+) -> u64 {
+    ffi_guard(0, || {
+        if callee == 0 {
+            return 0;
+        }
+        let count = (argc as usize).min(3);
+        let raw = [a0, a1, a2];
+        let mut args = Vec::with_capacity(count);
+        for i in 0..count {
+            args.push(raw[i] as i64);
+        }
+        if let Some(RuntimeValue::Function(fp)) = aot_get_value(callee) {
+            return native_abi::call_callable(fp, &args);
+        }
+        // Native closure fat pointer or raw function address.
+        native_abi::call_callable(callee as usize, &args)
     })
 }
 
@@ -5639,6 +5729,34 @@ mod audit_tests {
             let _ = aot_get_exception(); // clears pending
             aot_free_handle(arr);
             aot_free_handle(bad_idx);
+        });
+    }
+
+    #[test]
+    fn audit_get_index_i64_unboxed_returns_float_bits() {
+        locked(|| {
+            let arr = aot_store_value(RuntimeValue::Array(vec![
+                RuntimeValue::Int(7),
+                RuntimeValue::F64(1.5),
+            ]));
+            let i0 = unsafe { aot_get_index_i64_unboxed(arr, 0) };
+            assert_eq!(i0, 7);
+            let bits = unsafe { aot_get_index_i64_unboxed(arr, 1) };
+            assert_eq!(bits, 1.5f64.to_bits());
+            aot_free_handle(arr);
+        });
+    }
+
+    extern "C" fn audit_indirect_add(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
+        a.wrapping_add(b)
+    }
+
+    #[test]
+    fn audit_call_indirect_raw_fn_ptr() {
+        locked(|| {
+            let fp = audit_indirect_add as *const () as u64;
+            let got = unsafe { aot_call_indirect(fp, 20, 22, 0, 2) };
+            assert_eq!(got, 42);
         });
     }
 
