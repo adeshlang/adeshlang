@@ -192,6 +192,10 @@ fn build_stdlib_namespace_value(name: &str) -> Option<crate::parsing::ast::Value
     // Prefer the same module object builders the interpreter uses so
     // NativeFn identities stay shared across engines.
     match name {
+        "std" | "Std" | "STD" => {
+            // Bit-manipulation intrinsics (`std.bit_count`, `std.rotate_left`, …).
+            return Some(crate::runtime::stdlib_src::core::operators::build_std_module_object());
+        }
         "Encoding" | "encoding" => {
             return Some(crate::runtime::stdlib_src::encoding::api::build_encoding_module_object());
         }
@@ -3624,12 +3628,32 @@ pub extern "C" fn jit_runtime_input_generic(
 pub fn ast_value_to_runtime_value(v: &crate::parsing::ast::Value) -> RuntimeValue {
     use crate::parsing::ast::Value;
     match v {
+        Value::Number(n) if n.fract() == 0.0 && n.abs() <= i64::MAX as f64 => {
+            // Prefer Int for integral Numbers so print/unbox match interpreter.
+            RuntimeValue::Int(*n as i64)
+        }
         Value::Number(n) => RuntimeValue::Float(*n),
         Value::I64(n) => RuntimeValue::Int(*n),
         Value::U64(n) => RuntimeValue::U64(*n),
+        Value::U8(n) => RuntimeValue::Int(*n as i64),
+        Value::U16(n) => RuntimeValue::Int(*n as i64),
+        Value::U32(n) => RuntimeValue::Int(*n as i64),
+        Value::U128(n) => RuntimeValue::U128(*n),
+        Value::I8(n) => RuntimeValue::Int(*n as i64),
+        Value::I16(n) => RuntimeValue::Int(*n as i64),
+        Value::I32(n) => RuntimeValue::Int(*n as i64),
+        Value::I128(n) => RuntimeValue::I128(*n),
+        Value::F32(n) => RuntimeValue::F32(*n),
+        Value::F64(n) => RuntimeValue::F64(*n),
         Value::Bool(b) => RuntimeValue::Bool(*b),
         Value::Char(c) => RuntimeValue::Char(*c),
         Value::Str(s) => RuntimeValue::String(s.clone()),
+        Value::Null => RuntimeValue::Null,
+        Value::BigInt(bi) => RuntimeValue::BigInt(bi.clone()),
+        Value::Tuple(t) => {
+            RuntimeValue::Tuple(t.iter().map(ast_value_to_runtime_value).collect())
+        }
+        Value::Set(s) => RuntimeValue::Set(s.iter().map(ast_value_to_runtime_value).collect()),
         Value::Object(m) => {
             let mut map: FastMap<String, RuntimeValue> = FastMap::default();
             for (k, val) in m.iter() {
@@ -3644,6 +3668,18 @@ pub fn ast_value_to_runtime_value(v: &crate::parsing::ast::Value) -> RuntimeValu
             }
             RuntimeValue::Array(arr)
         }
+        Value::DynArray(da) => RuntimeValue::DynArray {
+            data: da.data.iter().map(ast_value_to_runtime_value).collect(),
+            element_type: da.concrete_type.clone(),
+            concrete_type: da.concrete_type.clone(),
+            tracked_capacity: Some(da.tracked_capacity),
+        },
+        Value::RawArray(ty, a) => RuntimeValue::RawArray(
+            ty.clone(),
+            a.iter().map(ast_value_to_runtime_value).collect(),
+        ),
+        // Functions/closures/enums stay Null at the RV layer; callers that need
+        // NativeFn identity must use store_prebound_value / JIT_NATIVE_MODULES.
         _ => RuntimeValue::Null,
     }
 }
@@ -4253,11 +4289,44 @@ pub extern "C" fn jit_call_method(
         let mut ast_args = Vec::with_capacity(count);
         for &arg_handle in &raw_args[..count] {
             let rv = unpack_jit_arg(arg_handle);
-            ast_args.push(runtime_value_to_ast_value(&rv));
+            // Match `aot_std_call`: untyped Int must stay width-64 (I64/Number),
+            // not shrink via `infer_int_value_type` (204 → U8 breaks rotate /
+            // leading_zeros / bit_test on the `std` bit-intrinsic module).
+            let ast = match rv {
+                RuntimeValue::Int(i) | RuntimeValue::I64(i) => {
+                    crate::parsing::ast::Value::I64(i)
+                }
+                RuntimeValue::U64(u) => crate::parsing::ast::Value::U64(u),
+                other => runtime_value_to_ast_value(&other),
+            };
+            ast_args.push(ast);
         }
         let mut env = crate::parsing::ast::NoopEnv;
         match f(&mut env, ast_args) {
-            Ok(ret_val) => return store_prebound_value(&ret_val),
+            Ok(ret_val) => {
+                // Prefer Int/Bool over tight U8/U16 so print stays stable
+                // (same policy as aot_std_call).
+                if !value_contains_native_fn(&ret_val) {
+                    let rv = match &ret_val {
+                        crate::parsing::ast::Value::Number(n)
+                            if n.fract() == 0.0 && n.abs() <= i64::MAX as f64 =>
+                        {
+                            RuntimeValue::Int(*n as i64)
+                        }
+                        crate::parsing::ast::Value::I64(n) => RuntimeValue::Int(*n),
+                        crate::parsing::ast::Value::U8(n) => RuntimeValue::Int(*n as i64),
+                        crate::parsing::ast::Value::U16(n) => RuntimeValue::Int(*n as i64),
+                        crate::parsing::ast::Value::U32(n) => RuntimeValue::Int(*n as i64),
+                        crate::parsing::ast::Value::I8(n) => RuntimeValue::Int(*n as i64),
+                        crate::parsing::ast::Value::I16(n) => RuntimeValue::Int(*n as i64),
+                        crate::parsing::ast::Value::I32(n) => RuntimeValue::Int(*n as i64),
+                        crate::parsing::ast::Value::Bool(b) => RuntimeValue::Bool(*b),
+                        other => ast_value_to_runtime_value(other),
+                    };
+                    return store_value(rv);
+                }
+                return store_prebound_value(&ret_val);
+            }
             Err(e) => {
                 set_pending_exception(e);
                 return store_value(RuntimeValue::Null);

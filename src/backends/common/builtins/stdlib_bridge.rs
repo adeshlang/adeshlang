@@ -123,6 +123,43 @@ fn title_case_namespace(ns: &str) -> String {
 
 /// Generic dispatcher for standard library functions
 pub fn dispatch_stdlib_builtin(name: &str, args: &[RuntimeValue]) -> RuntimeValue {
+    // Bit intrinsics live on the interpreter `std` module object, not in
+    // `create_stdlib()`. Accept bare names (`bit_count`) and `std.*` so
+    // Cranelift `__call_method` / CallBuiltin fallbacks match Adesh NJIT.
+    let intrinsic_name = name.strip_prefix("std.").unwrap_or(name);
+    if let Some((_, intrinsic)) = crate::runtime::abi::bitwise::BitIntrinsic::ALL
+        .iter()
+        .find(|(n, _)| *n == intrinsic_name)
+    {
+        let ast_args: Vec<Value> = args
+            .iter()
+            // Skip a namespace/receiver object when present (`std.bit_count(x)`
+            // via `__call_method` passes `[std_obj, x]`).
+            .skip(usize::from(matches!(args.first(), Some(RuntimeValue::Object(_))) && args.len() > intrinsic.arity()))
+            .map(runtime_val_to_ast_val)
+            .collect();
+        // Prefer I64 for untyped Int so width-sensitive ops (byte_swap) match
+        // interpreter / aot_std_call semantics.
+        let ast_args: Vec<Value> = ast_args
+            .into_iter()
+            .map(|v| match v {
+                Value::Number(n) if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 => {
+                    Value::I64(n as i64)
+                }
+                other => other,
+            })
+            .collect();
+        return match intrinsic.eval(&ast_args) {
+            Ok(ret) => ast_val_to_runtime_val(&ret),
+            Err(e) => {
+                super::CURRENT_EXCEPTION.with(|exc| {
+                    *exc.borrow_mut() = Some(RuntimeValue::String(e));
+                });
+                RuntimeValue::Null
+            }
+        };
+    }
+
     let stdlib = crate::runtime::stdlib_src::create_stdlib();
 
     // `create_stdlib()` registers PascalCase namespaces (`Encoding.base64Encode`,

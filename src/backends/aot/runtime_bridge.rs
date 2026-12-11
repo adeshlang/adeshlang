@@ -1810,25 +1810,36 @@ pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i
         return aot_unbox(boxed);
     }
     if idx >= 0 {
-        if let Some(Some(raw)) = aot_with_value_ref(container_handle, |c| {
+        // Clone the element out first — never call `aot_store_value` while
+        // `AOT_RUNTIME_VALUES` is borrowed (RefCell re-entrancy ICE).
+        enum UnboxOrOwned {
+            Raw(u64),
+            Owned(RuntimeValue),
+        }
+        let extracted = aot_with_value_ref(container_handle, |c| {
             let elem = match c {
                 RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items.get(idx as usize),
                 RuntimeValue::DynArray { data, .. } => data.get(idx as usize),
                 _ => None,
             }?;
             Some(match elem {
-                RuntimeValue::Int(n) | RuntimeValue::I64(n) => *n as u64,
-                RuntimeValue::U8(n) => *n as u64,
-                RuntimeValue::U16(n) => *n as u64,
-                RuntimeValue::U32(n) => *n as u64,
-                RuntimeValue::I8(n) => *n as u64,
-                RuntimeValue::I16(n) => *n as u64,
-                RuntimeValue::I32(n) => *n as u64,
-                RuntimeValue::Char(c) => *c as u64,
-                other => aot_store_value(other.clone()),
+                RuntimeValue::Int(n) | RuntimeValue::I64(n) => UnboxOrOwned::Raw(*n as u64),
+                RuntimeValue::U8(n) => UnboxOrOwned::Raw(*n as u64),
+                RuntimeValue::U16(n) => UnboxOrOwned::Raw(*n as u64),
+                RuntimeValue::U32(n) => UnboxOrOwned::Raw(*n as u64),
+                RuntimeValue::I8(n) => UnboxOrOwned::Raw(*n as u64),
+                RuntimeValue::I16(n) => UnboxOrOwned::Raw(*n as u64),
+                RuntimeValue::I32(n) => UnboxOrOwned::Raw(*n as u64),
+                RuntimeValue::Char(c) => UnboxOrOwned::Raw(*c as u64),
+                other => UnboxOrOwned::Owned(other.clone()),
             })
-        }) {
-            return raw;
+        })
+        .flatten();
+        if let Some(got) = extracted {
+            return match got {
+                UnboxOrOwned::Raw(raw) => raw,
+                UnboxOrOwned::Owned(v) => aot_store_value(v),
+            };
         }
     }
     let container = unpack_aot_arg(container_handle);
@@ -3052,6 +3063,28 @@ pub extern "C" fn aot_input_select(arg0: u64, arg1: u64, arg2: u64) -> u64 {
     aot_store_value(res)
 }
 
+pub extern "C" fn aot_input_select_enum(arg0: u64, arg1: u64) -> u64 {
+    let args = vec![unpack_aot_arg(arg0), unpack_aot_arg(arg1)];
+    let registry = crate::backends::common::builtins::BuiltinRegistry::new();
+    let res = if let Some(func) = registry.get("input.selectEnum") {
+        func(&args)
+    } else {
+        RuntimeValue::Null
+    };
+    aot_store_value(res)
+}
+
+pub extern "C" fn aot_input_select_key(arg0: u64, arg1: u64) -> u64 {
+    let args = vec![unpack_aot_arg(arg0), unpack_aot_arg(arg1)];
+    let registry = crate::backends::common::builtins::BuiltinRegistry::new();
+    let res = if let Some(func) = registry.get("input.selectKey") {
+        func(&args)
+    } else {
+        RuntimeValue::Null
+    };
+    aot_store_value(res)
+}
+
 pub extern "C" fn aot_input_checkbox(arg0: u64, arg1: u64, arg2: u64) -> u64 {
     let args = vec![
         unpack_aot_arg(arg0),
@@ -3689,12 +3722,16 @@ pub unsafe extern "C" fn aot_std_call(
     }
     match intrinsic.eval(&ast_args) {
         Ok(v) => {
-            // Prefer Int/Bool over tight U8/U16 so print/unbox stay stable.
+            // Prefer Int/Bool over tight U8/U16/U64 so print/unbox stay stable.
+            // `bit_mask` returns Value::U64; leaving it as RuntimeValue::U64 made
+            // Adesh NJIT's post-call `aot_unbox` emit a tagged handle word that
+            // `aot_print_u64` then printed as garbage (e.g. bit_mask(4) → huge).
             let rv = match v {
                 Value::Number(n) if n.fract() == 0.0 && n.abs() <= i64::MAX as f64 => {
                     RuntimeValue::Int(n as i64)
                 }
                 Value::I64(n) => RuntimeValue::Int(n),
+                Value::U64(n) if n <= i64::MAX as u64 => RuntimeValue::Int(n as i64),
                 Value::U64(n) => RuntimeValue::U64(n),
                 Value::U8(n) => RuntimeValue::Int(n as i64),
                 Value::U16(n) => RuntimeValue::Int(n as i64),

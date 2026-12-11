@@ -4011,6 +4011,9 @@ impl NativeJitCompiler {
                         | "http"
                         | "IO"
                         | "io"
+                        | "std"
+                        | "Std"
+                        | "STD"
                 ) && !var_types.contains_key(var_name)
                 {
                     let name_ptr =

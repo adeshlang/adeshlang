@@ -1336,6 +1336,60 @@ pub(crate) fn runtime_input_select(args: &[RuntimeValue]) -> RuntimeValue {
     runtime_input_radio(args)
 }
 
+/// `input.selectEnum(prompt, options)` — same UI as select, returns 1-based index.
+#[allow(dead_code)]
+pub(crate) fn runtime_input_select_enum(args: &[RuntimeValue]) -> RuntimeValue {
+    use crate::runtime::tui_input::{SelectConfig, prompt_select};
+
+    let prompt = args
+        .first()
+        .map(|v| v.as_string())
+        .unwrap_or_else(|| "Select option: ".into());
+    let options: Vec<String> = match args.get(1) {
+        Some(RuntimeValue::Array(arr)) => arr.iter().map(|v| v.as_string()).collect(),
+        Some(RuntimeValue::DynArray { data, .. }) => data.iter().map(|v| v.as_string()).collect(),
+        Some(RuntimeValue::Tuple(t)) => t.iter().map(|v| v.as_string()).collect(),
+        _ => Vec::new(),
+    };
+    let config = SelectConfig::default();
+    match prompt_select(&prompt, &options, &config) {
+        Ok(sel) => {
+            let idx = options.iter().position(|x| x == &sel).unwrap_or(0);
+            RuntimeValue::Int((idx + 1) as i64)
+        }
+        Err(_) => RuntimeValue::Null,
+    }
+}
+
+/// `input.selectKey(prompt, {key: label, ...})` — returns the selected key.
+#[allow(dead_code)]
+pub(crate) fn runtime_input_select_key(args: &[RuntimeValue]) -> RuntimeValue {
+    use crate::runtime::tui_input::{SelectConfig, prompt_select};
+
+    let prompt = args
+        .first()
+        .map(|v| v.as_string())
+        .unwrap_or_else(|| "Select option: ".into());
+    let map = match args.get(1) {
+        Some(RuntimeValue::Object(m)) => m,
+        _ => return RuntimeValue::Null,
+    };
+    let mut keys: Vec<String> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    for (k, v) in map.iter() {
+        keys.push(k.clone());
+        labels.push(v.as_string());
+    }
+    let config = SelectConfig::default();
+    match prompt_select(&prompt, &labels, &config) {
+        Ok(sel) => {
+            let idx = labels.iter().position(|x| x == &sel).unwrap_or(0);
+            RuntimeValue::String(keys.get(idx).cloned().unwrap_or_default())
+        }
+        Err(_) => RuntimeValue::Null,
+    }
+}
+
 // ============================================================================
 // Input Form
 // ============================================================================
