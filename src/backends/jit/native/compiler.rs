@@ -888,26 +888,10 @@ impl NativeJitCompiler {
             LirInst::ConstI64(dst, val) => {
                 let v = builder.ins().iconst(types::I64, *val);
                 value_map.insert(*dst, v);
-                let ty = if *val >= 0 {
-                    if *val <= u8::MAX as i64 {
-                        AotValueType::U8
-                    } else if *val <= u16::MAX as i64 {
-                        AotValueType::U16
-                    } else if *val <= u32::MAX as i64 {
-                        AotValueType::U32
-                    } else {
-                        AotValueType::U64
-                    }
-                } else if *val >= i8::MIN as i64 {
-                    AotValueType::I8
-                } else if *val >= i16::MIN as i64 {
-                    AotValueType::I16
-                } else if *val >= i32::MIN as i64 {
-                    AotValueType::I32
-                } else {
-                    AotValueType::I64
-                };
-                value_types.insert(*dst, ty);
+                // Untyped integer literals must stay width-64 (`Int`). Shrinking
+                // to U8/U16 made `1 << 8` hit `trap_shift_overflow` (SIGILL) and
+                // broke language-dynamic shift/bitwise semantics vs the interpreter.
+                value_types.insert(*dst, AotValueType::Int);
                 return Ok(());
             }
             LirInst::ConstI32(dst, val) => {

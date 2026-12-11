@@ -599,6 +599,22 @@ fn main() {
 }
 
 #[test]
+fn parity_untyped_shift_width64() {
+    // ConstI64 used to shrink `1` to U8 so `1 << 8` hit trap_shift_overflow (SIGILL).
+    assert_three_engine_parity(
+        "untyped_shift_width64",
+        r#"
+fn main() {
+    print(1 << 8);
+    print(1 << 31);
+    print(std.rotate_right(1, 1) == (1 << 63));
+}
+"#,
+        "256\n2147483648\ntrue",
+    );
+}
+
+#[test]
 fn parity_runtime_decorators_log_cache_validate() {
     // Decorator defs were dropped in HIR (empty Block), so Cranelift called
     // jit_call_closure on 0 and Adesh silently skipped wrappers. Rewrite now
