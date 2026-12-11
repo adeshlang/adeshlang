@@ -532,6 +532,72 @@ fn main() {
     );
 }
 
+#[test]
+fn parity_std_bit_intrinsics_width64() {
+    // Cranelift previously failed: `std` was not seeded via jit_get_stdlib_module,
+    // and NativeFn Int args shrank via infer_int_value_type (204 → U8).
+    // Adesh previously printed garbage for bit_mask because U64 returns were
+    // unboxed as tagged handles.
+    assert_three_engine_parity(
+        "std_bit_intrinsics",
+        r#"
+fn main() {
+    let folded = 0b1010_1010 ^ 0x5A ^ 0x3C;
+    let hashed = std.rotate_left(folded, 3);
+    print(folded);
+    print(hashed);
+    print(std.bit_count(hashed));
+    print(std.leading_zeros(0x80));
+    print(std.bit_mask(4));
+    print(std.bit_test(hashed, 5));
+    print(std.bit_test(hashed, 9));
+    print(std.bit_extract(0xABCD, 4, 8));
+}
+"#,
+        "204\n1632\n4\n56\n15\ntrue\ntrue\n188",
+    );
+}
+
+#[test]
+fn parity_nested_array_object_index_no_refcell_ice() {
+    // aot_get_index_i64_unboxed used to call aot_store_value while
+    // AOT_RUNTIME_VALUES was borrowed → RefCell re-entrancy ICE on Adesh NJIT.
+    assert_three_engine_parity(
+        "nested_array_object_index",
+        r#"
+fn main() {
+    let rows = [{a: 1}, {a: 2}, {a: 3}];
+    print(rows[0].a);
+    print(rows[1].a);
+    print(rows[2].a);
+}
+"#,
+        "1\n2\n3",
+    );
+}
+
+#[test]
+fn parity_input_mock_chain() {
+    // Adesh previously aborted on undefined `input`, and did not desugar
+    // `expr.mock(v)` to seed playback before evaluating `expr`.
+    assert_three_engine_parity(
+        "input_mock_chain",
+        r#"
+fn main() {
+    let name = input("name:").mock(["Ada"]);
+    let lang = input.select("lang:", ["Rust", "Adesh"]).mock(["Adesh"]);
+    let idx = input.selectEnum("n:", ["one", "two", "three"]).mock(["two"]);
+    let key = input.selectKey("k:", {a: "Alpha", b: "Beta"}).mock(["Beta"]);
+    print(name);
+    print(lang);
+    print(idx);
+    print(key);
+}
+"#,
+        "Ada\nAdesh\n2\nb",
+    );
+}
+
 fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src: &str) {
     let f = write_temp(src);
     let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
