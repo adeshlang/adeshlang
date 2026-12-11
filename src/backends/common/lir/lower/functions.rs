@@ -514,6 +514,7 @@ pub(super) fn lower_hir_function(
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         loop_defer_depths: Vec::new(),
+        try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
     };
 

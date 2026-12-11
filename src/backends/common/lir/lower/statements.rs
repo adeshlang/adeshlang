@@ -1081,6 +1081,7 @@ pub(super) fn lower_stmt(
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
                 loop_defer_depths: Vec::new(),
+                try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
             };
 
@@ -1179,7 +1180,9 @@ pub(super) fn lower_stmt(
 
             // Lower try block - if there's a throw, it will jump directly to catch
             let try_loc = format!("{loc}.try");
+            ctx.try_defer_depths.push(ctx.defer_scopes.len());
             lower_stmt(lir, func, ctx, try_block, &try_loc, drop_plan)?;
+            ctx.try_defer_depths.pop();
 
             // Restore previous catch block
             ctx.catch_block = prev_catch;
@@ -1228,8 +1231,8 @@ pub(super) fn lower_stmt(
 
             // If we're inside a try block, jump to catch block immediately
             if let Some(catch_target) = ctx.catch_block {
-                // Emit defers from current scope before jumping to catch
-                let target_depth = ctx.loop_defer_depths.last().copied().unwrap_or(0);
+                // Emit defers from scopes inside the enclosing `try` block before jumping to catch
+                let target_depth = ctx.try_defer_depths.last().copied().unwrap_or(0);
                 emit_defers_until_depth(lir, func, ctx, target_depth, loc, drop_plan)?;
                 emit_drops_for_location(func, ctx, drop_plan, loc);
                 func.push_to_block(ctx.current_block, LirInst::Jump(catch_target));

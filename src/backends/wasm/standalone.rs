@@ -694,6 +694,13 @@ pub fn optimize_standalone_module(
     let mut pipeline = OptimizationPipeline::new(level);
     let mut total = 0usize;
     for f in &mut module.functions {
+        // Standalone WASM encodes call arguments/results in `f.calls` keyed by
+        // `(block_id, inst_idx)` and returns `f.result` implicitly via `Return`.
+        // Running native MIR passes (which assume PhysicalRegister(0) returns and
+        // reorder/delete instructions) would shift `f.calls` indices and DCE `f.result`.
+        if f.result.is_some() || !f.calls.is_empty() {
+            continue;
+        }
         match pipeline.optimize_function_pre_alloc(&mut f.body) {
             Ok(n) => total += n,
             Err(e) => {

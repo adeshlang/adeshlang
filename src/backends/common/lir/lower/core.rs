@@ -43,6 +43,9 @@ pub(super) struct LowerCtx {
     /// Records `defer_scopes.len()` at each loop body entry, so `break`/`continue`
     /// know how many scopes to unwind (emit defers) before jumping.
     pub(super) loop_defer_depths: Vec<usize>,
+    /// Records `defer_scopes.len()` at each `try` block entry, so `throw` inside
+    /// `try` only unwinds defers registered inside that `try` block.
+    pub(super) try_defer_depths: Vec<usize>,
     /// When true, `insert_exception_check` is a no-op. Set while inlining defer
     /// bodies during throw/return unwinding so a pending exception does not
     /// abort the remaining LIFO cleanup (Cranelift NJIT previously only ran
@@ -415,6 +418,7 @@ fn lower_main(
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         loop_defer_depths: Vec::new(),
+        try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
     };
 

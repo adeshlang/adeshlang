@@ -168,6 +168,78 @@ pub fn store_prebound_value(val: &crate::parsing::ast::Value) -> u64 {
     }
 }
 
+thread_local! {
+    static STDLIB_REGISTRY: std::cell::RefCell<Option<crate::stdlib::registry::BuiltinRegistry>> =
+        const { std::cell::RefCell::new(None) };
+    static STDLIB_MODULE_HANDLES: RefCell<FastMap<String, u64>> = RefCell::new(FastMap::default());
+}
+
+fn set_pending_exception(msg: String) {
+    CURRENT_EXCEPTION.with(|exc| {
+        *exc.borrow_mut() = Some(RuntimeValue::String(msg));
+    });
+}
+
+fn with_stdlib_registry<R>(
+    f: impl FnOnce(&crate::stdlib::registry::BuiltinRegistry) -> R,
+) -> R {
+    STDLIB_REGISTRY.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let reg = borrow.get_or_insert_with(crate::stdlib::create_stdlib);
+        f(reg)
+    })
+}
+
+fn build_stdlib_namespace_value(name: &str) -> Option<crate::parsing::ast::Value> {
+    with_stdlib_registry(|registry| {
+        let mut env = crate::parsing::ast::NoopEnv;
+        if let Some(init) = registry.get(name)
+            && let Ok(v) = init(&mut env, vec![])
+        {
+            return Some(v);
+        }
+        let prefix = format!("{name}.");
+        let mut methods: FastMap<String, crate::parsing::ast::Value> = FastMap::default();
+        for full in registry.all_names() {
+            if let Some(method) = full.strip_prefix(&prefix)
+                && let Some(func) = registry.get(full)
+            {
+                methods.insert(
+                    method.to_string(),
+                    crate::parsing::ast::Value::Function(crate::parsing::ast::NativeFn(func)),
+                );
+            }
+        }
+        if methods.is_empty() {
+            None
+        } else {
+            Some(crate::parsing::ast::Value::Object(std::sync::Arc::new(
+                methods,
+            )))
+        }
+    })
+}
+
+/// Resolve a stdlib namespace module (e.g. `Encoding`, `Math`, `JSON`, `Path`,
+/// `Random`, `Crypto`, `Process`) to a cached `JIT_NATIVE_MODULES` handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_get_stdlib_module(name_ptr: u64) -> u64 {
+    let Some(name) = get_string_val(name_ptr) else {
+        return 0;
+    };
+    if let Some(handle) = STDLIB_MODULE_HANDLES.with(|m| m.borrow().get(&name).copied()) {
+        return handle;
+    }
+    let Some(obj) = build_stdlib_namespace_value(&name) else {
+        return 0;
+    };
+    let handle = store_prebound_value(&obj);
+    STDLIB_MODULE_HANDLES.with(|m| {
+        m.borrow_mut().insert(name, handle);
+    });
+    handle
+}
+
 pub fn register_jit_function(name: String, ptr: usize) {
     JIT_FUNCTIONS.with(|funcs| {
         funcs.borrow_mut().insert(name, ptr);
@@ -4137,7 +4209,7 @@ pub extern "C" fn jit_call_method(
         match f(&mut env, ast_args) {
             Ok(ret_val) => return store_prebound_value(&ret_val),
             Err(e) => {
-                eprintln!("{e}");
+                set_pending_exception(e);
                 return store_value(RuntimeValue::Null);
             }
         }
@@ -4557,6 +4629,22 @@ pub extern "C" fn jit_call_builtin(
                     };
                     return store_value(RuntimeValue::I64(result as i64));
                 }
+                if let Some(stdlib_fn) = with_stdlib_registry(|reg| reg.get(&name)) {
+                    let ast_args: Vec<crate::parsing::ast::Value> =
+                        args.iter().map(runtime_value_to_ast_value).collect();
+                    let mut env = crate::parsing::ast::NoopEnv;
+                    match stdlib_fn(&mut env, ast_args) {
+                        Ok(ret_val) => return store_prebound_value(&ret_val),
+                        Err(e) => {
+                            set_pending_exception(e);
+                            return store_value(RuntimeValue::Null);
+                        }
+                    }
+                }
+                set_pending_exception(format!(
+                    "unsupported runtime builtin '{}' in Cranelift JIT",
+                    name
+                ));
                 RuntimeValue::Null
             }
         }
@@ -4775,5 +4863,6 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_is_truthy", jit_is_truthy as *const u8),
         ("jit_is_null", jit_is_null as *const u8),
         ("jit_call_builtin", jit_call_builtin as *const u8),
+        ("jit_get_stdlib_module", jit_get_stdlib_module as *const u8),
     ]
 }

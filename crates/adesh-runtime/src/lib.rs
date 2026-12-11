@@ -2237,24 +2237,27 @@ pub(crate) fn runtime_string_to_handle(s: String) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
     ffi_guard(0, || {
-        if value == 0 {
-            return aot_store_value(RuntimeValue::Null);
-        }
         if aot_value_exists(value) || is_handle_tagged(value) {
             return value;
         }
-        if value < 0x10000 {
-            return aot_store_value(RuntimeValue::Int(value as i64));
+        // Small immediates (including 0) and small negative i64 words are
+        // integers — never Null or C-string pointers.
+        let as_i = value as i64;
+        if value < 0x10000 || (-0x10000..0).contains(&as_i) {
+            return aot_store_value(RuntimeValue::Int(as_i));
         }
         if native_abi::is_native_closure(value) {
             return aot_store_value(RuntimeValue::Function(value as usize));
+        }
+        if as_i < 0 {
+            return aot_store_value(RuntimeValue::Int(as_i));
         }
         // Ambiguous ABI word: only box as a string when the CStr heuristic
         // accepts the pointer; otherwise keep it as an integer (no AV).
         if let Some(s) = try_cstr_abi_string(value) {
             return aot_store_value(RuntimeValue::String(s));
         }
-        aot_store_value(RuntimeValue::Int(value as i64))
+        aot_store_value(RuntimeValue::Int(as_i))
     })
 }
 

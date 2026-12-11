@@ -912,6 +912,7 @@ pub(super) fn lower_expr(
                             in_unsafe_context: false,
                             defer_scopes: vec![Vec::new()],
                             loop_defer_depths: Vec::new(),
+        try_defer_depths: Vec::new(),
                             suppress_exception_checks: false,
                         };
 
@@ -1619,6 +1620,7 @@ pub(super) fn lower_expr(
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
                 loop_defer_depths: Vec::new(),
+        try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
             };
 

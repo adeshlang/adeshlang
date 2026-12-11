@@ -3992,6 +3992,42 @@ impl NativeJitCompiler {
                     let var = if is_float { v_f64 } else { v_i64 };
                     let val = builder.use_var(var);
                     value_map.insert(*dst, val);
+                } else if matches!(
+                    var_name.as_str(),
+                    "Math"
+                        | "cmath"
+                        | "JSON"
+                        | "Regex"
+                        | "Random"
+                        | "Encoding"
+                        | "Compression"
+                        | "Crypto"
+                        | "Path"
+                        | "path"
+                        | "Process"
+                        | "Env"
+                        | "System"
+                        | "Time"
+                        | "Date"
+                        | "FS"
+                        | "fs"
+                        | "HTTP"
+                        | "http"
+                ) {
+                    let name_ptr = Self::get_or_create_string_ptr(
+                        module,
+                        format_strings,
+                        builder,
+                        var_name,
+                    )?;
+                    let handle = Self::call_runtime_fn_1(
+                        builder,
+                        module,
+                        "jit_get_stdlib_module",
+                        name_ptr,
+                    )?;
+                    value_map.insert(*dst, handle);
+                    value_types.insert(*dst, AotValueType::Handle);
                 } else {
                     // Fallback to default zero if not found
                     let val = if matches!(aot_type, AotValueType::F64) {
@@ -5009,7 +5045,7 @@ impl NativeJitCompiler {
                         builder.ins().call(print_f32_ref, &[val]);
                     }
                     AotValueType::String => {
-                        builder.ins().call(print_str_ref, &[val]);
+                        Self::call_print_value(builder, module, val, 0)?;
                     }
                     AotValueType::Ptr => {
                         let is_null = builder.ins().icmp_imm(IntCC::Equal, val, 0);
