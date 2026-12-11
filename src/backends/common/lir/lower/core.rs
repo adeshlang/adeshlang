@@ -432,15 +432,28 @@ fn lower_main(
         lower_class_def(lir, &mut func, &mut ctx, class)?;
     }
 
-    // Apply decorators to decorated functions BEFORE processing statements
-    // This ensures that when statements call decorated functions, they get the decorated versions
-    // Decorator functions are already available as they were lowered as regular functions
+    // Bind top-level function / decorator definitions before applying `@decorator`
+    // so LoadVar("log") (and ConstFunc fallbacks) can resolve callable values.
+    // Remaining statements (prints, calls) run after decoration so they see the
+    // wrapped function names.
+    let mut deferred_stmts: Vec<(usize, &HirStmt)> = Vec::new();
+    for (idx, stmt) in stmts.iter().enumerate() {
+        match stmt {
+            HirStmt::FunctionDef { .. } => {
+                let loc = format!("fn.{}", idx);
+                lower_stmt(lir, &mut func, &mut ctx, stmt, &loc, drop_plan)?;
+            }
+            _ => deferred_stmts.push((idx, stmt)),
+        }
+    }
+
+    // Apply decorators after decorator/function defs are bound, but before
+    // other top-level statements that call the decorated names.
     for hir_func in decorated_functions {
         lower_decorator_application(lir, &mut func, &mut ctx, hir_func)?;
     }
 
-    // Process top-level statements
-    for (idx, stmt) in stmts.iter().enumerate() {
+    for (idx, stmt) in deferred_stmts {
         let loc = format!("fn.{}", idx);
         lower_stmt(lir, &mut func, &mut ctx, stmt, &loc, drop_plan)?;
     }

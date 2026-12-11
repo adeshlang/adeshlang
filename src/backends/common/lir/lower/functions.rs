@@ -647,11 +647,13 @@ pub(super) fn lower_decorator_application(
 ) -> Result<(), String> {
     let original_name = format!("__decorated_original_{}", hir_func.name);
 
-    // Load the original function
+    // Bind the original (mangled) function as a callable ConstFunc value.
+    // LoadVar alone yields 0 here: the mangled fn exists in the LIR module but
+    // was never StoreVar'd into the top-level wrapper's locals.
     let mut current_fn = func.alloc_value();
     func.push_to_block(
         ctx.current_block,
-        LirInst::LoadVar(current_fn, original_name),
+        LirInst::ConstFunc(current_fn, original_name, vec![], false),
     );
 
     // Create metadata object
@@ -739,8 +741,24 @@ pub(super) fn lower_decorator_application(
 
     // Apply decorators in reverse order (innermost first)
     for decorator in hir_func.decorators.iter().rev() {
-        // Evaluate the decorator expression (could be a variable like `log` or a call like `memoize(maxSize: 100)`)
-        let decorator_fn = lower_expr(lir, func, ctx, decorator)?;
+        // Evaluate the decorator expression (could be a variable like `log` or a call like `memoize(maxSize: 100)`).
+        // Bare LoadVar names that refer to LIR functions must become ConstFunc:
+        // decorator defs are top-level Function statements that run *after*
+        // decorator application in `__top_level_wrapper`, so LoadVar("log")
+        // would otherwise be an uninitialized 0 and jit_call_closure fails.
+        let decorator_fn = match decorator {
+            crate::parsing::hir::HirExpr::LoadVar(name)
+                if lir.functions.iter().any(|f| f.name == *name) =>
+            {
+                let v = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstFunc(v, name.clone(), vec![], false),
+                );
+                v
+            }
+            _ => lower_expr(lir, func, ctx, decorator)?,
+        };
 
         // Call decorator(current_fn, meta) using call_indirect
         let result = func.alloc_value();

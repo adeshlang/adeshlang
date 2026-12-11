@@ -653,8 +653,45 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
         StmtKind::TypeAlias(..)
         | StmtKind::Interface(..)
         | StmtKind::ExportDefault(_)
-        | StmtKind::HeaderImport { .. }
-        | StmtKind::Decorator(..) => Ok(LoweredStmt::Stmt(HirStmt::Block(Vec::new()))),
+        | StmtKind::HeaderImport { .. } => Ok(LoweredStmt::Stmt(HirStmt::Block(Vec::new()))),
+
+        // Runtime decorator defs become ordinary functions so LIR/Adesh can
+        // apply `@name` via call_indirect(decorator, target, meta). Compile/
+        // typecheck/emit phases stay in decorator_compile; without a Runtime
+        // body there is nothing to bind at execution time.
+        StmtKind::Decorator(def, export) => {
+            use super::ast::DecoratorPhase;
+            let runtime_body = def.phases.iter().find_map(|phase| match phase {
+                DecoratorPhase::Runtime(body) => Some(Arc::clone(body)),
+                _ => None,
+            });
+            let Some(body) = runtime_body else {
+                return Ok(LoweredStmt::Stmt(HirStmt::Block(Vec::new())));
+            };
+            let func = Function {
+                name: def.name.clone(),
+                type_params: Vec::new(),
+                params: def.params.clone(),
+                body,
+                visibility: None,
+                ret_type: None,
+                is_async: false,
+                is_static: false,
+                is_abstract: false,
+                is_constructor: false,
+                is_getter: false,
+                is_setter: false,
+                is_operator: false,
+                operator_symbol: None,
+                decorators: Vec::new(),
+                is_test: false,
+                test_ignore: false,
+                test_expect_fail: false,
+                test_timeout: None,
+                is_unsafe: def.requires_unsafe,
+            };
+            lower_function_with_export(&func, *export).map(LoweredStmt::Function)
+        }
 
         // Linkage declarations become `HirModule.externs` (Phase 18).
         StmtKind::ExternFunction(decl) => {
