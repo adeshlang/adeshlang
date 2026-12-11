@@ -10689,25 +10689,37 @@ impl<'a> FunctionLoweringContext<'a> {
                             };
                             return self.emit_native_thread_spawn(callable);
                         }
-                        // AOT/ELF links `libadesh_std.adob` C ABI symbols
-                        // (`adesh_std_io_println`, …). In-memory NJIT instead
-                        // resolves NativeFn module objects (`adesh_std_math_module`).
-                        if let Some(spec) =
-                            self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
-                            && (self.scope.enable_native_unwind
-                                || stdlib_module_init_symbol(stdlib_mod).is_none())
-                        {
-                            return self.emit_stdlib_call(spec, args);
-                        }
-                        if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                        // Prefer C-ABI Specs for:
+                        // - AOT/ELF (`enable_native_unwind`) linking `libadesh_std.adob`
+                        // - async namespaces (Net/Async/… need Spec even under NJIT)
+                        // - modules without a NativeFn init symbol
+                        // Otherwise prefer NativeFn module objects for in-memory NJIT
+                        // (`adesh_std_math_module`, …).
+                        let prefer_spec = self.scope.enable_native_unwind
+                            || self.scope.async_stdlib_aliases.contains(name)
+                            || stdlib_module_init_symbol(stdlib_mod).is_none();
+                        if prefer_spec {
+                            if let Some(spec) =
+                                self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
+                            {
+                                return self.emit_stdlib_call(spec, args);
+                            }
+                            if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                                return self.emit_stdlib_ns_method_call(
+                                    stdlib_mod,
+                                    target,
+                                    method_name,
+                                    args,
+                                );
+                            }
+                        } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
                             return self.emit_stdlib_ns_method_call(
                                 stdlib_mod,
                                 target,
                                 method_name,
                                 args,
                             );
-                        }
-                        if let Some(spec) =
+                        } else if let Some(spec) =
                             self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
                         {
                             return self.emit_stdlib_call(spec, args);
@@ -12471,22 +12483,31 @@ impl<'a> FunctionLoweringContext<'a> {
                         if stdlib_alias_live
                             && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name)
                         {
-                            if let Some(spec) =
-                                self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
-                                && (self.scope.enable_native_unwind
-                                    || stdlib_module_init_symbol(stdlib_mod).is_none())
-                            {
-                                return self.emit_stdlib_call(spec, args);
-                            }
-                            if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                            let prefer_spec = self.scope.enable_native_unwind
+                                || self.scope.async_stdlib_aliases.contains(name)
+                                || stdlib_module_init_symbol(stdlib_mod).is_none();
+                            if prefer_spec {
+                                if let Some(spec) =
+                                    self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
+                                {
+                                    return self.emit_stdlib_call(spec, args);
+                                }
+                                if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                                    return self.emit_stdlib_ns_method_call(
+                                        stdlib_mod,
+                                        target,
+                                        method_name,
+                                        args,
+                                    );
+                                }
+                            } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
                                 return self.emit_stdlib_ns_method_call(
                                     stdlib_mod,
                                     target,
                                     method_name,
                                     args,
                                 );
-                            }
-                            if let Some(spec) =
+                            } else if let Some(spec) =
                                 self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
                             {
                                 return self.emit_stdlib_call(spec, args);
