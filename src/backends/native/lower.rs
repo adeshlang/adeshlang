@@ -468,13 +468,16 @@ fn stdlib_module_keeps_boxed_results(m: NativeStdlibModule) -> bool {
 /// matching interpreter / Cranelift `include_str!` loading.
 fn embedded_stdlib_adesh(m: NativeStdlibModule) -> Option<(&'static str, &'static str)> {
     match m {
-        NativeStdlibModule::Path => Some(("std:Path", include_str!("../../stdlib/Path.adesh"))),
-        NativeStdlibModule::Time => Some(("std:Time", include_str!("../../stdlib/Time.adesh"))),
+        // Path / Time / Io use C ABI symbols from `libadesh_std.adob`
+        // (`adesh_std_path_*`, `adesh_std_time_*`, `adesh_std_io_*`). Inlining the
+        // `.adesh` class sources here made namespace calls (`p.basename`, `t.now_ms`,
+        // `io.println`) emit bare imports / JIT-only `aot_stdlib_builtin_call`,
+        // breaking Phase 19.7 AOT links. Class-heavy APIs can still be pulled in
+        // via file imports of those modules when needed.
         NativeStdlibModule::Env => Some(("std:Env", include_str!("../../stdlib/Env.adesh"))),
         NativeStdlibModule::Process => {
             Some(("std:Process", include_str!("../../stdlib/Process.adesh")))
         }
-        NativeStdlibModule::Io => Some(("std:IO", include_str!("../../stdlib/IO.adesh"))),
         NativeStdlibModule::System => {
             Some(("std:System", include_str!("../../stdlib/System.adesh")))
         }
@@ -5611,9 +5614,38 @@ impl<'a> FunctionLoweringContext<'a> {
         raw
     }
 
-    /// Dispatch a free function through `create_stdlib()` (path_sep, envGet, …).
-    /// Keeps the boxed handle so strings/objects from Path/Env/IO stay intact.
+    /// Dispatch a free function used by inlined `.adesh` stdlibs (`io_stdout_write`,
+    /// `path_sep`, …). Prefer a direct C ABI call into `libadesh_runtime` when the
+    /// symbol is exported there; `aot_stdlib_builtin_call` is JIT-only and does not
+    /// exist in the freestanding/AOT runtime archive.
     fn emit_stdlib_builtin_call(&mut self, fn_name: &str, args: &[HirExpr]) -> VirtualRegister {
+        let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
+        // Runtime-exported stream/path/env helpers share the function name.
+        if matches!(
+            fn_name,
+            "io_stdout_write"
+                | "io_stderr_write"
+                | "io_stdin_readline"
+                | "io_stdin_readchar"
+                | "io_pack_number"
+                | "io_unpack_number"
+                | "path_sep"
+                | "envGet"
+                | "envSet"
+                | "envUnset"
+                | "envKeys"
+                | "args"
+                | "argc"
+        ) {
+            self.emit_call_with_args(fn_name, &handles);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            return out;
+        }
+
         let str_reg = self.lower_literal(&HirLiteral::String(fn_name.to_string()));
         let name_handle = self.func.alloc_vreg();
         self.emit_call_with_args("aot_make_string", &[str_reg]);
@@ -5621,7 +5653,6 @@ impl<'a> FunctionLoweringContext<'a> {
             dst: MachineOperand::Register(MachineRegister::Virtual(name_handle)),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
-        let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
         let count = handles.len() as i32;
         let size = count.max(1) * 8;
         let slot = self.alloc_stack_slot(size);
@@ -9910,7 +9941,8 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit_call_with_args("aot_register_closure", &[closure_reg]);
                     }
                     return closure_reg;
-                } else if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name)
+                } else if !self.param_names.contains(name)
+                    && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name)
                     && let Some(init_sym) = stdlib_module_init_symbol(stdlib_mod)
                 {
                     self.emit_call_with_args(init_sym, &[]);
@@ -10635,7 +10667,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     if matches!(name.as_str(), "std" | "Std" | "STD") {
                         return self.emit_std_intrinsic_call(method_name, args);
                     }
-                    if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
+                    // Locals/params shadow stdlib import aliases (`import "std:string" as s`
+                    // must not steal `s.charAt` inside Time.adesh's `dateParse(s)`).
+                    let stdlib_alias_live = !self.local_vars.contains_key(name)
+                        && !self.captured_vars.contains_key(name)
+                        && !self.param_names.contains(name);
+                    if stdlib_alias_live
+                        && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name)
+                    {
                         // Native OS-thread spawn/join (closures are not AST NativeFns).
                         if stdlib_mod == NativeStdlibModule::Thread
                             && matches!(method_name.as_str(), "spawn" | "spawn_named")
@@ -10650,29 +10689,25 @@ impl<'a> FunctionLoweringContext<'a> {
                             };
                             return self.emit_native_thread_spawn(callable);
                         }
-                        let is_async_ns = self.scope.async_stdlib_aliases.contains(name);
-                        if is_async_ns {
-                            if let Some(spec) =
-                                self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
-                            {
-                                return self.emit_stdlib_call(spec, args);
-                            }
-                            if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                                return self.emit_stdlib_ns_method_call(
-                                    stdlib_mod,
-                                    target,
-                                    method_name,
-                                    args,
-                                );
-                            }
-                        } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                        // AOT/ELF links `libadesh_std.adob` C ABI symbols
+                        // (`adesh_std_io_println`, …). In-memory NJIT instead
+                        // resolves NativeFn module objects (`adesh_std_math_module`).
+                        if let Some(spec) =
+                            self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
+                            && (self.scope.enable_native_unwind
+                                || stdlib_module_init_symbol(stdlib_mod).is_none())
+                        {
+                            return self.emit_stdlib_call(spec, args);
+                        }
+                        if stdlib_module_init_symbol(stdlib_mod).is_some() {
                             return self.emit_stdlib_ns_method_call(
                                 stdlib_mod,
                                 target,
                                 method_name,
                                 args,
                             );
-                        } else if let Some(spec) =
+                        }
+                        if let Some(spec) =
                             self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
                         {
                             return self.emit_stdlib_call(spec, args);
@@ -10725,14 +10760,28 @@ impl<'a> FunctionLoweringContext<'a> {
                         return out_reg;
                     }
                     if self.module_aliases.contains(name) {
+                        // Inlined stdlib modules register statics as `IO_println`,
+                        // not a bare `println` import.
+                        let symbol = self
+                            .scope
+                            .method_owners
+                            .get(method_name)
+                            .and_then(|owners| {
+                                owners
+                                    .iter()
+                                    .find(|o| o.eq_ignore_ascii_case(name))
+                                    .map(|o| format!("{o}_{method_name}"))
+                            })
+                            .unwrap_or_else(|| method_name.to_string());
                         let mut arg_regs = Vec::new();
                         for arg in args {
-                            arg_regs.push(self.lower_expression(arg));
+                            arg_regs.push(self.lower_to_handle(arg));
                         }
-                        self.emit_call_with_args(method_name, &arg_regs);
+                        self.emit_call_with_args(&symbol, &arg_regs);
                         let ret_ty = self
                             .fn_signatures
-                            .get(method_name)
+                            .get(&symbol)
+                            .or_else(|| self.fn_signatures.get(method_name))
                             .and_then(|(_, r)| r.clone());
                         let is_ret_fp = is_float_type(ret_ty.as_ref());
                         let ret_phys = if is_ret_fp {
@@ -12416,30 +12465,28 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 if let HirExpr::MemberAccess(target, method_name) = &**callee {
                     if let HirExpr::LoadVar(name) = &**target {
-                        if let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name) {
-                            let is_async_ns = self.scope.async_stdlib_aliases.contains(name);
-                            if is_async_ns {
-                                if let Some(spec) =
-                                    self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
-                                {
-                                    return self.emit_stdlib_call(spec, args);
-                                }
-                                if stdlib_module_init_symbol(stdlib_mod).is_some() {
-                                    return self.emit_stdlib_ns_method_call(
-                                        stdlib_mod,
-                                        target,
-                                        method_name,
-                                        args,
-                                    );
-                                }
-                            } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                        let stdlib_alias_live = !self.local_vars.contains_key(name)
+                            && !self.captured_vars.contains_key(name)
+                            && !self.param_names.contains(name);
+                        if stdlib_alias_live
+                            && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name)
+                        {
+                            if let Some(spec) =
+                                self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
+                                && (self.scope.enable_native_unwind
+                                    || stdlib_module_init_symbol(stdlib_mod).is_none())
+                            {
+                                return self.emit_stdlib_call(spec, args);
+                            }
+                            if stdlib_module_init_symbol(stdlib_mod).is_some() {
                                 return self.emit_stdlib_ns_method_call(
                                     stdlib_mod,
                                     target,
                                     method_name,
                                     args,
                                 );
-                            } else if let Some(spec) =
+                            }
+                            if let Some(spec) =
                                 self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
                             {
                                 return self.emit_stdlib_call(spec, args);
