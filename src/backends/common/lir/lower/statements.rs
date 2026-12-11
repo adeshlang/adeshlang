@@ -131,6 +131,11 @@ pub(super) fn lower_stmt(
                     HirType::Class(name) if matches!(name.as_str(), "set" | "Set") => {
                         Some(HirExpr::SetLiteral(Vec::new()))
                     }
+                    HirType::Class(name)
+                        if matches!(name.as_str(), "array" | "Array" | "list" | "List") =>
+                    {
+                        Some(HirExpr::ArrayLiteral(Vec::new()))
+                    }
                     HirType::String => Some(HirExpr::Literal(HirLiteral::String(String::new()))),
                     HirType::Bool => Some(HirExpr::Literal(HirLiteral::Bool(false))),
                     HirType::Int

@@ -1997,6 +1997,64 @@ impl NativeJitCompiler {
                         value_map.insert(*dst, current_handle);
                         value_types.insert(*dst, AotValueType::Handle);
                     }
+                    "array_from" => {
+                        // `Array(existingArray)` — keep the array handle (or wrap
+                        // a scalar as a one-element array via make_array path).
+                        if args.len() == 1 {
+                            if let Some(&h) = value_map.get(&args[0]) {
+                                if matches!(
+                                    value_types.get(&args[0]),
+                                    Some(AotValueType::Handle)
+                                        | Some(AotValueType::Array(_, _))
+                                        | Some(AotValueType::Ptr)
+                                ) {
+                                    value_map.insert(*dst, h);
+                                    value_types.insert(*dst, AotValueType::Handle);
+                                } else {
+                                    let arr =
+                                        Self::call_runtime_fn_0(builder, module, "jit_make_array")?;
+                                    let pushed = match value_types.get(&args[0]) {
+                                        Some(AotValueType::String) => Self::call_runtime_fn_2(
+                                            builder,
+                                            module,
+                                            "jit_array_push_str",
+                                            arr,
+                                            h,
+                                        )?,
+                                        Some(AotValueType::F64 | AotValueType::Float) => {
+                                            Self::call_runtime_fn_2_f64(
+                                                builder,
+                                                module,
+                                                "jit_array_push_float",
+                                                arr,
+                                                h,
+                                            )?
+                                        }
+                                        _ => Self::call_runtime_fn_2(
+                                            builder,
+                                            module,
+                                            "jit_array_push_int",
+                                            arr,
+                                            h,
+                                        )?,
+                                    };
+                                    value_map.insert(*dst, pushed);
+                                    value_types.insert(*dst, AotValueType::Handle);
+                                }
+                            } else {
+                                let zero = builder.ins().iconst(types::I64, 0);
+                                value_map.insert(*dst, zero);
+                            }
+                        } else {
+                            let zero = builder.ins().iconst(types::I64, 0);
+                            value_map.insert(*dst, zero);
+                        }
+                    }
+                    "make_dict" | "makeDict" => {
+                        let handle = Self::call_runtime_fn_0(builder, module, "jit_make_object")?;
+                        value_map.insert(*dst, handle);
+                        value_types.insert(*dst, AotValueType::Handle);
+                    }
                     "make_set" | "makeSet" | "make_set_from" => {
                         let source_is_composite = args.len() == 1
                             && matches!(value_types.get(&args[0]), Some(AotValueType::Handle));

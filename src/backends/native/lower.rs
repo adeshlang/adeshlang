@@ -8503,6 +8503,11 @@ impl<'a> FunctionLoweringContext<'a> {
                         Some(HirType::Class(n)) if matches!(n.as_str(), "set" | "Set") => {
                             Some(HirExpr::SetLiteral(Vec::new()))
                         }
+                        Some(HirType::Class(n))
+                            if matches!(n.as_str(), "array" | "Array" | "list" | "List") =>
+                        {
+                            Some(HirExpr::ArrayLiteral(Vec::new()))
+                        }
                         _ => None,
                     };
                     if let Some(expr) = default_expr {
@@ -12987,18 +12992,74 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                         return out_reg;
                     }
-                    if (fn_name == "makeSet" || fn_name == "make_set" || fn_name == "Set")
-                        && args.len() == 1
-                    {
-                        let handle = self.lower_to_handle(&args[0]);
-                        self.emit_call_with_args("aot_make_set_from", &[handle]);
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
-                        });
-                        return out_reg;
+                    if fn_name == "makeSet" || fn_name == "make_set" || fn_name == "Set" {
+                        if args.is_empty() {
+                            // Empty Set() — allocate via empty SetLiteral path.
+                            let empty = self.lower_expression(&HirExpr::SetLiteral(Vec::new()));
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(empty)),
+                            });
+                            return out_reg;
+                        }
+                        if args.len() == 1 {
+                            let handle = self.lower_to_handle(&args[0]);
+                            self.emit_call_with_args("aot_make_set_from", &[handle]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                            return out_reg;
+                        }
+                    }
+                    if matches!(
+                        fn_name.as_str(),
+                        "Dict" | "dict" | "Map" | "map" | "makeDict" | "make_dict" | "Object"
+                    ) {
+                        if args.is_empty() {
+                            self.emit_call_with_args("aot_make_dict", &[]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                            return out_reg;
+                        }
+                        if args.len() == 1 {
+                            // Dict(existing) — treat as object/dict handle pass-through.
+                            let handle = self.lower_to_handle(&args[0]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(handle)),
+                            });
+                            return out_reg;
+                        }
+                    }
+                    if matches!(
+                        fn_name.as_str(),
+                        "Array" | "array" | "List" | "list" | "array_from" | "make_array"
+                    ) {
+                        if args.is_empty() {
+                            let empty = self.lower_expression(&HirExpr::ArrayLiteral(Vec::new()));
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(empty)),
+                            });
+                            return out_reg;
+                        }
+                        if args.len() == 1 {
+                            // Array([...]) — keep the array handle (interpreter
+                            // Array constructor wraps/returns the list).
+                            let handle = self.lower_to_handle(&args[0]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(handle)),
+                            });
+                            return out_reg;
+                        }
                     }
                     if (fn_name == "len" || fn_name == "length") && !args.is_empty() {
                         let handle = self.lower_to_handle(&args[0]);

@@ -72,6 +72,12 @@ impl StandardHostSymbolResolver {
         symbols.insert("aot_typeof".to_string(), jit_aot_typeof as *const u8);
         symbols.insert("aot_sizeof".to_string(), jit_aot_sizeof as *const u8);
         symbols.insert("aot_clock".to_string(), jit_aot_clock as *const u8);
+        // `Date.now` lowers to `aot_date_now`; keep it in the host table so
+        // Adesh NJIT does not depend on dlsym pulling a DCE'd runtime symbol.
+        symbols.insert(
+            "aot_date_now".to_string(),
+            adesh_runtime::aot_date_now as *const u8,
+        );
         symbols.insert(
             "aot_alloc".to_string(),
             adesh_runtime::aot_alloc as *const u8,

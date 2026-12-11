@@ -727,7 +727,10 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "pop" => super::runtime_pop(&method_args),
         "shift" => super::runtime_shift(&method_args),
         "unshift" => super::runtime_unshift(&method_args),
-        "insert" => super::runtime_insert(&method_args),
+        "insert" => match &method_args[0] {
+            RuntimeValue::Set(_) => super::runtime_set_add(&method_args),
+            _ => super::runtime_insert(&method_args),
+        },
         "remove" => super::runtime_remove(&method_args),
         "clear" => super::runtime_clear(&method_args),
         "extend" | "concat" => super::runtime_array_concat(&method_args),

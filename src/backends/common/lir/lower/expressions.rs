@@ -1009,20 +1009,67 @@ pub(super) fn lower_expr(
                 if let Some((e_name, v_name)) = ctx.enum_variants.get(name).cloned() {
                     return lower_enum_construct(lir, func, ctx, &e_name, &v_name, args);
                 }
-                // `Set(arr)` / `makeSet(arr)` → set from array (Adesh: aot_make_set_from).
-                if (name == "Set" || name == "makeSet" || name == "make_set") && args.len() == 1 {
-                    let arr_val = lower_expr(lir, func, ctx, &args[0])?;
+                // `Set()` / `Set(arr)` / `makeSet(arr)` (also with type args).
+                if name == "Set" || name == "makeSet" || name == "make_set" {
                     let result = func.alloc_value();
-                    func.push_to_block(
-                        ctx.current_block,
-                        LirInst::CallBuiltin(result, "make_set_from".to_string(), vec![arr_val]),
-                    );
+                    if args.is_empty() {
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(result, "make_set".to_string(), vec![]),
+                        );
+                    } else if args.len() == 1 {
+                        let arr_val = lower_expr(lir, func, ctx, &args[0])?;
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                result,
+                                "make_set_from".to_string(),
+                                vec![arr_val],
+                            ),
+                        );
+                    } else {
+                        let arg_vals: Result<Vec<_>, _> =
+                            args.iter().map(|a| lower_expr(lir, func, ctx, a)).collect();
+                        let arg_vals = arg_vals?;
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(result, "make_set".to_string(), arg_vals),
+                        );
+                    }
                     ctx.value_types.insert(result, LirType::Ptr);
                     insert_exception_check(func, ctx);
                     return Ok(result);
                 }
-                // `Dict()` / `dict()` → empty dict; `Dict(obj)` copy/from object.
-                if name == "Dict" || name == "dict" || name == "makeDict" || name == "make_dict" {
+                // `Array(...)` / `List(...)` constructors (optionally generic).
+                if name == "Array" || name == "List" || name == "array" || name == "list" {
+                    let result = func.alloc_value();
+                    let arg_vals: Result<Vec<_>, _> =
+                        args.iter().map(|a| lower_expr(lir, func, ctx, a)).collect();
+                    let arg_vals = arg_vals?;
+                    // `Array([a,b,c])` → use the array arg directly; `Array(a,b)` packs args.
+                    if arg_vals.len() == 1 {
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(result, "array_from".to_string(), arg_vals),
+                        );
+                    } else {
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(result, "make_array".to_string(), arg_vals),
+                        );
+                    }
+                    ctx.value_types.insert(result, LirType::Ptr);
+                    insert_exception_check(func, ctx);
+                    return Ok(result);
+                }
+                // `Dict()` / `dict()` / `Map()` → empty dict; one-arg copy/from.
+                if name == "Dict"
+                    || name == "dict"
+                    || name == "Map"
+                    || name == "map"
+                    || name == "makeDict"
+                    || name == "make_dict"
+                {
                     let result = func.alloc_value();
                     if args.is_empty() {
                         func.push_to_block(
