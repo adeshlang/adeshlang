@@ -426,19 +426,23 @@ impl Ord for PriorityItem {
     }
 }
 
+/// Format a float for AOT/stdlib print: whole finite values keep a trailing
+/// `.0` (`9.0`) so `Float` and typed `F64`/`F32` match interpreter-style output.
+fn format_float_string(f: f64) -> String {
+    if f.is_finite() && f.fract() == 0.0 {
+        format!("{:.1}", f)
+    } else {
+        f.to_string()
+    }
+}
+
 impl RuntimeValue {
     pub fn as_string(&self) -> String {
         match self {
             RuntimeValue::Null => "null".to_string(),
             RuntimeValue::Bool(b) => b.to_string(),
             RuntimeValue::Int(i) => i.to_string(),
-            RuntimeValue::Float(f) => {
-                if f.fract() == 0.0 {
-                    format!("{:.1}", f)
-                } else {
-                    f.to_string()
-                }
-            }
+            RuntimeValue::Float(f) => format_float_string(*f),
             RuntimeValue::Char(c) => c.to_string(),
             RuntimeValue::String(s) => s.clone(),
             RuntimeValue::U8(n) => n.to_string(),
@@ -451,8 +455,8 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => n.to_string(),
             RuntimeValue::I64(n) => n.to_string(),
             RuntimeValue::I128(n) => n.to_string(),
-            RuntimeValue::F32(n) => n.to_string(),
-            RuntimeValue::F64(n) => n.to_string(),
+            RuntimeValue::F32(n) => format_float_string(*n as f64),
+            RuntimeValue::F64(n) => format_float_string(*n),
             RuntimeValue::Array(arr) => {
                 // Built up with push_str instead of `join`: the generic
                 // `join_generic_copy` helper is not always present in the
@@ -872,8 +876,8 @@ pub fn aot_value_as_string(handle: u64) -> Option<String> {
             copy.push_str(text);
             copy
         }
-        RuntimeValue::Float(number) | RuntimeValue::F64(number) => number.to_string(),
-        RuntimeValue::F32(number) => number.to_string(),
+        RuntimeValue::Float(number) | RuntimeValue::F64(number) => format_float_string(*number),
+        RuntimeValue::F32(number) => format_float_string(*number as f64),
         other => other.as_string(),
     })
 }
@@ -5747,7 +5751,20 @@ mod audit_tests {
         });
     }
 
-    extern "C" fn audit_indirect_add(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
+    
+    #[test]
+    fn audit_f64_as_string_keeps_trailing_dot() {
+        locked(|| {
+            let h = aot_make_f64(9.0);
+            assert_eq!(aot_get_value(h), Some(RuntimeValue::F64(9.0)));
+            assert_eq!(aot_get_value(h).unwrap().as_string(), "9.0");
+            assert_eq!(format_float_string(32.0), "32.0");
+            assert_eq!(format_float_string(3.5), "3.5");
+            aot_free_handle(h);
+        });
+    }
+
+extern "C" fn audit_indirect_add(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
         a.wrapping_add(b)
     }
 
