@@ -2708,10 +2708,7 @@ pub(super) fn lower_expr(
                             ),
                         );
                     } else {
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::StoreVar(name.clone(), val),
-                        );
+                        func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
                         func.set_var(name.clone(), val);
                     }
                     last_val = val;

@@ -1143,10 +1143,7 @@ fn find_borrowers_from_cfg(cfg: &ControlFlowGraph, borrowed_var: &str) -> HashSe
 }
 
 fn is_known_non_copy_type(ty: &HirType) -> bool {
-    matches!(
-        ty,
-        HirType::String | HirType::Array(..) | HirType::Class(_)
-    )
+    matches!(ty, HirType::String | HirType::Array(..) | HirType::Class(_))
 }
 
 fn is_known_non_copy_expr(expr: &HirExpr, non_copy_vars: &HashSet<String>) -> bool {
@@ -1178,8 +1175,7 @@ fn collect_non_copy_vars(cfg: &ControlFlowGraph, rpo: &[BlockId]) -> HashSet<Str
                         ..
                     } = stmt
                     {
-                        if is_borrowed.is_some()
-                            || matches!(init.as_ref(), Some(HirExpr::Share(_)))
+                        if is_borrowed.is_some() || matches!(init.as_ref(), Some(HirExpr::Share(_)))
                         {
                             continue;
                         }

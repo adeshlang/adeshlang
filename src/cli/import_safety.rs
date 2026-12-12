@@ -533,9 +533,9 @@ fn collect_refs_in_stmt(stmt: &Stmt, refs: &mut RefSet) {
             collect_refs_in_stmt(try_block, refs);
             collect_refs_in_stmt(catch_block, refs);
         }
-        StmtKind::Region { body, .. }
-        | StmtKind::UnsafeBlock(body)
-        | StmtKind::Defer(body) => collect_refs_in_stmt(body, refs),
+        StmtKind::Region { body, .. } | StmtKind::UnsafeBlock(body) | StmtKind::Defer(body) => {
+            collect_refs_in_stmt(body, refs)
+        }
         StmtKind::ExportDefault(name) => {
             refs.local_names.insert(name.clone());
         }

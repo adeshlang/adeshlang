@@ -1105,17 +1105,18 @@ impl NativeJitCompiler {
                         .enumerate()
                         .filter_map(|(idx, a)| {
                             value_map.get(a).copied().map(|v| {
-                                let expected = expected_params
-                                    .get(idx)
-                                    .copied()
-                                    .unwrap_or(types::I64);
+                                let expected =
+                                    expected_params.get(idx).copied().unwrap_or(types::I64);
                                 if expected == types::F64 {
                                     Self::to_f64(builder, v)
                                 } else if expected == types::F32 {
                                     let f64_v = Self::to_f64(builder, v);
                                     builder.ins().fdemote(types::F32, f64_v)
                                 } else {
-                                    match value_types.get(a).cloned().unwrap_or(AotValueType::Unknown)
+                                    match value_types
+                                        .get(a)
+                                        .cloned()
+                                        .unwrap_or(AotValueType::Unknown)
                                     {
                                         AotValueType::Bool
                                         | AotValueType::U8
@@ -1129,8 +1130,7 @@ impl NativeJitCompiler {
                                             if ty == types::F64 {
                                                 builder.ins().fcvt_to_sint(types::I64, v)
                                             } else if ty == types::F32 {
-                                                let f64_v =
-                                                    builder.ins().fpromote(types::F64, v);
+                                                let f64_v = builder.ins().fpromote(types::F64, v);
                                                 builder.ins().fcvt_to_sint(types::I64, f64_v)
                                             } else if ty.is_int() && ty != types::I64 {
                                                 Self::to_i64_unsigned(builder, v)
@@ -2470,10 +2470,8 @@ impl NativeJitCompiler {
                                 }
                             }
 
-                            if matches!(
-                                value_types.get(&arg_id),
-                                Some(AotValueType::Int) | None
-                            ) && !const_nulls.contains(&arg_id)
+                            if matches!(value_types.get(&arg_id), Some(AotValueType::Int) | None)
+                                && !const_nulls.contains(&arg_id)
                                 && !object_properties.contains_key(&arg_id)
                             {
                                 if let Some(&int_val) = value_map.get(&arg_id) {

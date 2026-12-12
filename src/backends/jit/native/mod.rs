@@ -806,8 +806,8 @@ fn execute_hir_with_adesh_native_jit_timed(
         entry_fn()
     };
     let exec_time = exec_start.elapsed();
-    if let Some(err) = crate::backends::common::builtins::CURRENT_EXCEPTION
-        .with(|exc| exc.borrow_mut().take())
+    if let Some(err) =
+        crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| exc.borrow_mut().take())
     {
         let msg = match err {
             crate::backends::common::builtins::RuntimeValue::String(s) => s,
