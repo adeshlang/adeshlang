@@ -3161,7 +3161,7 @@ fn collect_lambda_captures(
                     scan_expr(
                         arm,
                         param_set,
-                        &mut arm_locals,
+                        &arm_locals,
                         enclosing_scope,
                         captured,
                         captured_set,
