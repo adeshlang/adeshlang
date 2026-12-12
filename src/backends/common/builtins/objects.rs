@@ -435,6 +435,17 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Object(m)
     };
 
+    // Zero-arg `obj.field()` on plain data fields (CommandResult from Process.run,
+    // etc.). Prefer this before numeric/net dispatch so Bool/String/Int fields
+    // remain callable after CallBuiltin bridges strip NativeFn callables.
+    if args.len() == 2
+        && let RuntimeValue::Object(m) = obj
+        && let Some(field) = m.get(&method_name)
+        && !matches!(field, RuntimeValue::Function(_) | RuntimeValue::Null)
+    {
+        return field.clone();
+    }
+
     if let Some(result) = runtime_numeric_method(obj, &method_name, &args[2..]) {
         return result;
     }
@@ -716,7 +727,10 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "pop" => super::runtime_pop(&method_args),
         "shift" => super::runtime_shift(&method_args),
         "unshift" => super::runtime_unshift(&method_args),
-        "insert" => super::runtime_insert(&method_args),
+        "insert" => match &method_args[0] {
+            RuntimeValue::Set(_) => super::runtime_set_add(&method_args),
+            _ => super::runtime_insert(&method_args),
+        },
         "remove" => super::runtime_remove(&method_args),
         "clear" => super::runtime_clear(&method_args),
         "extend" | "concat" => super::runtime_array_concat(&method_args),
@@ -743,6 +757,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "join" => super::runtime_join(&method_args),
         "includes" | "contains" => match &method_args[0] {
             RuntimeValue::String(_) => super::runtime_includes(&method_args),
+            RuntimeValue::Set(_) => super::runtime_set_has(&method_args),
             _ => super::runtime_array_includes(&method_args),
         },
         "flat" => super::runtime_array_flat(&method_args),
@@ -795,6 +810,56 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "add" => super::runtime_set_add(&method_args),
         "has" => super::runtime_set_has(&method_args),
         "delete" => super::runtime_set_delete(&method_args),
+        // Dict / object / set size & key enumeration (Interpreter parity).
+        "size" => match &method_args[0] {
+            RuntimeValue::Object(m) => {
+                RuntimeValue::Int(m.keys().filter(|k| !k.starts_with("__")).count() as i64)
+            }
+            RuntimeValue::Set(s) => RuntimeValue::Int(s.len() as i64),
+            _ => super::runtime_len(&method_args),
+        },
+        "keys" => match &method_args[0] {
+            RuntimeValue::Object(m) => RuntimeValue::Array(
+                m.keys()
+                    .filter(|k| !k.starts_with("__"))
+                    .cloned()
+                    .map(RuntimeValue::String)
+                    .collect(),
+            ),
+            _ => RuntimeValue::Array(vec![]),
+        },
+        "values" => match &method_args[0] {
+            RuntimeValue::Object(m) => RuntimeValue::Array(
+                m.iter()
+                    .filter(|(k, _)| !k.starts_with("__"))
+                    .map(|(_, v)| v.clone())
+                    .collect(),
+            ),
+            RuntimeValue::Set(s) => RuntimeValue::Array(s.clone()),
+            _ => RuntimeValue::Array(vec![]),
+        },
+        "get" => {
+            if method_args.len() < 2 {
+                RuntimeValue::Null
+            } else if let RuntimeValue::Object(m) = &method_args[0] {
+                m.get(&method_args[1].as_string())
+                    .cloned()
+                    .unwrap_or(RuntimeValue::Null)
+            } else {
+                RuntimeValue::Null
+            }
+        }
+        "set" => {
+            if method_args.len() < 3 {
+                method_args[0].clone()
+            } else if let RuntimeValue::Object(m) = &method_args[0] {
+                let mut out = m.clone();
+                out.insert(method_args[1].as_string(), method_args[2].clone());
+                RuntimeValue::Object(out)
+            } else {
+                method_args[0].clone()
+            }
+        }
         // Promise methods
         "then" => super::runtime_promise_then(&method_args),
         "catch" => super::runtime_promise_catch(&method_args),

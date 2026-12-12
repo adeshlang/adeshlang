@@ -3,16 +3,98 @@
 //! Provides native cross-platform process creation, stream piping, lifecycle
 //! tracking, process information, signal handling, and pipeline support.
 
-use crate::parsing::ast::{BuiltinEnv, Value};
+use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
 use once_cell::sync::Lazy;
 use rustc_hash::FxHashMap as HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn builtin_process_id(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
+    Ok(Value::Number(std::process::id() as f64))
+}
+
+fn make_command_result_object(
+    success: bool,
+    exit_code: i32,
+    stdout_text: String,
+    stderr_text: String,
+) -> Value {
+    // Plain data fields (not NativeFn methods): CallBuiltin("Process.run") converts
+    // through `ast_val_to_runtime_val`, which cannot preserve callables. Zero-arg
+    // `result.success()` / `stdoutText()` are handled as field reads in JIT/AOT
+    // method dispatch.
+    let mut fields = HashMap::default();
+    fields.insert("success".to_string(), Value::Bool(success));
+    fields.insert("isSuccess".to_string(), Value::Bool(success));
+    fields.insert("exitCode".to_string(), Value::I64(exit_code as i64));
+    fields.insert("stdoutText".to_string(), Value::Str(stdout_text));
+    fields.insert("stderrText".to_string(), Value::Str(stderr_text));
+    Value::Object(Arc::new(fields))
+}
+
+fn builtin_process_run(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
+    if args.is_empty() {
+        return Err("Process.run requires a command string".to_string());
+    }
+    let cmd = extract_string(&args[0])
+        .ok_or_else(|| "Process.run command must be a string".to_string())?;
+    let cmd_args = if args.len() > 1 {
+        extract_string_array(&args[1])
+    } else {
+        Vec::new()
+    };
+    let mut command = Command::new(&cmd);
+    command.args(&cmd_args);
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    match command.output() {
+        Ok(out) => {
+            let success = out.status.success();
+            let exit_code = out.status.code().unwrap_or(if success { 0 } else { 1 });
+            let stdout_text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr_text = String::from_utf8_lossy(&out.stderr).into_owned();
+            Ok(make_command_result_object(
+                success,
+                exit_code,
+                stdout_text,
+                stderr_text,
+            ))
+        }
+        Err(e) => Err(format!("Process.run failed to spawn '{}': {}", cmd, e)),
+    }
+}
+
+/// Shared NativeFn module for `import Process` / Cranelift stdlib lookup.
+pub fn build_process_module_object() -> Value {
+    let mut methods = HashMap::default();
+    methods.insert(
+        "processId".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_process_id))),
+    );
+    methods.insert(
+        "pid".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_process_id))),
+    );
+    methods.insert(
+        "info".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_process_get_info))),
+    );
+    methods.insert(
+        "run".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_process_run))),
+    );
+    methods.insert(
+        "exec".to_string(),
+        Value::Function(NativeFn(Arc::new(builtin_process_run))),
+    );
+    Value::Object(Arc::new(methods))
+}
 
 static NEXT_HANDLE_ID: AtomicI64 = AtomicI64::new(1);
 
@@ -33,6 +115,36 @@ static PROCESS_TABLE: Lazy<Mutex<HashMap<i64, ProcessState>>> =
     Lazy::new(|| Mutex::new(HashMap::default()));
 
 pub fn register(registry: &mut BuiltinRegistry) {
+    registry.register(
+        "Process",
+        "system",
+        "Process namespace for identity helpers",
+        |_env, _args| Ok(build_process_module_object()),
+    );
+    registry.register(
+        "Process.processId",
+        "system",
+        "Current process id",
+        builtin_process_id,
+    );
+    registry.register(
+        "Process.pid",
+        "system",
+        "Current process id",
+        builtin_process_id,
+    );
+    registry.register(
+        "Process.run",
+        "system",
+        "Run a command and capture stdout/stderr",
+        builtin_process_run,
+    );
+    registry.register(
+        "Process.exec",
+        "system",
+        "Alias for Process.run",
+        builtin_process_run,
+    );
     registry.register(
         "processSpawn",
         "system",
@@ -149,34 +261,58 @@ pub fn register(registry: &mut BuiltinRegistry) {
     );
 }
 
+fn unwrap_value(mut v: &Value) -> &Value {
+    loop {
+        match v {
+            Value::Ref(inner, _) => v = inner.as_ref(),
+            Value::Share(sr) => v = unsafe { &(*sr.ptr).value },
+            _ => return v,
+        }
+    }
+}
+
 fn extract_string(v: &Value) -> Option<String> {
-    match v {
+    match unwrap_value(v) {
         Value::Str(s) => Some(s.clone()),
-        Value::Ref(inner, _) => extract_string(inner),
+        Value::Char(c) => Some(c.to_string()),
         Value::Null => None,
-        _ => Some(format!("{:?}", v)),
+        // Keep a best-effort conversion for numeric/bool argv tokens; avoid Debug
+        // formatting which produced unusable process arguments.
+        Value::Number(n) => Some(format!("{}", n)),
+        Value::I64(n) => Some(n.to_string()),
+        Value::I32(n) => Some(n.to_string()),
+        Value::U64(n) => Some(n.to_string()),
+        Value::U32(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
     }
 }
 
 fn extract_int(v: &Value) -> Option<i64> {
-    match v {
+    match unwrap_value(v) {
         Value::I64(n) => Some(*n),
         Value::I32(n) => Some(*n as i64),
         Value::Number(n) => Some(*n as i64),
         Value::U64(n) => Some(*n as i64),
         Value::U32(n) => Some(*n as i64),
-        Value::Ref(inner, _) => extract_int(inner),
         _ => v.as_f64().map(|f| f as i64),
     }
 }
 
 fn extract_string_array(v: &Value) -> Vec<String> {
     let mut res = Vec::new();
-    if let Value::Array(arr) = v {
-        for item in arr.iter() {
-            if let Some(s) = extract_string(item) {
-                res.push(s);
-            }
+    // String array literals may be `Array`, `DynArray`, or `RawArray` depending on
+    // type inference; only matching `Value::Array` silently dropped Process.run args.
+    let items: &[Value] = match unwrap_value(v) {
+        Value::Array(arr) => arr.as_slice(),
+        Value::DynArray(da) => da.data.as_slice(),
+        Value::RawArray(_, elems) => elems.as_slice(),
+        Value::Tuple(t) => t.as_slice(),
+        _ => return res,
+    };
+    for item in items {
+        if let Some(s) = extract_string(item) {
+            res.push(s);
         }
     }
     res

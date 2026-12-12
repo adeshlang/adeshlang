@@ -113,30 +113,134 @@ pub fn ast_val_to_runtime_val(v: &Value) -> RuntimeValue {
     }
 }
 
+fn title_case_namespace(ns: &str) -> String {
+    let mut chars = ns.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => ns.to_string(),
+    }
+}
+
 /// Generic dispatcher for standard library functions
 pub fn dispatch_stdlib_builtin(name: &str, args: &[RuntimeValue]) -> RuntimeValue {
+    // Bit intrinsics live on the interpreter `std` module object, not in
+    // `create_stdlib()`. Accept bare names (`bit_count`) and `std.*` so
+    // Cranelift `__call_method` / CallBuiltin fallbacks match Adesh NJIT.
+    let intrinsic_name = name.strip_prefix("std.").unwrap_or(name);
+    if let Some((_, intrinsic)) = crate::runtime::abi::bitwise::BitIntrinsic::ALL
+        .iter()
+        .find(|(n, _)| *n == intrinsic_name)
+    {
+        let ast_args: Vec<Value> = args
+            .iter()
+            // Skip a namespace/receiver object when present (`std.bit_count(x)`
+            // via `__call_method` passes `[std_obj, x]`).
+            .skip(usize::from(
+                matches!(args.first(), Some(RuntimeValue::Object(_)))
+                    && args.len() > intrinsic.arity(),
+            ))
+            .map(runtime_val_to_ast_val)
+            .collect();
+        // Prefer I64 for untyped Int so width-sensitive ops (byte_swap) match
+        // interpreter / aot_std_call semantics.
+        let ast_args: Vec<Value> = ast_args
+            .into_iter()
+            .map(|v| match v {
+                Value::Number(n)
+                    if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 =>
+                {
+                    Value::I64(n as i64)
+                }
+                other => other,
+            })
+            .collect();
+        return match intrinsic.eval(&ast_args) {
+            Ok(ret) => ast_val_to_runtime_val(&ret),
+            Err(e) => {
+                super::CURRENT_EXCEPTION.with(|exc| {
+                    *exc.borrow_mut() = Some(RuntimeValue::String(e));
+                });
+                RuntimeValue::Null
+            }
+        };
+    }
+
     let stdlib = crate::runtime::stdlib_src::create_stdlib();
 
-    let func = stdlib
-        .get(name)
-        .or_else(|| {
-            if let Some((ns, method)) = name.split_once('.') {
-                let alt_name = format!("{}.{}", ns.to_lowercase(), method);
-                stdlib.get(&alt_name)
-            } else {
-                None
-            }
-        })
-        .or_else(|| stdlib.get(&name.to_lowercase()));
+    // `create_stdlib()` registers PascalCase namespaces (`Encoding.base64Encode`,
+    // `Random.int`, `Crypto.sha256`). Builtin wrappers historically passed
+    // lowercase spellings (`encoding.base64Encode`); resolve both, plus a
+    // title-cased namespace fallback, so Cranelift CallBuiltin dispatch does
+    // not silently return Null.
+    let func = stdlib.get(name).or_else(|| {
+        if let Some((ns, method)) = name.split_once('.') {
+            let titled = format!("{}.{}", title_case_namespace(ns), method);
+            let lower = format!("{}.{}", ns.to_lowercase(), method);
+            stdlib
+                .get(&titled)
+                .or_else(|| stdlib.get(&lower))
+                .or_else(|| stdlib.get(&format!("{}.{}", ns.to_lowercase(), method)))
+        } else {
+            None
+        }
+    });
 
     if let Some(func) = func {
         let ast_args: Vec<Value> = args.iter().map(runtime_val_to_ast_val).collect();
         let mut env = NoopEnv;
         match func(&mut env, ast_args) {
             Ok(ret) => ast_val_to_runtime_val(&ret),
-            Err(_) => RuntimeValue::Null,
+            Err(e) => {
+                // Loud failure: silent Null previously hid real stdlib errors
+                // and made three-engine parity look like "null receivers".
+                super::CURRENT_EXCEPTION.with(|exc| {
+                    *exc.borrow_mut() = Some(RuntimeValue::String(e));
+                });
+                RuntimeValue::Null
+            }
         }
+    } else if let Some((ns, method)) = name.split_once('.') {
+        // Factory namespaces (Parallel, Collections, …) register a module
+        // object, not flat `Ns.method` entries. Resolve via the factory.
+        let mut env = NoopEnv;
+        let factory = stdlib.get(ns).or_else(|| {
+            let titled = title_case_namespace(ns);
+            stdlib
+                .get(titled.as_str())
+                .or_else(|| stdlib.get(&ns.to_lowercase()))
+        });
+        if let Some(init) = factory {
+            match init(&mut env, vec![]) {
+                Ok(Value::Object(map)) => {
+                    if let Some(Value::Function(native)) = map.get(method) {
+                        let ast_args: Vec<Value> =
+                            args.iter().map(runtime_val_to_ast_val).collect();
+                        return match native.0(&mut env, ast_args) {
+                            Ok(ret) => ast_val_to_runtime_val(&ret),
+                            Err(e) => {
+                                super::CURRENT_EXCEPTION.with(|exc| {
+                                    *exc.borrow_mut() = Some(RuntimeValue::String(e));
+                                });
+                                RuntimeValue::Null
+                            }
+                        };
+                    }
+                }
+                Ok(_) | Err(_) => {}
+            }
+        }
+        super::CURRENT_EXCEPTION.with(|exc| {
+            *exc.borrow_mut() = Some(RuntimeValue::String(format!(
+                "unsupported stdlib builtin '{name}'"
+            )));
+        });
+        RuntimeValue::Null
     } else {
+        super::CURRENT_EXCEPTION.with(|exc| {
+            *exc.borrow_mut() = Some(RuntimeValue::String(format!(
+                "unsupported stdlib builtin '{name}'"
+            )));
+        });
         RuntimeValue::Null
     }
 }
@@ -167,14 +271,21 @@ stdlib_wrapper!(runtime_crypto_random_bytes, "crypto.randomBytes");
 stdlib_wrapper!(runtime_crypto_encrypt, "crypto.encrypt");
 stdlib_wrapper!(runtime_crypto_decrypt, "crypto.decrypt");
 
-// Path Wrappers
-stdlib_wrapper!(runtime_path_join, "path.join");
-stdlib_wrapper!(runtime_path_resolve, "path.resolve");
-stdlib_wrapper!(runtime_path_dirname, "path.dirname");
-stdlib_wrapper!(runtime_path_basename, "path.basename");
-stdlib_wrapper!(runtime_path_extname, "path.extname");
-stdlib_wrapper!(runtime_path_is_absolute, "path.isAbsolute");
-stdlib_wrapper!(runtime_path_normalize, "path.normalize");
+// Path Wrappers (create_stdlib registers both Path.* and path.*)
+stdlib_wrapper!(runtime_path_join, "Path.join");
+stdlib_wrapper!(runtime_path_resolve, "Path.resolve");
+stdlib_wrapper!(runtime_path_dirname, "Path.dirname");
+stdlib_wrapper!(runtime_path_basename, "Path.basename");
+stdlib_wrapper!(runtime_path_extname, "Path.extname");
+stdlib_wrapper!(runtime_path_is_absolute, "Path.isAbsolute");
+stdlib_wrapper!(runtime_path_normalize, "Path.normalize");
+
+// Env / Process / Time Wrappers
+stdlib_wrapper!(runtime_env_get, "Env.get");
+stdlib_wrapper!(runtime_env_has, "Env.has");
+stdlib_wrapper!(runtime_process_id, "Process.processId");
+stdlib_wrapper!(runtime_process_run, "Process.run");
+stdlib_wrapper!(runtime_time_now_ms, "Time.now_ms");
 
 // HTTP & Network Wrappers
 stdlib_wrapper!(runtime_http_get, "http.get");

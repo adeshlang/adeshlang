@@ -29,18 +29,23 @@ use super::dominators::Reachability;
 use super::errors::CfgBorrowError;
 use super::merge::merge_states_with_recovery;
 use super::{BorrowId, BorrowStateMap, BranchInfo, CfgBorrowState, SourceSpan};
-use crate::parsing::hir::{HirExpr, HirStmt};
+use crate::parsing::hir::{HirExpr, HirLiteral, HirStmt, HirType};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// CFG-based borrow checker
 pub struct CfgBorrowChecker {
     /// Errors collected during analysis
     errors: Vec<CfgBorrowError>,
+    /// Variables known to hold non-Copy owned values (String, Array, Struct, Class, Alloc, etc.)
+    non_copy_vars: HashSet<String>,
 }
 
 impl CfgBorrowChecker {
     pub fn new() -> Self {
-        Self { errors: Vec::new() }
+        Self {
+            errors: Vec::new(),
+            non_copy_vars: HashSet::default(),
+        }
     }
 
     /// Analyze a CFG for borrow violations.
@@ -59,8 +64,9 @@ impl CfgBorrowChecker {
             return Err(std::mem::take(&mut self.errors));
         }
 
-        // Step 2: Compute reachability, reads, redefinitions, and borrower bindings.
+        // Step 2: Compute reachability, reads, redefinitions, borrower bindings, and non-Copy vars.
         let reach = Reachability::compute(cfg);
+        self.non_copy_vars = collect_non_copy_vars(cfg, &reach.rpo);
         let reads_map = find_reads_in_cfg(cfg);
         let redefs_map = find_redefs_in_cfg(cfg);
 
@@ -299,9 +305,21 @@ impl CfgBorrowChecker {
     /// Process a statement, updating borrow states
     fn process_stmt(&mut self, stmt: &HirStmt, state: &mut BorrowStateMap, span: SourceSpan) {
         match stmt {
-            HirStmt::Let { name, init, .. } => {
+            HirStmt::Let {
+                name,
+                init,
+                is_borrowed,
+                ..
+            } => {
                 if let Some(expr) = init {
                     self.process_expr(expr, state, span);
+                    if is_borrowed.is_none() {
+                        if let HirExpr::LoadVar(src) = expr {
+                            if self.non_copy_vars.contains(src) {
+                                self.process_move(src, state, span);
+                            }
+                        }
+                    }
                 }
                 state.insert(name.clone(), CfgBorrowState::Unborrowed);
             }
@@ -318,7 +336,7 @@ impl CfgBorrowChecker {
             HirStmt::Assign {
                 target,
                 value,
-                is_move: _,
+                is_move,
             } => {
                 if let HirExpr::LoadVar(name) = target {
                     self.check_not_borrowed(name, state, span);
@@ -328,6 +346,11 @@ impl CfgBorrowChecker {
                     self.process_expr(target, state, span);
                 }
                 self.process_expr(value, state, span);
+                if let HirExpr::LoadVar(src) = value {
+                    if *is_move || self.non_copy_vars.contains(src) {
+                        self.process_move(src, state, span);
+                    }
+                }
                 if let HirExpr::LoadVar(name) = target {
                     // Reassignment re-initializes the target binding unless poisoned by
                     // Conflict or still actively borrowed.
@@ -1117,6 +1140,61 @@ fn find_borrowers_from_cfg(cfg: &ControlFlowGraph, borrowed_var: &str) -> HashSe
     }
 
     borrowers
+}
+
+fn is_known_non_copy_type(ty: &HirType) -> bool {
+    matches!(ty, HirType::String | HirType::Array(..) | HirType::Class(_))
+}
+
+fn is_known_non_copy_expr(expr: &HirExpr, non_copy_vars: &HashSet<String>) -> bool {
+    match expr {
+        HirExpr::Literal(HirLiteral::String(_))
+        | HirExpr::ArrayLiteral(_)
+        | HirExpr::ObjectLiteral(_)
+        | HirExpr::StructLiteral(..)
+        | HirExpr::NewInstance(..)
+        | HirExpr::Alloc(..) => true,
+        HirExpr::LoadVar(src) => non_copy_vars.contains(src),
+        HirExpr::Move(inner) => is_known_non_copy_expr(inner, non_copy_vars),
+        _ => false,
+    }
+}
+
+fn collect_non_copy_vars(cfg: &ControlFlowGraph, rpo: &[BlockId]) -> HashSet<String> {
+    let mut non_copy = HashSet::new();
+    for _pass in 0..2 {
+        let prev_len = non_copy.len();
+        for &block_id in rpo {
+            if let Some(block) = cfg.get_block(block_id) {
+                for stmt in &block.statements {
+                    if let HirStmt::Let {
+                        name,
+                        ty,
+                        init,
+                        is_borrowed,
+                        ..
+                    } = stmt
+                    {
+                        if is_borrowed.is_some() || matches!(init.as_ref(), Some(HirExpr::Share(_)))
+                        {
+                            continue;
+                        }
+                        let ty_non_copy = ty.as_ref().is_some_and(is_known_non_copy_type);
+                        let init_non_copy = init
+                            .as_ref()
+                            .is_some_and(|e| is_known_non_copy_expr(e, &non_copy));
+                        if ty_non_copy || init_non_copy {
+                            non_copy.insert(name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if non_copy.len() == prev_len {
+            break;
+        }
+    }
+    non_copy
 }
 
 fn find_redefs_in_cfg(cfg: &ControlFlowGraph) -> HashMap<String, HashSet<(BlockId, usize)>> {

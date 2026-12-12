@@ -69,6 +69,11 @@ pub(super) fn lower_stmt(
                     } else {
                         lower_expr(lir, func, ctx, init_expr)?
                     }
+                } else if matches!(ty, Some(HirType::Set(_)))
+                    && matches!(init_expr, HirExpr::ObjectLiteral(entries) if entries.is_empty())
+                {
+                    let empty_set = HirExpr::SetLiteral(Vec::new());
+                    lower_expr(lir, func, ctx, &empty_set)?
                 } else {
                     lower_expr(lir, func, ctx, init_expr)?
                 };
@@ -80,15 +85,84 @@ pub(super) fn lower_stmt(
                     val
                 };
 
+                // Captured+mutated locals are stored as 1-element heap cells so
+                // nested lambdas/IIFEs share a mutable binding.
+                let stored_val = if ctx.boxed_vars.contains(name) {
+                    let cell = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(cell, "make_array".to_string(), vec![converted_val]),
+                    );
+                    cell
+                } else {
+                    converted_val
+                };
+
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::StoreVar(name.clone(), converted_val),
+                    LirInst::StoreVar(name.clone(), stored_val),
                 );
-                func.set_var(name.clone(), converted_val);
+                func.set_var(name.clone(), stored_val);
 
                 // Track the variable's type for proper operation selection (e.g., SubF64 vs SubI64)
+                // For boxed cells, remember the payload type (not the cell array).
                 if let Some(value_type) = ctx.value_types.get(&converted_val) {
                     ctx.var_types.insert(name.clone(), *value_type);
+                }
+            } else if let Some(hir_type) = ty {
+                // Typed `let x: dict;` / `let s: set;` without initializer — match
+                // interpreter default-empty containers so Cranelift/Adesh don't
+                // LoadVar an unbound null.
+                let default_expr = match hir_type {
+                    HirType::Dict(_, _) | HirType::Object => {
+                        Some(HirExpr::ObjectLiteral(Vec::new()))
+                    }
+                    HirType::Set(_) => Some(HirExpr::SetLiteral(Vec::new())),
+                    HirType::Array(_, _) => Some(HirExpr::ArrayLiteral(Vec::new())),
+                    // Frontend often lowers `dict` / `set` annotations as Class("dict").
+                    HirType::Class(name)
+                        if matches!(
+                            name.as_str(),
+                            "dict" | "Dict" | "map" | "Map" | "object" | "Object"
+                        ) =>
+                    {
+                        Some(HirExpr::ObjectLiteral(Vec::new()))
+                    }
+                    HirType::Class(name) if matches!(name.as_str(), "set" | "Set") => {
+                        Some(HirExpr::SetLiteral(Vec::new()))
+                    }
+                    HirType::Class(name)
+                        if matches!(name.as_str(), "array" | "Array" | "list" | "List") =>
+                    {
+                        Some(HirExpr::ArrayLiteral(Vec::new()))
+                    }
+                    HirType::String => Some(HirExpr::Literal(HirLiteral::String(String::new()))),
+                    HirType::Bool => Some(HirExpr::Literal(HirLiteral::Bool(false))),
+                    HirType::Int
+                    | HirType::I64
+                    | HirType::I32
+                    | HirType::I16
+                    | HirType::I8
+                    | HirType::U64
+                    | HirType::U32
+                    | HirType::U16
+                    | HirType::U8 => Some(HirExpr::Literal(HirLiteral::Int(0))),
+                    HirType::Float | HirType::F64 | HirType::F32 => {
+                        Some(HirExpr::Literal(HirLiteral::Float(0.0)))
+                    }
+                    _ => None,
+                };
+                if let Some(expr) = default_expr {
+                    let val = lower_expr(lir, func, ctx, &expr)?;
+                    let converted_val = apply_type_conversion(func, ctx, val, hir_type)?;
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::StoreVar(name.clone(), converted_val),
+                    );
+                    func.set_var(name.clone(), converted_val);
+                    if let Some(value_type) = ctx.value_types.get(&converted_val) {
+                        ctx.var_types.insert(name.clone(), *value_type);
+                    }
                 }
             }
             emit_drops_for_location(func, ctx, drop_plan, loc);
@@ -133,9 +207,27 @@ pub(super) fn lower_stmt(
             match target {
                 HirExpr::LoadVar(name) => {
                     let val = lower_expr(lir, func, ctx, value)?;
-                    func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
-                    if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
-                        func.set_var(name.clone(), val);
+                    if ctx.boxed_vars.contains(name) {
+                        let cell = func.alloc_value();
+                        func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
+                        let zero = func.alloc_value();
+                        func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                        let updated = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                updated,
+                                "set_index".to_string(),
+                                vec![cell, zero, val],
+                            ),
+                        );
+                        // Keep the same cell binding; mutation is in-place.
+                        let _ = updated;
+                    } else {
+                        func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
+                        if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
+                            func.set_var(name.clone(), val);
+                        }
                     }
                 }
                 HirExpr::Index(obj, idx) => {
@@ -181,35 +273,31 @@ pub(super) fn lower_stmt(
                         ctx.current_block,
                         LirInst::ConstString(field_val, field.clone()),
                     );
-                    if let HirExpr::LoadVar(name) = obj.as_ref() {
-                        let obj_val = lower_expr(lir, func, ctx, obj)?;
-                        let updated_obj = func.alloc_value();
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                updated_obj,
-                                "set_field".to_string(),
-                                vec![obj_val, field_val, val],
-                            ),
-                        );
+                    // `set_field` returns a new object handle (runtime remove+store).
+                    // Rebind LoadVar targets and `this` so subsequent loads see the update.
+                    let rebind_name: Option<String> = match obj.as_ref() {
+                        HirExpr::LoadVar(name) => Some(name.clone()),
+                        HirExpr::This => Some("this".to_string()),
+                        _ => None,
+                    };
+                    let obj_val = lower_expr(lir, func, ctx, obj)?;
+                    let updated_obj = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            updated_obj,
+                            "set_field".to_string(),
+                            vec![obj_val, field_val, val],
+                        ),
+                    );
+                    if let Some(name) = rebind_name {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(name.clone(), updated_obj),
                         );
-                        if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
-                            func.set_var(name.clone(), updated_obj);
+                        if func.var_map.contains_key(&name) || !lir.globals.contains_key(&name) {
+                            func.set_var(name, updated_obj);
                         }
-                    } else {
-                        let obj_val = lower_expr(lir, func, ctx, obj)?;
-                        let dummy = func.alloc_value();
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                dummy,
-                                "set_field".to_string(),
-                                vec![obj_val, field_val, val],
-                            ),
-                        );
                     }
                 }
                 _ => {
@@ -1076,6 +1164,9 @@ pub(super) fn lower_stmt(
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
                 loop_defer_depths: Vec::new(),
+                try_defer_depths: Vec::new(),
+                suppress_exception_checks: false,
+                boxed_vars: HashSet::new(),
             };
 
             for (pname, _ty, default) in params {
@@ -1173,7 +1264,9 @@ pub(super) fn lower_stmt(
 
             // Lower try block - if there's a throw, it will jump directly to catch
             let try_loc = format!("{loc}.try");
+            ctx.try_defer_depths.push(ctx.defer_scopes.len());
             lower_stmt(lir, func, ctx, try_block, &try_loc, drop_plan)?;
+            ctx.try_defer_depths.pop();
 
             // Restore previous catch block
             ctx.catch_block = prev_catch;
@@ -1222,8 +1315,8 @@ pub(super) fn lower_stmt(
 
             // If we're inside a try block, jump to catch block immediately
             if let Some(catch_target) = ctx.catch_block {
-                // Emit defers from current scope before jumping to catch
-                let target_depth = ctx.loop_defer_depths.last().copied().unwrap_or(0);
+                // Emit defers from scopes inside the enclosing `try` block before jumping to catch
+                let target_depth = ctx.try_defer_depths.last().copied().unwrap_or(0);
                 emit_defers_until_depth(lir, func, ctx, target_depth, loc, drop_plan)?;
                 emit_drops_for_location(func, ctx, drop_plan, loc);
                 func.push_to_block(ctx.current_block, LirInst::Jump(catch_target));
@@ -1261,6 +1354,34 @@ pub(super) fn lower_stmt(
 
         // Handle extend - add methods to an existing class
         HirStmt::Extend { target, methods } => {
+            // Structs may not have a class object yet; ensure one exists so
+            // `extend on Person { fn init() }` can register methods that
+            // struct literals find via `__class__`.
+            if !lir.globals.contains_key(target) && func.get_var(target).is_none() {
+                let class_obj = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(class_obj, "__make_class_object".to_string(), vec![]),
+                );
+                let name_val = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstString(name_val, target.clone()),
+                );
+                let named = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(
+                        named,
+                        "__set_class_name".to_string(),
+                        vec![class_obj, name_val],
+                    ),
+                );
+                func.push_to_block(ctx.current_block, LirInst::StoreVar(target.clone(), named));
+                func.set_var(target.clone(), named);
+                lir.globals.insert(target.clone(), LirType::Ptr);
+            }
+
             // For each method in the extension, we register it as a method on the target class
             for method in methods {
                 // Lower like a class method: mangled `Target_name` with a leading

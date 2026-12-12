@@ -346,6 +346,12 @@ pub struct LirModule {
     /// Imported modules (alias -> module path)
     pub imports: FastMap<String, String>,
     pub enum_variants: FastMap<String, (String, String)>,
+    /// All user class names declared in this module (for `super` enclosing-class lookup).
+    pub class_names: FastSet<String>,
+    /// Subclass → immediate parent for `super(...)` / `super.method(...)` lowering.
+    pub class_parents: FastMap<String, String>,
+    /// Classes that declare a constructor (`__ctor__` / `ClassName(...)`).
+    pub class_ctors: FastSet<String>,
 }
 
 impl LirModule {
@@ -357,6 +363,9 @@ impl LirModule {
             exports: ModuleExports::new(),
             imports: FastMap::default(),
             enum_variants: FastMap::default(),
+            class_names: FastSet::default(),
+            class_parents: FastMap::default(),
+            class_ctors: FastSet::default(),
         }
     }
 

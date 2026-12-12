@@ -710,7 +710,7 @@ impl ParsedArgs {
                 "--shared" | "--dll" | "--so" | "--static" | "--lib" | "--a" | "--object"
                 | "--obj" | "--o" | "-c" | "-S" | "--compile-only" | "--emit-asm" | "--emit-ir"
                 | "--emit-header" | "--ffi" | "--fast" | "--incremental" | "--no-incremental"
-                | "--no-cache" | "-f" | "--force" | "--clear-cache" => {
+                | "--no-cache" | "--no-jit-cache" | "-f" | "--force" | "--clear-cache" => {
                     // These are AOT-specific options, passed through to compile-aot command
                     program_args.push(arg.clone());
                 }

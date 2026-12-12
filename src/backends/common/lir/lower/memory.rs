@@ -30,6 +30,19 @@ pub(super) fn record_var_kind(ctx: &mut LowerCtx, name: &str, hir_type: &HirType
     }
 }
 
+/// Run inlined defer bodies with exception checks suppressed so a pending
+/// `__throw` cannot abort the remaining LIFO cleanup via `insert_exception_check`.
+fn with_suppressed_exception_checks<R>(
+    ctx: &mut LowerCtx,
+    f: impl FnOnce(&mut LowerCtx) -> Result<R, String>,
+) -> Result<R, String> {
+    let prev = ctx.suppress_exception_checks;
+    ctx.suppress_exception_checks = true;
+    let result = f(ctx);
+    ctx.suppress_exception_checks = prev;
+    result
+}
+
 /// Emit defers for the current (top) scope in LIFO order, then pop the scope.
 /// Called at normal block exit. This is compile-time inlining — zero runtime overhead.
 pub(super) fn emit_scope_defers(
@@ -41,11 +54,13 @@ pub(super) fn emit_scope_defers(
 ) -> Result<(), String> {
     let defers = ctx.defer_scopes.pop().unwrap_or_default();
     // LIFO: iterate in reverse (last registered executes first)
-    for defer_block in defers.iter().rev() {
-        let defer_loc = format!("{loc}.defer");
-        lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
-    }
-    Ok(())
+    with_suppressed_exception_checks(ctx, |ctx| {
+        for defer_block in defers.iter().rev() {
+            let defer_loc = format!("{loc}.defer");
+            lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
+        }
+        Ok(())
+    })
 }
 
 /// Emit ALL defers from ALL active scopes in LIFO order (innermost scope first,
@@ -61,14 +76,16 @@ pub(super) fn emit_all_defers(
     drop_plan: Option<&DropPlan>,
 ) -> Result<(), String> {
     // Iterate from innermost scope to outermost, each scope's defers in LIFO
-    for scope_idx in (0..ctx.defer_scopes.len()).rev() {
-        let defers = ctx.defer_scopes[scope_idx].clone();
-        for defer_block in defers.iter().rev() {
-            let defer_loc = format!("{loc}.defer");
-            lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
+    with_suppressed_exception_checks(ctx, |ctx| {
+        for scope_idx in (0..ctx.defer_scopes.len()).rev() {
+            let defers = ctx.defer_scopes[scope_idx].clone();
+            for defer_block in defers.iter().rev() {
+                let defer_loc = format!("{loc}.defer");
+                lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Emit defers from all scopes from the top down to `target_depth` (exclusive),
@@ -84,14 +101,16 @@ pub(super) fn emit_defers_until_depth(
     loc: &str,
     drop_plan: Option<&DropPlan>,
 ) -> Result<(), String> {
-    for scope_idx in (target_depth..ctx.defer_scopes.len()).rev() {
-        let defers = ctx.defer_scopes[scope_idx].clone();
-        for defer_block in defers.iter().rev() {
-            let defer_loc = format!("{loc}.defer");
-            lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
+    with_suppressed_exception_checks(ctx, |ctx| {
+        for scope_idx in (target_depth..ctx.defer_scopes.len()).rev() {
+            let defers = ctx.defer_scopes[scope_idx].clone();
+            for defer_block in defers.iter().rev() {
+                let defer_loc = format!("{loc}.defer");
+                lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 pub(super) fn emit_drops_for_location(

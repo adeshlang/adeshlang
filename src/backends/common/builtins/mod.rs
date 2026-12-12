@@ -145,8 +145,9 @@ use io::{
     runtime_input_confirm, runtime_input_datepicker, runtime_input_datetime, runtime_input_diff,
     runtime_input_form, runtime_input_fuzzy, runtime_input_hotkey, runtime_input_mock,
     runtime_input_password, runtime_input_pin, runtime_input_radio, runtime_input_select,
-    runtime_input_slider, runtime_input_stream, runtime_input_table, runtime_input_timepicker,
-    runtime_input_tree, runtime_print, runtime_println,
+    runtime_input_select_enum, runtime_input_select_key, runtime_input_slider,
+    runtime_input_stream, runtime_input_table, runtime_input_timepicker, runtime_input_tree,
+    runtime_print, runtime_println,
 };
 
 use thread::{
@@ -529,6 +530,8 @@ impl BuiltinRegistry {
         self.register("input.checkbox", runtime_input_checkbox);
         self.register("input.radio", runtime_input_radio);
         self.register("input.select", runtime_input_select);
+        self.register("input.selectEnum", runtime_input_select_enum);
+        self.register("input.selectKey", runtime_input_select_key);
         self.register("input.form", runtime_input_form);
         self.register("input.confirm", runtime_input_confirm);
         self.register("input.password", runtime_input_password);
@@ -1007,6 +1010,15 @@ impl BuiltinRegistry {
         self.register("Path.extname", runtime_path_extname);
         self.register("Path.isAbsolute", runtime_path_is_absolute);
         self.register("Path.normalize", runtime_path_normalize);
+
+        self.register("Env.get", runtime_env_get);
+        self.register("Env.has", runtime_env_has);
+        self.register("Process.processId", runtime_process_id);
+        self.register("Process.pid", runtime_process_id);
+        self.register("Process.run", runtime_process_run);
+        self.register("Process.exec", runtime_process_run);
+        self.register("Time.now_ms", runtime_time_now_ms);
+        self.register("Time.epochMillis", runtime_time_now_ms);
 
         self.register("pathJoin", runtime_path_join);
         self.register("pathResolve", runtime_path_resolve);

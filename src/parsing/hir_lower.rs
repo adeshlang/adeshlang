@@ -123,7 +123,83 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
         }
     }
 
+    // Expand `@decorator` applications into top-level lets so every backend
+    // (interpreter already does this at runtime; Cranelift LIR and Adesh NJIT
+    // need the binding in HIR) shares one semantic: `name` holds the wrapped
+    // callable, `__decorated_original_name` is the undecorated body.
+    rewrite_runtime_decorators(&mut module);
+
     Ok(module)
+}
+
+/// Rewrite decorated `HirFunction`s into mangled originals + binding statements.
+fn rewrite_runtime_decorators(module: &mut HirModule) {
+    let mut bind_stmts: Vec<HirStmt> = Vec::new();
+    for func in &mut module.functions {
+        if func.decorators.is_empty() {
+            continue;
+        }
+        let original_name = func.name.clone();
+        let mangled = format!("__decorated_original_{original_name}");
+        let decorators = std::mem::take(&mut func.decorators);
+        func.name = mangled.clone();
+
+        let param_literals: Vec<HirExpr> = func
+            .params
+            .iter()
+            .map(|(pname, pty, _)| {
+                let label = match pty {
+                    Some(ty) => format!("{pname}: {ty:?}"),
+                    None => pname.clone(),
+                };
+                HirExpr::Literal(HirLiteral::String(label))
+            })
+            .collect();
+        let meta = HirExpr::ObjectLiteral(vec![
+            (
+                "name".into(),
+                HirExpr::Literal(HirLiteral::String(original_name.clone())),
+            ),
+            (
+                "type".into(),
+                HirExpr::Literal(HirLiteral::String("function".into())),
+            ),
+            ("params".into(), HirExpr::ArrayLiteral(param_literals)),
+        ]);
+
+        // Apply decorators innermost-first (nearest to the function).
+        let mut current = HirExpr::LoadVar(mangled);
+        for decorator in decorators.iter().rev() {
+            current = HirExpr::Call(
+                Box::new(decorator.clone()),
+                vec![current, meta.clone()],
+                vec![],
+            );
+        }
+        bind_stmts.push(HirStmt::Let {
+            name: original_name,
+            ty: None,
+            init: Some(current),
+            is_const: false,
+            is_borrowed: None,
+            is_atomic: false,
+        });
+    }
+    if bind_stmts.is_empty() {
+        return;
+    }
+    // Prefer injecting into `fn main` so decorated names are bound before any
+    // call inside main. Top-level-only programs keep the binds as statements
+    // (executed by `__top_level_wrapper` / Adesh synthetic main).
+    if let Some(main_fn) = module.functions.iter_mut().find(|f| f.name == "main") {
+        let mut body = bind_stmts;
+        body.extend(main_fn.body.iter().cloned());
+        main_fn.body = Arc::new(body);
+    } else {
+        let mut stmts = bind_stmts;
+        stmts.append(&mut module.statements);
+        module.statements = stmts;
+    }
 }
 
 enum LoweredStmt {
@@ -653,8 +729,45 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
         StmtKind::TypeAlias(..)
         | StmtKind::Interface(..)
         | StmtKind::ExportDefault(_)
-        | StmtKind::HeaderImport { .. }
-        | StmtKind::Decorator(..) => Ok(LoweredStmt::Stmt(HirStmt::Block(Vec::new()))),
+        | StmtKind::HeaderImport { .. } => Ok(LoweredStmt::Stmt(HirStmt::Block(Vec::new()))),
+
+        // Runtime decorator defs become ordinary functions so LIR/Adesh can
+        // apply `@name` via call_indirect(decorator, target, meta). Compile/
+        // typecheck/emit phases stay in decorator_compile; without a Runtime
+        // body there is nothing to bind at execution time.
+        StmtKind::Decorator(def, export) => {
+            use super::ast::DecoratorPhase;
+            let runtime_body = def.phases.iter().find_map(|phase| match phase {
+                DecoratorPhase::Runtime(body) => Some(Arc::clone(body)),
+                _ => None,
+            });
+            let Some(body) = runtime_body else {
+                return Ok(LoweredStmt::Stmt(HirStmt::Block(Vec::new())));
+            };
+            let func = Function {
+                name: def.name.clone(),
+                type_params: Vec::new(),
+                params: def.params.clone(),
+                body,
+                visibility: None,
+                ret_type: None,
+                is_async: false,
+                is_static: false,
+                is_abstract: false,
+                is_constructor: false,
+                is_getter: false,
+                is_setter: false,
+                is_operator: false,
+                operator_symbol: None,
+                decorators: Vec::new(),
+                is_test: false,
+                test_ignore: false,
+                test_expect_fail: false,
+                test_timeout: None,
+                is_unsafe: def.requires_unsafe,
+            };
+            lower_function_with_export(&func, *export).map(LoweredStmt::Function)
+        }
 
         // Linkage declarations become `HirModule.externs` (Phase 18).
         StmtKind::ExternFunction(decl) => {
@@ -1470,6 +1583,7 @@ pub(crate) fn type_from_annotation(ann: &str) -> HirType {
     match ann_lower.as_str() {
         "int" | "number" => HirType::Int,
         "array" => HirType::Array(Box::new(HirType::Any), ArrayKind::Dynamic),
+        "set" => HirType::Set(Box::new(HirType::Any)),
         "float" => HirType::Float,
         "f32" => HirType::F32,
         "f64" => HirType::F64,
@@ -1541,6 +1655,50 @@ pub(crate) fn type_from_annotation(ann: &str) -> HirType {
                 }
             } else {
                 HirType::Class(ann.to_string())
+            }
+        }
+        _ if ann.starts_with('(') && ann.ends_with(')') => {
+            // Tuple type: `(u8, i32, f64, string)` / `()`.
+            let inner = &ann[1..ann.len() - 1].trim();
+            if inner.is_empty() {
+                HirType::Tuple(Vec::new())
+            } else {
+                let mut depth_sq = 0i32;
+                let mut depth_angle = 0i32;
+                let mut depth_paren = 0i32;
+                let mut depth_brace = 0i32;
+                let mut parts = Vec::new();
+                let mut last_idx = 0usize;
+                for (i, ch) in inner.char_indices() {
+                    match ch {
+                        '[' => depth_sq += 1,
+                        ']' => depth_sq -= 1,
+                        '<' => depth_angle += 1,
+                        '>' => depth_angle -= 1,
+                        '(' => depth_paren += 1,
+                        ')' => depth_paren -= 1,
+                        '{' => depth_brace += 1,
+                        '}' => depth_brace -= 1,
+                        ',' if depth_sq == 0
+                            && depth_angle == 0
+                            && depth_paren == 0
+                            && depth_brace == 0 =>
+                        {
+                            parts.push(inner[last_idx..i].trim());
+                            last_idx = i + 1;
+                        }
+                        _ => {}
+                    }
+                }
+                if last_idx < inner.len() {
+                    parts.push(inner[last_idx..].trim());
+                }
+                // Single `(T)` is a parenthesized type, not a 1-tuple.
+                if parts.len() == 1 {
+                    type_from_annotation(parts[0])
+                } else {
+                    HirType::Tuple(parts.into_iter().map(type_from_annotation).collect())
+                }
             }
         }
         _ if ann.starts_with('[') && ann.ends_with(']') => {

@@ -11,7 +11,52 @@ use once_cell::sync::Lazy;
 use rustc_hash::FxHashMap as HashMap;
 use std::time::Instant;
 
+/// Shared NativeFn module for `import Time` / Cranelift stdlib lookup.
+/// Exposes wall-clock `epochMillis` / `now_ms` used by three-engine parity.
+pub fn build_time_module_object() -> Value {
+    let mut methods = HashMap::default();
+    methods.insert(
+        "epochMillis".to_string(),
+        Value::Function(NativeFn(std::sync::Arc::new(builtin_time_epoch))),
+    );
+    methods.insert(
+        "now_ms".to_string(),
+        Value::Function(NativeFn(std::sync::Arc::new(builtin_time_epoch))),
+    );
+    methods.insert(
+        "nowMs".to_string(),
+        Value::Function(NativeFn(std::sync::Arc::new(builtin_time_now_ms))),
+    );
+    methods.insert(
+        "now".to_string(),
+        Value::Function(NativeFn(std::sync::Arc::new(builtin_time_now))),
+    );
+    methods.insert(
+        "epoch".to_string(),
+        Value::Function(NativeFn(std::sync::Arc::new(builtin_time_epoch))),
+    );
+    Value::Object(std::sync::Arc::new(methods))
+}
+
 pub fn register(registry: &mut BuiltinRegistry) {
+    registry.register(
+        "Time",
+        "system",
+        "Time namespace for wall/monotonic clocks",
+        |_env, _args| Ok(build_time_module_object()),
+    );
+    registry.register(
+        "Time.epochMillis",
+        "system",
+        "Unix epoch milliseconds",
+        builtin_time_epoch,
+    );
+    registry.register(
+        "Time.now_ms",
+        "system",
+        "Unix epoch milliseconds",
+        builtin_time_epoch,
+    );
     registry.register(
         "time",
         "system",

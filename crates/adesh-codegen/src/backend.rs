@@ -35,6 +35,11 @@ pub trait CodegenBackend: Send + Sync {
     /// Lower an entire high-level or intermediate module to a NativeModule.
     fn lower_module(&mut self, module: &NativeModule) -> Result<NativeModule, CodegenError>;
 
+    /// Lower an owned NativeModule in place without cloning.
+    fn lower_module_owned(&mut self, module: NativeModule) -> Result<NativeModule, CodegenError> {
+        self.lower_module(&module)
+    }
+
     /// Generate machine code for a single machine function.
     fn generate_function(&mut self, function: &MachineFunction) -> Result<Vec<u8>, CodegenError>;
 

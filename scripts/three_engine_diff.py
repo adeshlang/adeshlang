@@ -35,12 +35,13 @@ _ANSI_RE = __import__("re").compile(r"\x1b\[[0-9;]*m")
 
 
 def strip_ansi(s: str) -> str:
-    """Normalize terminal chrome for visible-output comparison.
+    """Normalize terminal chrome and CRLF for visible-output comparison.
 
-    Engines may place trailing spaces inside vs outside color spans; visible
-    glyphs must still match. Raw stdout is retained in the JSON report.
+    Engines may place trailing spaces inside vs outside color spans, and on
+    Windows C stdio vs Rust stdout can emit CRLF vs LF; visible glyphs must
+    still match. Raw stdout is retained in the JSON report.
     """
-    return _ANSI_RE.sub("", s)
+    return _ANSI_RE.sub("", s).replace("\r\n", "\n")
 
 
 def find_adesh_bin() -> str:
@@ -48,11 +49,12 @@ def find_adesh_bin() -> str:
     if env:
         return env
     root = Path(__file__).resolve().parents[1]
+    exe = "adesh.exe" if os.name == "nt" else "adesh"
     # Prefer debug for iteration speed; release only if explicitly present and
     # debug is missing (ADESH_BIN always wins).
     for candidate in (
-        root / "target" / "debug" / "adesh",
-        root / "target" / "release" / "adesh",
+        root / "target" / "debug" / exe,
+        root / "target" / "release" / exe,
     ):
         if candidate.exists():
             return str(candidate)
@@ -67,6 +69,8 @@ def run_one(adesh: str, engine: str, args: list[str], path: Path, timeout: float
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             env={**os.environ, "ADESH_REPORT_ENGINE": "1"},
         )
@@ -136,6 +140,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--json-out", help="Write machine-readable report")
     parser.add_argument("--limit", type=int, default=0, help="Max examples (0 = all)")
+    parser.add_argument("--jobs", type=int, default=1, help="Parallel worker count")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
@@ -169,24 +174,31 @@ def main() -> int:
     report = {"adesh_bin": adesh, "results": []}
     failures = 0
 
-    for path in uniq:
+    def _eval_one(path: Path) -> tuple[dict, bool, str]:
         if not path.exists():
-            entry = {"path": str(path), "status": "MISSING"}
-            report["results"].append(entry)
-            failures += 1
-            print(f"MISSING {path}")
-            continue
+            return {"path": str(path), "status": "MISSING"}, False, f"MISSING {path}"
         engine_results = [
             run_one(adesh, name, cmd_args, path, args.timeout) for name, cmd_args in ENGINES
         ]
         status = classify(engine_results)
         entry = {"path": str(path), "status": status, "engines": engine_results}
-        report["results"].append(entry)
         ok = status in ("PASS", "PASS_VISIBLE")
         marker = "OK" if status == "PASS" else status
+        return entry, ok, f"{marker:24} {path}"
+
+    if args.jobs > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            outcomes = list(pool.map(_eval_one, uniq))
+    else:
+        outcomes = [_eval_one(p) for p in uniq]
+
+    for entry, ok, line in outcomes:
+        report["results"].append(entry)
         if not ok:
             failures += 1
-        print(f"{marker:24} {path}")
+        print(line)
 
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, indent=2))

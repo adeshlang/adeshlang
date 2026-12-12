@@ -23,6 +23,21 @@ pub(super) fn next_lambda_name() -> String {
     format!("__lambda_{}", id)
 }
 
+fn seed_class_metadata(lir: &mut LirModule, class: &HirClass) {
+    lir.class_names.insert(class.name.clone());
+    if let Some(parent) = &class.extends {
+        lir.class_parents.insert(class.name.clone(), parent.clone());
+        lir.class_names.insert(parent.clone());
+    }
+    let has_ctor = class
+        .methods
+        .iter()
+        .any(|m| m.name == "__ctor__" || m.name == "constructor" || m.name == class.name);
+    if has_ctor {
+        lir.class_ctors.insert(class.name.clone());
+    }
+}
+
 /// Context for lowering HIR to LIR
 pub(super) struct LowerCtx {
     pub(super) current_block: BlockId,
@@ -43,6 +58,18 @@ pub(super) struct LowerCtx {
     /// Records `defer_scopes.len()` at each loop body entry, so `break`/`continue`
     /// know how many scopes to unwind (emit defers) before jumping.
     pub(super) loop_defer_depths: Vec<usize>,
+    /// Records `defer_scopes.len()` at each `try` block entry, so `throw` inside
+    /// `try` only unwinds defers registered inside that `try` block.
+    pub(super) try_defer_depths: Vec<usize>,
+    /// When true, `insert_exception_check` is a no-op. Set while inlining defer
+    /// bodies during throw/return unwinding so a pending exception does not
+    /// abort the remaining LIFO cleanup (Cranelift NJIT previously only ran
+    /// the innermost defer after `__throw`).
+    pub(super) suppress_exception_checks: bool,
+    /// Locals that are both captured by a nested lambda/IIFE and mutated.
+    /// Stored as 1-element array "cells" so captures share the binding
+    /// (interpreter-style by-reference capture) instead of by-value copies.
+    pub(super) boxed_vars: HashSet<String>,
 }
 
 pub(super) fn default_enum_variants() -> std::collections::HashMap<String, (String, String)> {
@@ -286,6 +313,15 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
 
     for class in &hir.classes {
         lir.globals.insert(class.name.clone(), LirType::Ptr);
+        seed_class_metadata(&mut lir, class);
+    }
+    // Also seed inheritance / ctor presence from top-level ClassDef statements
+    // so `super` / `new Class` resolve even when `fn main` lowers before class
+    // method bodies are appended to `lir.functions`.
+    for stmt in &hir.statements {
+        if let HirStmt::ClassDef(class) = stmt {
+            seed_class_metadata(&mut lir, class);
+        }
     }
 
     let collected_enums = collect_enum_variants(hir);
@@ -410,6 +446,9 @@ fn lower_main(
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         loop_defer_depths: Vec::new(),
+        try_defer_depths: Vec::new(),
+        suppress_exception_checks: false,
+        boxed_vars: HashSet::new(),
     };
 
     // First, lower class definitions so class variables are available
@@ -417,15 +456,28 @@ fn lower_main(
         lower_class_def(lir, &mut func, &mut ctx, class)?;
     }
 
-    // Apply decorators to decorated functions BEFORE processing statements
-    // This ensures that when statements call decorated functions, they get the decorated versions
-    // Decorator functions are already available as they were lowered as regular functions
+    // Bind top-level function / decorator definitions before applying `@decorator`
+    // so LoadVar("log") (and ConstFunc fallbacks) can resolve callable values.
+    // Remaining statements (prints, calls) run after decoration so they see the
+    // wrapped function names.
+    let mut deferred_stmts: Vec<(usize, &HirStmt)> = Vec::new();
+    for (idx, stmt) in stmts.iter().enumerate() {
+        match stmt {
+            HirStmt::FunctionDef { .. } => {
+                let loc = format!("fn.{}", idx);
+                lower_stmt(lir, &mut func, &mut ctx, stmt, &loc, drop_plan)?;
+            }
+            _ => deferred_stmts.push((idx, stmt)),
+        }
+    }
+
+    // Apply decorators after decorator/function defs are bound, but before
+    // other top-level statements that call the decorated names.
     for hir_func in decorated_functions {
         lower_decorator_application(lir, &mut func, &mut ctx, hir_func)?;
     }
 
-    // Process top-level statements
-    for (idx, stmt) in stmts.iter().enumerate() {
+    for (idx, stmt) in deferred_stmts {
         let loc = format!("fn.{}", idx);
         lower_stmt(lir, &mut func, &mut ctx, stmt, &loc, drop_plan)?;
     }
@@ -561,6 +613,7 @@ pub(super) fn is_namespace(name: &str) -> bool {
         "input"
             | "Input"
             | "Math"
+            | "cmath"
             | "Date"
             | "Time"
             | "time"
@@ -578,5 +631,27 @@ pub(super) fn is_namespace(name: &str) -> bool {
             | "Mutex"
             | "Channel"
             | "ThreadPool"
+            | "Random"
+            | "random"
+            | "Encoding"
+            | "encoding"
+            | "Crypto"
+            | "crypto"
+            | "Compression"
+            | "compression"
+            | "Process"
+            | "process"
+            | "Env"
+            | "env"
+            | "IO"
+            | "io"
+            | "HTTP"
+            | "http"
+            | "Parallel"
+            | "parallel"
+            | "Collections"
+            | "collections"
+            | "Simd"
+            | "simd"
     )
 }

@@ -125,6 +125,21 @@ pub(super) fn apply_type_conversion(
 ) -> Result<ValueId, String> {
     match hir_type {
         HirType::Int => {
+            if matches!(
+                _ctx.value_types.get(&val),
+                Some(
+                    LirType::I8
+                        | LirType::I16
+                        | LirType::I32
+                        | LirType::I64
+                        | LirType::U8
+                        | LirType::U16
+                        | LirType::U32
+                        | LirType::U64
+                )
+            ) {
+                return Ok(val);
+            }
             // Try to convert to int: call the "int" builtin function
             let result = func.alloc_value();
             func.push_to_block(

@@ -33,15 +33,16 @@ pub fn acquire_scope(
     free_envs: &mut Vec<usize>,
     enclosing: Option<usize>,
 ) -> usize {
-    if let Some(idx) = free_envs.pop() {
-        // Recycle an existing scope - reset it for reuse
-        envs[idx].reset(enclosing);
-        idx
-    } else {
-        // No free scopes - create a new one
-        envs.push(Env::new(enclosing));
-        envs.len() - 1
+    while let Some(idx) = free_envs.pop() {
+        // Recycle an existing scope if still within `envs` bounds.
+        if idx < envs.len() {
+            envs[idx].reset(enclosing);
+            return idx;
+        }
     }
+    // No valid free scopes - create a new one
+    envs.push(Env::new(enclosing));
+    envs.len() - 1
 }
 
 /// Release a scope back to the free list for recycling

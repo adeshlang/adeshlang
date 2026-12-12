@@ -138,9 +138,17 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
     match v {
         Value::Null => JV::Null,
         Value::Bool(b) => JV::Bool(*b),
-        Value::Number(n) => JV::Number(
-            serde_json::Number::from_f64(*n).unwrap_or_else(|| serde_json::Number::from(0)),
-        ),
+        // Prefer integer JSON tokens for whole numbers so Interpreter matches
+        // Cranelift/Adesh NJIT (`{"a":1}` not `{"a":1.0}`).
+        Value::Number(n) => {
+            if n.is_finite() && n.fract() == 0.0 && *n >= i64::MIN as f64 && *n <= i64::MAX as f64 {
+                JV::Number(((*n) as i64).into())
+            } else {
+                JV::Number(
+                    serde_json::Number::from_f64(*n).unwrap_or_else(|| serde_json::Number::from(0)),
+                )
+            }
+        }
         // Fixed-width signed integers
         Value::I8(n) => JV::Number((*n as i64).into()),
         Value::I16(n) => JV::Number((*n as i64).into()),

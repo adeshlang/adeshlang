@@ -70,6 +70,13 @@ pub(crate) fn runtime_to_serde_json(v: &RuntimeValue) -> serde_json::Value {
         RuntimeValue::F64(n) => serde_json::Number::from_f64(*n)
             .map(JV::Number)
             .unwrap_or(JV::Null),
+        // Cranelift typed array literals (`[u8]` / DynArray) must stringify as JSON arrays.
+        RuntimeValue::RawArray(_, values) => {
+            JV::Array(values.iter().map(runtime_to_serde_json).collect())
+        }
+        RuntimeValue::DynArray { data, .. } => {
+            JV::Array(data.iter().map(runtime_to_serde_json).collect())
+        }
         _ => JV::Null,
     }
 }

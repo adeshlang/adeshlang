@@ -426,19 +426,23 @@ impl Ord for PriorityItem {
     }
 }
 
+/// Format a float for AOT/stdlib print: whole finite values keep a trailing
+/// `.0` (`9.0`) so `Float` and typed `F64`/`F32` match interpreter-style output.
+fn format_float_string(f: f64) -> String {
+    if f.is_finite() && f.fract() == 0.0 {
+        format!("{:.1}", f)
+    } else {
+        f.to_string()
+    }
+}
+
 impl RuntimeValue {
     pub fn as_string(&self) -> String {
         match self {
             RuntimeValue::Null => "null".to_string(),
             RuntimeValue::Bool(b) => b.to_string(),
             RuntimeValue::Int(i) => i.to_string(),
-            RuntimeValue::Float(f) => {
-                if f.fract() == 0.0 {
-                    format!("{:.1}", f)
-                } else {
-                    f.to_string()
-                }
-            }
+            RuntimeValue::Float(f) => format_float_string(*f),
             RuntimeValue::Char(c) => c.to_string(),
             RuntimeValue::String(s) => s.clone(),
             RuntimeValue::U8(n) => n.to_string(),
@@ -451,8 +455,8 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => n.to_string(),
             RuntimeValue::I64(n) => n.to_string(),
             RuntimeValue::I128(n) => n.to_string(),
-            RuntimeValue::F32(n) => n.to_string(),
-            RuntimeValue::F64(n) => n.to_string(),
+            RuntimeValue::F32(n) => format_float_string(*n as f64),
+            RuntimeValue::F64(n) => format_float_string(*n),
             RuntimeValue::Array(arr) => {
                 // Built up with push_str instead of `join`: the generic
                 // `join_generic_copy` helper is not always present in the
@@ -872,8 +876,8 @@ pub fn aot_value_as_string(handle: u64) -> Option<String> {
             copy.push_str(text);
             copy
         }
-        RuntimeValue::Float(number) | RuntimeValue::F64(number) => number.to_string(),
-        RuntimeValue::F32(number) => number.to_string(),
+        RuntimeValue::Float(number) | RuntimeValue::F64(number) => format_float_string(*number),
+        RuntimeValue::F32(number) => format_float_string(*number as f64),
         other => other.as_string(),
     })
 }
@@ -2237,24 +2241,27 @@ pub(crate) fn runtime_string_to_handle(s: String) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
     ffi_guard(0, || {
-        if value == 0 {
-            return aot_store_value(RuntimeValue::Null);
-        }
         if aot_value_exists(value) || is_handle_tagged(value) {
             return value;
         }
-        if value < 0x10000 {
-            return aot_store_value(RuntimeValue::Int(value as i64));
+        // Small immediates (including 0) and small negative i64 words are
+        // integers — never Null or C-string pointers.
+        let as_i = value as i64;
+        if value < 0x10000 || (-0x10000..0).contains(&as_i) {
+            return aot_store_value(RuntimeValue::Int(as_i));
         }
         if native_abi::is_native_closure(value) {
             return aot_store_value(RuntimeValue::Function(value as usize));
+        }
+        if as_i < 0 {
+            return aot_store_value(RuntimeValue::Int(as_i));
         }
         // Ambiguous ABI word: only box as a string when the CStr heuristic
         // accepts the pointer; otherwise keep it as an integer (no AV).
         if let Some(s) = try_cstr_abi_string(value) {
             return aot_store_value(RuntimeValue::String(s));
         }
-        aot_store_value(RuntimeValue::Int(value as i64))
+        aot_store_value(RuntimeValue::Int(as_i))
     })
 }
 
@@ -2310,7 +2317,9 @@ pub extern "C" fn aot_make_f32(value: f64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_make_f64(value: f64) -> u64 {
-    aot_store_value(RuntimeValue::Float(value))
+    // Match interpreter dotted-literal tagging (`Value::F64` → typeof "f64").
+    // `RuntimeValue::Float` collapses integer-valued floats in `runtime_type`.
+    aot_store_value(RuntimeValue::F64(value))
 }
 
 #[unsafe(no_mangle)]
@@ -3175,6 +3184,63 @@ fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64)
         }
         _ => container_handle,
     }
+}
+
+/// Fast-path raw `i64` index read that returns unboxed scalar payloads
+/// (ints / bools / float IEEE bits) for Adesh Native / AOT lowering.
+///
+/// # Safety
+/// `container_handle` is an opaque runtime handle or raw buffer pointer.
+/// Only generated code calls this entry point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
+    ffi_guard(0, || {
+        if idx >= 0
+            && let Some(container) = aot_get_value(container_handle)
+        {
+            let elem = match &container {
+                RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+                    items.get(idx as usize).cloned()
+                }
+                _ => None,
+            };
+            if let Some(e) = elem {
+                return runtime_value_to_raw_or_handle(e);
+            }
+        }
+        let idx_h = aot_store_value(RuntimeValue::Int(idx));
+        let got = aot_get_index_impl(container_handle, idx_h);
+        aot_remove_value(idx_h);
+        // `aot_get_index_impl` already returns raw words for Array/Tuple
+        // scalars (including float bits). For handle-tagged results, unbox.
+        if is_handle_tagged(got) {
+            match aot_get_value(got) {
+                Some(v) => runtime_value_to_raw_or_handle(v),
+                None => 0,
+            }
+        } else {
+            got
+        }
+    })
+}
+
+/// Fast-path raw `i64` index write for Adesh Native / AOT lowering.
+///
+/// # Safety
+/// Handles are opaque ids owned by the runtime slab. Only generated code
+/// calls this entry point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_set_index_i64(
+    container_handle: u64,
+    idx: i64,
+    val_handle: u64,
+) -> u64 {
+    ffi_guard(0, || {
+        let idx_h = aot_store_value(RuntimeValue::Int(idx));
+        let out = aot_set_index_impl(container_handle, idx_h, val_handle);
+        aot_remove_value(idx_h);
+        out
+    })
 }
 
 // ============================================================================
@@ -4216,6 +4282,39 @@ pub extern "C" fn aot_array_for_each(arr_handle: u64, callback_fn: u64) -> u64 {
             }
         }
         0
+    })
+}
+
+/// Call a first-class callable for AOT-linked native code: a tagged
+/// `RuntimeValue::Function` handle, a registered native closure fat pointer,
+/// or a raw C-ABI function pointer.
+///
+/// # Safety
+/// `callee` / `a0`..`a2` are opaque ABI words produced by generated code.
+/// Only the native/AOT backends call this entry point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_call_indirect(
+    callee: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    argc: u64,
+) -> u64 {
+    ffi_guard(0, || {
+        if callee == 0 {
+            return 0;
+        }
+        let count = (argc as usize).min(3);
+        let raw = [a0, a1, a2];
+        let mut args = Vec::with_capacity(count);
+        for &item in raw.iter().take(count) {
+            args.push(item as i64);
+        }
+        if let Some(RuntimeValue::Function(fp)) = aot_get_value(callee) {
+            return native_abi::call_callable(fp, &args);
+        }
+        // Native closure fat pointer or raw function address.
+        native_abi::call_callable(callee as usize, &args)
     })
 }
 
@@ -5634,6 +5733,46 @@ mod audit_tests {
             let _ = aot_get_exception(); // clears pending
             aot_free_handle(arr);
             aot_free_handle(bad_idx);
+        });
+    }
+
+    #[test]
+    fn audit_get_index_i64_unboxed_returns_float_bits() {
+        locked(|| {
+            let arr = aot_store_value(RuntimeValue::Array(vec![
+                RuntimeValue::Int(7),
+                RuntimeValue::F64(1.5),
+            ]));
+            let i0 = unsafe { aot_get_index_i64_unboxed(arr, 0) };
+            assert_eq!(i0, 7);
+            let bits = unsafe { aot_get_index_i64_unboxed(arr, 1) };
+            assert_eq!(bits, 1.5f64.to_bits());
+            aot_free_handle(arr);
+        });
+    }
+
+    #[test]
+    fn audit_f64_as_string_keeps_trailing_dot() {
+        locked(|| {
+            let h = aot_make_f64(9.0);
+            assert_eq!(aot_get_value(h), Some(RuntimeValue::F64(9.0)));
+            assert_eq!(aot_get_value(h).unwrap().as_string(), "9.0");
+            assert_eq!(format_float_string(32.0), "32.0");
+            assert_eq!(format_float_string(3.5), "3.5");
+            aot_free_handle(h);
+        });
+    }
+
+    extern "C" fn audit_indirect_add(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
+        a.wrapping_add(b)
+    }
+
+    #[test]
+    fn audit_call_indirect_raw_fn_ptr() {
+        locked(|| {
+            let fp = audit_indirect_add as *const () as u64;
+            let got = unsafe { aot_call_indirect(fp, 20, 22, 0, 2) };
+            assert_eq!(got, 42);
         });
     }
 

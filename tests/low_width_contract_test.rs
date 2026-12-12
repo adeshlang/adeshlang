@@ -153,3 +153,47 @@ fn x86_64_relocation_still_applies() {
         "x86-64 pc-relative fixup must be computed"
     );
 }
+
+/// Regression: low-width targets without dynamic allocation (`!caps.allocation`)
+/// must lower `while (i < n)`, `==`, `!=`, and `!flag` directly to machine
+/// comparisons without emitting `aot_make_bool` / `aot_to_bool` / `aot_value_eq`.
+#[test]
+fn low_width_bool_conditions_do_not_require_dynamic_allocation() {
+    let src = r#"
+fn main() -> i32 {
+    let i: i32 = 0;
+    let n: i32 = 3;
+    let acc: i32 = 0;
+    while i < n {
+        let eq: bool = i == 1;
+        let ne: bool = i != 2;
+        if eq || !ne {
+            acc = acc + 1;
+        }
+        i = i + 1;
+    }
+    return acc;
+}
+"#;
+    let tokens = adeshlang::parsing::lexer::Lexer::new(src)
+        .tokenize()
+        .expect("tokenize");
+    let mut parser = adeshlang::parsing::parser::Parser::new(tokens, None);
+    let ast = parser.parse_program().expect("parse");
+    let hir = adeshlang::parsing::hir_lower::ast_to_hir(&ast, false).expect("ast_to_hir");
+
+    for triple in [
+        "i686-unknown-linux-gnu",
+        "i8086-unknown-dos",
+        "avr-unknown-unknown",
+        "dsp56000-unknown-unknown",
+    ] {
+        let target = TargetDescriptor::from_triple(triple).expect("valid triple");
+        let native_mod = adeshlang::backends::native::lower_hir_module(&hir, &target)
+            .unwrap_or_else(|e| panic!("{triple} lowering failed: {e}"));
+        let mut backend = create_backend(target).expect("create_backend");
+        let _lowered = backend
+            .lower_module(&native_mod)
+            .unwrap_or_else(|e| panic!("{triple} codegen failed: {e}"));
+    }
+}

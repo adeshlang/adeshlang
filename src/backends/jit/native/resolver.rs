@@ -4,7 +4,8 @@
 //! to their physical host memory addresses.
 
 use crate::backends::common::builtins::RuntimeValue;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
+use std::sync::OnceLock;
 
 /// Universal symbol resolver interface for in-memory JIT execution.
 pub trait HostSymbolResolver {
@@ -12,10 +13,13 @@ pub trait HostSymbolResolver {
     fn resolve(&self, symbol: &str) -> Option<*const u8>;
 }
 
+static BASE_HOST_SYMBOLS: OnceLock<FxHashMap<String, usize>> = OnceLock::new();
+
 /// Standard Host Symbol Resolver populated with Adesh runtime bridges,
 /// ARC FFI, and C runtime symbols.
 pub struct StandardHostSymbolResolver {
-    symbols: HashMap<String, *const u8>,
+    base: &'static FxHashMap<String, usize>,
+    custom: FxHashMap<String, usize>,
 }
 
 unsafe impl Send for StandardHostSymbolResolver {}
@@ -28,9 +32,17 @@ impl Default for StandardHostSymbolResolver {
 }
 
 impl StandardHostSymbolResolver {
-    /// Create a new host symbol resolver with all standard runtime symbols registered.
+    /// Create a new host symbol resolver backed by the process-wide cached
+    /// runtime symbol table (zero per-run allocations).
     pub fn new() -> Self {
-        let mut symbols = HashMap::new();
+        Self {
+            base: BASE_HOST_SYMBOLS.get_or_init(Self::build_base_symbols),
+            custom: FxHashMap::default(),
+        }
+    }
+
+    fn build_base_symbols() -> FxHashMap<String, usize> {
+        let mut symbols: FxHashMap<String, *const u8> = FxHashMap::default();
 
         // Keep this list aligned with the symbols emitted by native/lower.rs.
         // The former resolver registered printing and composite helpers but
@@ -60,6 +72,12 @@ impl StandardHostSymbolResolver {
         symbols.insert("aot_typeof".to_string(), jit_aot_typeof as *const u8);
         symbols.insert("aot_sizeof".to_string(), jit_aot_sizeof as *const u8);
         symbols.insert("aot_clock".to_string(), jit_aot_clock as *const u8);
+        // `Date.now` lowers to `aot_date_now`; keep it in the host table so
+        // Adesh NJIT does not depend on dlsym pulling a DCE'd runtime symbol.
+        symbols.insert(
+            "aot_date_now".to_string(),
+            adesh_runtime::aot_date_now as *const u8,
+        );
         symbols.insert(
             "aot_alloc".to_string(),
             adesh_runtime::aot_alloc as *const u8,
@@ -89,6 +107,86 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_input_mock".to_string(),
             crate::backends::aot::runtime_bridge::aot_input_mock as *const u8,
+        );
+        symbols.insert(
+            "aot_input_confirm".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_confirm as *const u8,
+        );
+        symbols.insert(
+            "aot_input_password".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_password as *const u8,
+        );
+        symbols.insert(
+            "aot_input_select".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_select as *const u8,
+        );
+        symbols.insert(
+            "aot_input_select_enum".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_select_enum as *const u8,
+        );
+        symbols.insert(
+            "aot_input_select_key".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_select_key as *const u8,
+        );
+        symbols.insert(
+            "aot_input_checkbox".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_checkbox as *const u8,
+        );
+        symbols.insert(
+            "aot_input_radio".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_radio as *const u8,
+        );
+        symbols.insert(
+            "aot_input_fuzzy".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_fuzzy as *const u8,
+        );
+        symbols.insert(
+            "aot_input_slider".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_slider as *const u8,
+        );
+        symbols.insert(
+            "aot_input_tree".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_tree as *const u8,
+        );
+        symbols.insert(
+            "aot_input_table".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_table as *const u8,
+        );
+        symbols.insert(
+            "aot_input_datepicker".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_datepicker as *const u8,
+        );
+        symbols.insert(
+            "aot_input_datetime".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_datetime as *const u8,
+        );
+        symbols.insert(
+            "aot_input_timepicker".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_timepicker as *const u8,
+        );
+        symbols.insert(
+            "aot_input_color".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_color as *const u8,
+        );
+        symbols.insert(
+            "aot_input_pin".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_pin as *const u8,
+        );
+        symbols.insert(
+            "aot_input_diff".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_diff as *const u8,
+        );
+        symbols.insert(
+            "aot_input_hotkey".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_hotkey as *const u8,
+        );
+        symbols.insert(
+            "aot_input_form".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_form as *const u8,
+        );
+        symbols.insert(
+            "aot_input_method".to_string(),
+            crate::backends::aot::runtime_bridge::aot_input_method as *const u8,
         );
         symbols.insert(
             "aot_string_concat_cstr".to_string(),
@@ -156,7 +254,9 @@ impl StandardHostSymbolResolver {
             aot_make_set,
             aot_make_range,
             aot_get_index,
+            aot_get_index_i64_unboxed,
             aot_set_index,
+            aot_set_index_i64,
             aot_len,
             aot_capacity,
             aot_metadata_size,
@@ -172,6 +272,8 @@ impl StandardHostSymbolResolver {
             aot_array_filter,
             aot_array_map,
             aot_array_reduce,
+            aot_promise_from_executor,
+            aot_call_indirect,
             aot_register_closure,
             aot_contains,
             aot_has_exception,
@@ -326,6 +428,26 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "adesh_std_io_module".to_string(),
             crate::backends::aot::runtime_bridge::adesh_std_io_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_path_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_path_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_env_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_env_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_process_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_process_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_time_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_time_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_parallel_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_parallel_module as *const u8,
         );
         symbols.insert(
             "aot_stdlib_builtin_call".to_string(),
@@ -1828,12 +1950,12 @@ impl StandardHostSymbolResolver {
             }
         }
 
-        Self { symbols }
+        symbols.into_iter().map(|(k, v)| (k, v as usize)).collect()
     }
 
     /// Register a custom host symbol address.
     pub fn register(&mut self, name: impl Into<String>, ptr: *const u8) {
-        self.symbols.insert(name.into(), ptr);
+        self.custom.insert(name.into(), ptr as usize);
     }
 }
 
@@ -1899,13 +2021,19 @@ extern "C" fn jit_std_net_udp_send(sock_handle: i64, port: i64, str_handle: u64)
 
 impl HostSymbolResolver for StandardHostSymbolResolver {
     fn resolve(&self, symbol: &str) -> Option<*const u8> {
-        self.symbols.get(symbol).copied()
+        self.custom
+            .get(symbol)
+            .or_else(|| self.base.get(symbol))
+            .map(|&addr| addr as *const u8)
     }
 }
 
 impl adesh_codegen::jit::HostSymbolResolver for StandardHostSymbolResolver {
     fn resolve_symbol(&self, name: &str) -> Option<usize> {
-        self.symbols.get(name).map(|ptr| *ptr as usize)
+        self.custom
+            .get(name)
+            .or_else(|| self.base.get(name))
+            .copied()
     }
 }
 
@@ -2039,15 +2167,21 @@ fn assertion_message(message_handle: u64) -> String {
     }
 }
 
-fn fail_assertion(message: String) -> ! {
-    eprintln!("Assertion failed{message}");
-    std::process::exit(1)
+fn fail_assertion(message: String) {
+    let full = format!("Assertion failed{message}");
+    crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {
+        let mut slot = exc.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(RuntimeValue::String(full));
+        }
+    });
 }
 
 pub extern "C" fn jit_aot_assert(condition_handle: u64, message_handle: u64) -> i64 {
     let condition = crate::backends::aot::runtime_bridge::unpack_aot_arg(condition_handle);
     if !condition.as_bool().unwrap_or(false) {
         fail_assertion(assertion_message(message_handle));
+        return 1;
     }
     0
 }
@@ -2085,6 +2219,7 @@ pub extern "C" fn jit_aot_assert_eq(
             left.as_string(),
             right.as_string(),
         ));
+        return 1;
     }
     0
 }
@@ -2102,6 +2237,7 @@ pub extern "C" fn jit_aot_assert_ne(
             assertion_message(message_handle),
             left.as_string(),
         ));
+        return 1;
     }
     0
 }

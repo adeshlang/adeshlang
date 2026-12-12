@@ -1236,6 +1236,10 @@ export fn epochMillis(): f64 {
     return time.epoch();
 }
 
+export fn now_ms(): f64 {
+    return epochMillis();
+}
+
 export fn dateToday(): Date {
     let nowSec = Math.floor(time.epoch() / 1000);
     let offset = time.localOffsetSecs(nowSec);

@@ -264,11 +264,12 @@ pub fn run_with_tiered_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Re
 
 /// Run program with Native JIT (true native code generation)
 pub fn run_with_native_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Result<(), String> {
-    use crate::backends::jit::native::native_jit_run_with_stats_with_opt_level;
+    use crate::backends::jit::native::{
+        jit_disk_cache_enabled, native_jit_run_ast_with_stats_and_disk_cache,
+        try_run_adesh_jit_from_disk_cache,
+    };
 
     let body = super::directives::strip_compile_directive(src);
-    ensure_type_check(&body, Some(&path.to_string_lossy()))?;
-
     let root_dir = path.parent().unwrap_or_else(|| Path::new("."));
 
     // Set program args for native JIT runtime
@@ -314,11 +315,46 @@ pub fn run_with_native_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Re
         crate::toolchain::config::OptLevel::Oz => adesh_codegen::opt::OptLevel::Oz,
     };
 
-    match native_jit_run_with_stats_with_opt_level(
-        &body,
+    let cache_disabled_by_flag = parsed.program_args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--no-cache" | "--no-incremental" | "--no-jit-cache" | "--force" | "-f"
+        )
+    });
+    let allow_disk_cache =
+        engine == Some("adesh") && !cache_disabled_by_flag && jit_disk_cache_enabled();
+
+    if allow_disk_cache && !body.contains("import") {
+        if let Some(res) =
+            try_run_adesh_jit_from_disk_cache(path, &body, root_dir, Some(adesh_opt_level))
+        {
+            return match res {
+                Ok(stats) => {
+                    if parsed.config.profile {
+                        eprintln!("\n⚡ Native JIT Compilation: {:?}", stats.compile_time);
+                        eprintln!("🚀 Direct Native CPU Execution: {:?}", stats.exec_time);
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(format!("Native JIT error: {}", e)),
+            };
+        }
+    }
+
+    let parsed_ast = ensure_type_check(&body, Some(&path.to_string_lossy()))?;
+
+    let disk_cache = if allow_disk_cache {
+        Some((path.as_path(), body.as_str()))
+    } else {
+        None
+    };
+
+    match native_jit_run_ast_with_stats_and_disk_cache(
+        parsed_ast,
         root_dir,
         Default::default(),
         Some(adesh_opt_level),
+        disk_cache,
     ) {
         Ok(stats) => {
             if parsed.config.profile {

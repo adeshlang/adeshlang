@@ -441,6 +441,16 @@ pub(crate) fn runtime_unshift(args: &[RuntimeValue]) -> RuntimeValue {
 
 /// Insert element at index: insert(arr, index, value) or arr.insert(index, value)
 pub(crate) fn runtime_insert(args: &[RuntimeValue]) -> RuntimeValue {
+    if args.len() == 2 {
+        if let RuntimeValue::Set(items) = &args[0] {
+            let mut new_items = items.clone();
+            let val = args[1].clone();
+            if !new_items.iter().any(|v| runtime_values_equal(v, &val)) {
+                new_items.push(val);
+            }
+            return RuntimeValue::Set(new_items);
+        }
+    }
     if args.len() < 3 {
         return args.first().cloned().unwrap_or(RuntimeValue::Null);
     }
@@ -782,6 +792,15 @@ pub(crate) fn runtime_set_index(args: &[RuntimeValue]) -> RuntimeValue {
             }
         }
         RuntimeValue::Tuple(_) => args[0].clone(),
+        RuntimeValue::Object(obj) => {
+            let key = match &args[1] {
+                RuntimeValue::String(s) => s.clone(),
+                other => other.as_string(),
+            };
+            let mut out = obj.clone();
+            out.insert(key, val);
+            RuntimeValue::Object(out)
+        }
         _ => RuntimeValue::Null,
     }
 }
@@ -1229,6 +1248,7 @@ pub(crate) fn runtime_array_includes(args: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Array(arr) => arr.iter().any(|v| runtime_values_equal(v, needle)),
         RuntimeValue::RawArray(_, arr) => arr.iter().any(|v| runtime_values_equal(v, needle)),
         RuntimeValue::DynArray { data, .. } => data.iter().any(|v| runtime_values_equal(v, needle)),
+        RuntimeValue::Set(items) => items.iter().any(|v| runtime_values_equal(v, needle)),
         RuntimeValue::Tuple(tup) => tup.iter().any(|v| runtime_values_equal(v, needle)),
         RuntimeValue::String(s) => s.contains(&needle.as_string()),
         _ => false,

@@ -1,0 +1,83 @@
+name: CI Cache Prime
+
+# Primes Swatinem/rust-cache + sccache for PR/main gates.
+#
+# Why a separate workflow:
+# - The main `CI` workflow uses concurrency cancel-in-progress, so mid-PR
+#   pushes often kill jobs before the rust-cache post step can save.
+# - This workflow never cancels itself, so the first successful prime on a
+#   PR branch (and on main) is durable for later CI restores.
+# - GitHub cache scope: same-branch restores freely; PRs can also restore
+#   caches created on the PR base (`main`). Saving on both keeps warm.
+#
+# Keep `shared-key` / `prefix-key` aligned with `.github/workflows/ci.yml`
+# ubuntu-pr-gate jobs (Light checks / Workspace checks).
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - main
+
+env:
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.1"
+  # Bump when intentionally invalidating all ubuntu-pr-gate caches.
+  RUST_CACHE_PREFIX: "adesh-ci-v2"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: ci-cache-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  # Never cancel: finishing the save is the whole point.
+  cancel-in-progress: false
+
+jobs:
+  prime-ubuntu-pr-gate:
+    name: Prime Ubuntu PR gate cache
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust (${{ env.RUST_TOOLCHAIN }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy, rustfmt
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@1d7521cd68a3b4e73bfaf7b2838ef7db23c8bde4 # v0.0.8
+
+      - name: Enable sccache for cargo
+        shell: bash
+        run: |
+          echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
+        with:
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
+          shared-key: ubuntu-pr-gate
+          cache-all-crates: "true"
+          cache-on-failure: "true"
+          cache-targets: "true"
+          # Always save on this workflow so PR re-runs and main→PR restores work.
+          save-if: "true"
+
+      - name: Compile runtime, CLI, and lib tests (no execution)
+        run: |
+          cargo build -p adesh-runtime
+          cargo build --bin adesh
+          cargo test -p adeshlang --lib --no-run
+          cargo test -p adesh-runtime --lib --no-run
+          cargo test -p adesh-codegen --lib --no-run
+
+      - name: Display sccache stats
+        if: always()
+        run: sccache --show-stats

@@ -175,6 +175,57 @@ pub extern "C" fn aot_string_concat(a_handle: u64, b_handle: u64) -> u64 {
     })
 }
 
+/// Dynamic `+` operator for untyped AOT values (numeric addition or string concatenation).
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
+    crate::ffi_guard(0, || {
+        // Raw 0 is unboxed integer 0 (e.g. `fib(0)`), whereas `aot_get_value(0)`
+        // returns `Some(Null)` for null-pointer safety. Boxed `null` always
+        // carries `HANDLE_TAG`.
+        let unpack_add_operand = |raw: u64| -> RuntimeValue {
+            if raw == 0 {
+                RuntimeValue::Int(0)
+            } else {
+                unpack_aot_arg(raw)
+            }
+        };
+        let left = unpack_add_operand(left_handle);
+        let right = unpack_add_operand(right_handle);
+        let res = match (&left, &right) {
+            (RuntimeValue::String(a), _) => {
+                let b = value_as_string(right_handle);
+                RuntimeValue::String(format!("{a}{b}"))
+            }
+            (_, RuntimeValue::String(b)) => {
+                let a = value_as_string(left_handle);
+                RuntimeValue::String(format!("{a}{b}"))
+            }
+            (
+                RuntimeValue::Int(a) | RuntimeValue::I64(a),
+                RuntimeValue::Int(b) | RuntimeValue::I64(b),
+            ) => RuntimeValue::Int(a.wrapping_add(*b)),
+            (
+                RuntimeValue::Float(a) | RuntimeValue::F64(a),
+                RuntimeValue::Float(b) | RuntimeValue::F64(b),
+            ) => RuntimeValue::Float(a + b),
+            (
+                RuntimeValue::Int(a) | RuntimeValue::I64(a),
+                RuntimeValue::Float(b) | RuntimeValue::F64(b),
+            ) => RuntimeValue::Float(*a as f64 + b),
+            (
+                RuntimeValue::Float(a) | RuntimeValue::F64(a),
+                RuntimeValue::Int(b) | RuntimeValue::I64(b),
+            ) => RuntimeValue::Float(a + *b as f64),
+            _ => {
+                let a = value_as_string(left_handle);
+                let b = value_as_string(right_handle);
+                RuntimeValue::String(format!("{a}{b}"))
+            }
+        };
+        aot_store_value(res)
+    })
+}
+
 /// Concatenate two string pointers / handles and return a null-terminated C string pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_string_concat_cstr(left: u64, right: u64) -> *mut std::os::raw::c_char {

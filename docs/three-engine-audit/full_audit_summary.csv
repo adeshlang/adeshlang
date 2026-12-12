@@ -1,0 +1,1111 @@
+path,classification,disposition,status,reason,interpreter_exit,interpreter_identity_ok,interpreter_timeout,interpreter_duration_s,cranelift-njit_exit,cranelift-njit_identity_ok,cranelift-njit_timeout,cranelift-njit_duration_s,adesh-njit_exit,adesh-njit_identity_ok,adesh-njit_timeout,adesh-njit_duration_s
+examples/01_Basics/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.3683,0,True,False,0.104,0,True,False,0.8703
+examples/01_Basics/loops.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.3338,0,True,False,0.1216,1,True,False,0.0772
+examples/01_Basics/main.adesh,STANDALONE,EXECUTED,PASS_VISIBLE,,0,True,False,0.3585,0,True,False,0.0645,0,True,False,0.7811
+examples/01_Basics/pattern.adesh,STANDALONE,EXECUTED,PASS_VISIBLE,,0,True,False,0.3626,0,True,False,0.0577,0,True,False,0.9291
+examples/01_Basics/tests/01_variables_types.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/01_Basics/tests/02_control_flow.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/01_Basics/tests/03_patterns.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/01_Basics/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/01_Basics/types.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.3133,0,True,False,0.0568,0,True,False,0.804
+examples/01_Basics/variable.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.2384,0,True,False,0.1633,0,True,False,0.521
+examples/ATP/atp_client.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/atp_examples.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/atp_identity.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/atp_loss_recovery.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/atp_migration.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/atp_priority_streams.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/atp_production.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/atp_retry_handshake.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/atp_server.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ATP/lib/atp_ports.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/DSA/binary_search.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.3053,0,True,False,0.1088,0,True,False,0.6642
+examples/DSA/container_constructors_and_defaults.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.3129,1,True,False,0.1126,0,True,False,0.6919
+examples/DSA/duplicateArr.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.2539,0,True,False,0.072,0,True,False,1.0045
+examples/DSA/frequency_counter.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.2535,1,True,False,0.1714,0,True,False,0.8459
+examples/DSA/linked.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.3113,1,True,False,0.0687,0,True,False,0.9412
+examples/DSA/two_sum.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.2635,0,True,False,0.1474,0,True,False,0.9654
+examples/DSA/union_and_optional_types.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.1136,1,False,False,0.1014,1,False,False,0.1367
+examples/Libraries/all_in_one.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_identity.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_loss_recovery.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_migration.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_priority_streams.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_production.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_retry_handshake.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/atp_types.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/atp/mini_project/client.adesh,MULTI_FILE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Non-entry helper module in a MULTI_FILE project (tested via project entry),,,,,,,,,,,,
+examples/Libraries/atp/mini_project/run_demo.adesh,MULTI_FILE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Non-entry helper module in a MULTI_FILE project (tested via project entry),,,,,,,,,,,,
+examples/Libraries/atp/mini_project/server.adesh,MULTI_FILE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Non-entry helper module in a MULTI_FILE project (tested via project entry),,,,,,,,,,,,
+examples/Libraries/atp/mini_project/types.adesh,MULTI_FILE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Non-entry helper module in a MULTI_FILE project (tested via project entry),,,,,,,,,,,,
+examples/Libraries/collections/adjacency_list.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/bfs.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/binary_search.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/bitset_ringbuffer_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/borrowing_collections.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/btreemap_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/cache_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/deduplicate.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/dfs.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/frequency_counter.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/graph_adjacency_map.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/graph_traversal.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/group_by.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/hashmap_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/hashset_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/heap_priorityqueue_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/iterator_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/kth_largest_element.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/lru_cache_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/main.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/nested_collections.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/ordered_collections.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/ownership_collections.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/priority_tasks.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/queue_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/set_operations.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/slice_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/sliding_window_max.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/sorting.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/stack_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/task_scheduler.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/top_k.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/two_sum.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/vec_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/vec_hashmap_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/vecdeque_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/collections/word_frequency.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/adaptive_compression.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/basic_compression.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/brotli.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/decompression_security.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/dictionary_compression.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/file_compression.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/file_decompression.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/gzip.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/lz4.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/parallel_compression.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/seekable_compression.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/streaming_compression.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/tar_create.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/zip_create.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/zip_file.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/compression/zstd.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/01_basic_thread.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/02_thread_join.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/03_thread_return_value.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/04_named_threads.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/05_shared_arc.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/06_mutex.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/07_rwlock.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/08_condvar.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/09_semaphore.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/10_barrier.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/11_atomic_counter.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/12_channels.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/13_multi_producer.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/14_thread_pool.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/15_scoped_threads.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/16_thread_local.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/17_cancellation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/18_parallel_map.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/19_parallel_reduce.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/20_producer_consumer.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/21_pipeline.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/22_work_stealing.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/23_lock_free_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/24_graceful_shutdown.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/async_basics.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/channels.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/parallel_ops.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/production_order_pipeline.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/production_thread_soak.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/spawn_basic.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/test_concurrency_full.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/test_isolated.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/test_loop.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/test_pipeline_minimal.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/test_spawn_sleep.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/thread_aware_tracking.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/concurrency/threadpool.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/01_hashing_basic.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/02_hashing_streaming_file.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/03_hmac_authentication.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/04_hkdf_key_derivation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/05_argon2id_password_hashing.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/06_password_policy_validation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/07_aead_aes_gcm_seal.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/08_aead_chacha20_poly1305.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/09_secure_random_tokens.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/10_ed25519_signatures.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/11_x25519_key_exchange.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/12_constant_time_equals.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/13_hex_base64_encodings.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/14_x509_certificate_inspection.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/15_jwt_safe_verification.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/16_jwk_rfc7638_thumbprint.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/17_merkle_tree_proofs.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/18_encrypted_file_payloads.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/19_edge_cases_and_error_handling.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/20_real_world_api_signature.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/aes_gcm.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/crypto_apps/encrypted_file_tool/main.adesh,MULTI_FILE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0915,1,False,False,0.0781,1,False,False,0.0404
+examples/Libraries/crypto/ed25519.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/hash.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/password_hash.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/crypto/x25519.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/batch_resolution.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/dns_caching.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/dns_security_policy.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/query_caa_custom.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/query_cname_soa.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/query_mx_txt_ns.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/resolve_a_aaaa.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/reverse_lookup.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/service_discovery.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/dns/simple_resolve.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/ascii_strict.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/base64_hex.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/base64_url_tokens.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/basic_utf8.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/binary_integers.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/bom_handling.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/hex_identifiers.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/percent_form.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/realworld_file_transcode.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/realworld_network_packet.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/realworld_wasm_header.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/utf16_utf32.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/utf8_unicode.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/utf8_validation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/encoding/varint_leb128.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/args_basic.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/args_parse.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/args_simple.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/runtime_env_test.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/simple_runtime_test.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/test_env.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/test_env_path.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/test_env_path2.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/args/test_short_flags.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/arguments.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/arguments_advanced.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/bulk_variables.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/current_directory.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/env_file.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/executable.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/get_variable.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/home_directory.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/path_integration.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/platform.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/set_variable.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/system_info.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/env/user_directories.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/fs/async_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/fs/basic_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/fs/fs.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/fs/fsql_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/fs/safe_io_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/fs/tx_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/fs/watch_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/advanced.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/all_in_one_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/all_in_one_server2.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/http1_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/http2_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/http3_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/http3_multiplexing_test.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/index.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/main/master_all_in_one_showcase.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/master_http_showcase.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/print_stats.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/protocol_enforcement_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/protocol_h2_h3_verification_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/protocol_https_test_suite.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/protocol_https_verification_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/protocol_verification_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/http/server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/01_console_basic.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/02_memory_stream.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/03_binary_serialization.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/04_buffered_io.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/05_pipes_and_tees.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/06_seeking.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/07_counting.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/08_limited.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/i16_test.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/io_test_suite.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/io/slice_test.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/all.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/basics.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/builders.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/bytes.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/error_handling.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/file_io.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/formatting.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/json_advanced.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/json_no_import.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/json/validation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/math/all.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/math/cmath_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/math/logs_and_powers.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/math/math_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/math/min_max_abs_sign.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/math/random_and_rounding.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/math/trigonometry.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/01_ip_addressing_advanced.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/02_socket_addressing_parsing.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/03_tcp_echo_server_full.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/04_tcp_client_timeouts.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/05_udp_broadcasting_multicast.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/06_network_security_ssrf.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/07_network_interfaces_discovery.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/08_dns_resolution.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/09_url_and_net_integration.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/10_tcp_chat_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/11_tcp_chat_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/12_http_raw_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/13_http_raw_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/14_udp_echo_client_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/15_secure_web_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/16_secure_api_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/17_url_proxy_validator.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/18_http_server_and_client_pair.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/19_advanced_networking_master_showcase.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/net_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/tcp_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/tcp_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/test_all_imports.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/test_chunk1_listen_only.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/test_chunk2_spawn_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/test_class.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/net/udp_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/01_create.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/02_join.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/03_components.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/04_parent.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/05_extension.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/06_relative.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/07_absolute.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/08_normalize.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/09_unicode.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/10_fs_integration.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/path_test.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/path/user_examples_test.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/background.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/basic.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/builder.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/capture_output.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/cwd.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/environment.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/pipeline.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/process_info.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/redirect.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/test_process_advanced.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/test_process_comprehensive.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/process/timeout.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/basic_random.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/booleans.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/bulk_generation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/bytes.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/choice.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/collection_random.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/distributions.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/floats.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/integers.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/monte_carlo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/normal_distribution.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/random_walk.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/reproducible_simulation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/reservoir_sampling.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/sample.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/seeded_rng.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/shuffle.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/strings.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/uuid.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/random/weighted_choice.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/regex/email_validator.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/regex/log_parser.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/regex/regex_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/regex/text_replacer.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/01_duration.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/02_instant.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/03_date.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/04_time_of_day.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/05_datetime.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/06_utc_datetime.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/07_utc_offset.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/08_offset_datetime.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/09_weekday_month.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/10_stopwatch.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/11_formatting.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/12_parsing.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/13_period.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/14_system_time.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/15_zoned_datetime.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/16_duration_arithmetic.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/17_date_arithmetic.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/18_timezone_conversion.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/19_benchmarking.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/time/20_real_world.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/advanced_tls_policy.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/alpn_sni_inspection.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/binary_tls_transfer.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/cert_inspection.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/certificate_pinning.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/connect_with_options.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/named_imports_and_types.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/simple_tls_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/starttls.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/stream_wrapping.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/tls_error_handling.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/tls_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/tls_object_api.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/tls_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/tls_server_listener.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/tls_type_annotation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/tls/typed_tls_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/01_basic_parsing.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/02_url_components.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/03_url_builder.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/04_relative_resolution.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/05_query_manipulation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/06_ipv4_ipv6_handling.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/07_idna_punycode_unicode.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/08_pattern_matching.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/09_template_expansion.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/10_security_ssrf_policies.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/11_redirect_validation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/12_file_data_special_urls.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/13_zero_copy_url_view.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/14_tracking_cleanup.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/15_real_world_rest_api.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/16_real_world_webhook_security.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/17_edge_cases_and_matrix.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/basic_url.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/data_url.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/idna_punycode.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/ssrf_validation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/url_builder.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/url_components.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/url_patterns.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/url_resolution.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/url_security.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/url_templates.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/url/zero_copy_url.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/01_basic_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/02_basic_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/03_secure_wss.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/04_heartbeat_and_edge_cases.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/05_room_broadcast_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/06_wss_tls_server_and_client.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/07_lowlevel_net_tls_transport.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/07_production_wss_real_certs_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/08_wss_interactive_echo_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/08_wss_listening_echo_server.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/09_wss_full_duplex_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/10_fragmented_messages.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/11_invalid_frames.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/12_subprotocols.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/13_origin_validation.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/14_concurrent_clients.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/15_backpressure.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/16_graceful_shutdown.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/17_heartbeat.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/18_large_messages.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/19_ipv6.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/20_proxy_wss.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/21_rooms.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/22_permessage_deflate.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/Libraries/websocket/websocket_async_dto_example.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/adl/lib.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/adl/main.adesh,MULTI_FILE,EXECUTED,PASS,,0,True,False,0.1168,0,True,False,0.0421,0,True,False,0.2801
+examples/advanced_types/01_option_type.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0519,0,True,False,0.0479,0,True,False,0.4844
+examples/advanced_types/02_result_type.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,1,True,False,0.0819,1,True,False,0.0928,1,True,False,0.6256
+examples/advanced_types/03_struct_type.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0525,0,True,False,0.0634,0,True,False,0.4102
+examples/advanced_types/04_enum_type.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0494,0,True,False,0.0519,0,True,False,0.5791
+examples/advanced_types/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0567,1,True,False,0.0374,1,True,False,0.4239
+examples/advanced_types/tests/01_option_type.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/advanced_types/tests/02_result_type.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/advanced_types/tests/03_struct_type.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/advanced_types/tests/04_enum_type.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/advanced_types/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0636,1,True,False,0.0746,0,True,False,0.9344
+examples/aot_test.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/arc/01_basic_share.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0559,0,True,False,0.044,0,True,False,0.7196
+examples/arc/02_strong_references.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0384,1,False,False,0.0285,1,False,False,0.0327
+examples/arc/03_weak_references.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0362,0,True,False,0.0411,0,True,False,0.7453
+examples/arc/04_scope_cleanup.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0359,0,True,False,0.0393,0,True,False,0.8679
+examples/arc/05_upgrade_and_failure.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0577,0,True,False,0.0502,0,True,False,0.8608
+examples/arc/06_reference_counts.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.049,0,True,False,0.049,0,True,False,0.7661
+examples/arc/07_arc_in_functions.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0444,0,True,False,0.0471,0,True,False,0.8708
+examples/arc/08_breaking_cycles.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.1155,0,True,False,0.1558,0,True,False,0.7385
+examples/arc/09_arc_with_classes.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0878,1,False,False,0.0666,1,False,False,0.093
+examples/arc/10_edge_cases.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0948,0,True,False,0.1318,0,True,False,0.6563
+examples/arc/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0393,0,True,False,0.0353,1,True,False,0.7085
+examples/arc/arc_tests.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0939,1,False,False,0.21,1,False,False,0.0891
+examples/arc/tests/run_all.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t01_basic_share.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t02_strong_refs.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t03_weak_refs.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t04_scope_cleanup.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t05_is_alive.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t06_upgrade.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t07_reassignment.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t08_function_calls.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t09_cycle_breaking.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t10_edge_cases.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arc/tests/t11_arc_with_classes.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/architecture_guide.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/arm64_target.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/arrays/advanced_array_ops.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.2204,0,True,False,0.1599,0,True,False,0.6057
+examples/arrays/all_in_one.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,1,True,False,0.0472,1,True,False,0.0677,1,True,False,0.517
+examples/arrays/array_methods_interpreter.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0415,0,True,False,0.0364,0,True,False,0.4596
+examples/arrays/array_types_demo.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0399,0,True,False,0.0688,0,True,False,0.6741
+examples/arrays/comprehensive_array_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0823,0,True,False,0.1249,1,True,False,0.5008
+examples/arrays/metadata_analysis.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0658,0,True,False,0.111,0,True,False,0.6015
+examples/arrays/method_syntax_demo.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.1016,0,True,False,0.0514,0,True,False,0.6309
+examples/arrays/method_syntax_demo_vm_only.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0816,0,True,False,0.0577,0,True,False,0.4805
+examples/arrays/raw_vs_dynamic.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0525,0,True,False,0.0466,-6,True,False,0.6009
+examples/arrays/readonly_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.04,0,True,False,0.0594,-6,True,False,0.3975
+examples/arrays/simd_vector.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0359,0,True,False,0.0345,-6,True,False,0.4812
+examples/arrays/simple_aot_test.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0759,0,True,False,0.076,0,True,False,0.6302
+examples/arrays/simple_jit_test.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0436,0,True,False,0.0657,0,True,False,0.456
+examples/arrays/simple_reassign_test.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0719,0,True,False,0.073,0,True,False,0.4884
+examples/arrays/test_array_metadata.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arrays/test_array_system.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arrays/test_dynamic_capacity.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arrays/test_raw_array_assign.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arrays/tests/01_array_basics.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arrays/tests/02_array_methods.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arrays/tests/03_tuples.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arrays/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/arrays/tuple_examples.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0501,0,True,False,0.0756,0,True,False,0.3142
+examples/async/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0418,0,True,False,0.0452,0,True,False,0.2628
+examples/async/async_combined.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.2332,1,True,False,0.1236,0,True,False,0.3
+examples/async/async_fn_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0375,1,True,False,0.0379,0,True,False,0.3609
+examples/async/async_generics.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0308,0,True,False,0.0335,0,True,False,0.2548
+examples/async/async_safe_closure.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.5399,1,True,False,0.0792,1,True,False,0.5106
+examples/async/basics_jit.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,0,True,False,0.1094,1,False,False,0.0283,1,False,False,0.0256
+examples/async/closure_capture_test.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0701,0,True,False,0.0882,0,True,False,0.3538
+examples/async/errors.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.2696,0,True,False,0.2668,0,True,False,0.5577
+examples/async/full_async_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0838,1,True,False,0.1362,0,True,False,0.4287
+examples/async/native_async_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0726,1,True,False,0.0852,1,True,False,0.4283
+examples/async/promise_combinators_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0759,0,True,False,0.0733,1,True,False,0.4025
+examples/async/simple_promise.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1543,1,True,False,0.1794,0,True,False,0.5286
+examples/async/test.adesh,STANDALONE,EXECUTED,TIMEOUT,,0,True,False,0.1421,,False,True,15.0,0,True,False,0.7573
+examples/async/then_catch_test.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0629,0,True,False,0.05,0,True,False,0.4685
+examples/async/timers_settimeout.adesh,STANDALONE,EXECUTED,TIMEOUT,,0,True,False,0.1178,,False,True,15.0,0,True,False,0.9202
+examples/backends/example1.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/backends/inter_backend_demo.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/backends/multibackend.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/basics/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.06,0,True,False,0.0475,-6,True,False,0.4574
+examples/basics/arrays.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0404,1,True,False,0.033,0,True,False,0.3984
+examples/basics/collections_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0305,1,True,False,0.0615,0,True,False,0.0972
+examples/basics/data_structures_quicklook.adesh,STANDALONE,EXECUTED,PASS_VISIBLE,,0,True,False,0.032,0,True,False,0.0206,0,True,False,0.1894
+examples/basics/tests/01_arrays_tuples.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/basics/tests/02_structs_objects.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/basics/tests/03_collections.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/basics/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/basics/tuple_size_demo.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.049,0,True,False,0.037,0,True,False,0.352
+examples/benchmarks/01_numeric_ops.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/benchmarks/bill.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/benchmarks/bill_threads.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/benchmarks/test.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/borrow/all_in_one.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/borrow/borrow_rules.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/borrow/cfg_comprehensive_examples.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/borrow/cfg_edge_types.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/borrow/cfg_error_catalog.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/borrow/cfg_valid_examples.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/borrowing/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0439,0,True,False,0.0377,0,True,False,0.3845
+examples/borrowing/borrowing_rules.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.045,0,True,False,0.044,1,True,False,0.3458
+examples/borrowing/comprehensive_borrow_test.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.04,0,True,False,0.0411,0,True,False,0.3669
+examples/borrowing/immutable_borrow.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0298,0,True,False,0.0217,0,True,False,0.3294
+examples/borrowing/invalid_mutable_borrow.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0318,1,False,False,0.0408,1,False,False,0.0377
+examples/borrowing/mutable_borrow.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0333,0,True,False,0.035,0,True,False,0.3163
+examples/borrowing/ownership.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0336,1,False,False,0.0366,1,False,False,0.0313
+examples/borrowing/shared_borrow.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0376,0,True,False,0.0477,0,True,False,0.3882
+examples/conditionals/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0451,0,True,False,0.0562,0,True,False,0.355
+examples/conditionals/elif.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0478,0,True,False,0.0624,0,True,False,0.37
+examples/data_structures/all_in_one.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,1,True,False,0.0567,1,True,False,0.0519,1,True,False,0.476
+examples/data_structures/data_structures_combined.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1121,0,True,False,0.0726,-6,True,False,0.6633
+examples/data_structures/tests/01_arrays_lists.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/datatype/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0346,0,True,False,0.0296,-6,True,False,0.4739
+examples/datatype/arrays/methods.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0542,0,True,False,0.0356,0,True,False,0.4516
+examples/datatype/complex/methods.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0303,1,False,False,0.044,1,False,False,0.0362
+examples/datatype/dictionaries/methods.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0354,1,True,False,0.0261,0,True,False,0.4183
+examples/datatype/numbers/methods.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0326,1,True,False,0.0319,0,True,False,0.4739
+examples/datatype/sets/methods.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0324,1,False,False,0.0385,1,False,False,0.1081
+examples/datatype/strings/methods.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.027,1,True,False,0.0547,0,True,False,0.3984
+examples/datatype/tuples/methods.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0392,1,True,False,0.0234,1,True,False,0.2889
+examples/datatype/typed_datatypes.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0327,1,False,False,0.0314,1,False,False,0.0215
+examples/decorators/advanced_patterns.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1023,1,True,False,0.0488,0,True,False,0.095
+examples/decorators/advanced_performance.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0462,0,True,False,0.042,0,True,False,0.3787
+examples/decorators/basic_examples.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0521,1,True,False,0.0495,0,True,False,0.3514
+examples/decorators/builtin_decorators.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,1.5696,1,True,False,0.1221,0,True,False,0.9662
+examples/decorators/class_sealed.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0471,0,True,False,0.0397,0,True,False,0.3255
+examples/decorators/comprehensive_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0535,1,True,False,0.062,0,True,False,0.3464
+examples/decorators/decorator_limit_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0732,1,True,False,0.0303,0,True,False,0.3121
+examples/decorators/decorator_pipeline_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0508,1,True,False,0.0653,0,True,False,0.3167
+examples/decorators/demo_builtin_features.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,1.1141,1,True,False,0.2989,0,True,False,0.6599
+examples/decorators/demo_simple.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0662,1,True,False,0.0402,0,True,False,0.3748
+examples/decorators/demo_working.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0718,1,True,False,0.0572,0,True,False,0.3756
+examples/decorators/factory_retry.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0509,1,True,False,0.0327,0,True,False,0.3362
+examples/decorators/function_log.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.052,1,True,False,0.0355,0,True,False,0.3176
+examples/decorators/log_measure.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0291,1,True,False,0.0353,0,True,False,0.2785
+examples/decorators/many_decorators.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.036,0,True,False,0.0354,0,True,False,0.3905
+examples/decorators/property_prefix.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0406,0,True,False,0.0282,0,True,False,0.2811
+examples/decorators/stacking_log_cache.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0563,1,True,False,0.0389,0,True,False,0.3166
+examples/decorators/stress_test_100_decorators.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/decorators/test_10_only.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/test_10_simple.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/test_5_only.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/test_7_only.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/test_builtin_simple.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/tests/01_basic_wrapping.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/tests/02_factories_and_state.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/tests/03_validation_and_safety.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/decorators/validate_authorize.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0388,1,True,False,0.0287,0,True,False,0.1802
+examples/defer/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0283,1,True,False,0.0522,-6,True,False,0.3583
+examples/defer/basic_defer.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0349,0,True,False,0.029,0,True,False,0.6367
+examples/defer/comprehensive_demo.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0709,0,True,False,0.1064,0,True,False,0.9151
+examples/defer/comprehensive_demo_ascii.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.064,0,True,False,0.0684,0,True,False,0.9431
+examples/defer/early_return.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0442,0,True,False,0.0313,0,True,False,0.7478
+examples/defer/loop_control.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.044,0,True,False,0.0608,0,True,False,0.832
+examples/defer/nested_scopes.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0416,0,True,False,0.0329,0,True,False,0.8139
+examples/defer/resource_cleanup.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0361,0,True,False,0.0917,0,True,False,0.9624
+examples/defer/tempCodeRunnerFile.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.1265,0,True,False,0.1728,0,True,False,0.6182
+examples/defer/vm_test.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0321,0,True,False,0.0959,0,True,False,0.5327
+examples/directives/compile_demo.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.1328,0,True,False,0.0474,0,True,False,0.4526
+examples/embedded/arc_forbidden.adesh,EMBEDDED,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets bare-metal embedded/microcontroller toolchain,,,,,,,,,,,,
+examples/embedded/embedded_safe.adesh,EMBEDDED,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets bare-metal embedded/microcontroller toolchain,,,,,,,,,,,,
+examples/embedded/test_embedded_mode.adesh,EMBEDDED,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets bare-metal embedded/microcontroller toolchain,,,,,,,,,,,,
+examples/embedded/test_heap_blocked.adesh,EMBEDDED,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets bare-metal embedded/microcontroller toolchain,,,,,,,,,,,,
+examples/enum/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0474,0,True,False,0.0411,0,True,False,0.2734
+examples/enum/basic_enum.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.044,0,True,False,0.0409,0,True,False,0.425
+examples/enum/edge_cases.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0469,0,True,False,0.0431,0,True,False,0.4691
+examples/enum/payload_enum.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0515,0,True,False,0.049,0,True,False,0.3477
+examples/enum/tests/01_unit_variants.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/enum/tests/02_payload_variants.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/enum/tests/03_match_option.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/enum/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/errors/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0435,0,True,False,0.0418,0,True,False,0.3512
+examples/errors/custom_error.adesh,STANDALONE,EXECUTED,PASS_VISIBLE,,0,True,False,0.0451,0,True,False,0.0559,0,True,False,0.44
+examples/errors/custom_error_debug.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0507,0,True,False,0.0358,0,True,False,0.2688
+examples/errors/error.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0391,0,True,False,0.044,0,True,False,0.3794
+examples/errors/error_system_showcase.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0847,0,True,False,0.124,-6,True,False,0.5257
+examples/errors/features/jit_optimization.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.3749,1,True,False,0.1659,0,True,False,0.6341
+examples/errors/features/math_extended.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.058,0,True,False,0.095,1,True,False,0.7693
+examples/errors/features/memory_model.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0278,1,False,False,0.0422,1,False,False,0.0394
+examples/errors/features/nullable_types.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0528,0,True,False,0.0475,0,True,False,0.4022
+examples/errors/features/smart_pointers.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0287,1,False,False,0.0309,1,False,False,0.0237
+examples/errors/features/string_optimization.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0412,1,True,False,0.0308,0,True,False,0.4356
+examples/errors/features/time_highres.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,1,True,False,0.0502,1,True,False,0.0827,1,True,False,0.3994
+examples/errors/features/type_narrowing.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0671,1,True,False,0.0514,0,True,False,0.5447
+examples/extend/01_basic_extend.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1897,1,True,False,0.0865,-6,True,False,0.2613
+examples/extend/02_use_cases.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1707,1,True,False,0.1024,0,True,False,0.3642
+examples/extend/03_edge_cases.adesh,STANDALONE,EXECUTED,TIMEOUT,,0,True,False,0.2073,1,True,False,0.0767,,False,True,15.0
+examples/extend/04_performance_bench.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/extend/05_enum_extend.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.5721,1,True,False,0.1479,1,True,False,0.6242
+examples/extend/06_interface_extend.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0409,1,True,False,0.0352,0,True,False,0.4989
+examples/extend/07_no_extend_rule.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0336,0,True,False,0.0356,0,True,False,0.3672
+examples/extend/08_interface_mismatch.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0313,0,True,False,0.0255,0,True,False,0.3645
+examples/extend/test_debug_class.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_debug_print.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_debug_struct.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_enum_extend.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_enum_extend2.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_enum_extend3.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_enum_extend4.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_enum_extend5.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_enum_extend6.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_enum_extend7.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_minimal.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_minimal2.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_minimal3.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/extend/test_minimal4.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/ffi/advanced_math/advanced_math.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/advanced_types/advanced_types.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/concurrent_demo/concurrent_demo.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/crypto_utils/crypto_utils.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/custom_lib/custom_lib.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/debug_test/debug_test.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/ffi_import_demo/ffi_import_demo.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/libc_strlen/libc_strlen.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/math_functions/math_functions.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/math_lib/math_lib.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/multi_abi/multi_abi.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/example1_basic_math.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/example2_advanced_math.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/example3_strings.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/example4_random_time.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/example5_boolean.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/example6_cimport.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/test_bool.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/test_bool2.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/test_bool3.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mylib/test_cimport.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/mymath/c_import_example.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/string_utils/string_utils.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/test_ffi_complete/test_ffi_complete.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/wingui/demo_window.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/wingui/test_window_simple.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/ffi/wingui/test_window_u64.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/fib/factorial.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_benchmark.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_benchmarks.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_bytecode.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_combined.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_dp.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_dp_break.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_dp_simple.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_iterative.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_memory_error_demo.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_recursive.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/fib_utilities.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/fib/naive_fib.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/formatting/align_width.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0997,0,True,False,0.0441,0,True,False,0.4323
+examples/formatting/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0851,0,True,False,0.1752,1,True,False,1.3561
+examples/formatting/basic.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0496,0,True,False,0.0559,0,True,False,0.3429
+examples/formatting/comprehensive.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0407,0,True,False,0.0415,0,True,False,0.3842
+examples/formatting/currency_all.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0426,0,True,False,0.0382,0,True,False,0.6275
+examples/formatting/currency_variants.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0269,0,True,False,0.0253,0,True,False,0.4898
+examples/formatting/currency_width_sign.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0366,0,True,False,0.0252,0,True,False,0.4171
+examples/formatting/errors.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0431,0,True,False,0.0254,0,True,False,0.4359
+examples/formatting/expressions.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0445,0,True,False,0.0389,0,True,False,0.5402
+examples/formatting/nested_expressions.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0379,0,True,False,0.0254,0,True,False,0.3503
+examples/formatting/numbers.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0419,0,True,False,0.0396,0,True,False,0.5413
+examples/formatting/pos_named_mix.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0358,0,True,False,0.0436,0,True,False,0.4114
+examples/formatting/radix_bits.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0532,0,True,False,0.0479,0,True,False,0.5507
+examples/formatting/report_table.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0453,0,True,False,0.0534,0,True,False,0.2379
+examples/formatting/runtime_values.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0423,0,True,False,0.0398,0,True,False,0.4701
+examples/formatting/text_unicode.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0499,0,True,False,0.0333,0,True,False,0.2761
+examples/formatting/types.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0447,0,True,False,0.0464,0,True,False,0.3635
+examples/functions/01_basic_functions.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.187,0,True,False,0.0653,0,True,False,0.3765
+examples/functions/02_higher_order.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.114,1,True,False,0.094,0,True,False,0.8662
+examples/functions/nested_functions.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0478,0,True,False,0.0281,0,True,False,0.4451
+examples/generics/01_basic_generics.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0245,1,False,False,0.0302,1,False,False,0.0363
+examples/generics/02_data_structures.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0444,1,True,False,0.0527,0,True,False,0.368
+examples/generics/03_security_bounds.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0392,0,True,False,0.026,0,True,False,0.3506
+examples/generics/04_edge_cases.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0301,1,False,False,0.0305,1,False,False,0.0295
+examples/generics/05_efficiency_bench.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/generics/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0314,0,True,False,0.048,-6,True,False,0.4171
+examples/gpu/device_info.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/gpu/matmul_gpu.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/gpu/reduction.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/gpu_target.adesh,DEPRECATED,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Deprecated example retained for historical reference,,,,,,,,,,,,
+examples/input/callbacks_input.adesh,INTERACTIVE,EXECUTED_STDIN,STDOUT_MISMATCH,,0,True,False,0.0368,0,True,False,0.0433,0,True,False,0.4028
+examples/input/form_input.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0401,0,True,False,0.0391,1,True,False,0.4182
+examples/input/from_pipe.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0294,0,True,False,0.0533,1,True,False,0.4302
+examples/input/multiline_input.adesh,INTERACTIVE,EXECUTED_STDIN,TIMEOUT,,,False,True,15.0,0,True,False,0.0612,0,True,False,0.61
+examples/input/password_input.adesh,INTERACTIVE,EXECUTED_STDIN,STDOUT_MISMATCH,,0,True,False,0.0379,0,True,False,0.0293,0,True,False,0.3652
+examples/input/piped_input.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.04,0,True,False,0.0296,1,True,False,0.3417
+examples/input/select_input.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0444,0,True,False,0.041,1,True,False,0.3962
+examples/input/simple_input.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,1,True,False,0.0325,0,True,False,0.0485,1,True,False,0.361
+examples/input/smart_input.adesh,INTERACTIVE,EXECUTED_STDIN,PASS,,0,True,False,0.0428,0,True,False,0.0409,0,True,False,0.3556
+examples/input/test.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0519,0,True,False,0.0606,1,True,False,0.4274
+examples/input/timeout_fallback.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,1,True,False,0.0271,0,True,False,0.0424,0,True,False,0.3775
+examples/input/tui_ai_predictive.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0651,0,True,False,0.0359,1,True,False,0.3676
+examples/input/tui_all_features_showcase.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0495,0,True,False,0.0455,1,True,False,0.428
+examples/input/tui_calendar_datepicker.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0392,0,True,False,0.0384,1,True,False,0.3629
+examples/input/tui_color_palette.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0514,0,True,False,0.0392,1,True,False,0.4557
+examples/input/tui_diff_editor.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.034,0,True,False,0.0435,1,True,False,0.4532
+examples/input/tui_fuzzy_search.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0443,0,True,False,0.0375,1,True,False,0.3748
+examples/input/tui_hotkey_listener.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0427,0,True,False,0.0345,1,True,False,0.3856
+examples/input/tui_pin_pad.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0357,0,True,False,0.0307,1,True,False,0.2305
+examples/input/tui_slider_gauge.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.04,0,True,False,0.06,1,True,False,0.3197
+examples/input/tui_stream_generator.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0636,0,True,False,0.0416,1,True,False,0.4186
+examples/input/tui_table_editor.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0492,0,True,False,0.051,1,True,False,0.4052
+examples/input/tui_timepicker.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0421,0,True,False,0.0394,1,True,False,0.3398
+examples/input/tui_tree_navigator.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0373,0,True,False,0.0306,1,True,False,0.3324
+examples/input/voice_input.adesh,INTERACTIVE,EXECUTED_STDIN,EXIT_MISMATCH,,0,True,False,0.0173,0,True,False,0.0268,1,True,False,0.3335
+examples/interfaces/01_basic_interfaces.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0423,0,True,False,0.0525,0,True,False,0.4457
+examples/interfaces/02_generic_interfaces.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0427,1,True,False,0.0389,0,True,False,0.4113
+examples/interfaces/03_interface_inheritance.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0423,1,True,False,0.0501,0,True,False,0.412
+examples/jit/adaptive_demo.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/jit/benchmark.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/jit/jit_optimizations.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/jit/tier2_transition.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/jit/tiered_demo.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/loops/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0506,0,True,False,0.0546,0,True,False,0.4426
+examples/loops/bigint_while.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0465,0,True,False,0.0351,0,True,False,0.4098
+examples/loops/constructs_showcase.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0657,0,True,False,0.0661,0,True,False,0.4982
+examples/loops/do_while.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0425,0,True,False,0.0372,0,True,False,0.4639
+examples/loops/for_test.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0244,0,True,False,0.0382,0,True,False,0.3563
+examples/loops/loops.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0395,0,True,False,0.0549,0,True,False,0.7167
+examples/loops/test_loop_in_function.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/loops/test_while_global.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/loops/tests/01_control_flow.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/loops/tests/02_loop_algorithms.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/loops/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/advanced_borrow_patterns.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0504,0,True,False,0.0556,0,True,False,0.6927
+examples/memory/advanced_type_layout.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,1,True,False,0.056,1,True,False,0.0492,1,True,False,0.6597
+examples/memory/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0465,0,True,False,0.0485,0,True,False,0.821
+examples/memory/allocation_strategies.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0592,1,False,False,0.0969,1,False,False,0.063
+examples/memory/borrow_enforcement.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0744,0,True,False,0.1044,1,True,False,0.6647
+examples/memory/borrow_enforcement_example.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0718,1,True,False,0.1289,0,True,False,0.8377
+examples/memory/borrow_fail.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0209,1,False,False,0.0263,1,False,False,0.0602
+examples/memory/borrow_ok.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0899,1,False,False,0.1385,1,False,False,0.0478
+examples/memory/complex_ownership.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0835,0,True,False,0.0561,0,True,False,0.5088
+examples/memory/comprehensive_ownership.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1573,-11,True,False,0.0554,1,True,False,0.439
+examples/memory/concurrency_primitives.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0422,1,True,False,0.0259,0,True,False,0.5231
+examples/memory/debug_struct.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0269,1,False,False,0.0309,1,False,False,0.0401
+examples/memory/edge_case_loop_raii.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0511,0,True,False,0.0539,0,True,False,0.437
+examples/memory/edge_case_multi_alloc_lifo.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0293,1,False,False,0.0284,1,False,False,0.1035
+examples/memory/edge_case_nested_unsafe.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0246,1,False,False,0.0213,1,False,False,0.0397
+examples/memory/edge_case_safe_boundary.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0532,-11,True,False,0.0515,0,True,False,0.5281
+examples/memory/embedded_alloc_fail.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.046,0,True,False,0.0333,0,True,False,0.5193
+examples/memory/escape_analysis.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0258,1,False,False,0.0206,1,False,False,0.0321
+examples/memory/feature_status.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0673,0,True,False,0.0809,-6,True,False,0.3828
+examples/memory/function_pointer_patterns.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0485,1,False,False,0.1402,1,False,False,0.0372
+examples/memory/memory_allocators.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.041,1,True,False,0.0513,0,True,False,0.5624
+examples/memory/memory_safety_demo.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.067,1,False,False,0.0425,1,False,False,0.0386
+examples/memory/memory_safety_guarantees.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,1,True,False,0.0314,1,True,False,0.0391,1,True,False,0.766
+examples/memory/multi_ref_patterns.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0438,0,True,False,0.0365,0,True,False,0.7423
+examples/memory/ownership_patterns.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0873,1,True,False,0.1197,0,True,False,1.1428
+examples/memory/ownership_transfer.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0249,1,False,False,0.0228,1,False,False,0.0183
+examples/memory/pointer_arithmetic.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,1,True,False,0.1292,1,True,False,0.0635,1,True,False,0.5855
+examples/memory/pointer_basic.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0258,0,True,False,0.045,0,True,False,0.8466
+examples/memory/pointer_bounds_fail.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.044,1,True,False,0.0317,0,True,False,0.7869
+examples/memory/pointer_comprehensive.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0442,0,True,False,0.0679,0,True,False,0.7583
+examples/memory/pointer_fn_args.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0431,1,False,False,0.0511,1,False,False,0.0295
+examples/memory/pointer_indexing.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0726,0,True,False,0.026,0,True,False,0.3977
+examples/memory/pointer_raii.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.082,0,True,False,0.1225,0,True,False,0.568
+examples/memory/pointer_return.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0998,1,True,False,0.0967,-11,True,False,0.824
+examples/memory/pointer_types.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0195,1,False,False,0.0492,1,False,False,0.1379
+examples/memory/pointer_uaf_fail.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0201,1,False,False,0.0237,1,False,False,0.0284
+examples/memory/ptr_arithmetic.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0545,0,True,False,0.0716,-11,True,False,0.7704
+examples/memory/raii_custom_cleanup.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0551,0,True,False,0.0291,0,True,False,0.5193
+examples/memory/raii_simple.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.047,0,True,False,0.0439,0,True,False,0.7807
+examples/memory/raii_test.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0453,0,True,False,0.0621,0,True,False,0.4375
+examples/memory/reference_cycles.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.1183,1,True,False,0.1278,0,True,False,1.7497
+examples/memory/region_arena_example.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0499,1,True,False,0.0329,0,True,False,0.6721
+examples/memory/safe_shared.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.1354,1,True,False,0.0731,0,True,False,0.466
+examples/memory/safety_integration.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0403,1,False,False,0.0335,1,False,False,0.0454
+examples/memory/shared_unique_weak.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0371,1,False,False,0.0308,1,False,False,0.0365
+examples/memory/simple_struct_test.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0487,1,False,False,0.0665,1,False,False,0.0462
+examples/memory/sso_sao_examples.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0622,1,True,False,0.1037,0,True,False,1.2975
+examples/memory/struct_literals.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0689,1,True,False,0.0489,0,True,False,0.5414
+examples/memory/test_ptr_read.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/test_unsafe_keyword.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/test_unsafe_method_rejection.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/test_unsafe_ptr_rejection.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/test_unsafe_rejection.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/tests/01_ownership_basics.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/tests/02_sso_sao_layout.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/tests/03_allocators.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/tests/04_refcount_cycles.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory/thread_aware_tracking.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0755,0,True,False,0.0491,0,True,False,0.4759
+examples/memory/type_layout.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,1,True,False,0.0566,1,True,False,0.0443,1,True,False,0.7005
+examples/memory/type_layout_nested.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0651,0,True,False,0.0596,0,True,False,0.678
+examples/memory/unsafe_alloc.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0342,1,False,False,0.0433,1,False,False,0.0361
+examples/memory_allocator/dynamic_growth.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.1534,0,True,False,0.2638,0,True,False,0.4951
+examples/memory_allocator/hybrid_strategy.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.1052,0,True,False,0.135,0,True,False,0.7039
+examples/memory_allocator/static_mode.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0469,0,True,False,0.0508,0,True,False,0.8514
+examples/memory_allocator/stress_test.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/memory_allocator/tests/01_growth_strategies.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory_allocator/tests/02_static_budget.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory_allocator/tests/03_hybrid_stress.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory_allocator/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory_combined/arc_with_weak.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0244,0,True,False,0.0228,0,True,False,0.7247
+examples/memory_combined/embedded_mode_example.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.2208,0,True,False,0.1038,0,True,False,0.5089
+examples/memory_combined/ownership_with_borrowing.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1503,0,True,False,0.1518,1,True,False,0.4244
+examples/memory_combined/region_with_ownership.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0498,1,True,False,0.0305,1,True,False,0.4642
+examples/memory_combined/tests/01_ownership_borrowing.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory_combined/tests/02_region_embedded.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory_safety/borrowing/aliasing_prevention.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0675,0,True,False,0.06,0,True,False,0.6559
+examples/memory_safety/borrowing/exclusive_borrow.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0851,0,True,False,0.0623,0,True,False,0.9951
+examples/memory_safety/borrowing/nll_example.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0814,0,True,False,0.0939,0,True,False,0.5732
+examples/memory_safety/borrowing/shared_borrow.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0389,1,False,False,0.0213,1,False,False,0.0229
+examples/memory_safety/edge_cases/deep_inline_nesting.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0408,0,True,False,0.1458,-6,True,False,0.7282
+examples/memory_safety/edge_cases/empty_collections.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0553,0,True,False,0.0869,0,True,False,0.5887
+examples/memory_safety/edge_cases/inline_nesting.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.056,0,True,False,0.0586,-6,True,False,0.8674
+examples/memory_safety/edge_cases/loops_and_control_flow.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0917,0,True,False,0.1336,0,True,False,0.6122
+examples/memory_safety/edge_cases/nested_structures.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0535,0,True,False,0.1611,-6,True,False,0.9168
+examples/memory_safety/edge_cases/test_limits.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/memory_safety/ownership/basic_move.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0809,0,True,False,0.0652,0,True,False,0.6462
+examples/memory_safety/ownership/copy_vs_move.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0459,0,True,False,0.103,0,True,False,0.5779
+examples/memory_safety/ownership/ownership_transfer.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.039,0,True,False,0.0466,0,True,False,0.5201
+examples/memory_safety/ownership/partial_moves.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0654,0,True,False,0.0358,0,True,False,0.6967
+examples/memory_safety/ownership/raii_cleanup.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0631,0,True,False,0.0967,0,True,False,0.5744
+examples/memory_safety/unsafe/ffi_boundaries.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.063,0,True,False,0.0675,0,True,False,0.5921
+examples/memory_safety/unsafe/raw_pointers.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0817,0,True,False,0.1207,0,True,False,0.3289
+examples/misc/basic.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0455,0,True,False,0.0324,0,True,False,0.4914
+examples/misc/builtins.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,8.3434,0,True,False,0.0225,0,True,False,1.0758
+examples/misc/data.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0568,0,True,False,0.041,0,True,False,0.499
+examples/misc/demo_vm_bytecode.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0429,0,True,False,0.0441,0,True,False,0.4997
+examples/misc/docs_demo.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0377,1,False,False,0.0162,1,False,False,0.0358
+examples/misc/features.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0166,1,False,False,0.0375,1,False,False,0.0375
+examples/misc/generics.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0416,1,False,False,0.0324,1,False,False,0.0389
+examples/misc/if_else.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0475,0,True,False,0.0373,0,True,False,0.7111
+examples/misc/json_file.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0407,1,True,False,0.0367,0,True,False,0.7353
+examples/misc/method_overload_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0459,1,True,False,0.0292,1,True,False,0.7725
+examples/misc/operator_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.057,1,True,False,0.0542,0,True,False,0.6082
+examples/misc/run_all.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.1204,1,False,False,0.0426,1,False,False,0.0366
+examples/misc/server.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0152,1,False,False,0.0215,1,False,False,0.0222
+examples/misc/simple_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0305,0,True,False,0.0598,1,True,False,1.0081
+examples/misc/test_match.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/misc/typed_vars.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0127,0,True,False,0.0133,0,True,False,0.5749
+examples/ml/dataloader.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.031,1,False,False,0.0353,1,False,False,0.1141
+examples/ml/matmul.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0514,1,False,False,0.0373,1,False,False,0.1066
+examples/ml/simple_nn.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.2348,1,True,False,0.0982,0,True,False,0.163
+examples/ml/tensor_basics.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.033,1,False,False,0.0405,1,False,False,0.0181
+examples/modules/import_async_examples.adesh,MULTI_FILE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Non-entry helper module in a MULTI_FILE project (tested via project entry),,,,,,,,,,,,
+examples/modules/imports.adesh,MULTI_FILE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Non-entry helper module in a MULTI_FILE project (tested via project entry),,,,,,,,,,,,
+examples/modules/mod_a.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/multiarch_examples.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/new/datetime.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1,0,True,False,0.0536,1,True,False,0.4902
+examples/new/main.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.038,1,True,False,0.036,0,True,False,0.4405
+examples/numerics/matrix_multidimensional.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0509,1,True,False,0.077,1,True,False,0.049
+examples/numerics/matrix_operations.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0573,1,True,False,0.0473,1,True,False,0.0369
+examples/oop/abstract_classes_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0594,1,True,False,0.0815,0,True,False,0.2655
+examples/oop/advanced_visibility.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0599,1,True,False,0.0947,0,True,False,0.6284
+examples/oop/all_in_one.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0883,1,True,False,0.0482,0,True,False,0.4681
+examples/oop/class.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0265,0,True,False,0.0223,0,True,False,0.3937
+examples/oop/comprehensive_features_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0803,1,True,False,0.0686,1,True,False,0.5137
+examples/oop/comprehensive_oop_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0939,1,True,False,0.0672,0,True,False,0.9207
+examples/oop/current_oop_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0658,1,True,False,0.0501,0,True,False,0.7356
+examples/oop/enhanced_oop.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1173,1,True,False,0.0731,1,True,False,0.96
+examples/oop/generics_strict_typing_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0522,1,True,False,0.0533,0,True,False,0.6449
+examples/oop/inheritance_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0593,1,True,False,0.0316,0,True,False,0.8673
+examples/oop/oop_comparison.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0663,1,True,False,0.0725,1,True,False,0.7664
+examples/oop/oop_features_summary.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.094,1,True,False,0.078,0,True,False,0.8361
+examples/oop/oop_test_suite.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1263,1,True,False,0.3099,1,True,False,0.0677
+examples/oop/ownership_borrowing_oop.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.2818,1,True,False,0.0784,0,True,False,0.6014
+examples/oop/simple_oop_test.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0511,0,True,False,0.0383,0,True,False,0.5857
+examples/oop/test_access_modifiers.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/oop/test_debug.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/oop/test_simple_access.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/oop/test_visibility.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/oop/test_visibility_working.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/oop/visibility_demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1026,1,True,False,0.0997,0,True,False,0.6127
+examples/operators/bitwise_hashes.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0862,1,True,False,0.028,0,True,False,0.5113
+examples/operators/bitwise_ipv4_packing.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0425,1,True,False,0.0305,0,True,False,0.4921
+examples/operators/bitwise_operations.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0674,1,True,False,0.0522,0,True,False,0.5098
+examples/operators/bitwise_rgba_packing.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0711,1,True,False,0.0606,0,True,False,0.6197
+examples/operators/bitwise_rotations_endianness.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0582,1,True,False,0.066,0,True,False,0.541
+examples/operators/bitwise_toggle_and_test.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0327,1,True,False,0.0603,0,True,False,0.6015
+examples/operators/bitwise_twos_complement.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0782,1,True,False,0.0663,0,True,False,0.4175
+examples/operators/strict_equality.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0536,0,True,False,0.0476,0,True,False,0.4293
+examples/ownership/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0826,0,True,False,0.0385,0,True,False,0.391
+examples/ownership/debug_vs_release.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0194,1,False,False,0.0153,1,False,False,0.0354
+examples/ownership/move_error.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0545,0,True,False,0.0435,0,True,False,0.4274
+examples/ownership/move_semantics.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0431,0,True,False,0.0329,0,True,False,0.3983
+examples/package_management_demo/my_app/adl_modules/my_lib/src/lib.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/package_management_demo/my_app/adl_modules/my_native_lib/src/lib.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/package_management_demo/my_app/src/main.adesh,MULTI_FILE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0741,1,False,False,0.0552,1,False,False,0.0601
+examples/package_management_demo/my_lib/src/lib.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/package_management_demo/my_native_lib/src/lib.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/parallel/matrix_parallel.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1406,1,True,False,0.139,1,True,False,0.08
+examples/parallel/parallel_for.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0734,1,True,False,0.0812,1,True,False,0.0468
+examples/parallel/parallel_reduce.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0429,0,True,False,0.0931,1,True,False,0.0608
+examples/perf/1billion.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/clock_test.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/clock_test2.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/clock_test3.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/clock_test4.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/conformance.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/f64_mul_test.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/fast_map_reduce.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/iteration_benchmarks.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/minimal_f64.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/perf.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/perf_baseline.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/perf_vm.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/profile_demo.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/perf/test.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/phase-21-networking/01-tcp-client/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/02-tcp-server/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/03-tcp-echo/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/04-udp-client/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/05-udp-server/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/06-dns-lookup/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/07-https-get/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/08-http-post-json/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/09-http-custom-headers/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/10-http-streaming-download/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/11-http-streaming-upload/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/12-http-server/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/13-http-routing/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/14-http2-client/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/15-http2-server/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/16-websocket-client/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/17-websocket-server/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/18-tls-client/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/19-tls-server/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/20-connection-pooling/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/21-concurrent-http-requests/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/22-async-networking/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/23-request-cancellation/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/24-request-timeouts/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/25-network-diagnostics/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/26-atp-loopback/main.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21-networking/26-atp-loopback/main_std_atp.adesh,EXTERNAL_DEPENDENCY,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Requires external network/FFI/service dependencies,,,,,,,,,,,,
+examples/phase-21x-wasi/cli-args-env/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasi/dynamic-strings/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasi/fs-capability/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasi/hello-p1/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasi/host-http-get/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasi/host-http-p2/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasi/p2-component-run/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasi/unsupported-http/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasi/unsupported-tcp/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/async_fn_two_awaits.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/async_loop_await.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/host_http_await_poll.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/host_http_cancel.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/host_http_get_status.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/host_http_get_text.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/host_http_post.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/host_http_stream.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/http_concurrent_requests.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/http_custom_headers_json.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/nested_async_calls.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/adesh/std_http_get.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-21x-wasm/browser/unsupported-tcp/main.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-24-wasm/fibonacci.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-24-wasm/matrix_mul.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-25-wasm/atomic_counter.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-25-wasm/bulk_memory_copy.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-25-wasm/simd_i32x4_add.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/phase-25-wasm/tail_fib.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/pointers/tree_structure.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.1118,0,True,False,0.1256,0,True,False,0.7329
+examples/print/01_basic_pretty_print.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.05,0,True,False,0.0558,0,True,False,0.6265
+examples/print/02_pretty_modes.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0552,0,True,False,0.0342,0,True,False,0.5513
+examples/print/03_complex_structures.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.052,0,True,False,0.0326,0,True,False,0.6253
+examples/print/04_type_hints.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0668,0,True,False,0.0401,1,True,False,0.5175
+examples/print/05_combined_options.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0417,0,True,False,0.0408,0,True,False,0.7776
+examples/print/06_real_world_cases.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0414,0,True,False,0.0522,0,True,False,0.9088
+examples/print/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0475,0,True,False,0.0543,0,True,False,0.6992
+examples/print/print_demo.adesh,STANDALONE,EXECUTED,PASS_VISIBLE,,0,True,False,0.0561,0,True,False,0.0473,0,True,False,0.7211
+examples/print/print_enhanced.adesh,STANDALONE,EXECUTED,PASS_VISIBLE,,0,True,False,0.0718,0,True,False,0.0663,0,True,False,0.7365
+examples/print/print_enhanced_backup.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0665,0,True,False,0.056,0,True,False,0.7194
+examples/print/print_extended.adesh,STANDALONE,EXECUTED,PASS_VISIBLE,,0,True,False,0.0605,0,True,False,0.0277,0,True,False,0.3898
+examples/print/print_verification.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0522,0,True,False,0.0459,0,True,False,0.4055
+examples/ranges/range_variables.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0998,0,True,False,0.0833,0,True,False,0.5394
+examples/ranges/ranges_combined.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.077,0,True,False,0.144,0,True,False,0.7482
+examples/real_world/01_task_manager.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0873,1,False,False,0.039,1,False,False,0.0333
+examples/real_world/02_test_multiple_returns.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0405,0,True,False,0.0377,1,True,False,0.4379
+examples/recursion/dp_fib.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/recursion/factorial.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/recursion/gcd.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/recursion/naive_fib.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/recursion/tail_fib.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/recursion/tower_hanoi.adesh,BENCHMARK,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Performance benchmark (not a deterministic correctness test),,,,,,,,,,,,
+examples/region/arena_allocation.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0286,0,True,False,0.0482,0,True,False,0.527
+examples/region/region_escape_error.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0518,1,False,False,0.0311,1,False,False,0.0293
+examples/region/region_scope.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0348,0,True,False,0.0431,0,True,False,0.5798
+examples/searching/binary_search.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0552,0,True,False,0.0616,0,True,False,0.5032
+examples/security/ssrf_prevention.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0866,1,True,False,0.1154,0,True,False,1.0213
+examples/showcase/all_in_one.adesh,MULTI_FILE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Non-entry helper module in a MULTI_FILE project (tested via project entry),,,,,,,,,,,,
+examples/showcase/main.adesh,MULTI_FILE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.094,0,True,False,0.1143,0,True,False,0.1389
+examples/showcase/math_lib.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/simd/all_in_one.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/simd/dot_product.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/simd/explicit_simd.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/simd/matrix_simd.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/simd/reductions.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/simd/vector_add.adesh,TARGET_SPECIFIC,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets specific hardware/SIMD/ISA features,,,,,,,,,,,,
+examples/stdlib/math_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/stdlib/string_examples.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/string_methods_test.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.07,0,True,False,0.0803,0,True,False,0.7047
+examples/structures/basic_struct.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0493,0,True,False,0.0503,0,True,False,0.5251
+examples/structures/dynamic_types.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0544,0,True,False,0.0635,1,True,False,0.4517
+examples/structures/ecommerce_example.adesh,STANDALONE,EXECUTED,PASS_VISIBLE,,0,True,False,0.08,0,True,False,0.0854,0,True,False,0.7143
+examples/structures/main.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0437,0,True,False,0.0411,0,True,False,0.5277
+examples/structures/mixed_types.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0376,0,True,False,0.0668,0,True,False,0.6831
+examples/structures/nested_struct.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.048,0,True,False,0.0745,0,True,False,0.2855
+examples/structures/struct_collections.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.069,0,True,False,0.0555,0,True,False,0.644
+examples/structures/struct_fields.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0718,0,True,False,0.0241,0,True,False,0.6
+examples/structures/struct_functions.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0589,0,True,False,0.1112,0,True,False,0.641
+examples/structures/struct_optional_suffix_ok.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0468,0,True,False,0.0637,0,True,False,0.5701
+examples/structures/struct_strict_invalid.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.06,0,True,False,0.0291,0,True,False,0.7202
+examples/structures/struct_strict_overflow.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0716,0,True,False,0.0599,0,True,False,0.849
+examples/structures/struct_validation.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0651,0,True,False,0.0462,0,True,False,0.8596
+examples/structures/tests/01_struct_basics.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/structures/tests/02_struct_functions.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/structures/tests/03_struct_nested_collections.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/structures/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/syntax/all_in_one.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0736,0,True,False,0.0386,0,True,False,0.7093
+examples/syntax/operators.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.0323,0,True,False,0.0829,1,True,False,1.4807
+examples/syntax/test_nullish_coalescing.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/syntax/test_optional_chaining.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/syntax/test_spread_comprehensive.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/syntax/test_template_literals.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/template_literals.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0481,0,True,False,0.0415,0,True,False,0.6543
+examples/testing/01_basic_tests.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/testing/02_function_tests.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/testing/03_data_structure_tests.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/testing/04_control_flow_tests.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/testing/05_single_test_selection.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/testing/06_test_blocks.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/auto_main_test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/borrow_error.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/borrow_in_function.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/borrow_move.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/borrow_multiple.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/borrow_mut_conflict.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/borrow_mut_ok.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/borrow_shared.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/borrow_shared_reuse.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/cfg_borrow_test_cases.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/const_test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/manual_main_test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/move_while_borrowed.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/multiple_shared_borrows.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/scope_drop.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/simple_assign.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/template.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_colors.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_comparisons.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_counter.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_features.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_move_error.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_print.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_simple_assign.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_suite.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/test_swap_pattern.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/tests/types_i32_bool.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/timers/timers_combined.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0284,1,False,False,0.0244,1,False,False,0.0209
+examples/transpiler/demo.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,1,True,False,0.0489,1,True,False,0.1033,-6,True,False,0.7942
+examples/transpiler/fixed_width_demo.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.1,0,True,False,0.0472,0,True,False,0.639
+examples/type_keyword/01_scalar_and_member_types.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0857,0,True,False,0.1176,0,True,False,0.6144
+examples/type_keyword/02_deeply_nested_types.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.2451,0,True,False,0.1105,0,True,False,0.5495
+examples/type_keyword/03_generic_utility_types.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.1041,0,True,False,0.094,1,True,False,0.5631
+examples/type_keyword/example.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.08,0,True,False,0.071,0,True,False,0.472
+examples/type_keyword/generics_and_defaults.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0583,0,True,False,0.0554,0,True,False,0.6261
+examples/type_keyword/main.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0467,0,True,False,0.0363,0,True,False,0.4735
+examples/type_keyword/tests/01_type_aliases.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/type_keyword/tests/02_generic_aliases.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/type_keyword/tests/03_advanced_typescript_patterns.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/type_keyword/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/type_keyword/ts.adesh,STANDALONE,EXECUTED,STDOUT_MISMATCH,,0,True,False,0.0541,0,True,False,0.0474,0,True,False,0.5411
+examples/types/test_numeric_literals.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/types/tests/01_numeric_literals.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/types/tests/02_objects_nullable.test.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/types/tests/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/unicode/print_unicode.adesh,STANDALONE,EXECUTED,PASS,,0,True,False,0.0497,0,True,False,0.0478,0,True,False,0.4017
+examples/unsafe/manual_allocation.adesh,STANDALONE,EXECUTED,BACKEND_IDENTITY_FAILURE,,1,True,False,0.0577,1,False,False,0.08,1,False,False,0.1041
+examples/unsafe/test_alloc_free.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,
+examples/unsafe/unsafe_alloc_free.adesh,STANDALONE,EXECUTED,EXIT_MISMATCH,,0,True,False,0.059,1,True,False,0.0533,-6,True,False,0.2639
+examples/utils/test.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/utils/util_demo.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/utils/utils.adesh,MODULE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Importable library module consumed by other examples/programs,,,,,,,,,,,,
+examples/wasm/all_in_one.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/wasm/run_compiled.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/wasm/test_array.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/wasm/test_string.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/wasm/test_wasm.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/wasm/to_wasm_math.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/wasm/wasm_basic.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/wasm/wasm_control.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/wasm/wasm_functions.adesh,WASM_ONLY,NOT_APPLICABLE_NATIVE_STANDALONE,NOT_APPLICABLE_NATIVE_STANDALONE,Targets WASM/WASI browser/wasmtime runtime (tested in WASM suites),,,,,,,,,,,,
+examples/webassembly_target.adesh,DEPRECATED,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Deprecated example retained for historical reference,,,,,,,,,,,,
+examples/wrong_error_test/main.adesh,FIXTURE,SKIPPED_WITH_JUSTIFICATION,SKIPPED_WITH_JUSTIFICATION,Test/error fixture consumed by dedicated test suites,,,,,,,,,,,,

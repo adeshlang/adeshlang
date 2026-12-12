@@ -63,6 +63,9 @@ impl MachinePass for CopyPropagationPass {
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
+        // Snapshot classes so cross-class bitcast Moves are not treated as
+        // copies while `func.blocks` is mutably borrowed.
+        let vreg_classes = func.vreg_classes.clone();
 
         for block in &mut func.blocks {
             let mut copies: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
@@ -135,16 +138,40 @@ impl MachinePass for CopyPropagationPass {
                     _ => {}
                 }
 
-                // 3. Update copy map if this is a vreg-to-vreg Move
-                if let MachineInstruction::Move {
+                // 3. Update copy map if this is a same-class vreg-to-vreg Move.
+                // Cross-class Moves (GPR↔XMM bitcasts of IEEE float bits) must
+                // NOT be treated as copies — propagating them into FAdd/FMul
+                // replaces Float operands with Gpr and fails the verifier.
+                let same_class_copy = if let MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
                     src: MachineOperand::Register(MachineRegister::Virtual(src_v)),
                 } = &inst
                 {
-                    // If src_v is itself a copy of root_v, map dst_v to root_v
-                    let root_v = copies.get(src_v).copied().unwrap_or(*src_v);
-                    if *dst_v != root_v {
-                        copies.insert(*dst_v, root_v);
+                    let dst_v = *dst_v;
+                    let src_v = *src_v;
+                    let dst_class = vreg_classes
+                        .get(&dst_v)
+                        .copied()
+                        .unwrap_or(crate::machine_ir::RegisterClass::Gpr);
+                    let src_class = vreg_classes
+                        .get(&src_v)
+                        .copied()
+                        .unwrap_or(crate::machine_ir::RegisterClass::Gpr);
+                    Some((dst_v, src_v, dst_class == src_class))
+                } else {
+                    None
+                };
+                if let Some((dst_v, src_v, same_class)) = same_class_copy {
+                    if same_class {
+                        // If src_v is itself a copy of root_v, map dst_v to root_v
+                        let root_v = copies.get(&src_v).copied().unwrap_or(src_v);
+                        if dst_v != root_v {
+                            copies.insert(dst_v, root_v);
+                        }
+                    } else {
+                        // Bitcast: kill dst as a copy destination; keep src alive.
+                        copies.remove(&dst_v);
+                        copies.retain(|_, &mut src| src != dst_v);
                     }
                 } else {
                     // Any definition of a register kills its presence as a copy destination or source
