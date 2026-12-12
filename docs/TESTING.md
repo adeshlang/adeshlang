@@ -1916,8 +1916,8 @@ RuntimeError: Undefined 'c'
 # Bytecode VM
 adesh run testing/01_basics/01_variables.adesh
 
-# JIT
-adesh run testing/01_basics/01_variables.adesh --jit
+# Native JIT
+adesh run testing/01_basics/01_variables.adesh --njit
 
 # With verbose output
 adesh run testing/01_basics/01_variables.adesh --verbose

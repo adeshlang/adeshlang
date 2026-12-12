@@ -72,27 +72,6 @@ impl InterpreterTestExecutor {
         Ok(start.elapsed())
     }
 
-    // ── JIT Backend (in-process) ─────────────────────────────────────────────
-
-    /// Execute test function with JIT compiler in-process.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn run_test_jit(&self, test_name: &str) -> Result<Duration, String> {
-        let start = Instant::now();
-        let driver_src = self.build_driver_source(test_name);
-        let recursion_config = crate::toolchain::config::RecursionOptMode::None.to_config();
-
-        let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            use crate::backends::jit::jit_run_with_stats_and_config;
-            jit_run_with_stats_and_config(&driver_src, recursion_config)
-        }));
-
-        match res {
-            Ok(Ok(_)) => Ok(start.elapsed()),
-            Ok(Err(e)) => Err(format!("JIT error: {}", e)),
-            Err(panic_info) => Err(extract_panic_message(panic_info)),
-        }
-    }
-
     // ── Native JIT Backend (in-process Cranelift machine code) ───────────────
 
     /// Execute test function with Native JIT (Cranelift machine code) in-process.
@@ -114,46 +93,6 @@ impl InterpreterTestExecutor {
         match res {
             Ok(Ok(_)) => Ok(start.elapsed()),
             Ok(Err(e)) => Err(format!("Native JIT error: {}", e)),
-            Err(panic_info) => Err(extract_panic_message(panic_info)),
-        }
-    }
-
-    // ── Adaptive JIT (in-process) ────────────────────────────────────────────
-
-    /// Execute test function with Adaptive JIT in-process.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn run_test_adaptive_jit(&self, test_name: &str) -> Result<Duration, String> {
-        let start = Instant::now();
-        let driver_src = self.build_driver_source(test_name);
-
-        let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            use crate::backends::adaptive_jit::adaptive_jit_run;
-            adaptive_jit_run(&driver_src)
-        }));
-
-        match res {
-            Ok(Ok(_)) => Ok(start.elapsed()),
-            Ok(Err(e)) => Err(format!("Adaptive JIT error: {}", e)),
-            Err(panic_info) => Err(extract_panic_message(panic_info)),
-        }
-    }
-
-    // ── Tiered JIT (in-process) ──────────────────────────────────────────────
-
-    /// Execute test function with Tiered JIT in-process.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn run_test_tiered_jit(&self, test_name: &str) -> Result<Duration, String> {
-        let start = Instant::now();
-        let driver_src = self.build_driver_source(test_name);
-
-        let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            use crate::backends::tiered_jit::tiered_jit_run;
-            tiered_jit_run(&driver_src)
-        }));
-
-        match res {
-            Ok(Ok(_)) => Ok(start.elapsed()),
-            Ok(Err(e)) => Err(format!("Tiered JIT error: {}", e)),
             Err(panic_info) => Err(extract_panic_message(panic_info)),
         }
     }
@@ -269,23 +208,8 @@ impl InterpreterTestExecutor {
     // ── Native-machine-code backends (unavailable in WebAssembly builds) ────
 
     #[cfg(target_arch = "wasm32")]
-    fn run_test_jit(&self, _test_name: &str) -> Result<Duration, String> {
-        Err("JIT backend is not available in WebAssembly builds".to_string())
-    }
-
-    #[cfg(target_arch = "wasm32")]
     fn run_test_native_jit(&self, _test_name: &str) -> Result<Duration, String> {
         Err("Native JIT backend is not available in WebAssembly builds".to_string())
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn run_test_adaptive_jit(&self, _test_name: &str) -> Result<Duration, String> {
-        Err("Adaptive JIT backend is not available in WebAssembly builds".to_string())
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn run_test_tiered_jit(&self, _test_name: &str) -> Result<Duration, String> {
-        Err("Tiered JIT backend is not available in WebAssembly builds".to_string())
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -342,9 +266,6 @@ impl BackendTestExecutor for InterpreterTestExecutor {
                 }
             }
 
-            // ── In-process JIT ──
-            ExecutionBackend::Jit | ExecutionBackend::Mixed => self.run_test_jit(&test.name),
-
             // ── In-process Cranelift Native JIT ──
             ExecutionBackend::NativeJit => {
                 unsafe {
@@ -360,12 +281,6 @@ impl BackendTestExecutor for InterpreterTestExecutor {
                 }
                 self.run_test_native_jit(&test.name)
             }
-
-            // ── In-process Adaptive JIT ──
-            ExecutionBackend::AdaptiveJit => self.run_test_adaptive_jit(&test.name),
-
-            // ── In-process Tiered JIT ──
-            ExecutionBackend::TieredJit => self.run_test_tiered_jit(&test.name),
 
             // ── AOT Cranelift Backend ──
             ExecutionBackend::Aot => self.run_test_aot(&test.name),

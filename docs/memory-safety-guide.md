@@ -1062,7 +1062,7 @@ The allocator integrates with:
 1. **Interpreter**: Uses slab/arena for Value storage
 2. **VM**: Bytecode execution uses bump allocator
 3. **JIT**: Fast paths for small objects
-4. **GC**: Coordinates with garbage collector
+4. **Resource cleanup**: Follows explicit ownership and deterministic drop paths; AdeshLang has no garbage collector
 
 ---
 

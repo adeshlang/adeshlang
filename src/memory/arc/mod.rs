@@ -39,7 +39,7 @@ impl ArcManager {
     pub fn new(thread_mode: ThreadMode) -> Self {
         ArcManager {
             arcs: HashMap::new(),
-            next_arc_id: 1,
+            next_arc_id: 0x8000_0000_0000_0001,
             thread_mode,
         }
     }

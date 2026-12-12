@@ -3,12 +3,9 @@
 //! This module provides memory usage statistics and formatting
 //! for both interpreter and JIT backends.
 
-use crate::backends::jit::JitMemoryStats;
-
-/// Unified memory stats that can hold either interpreter or JIT stats
+/// Unified memory stats for interpreter execution
 pub enum MemoryStats {
     Interpreter(crate::ProgramMemoryStats),
-    Jit(JitMemoryStats),
     None,
 }
 
@@ -136,61 +133,26 @@ pub fn print_memory_stats(program_stats: MemoryStats) {
             eprintln!();
             eprintln!("   ─────────────────────────────────────────\n");
         }
-        MemoryStats::Jit(stats) => {
-            eprintln!("\n📁 Program Memory Usage (JIT):");
-            eprintln!("   ─────────────────────────────────────────");
-
-            if stats.variable_count == 0 {
-                eprintln!("   No user variables defined");
-            } else {
-                eprintln!("   Total variables:      {}", stats.variable_count);
-                eprintln!(
-                    "   Total variable memory: {} bytes",
-                    stats.total_variable_bytes
-                );
-                eprintln!();
-
-                // Print by-type breakdown
-                if !stats.by_type.is_empty() {
-                    eprintln!("   📊 Memory by Type:");
-                    let mut types: Vec<_> = stats.by_type.iter().collect();
-                    types.sort_by(|a, b| b.1.1.cmp(&a.1.1));
-                    for (type_name, (count, bytes)) in types {
-                        eprintln!(
-                            "      {:12} {:3} items, {:6} bytes",
-                            type_name, count, bytes
-                        );
-                    }
-                    eprintln!();
-                }
-
-                // Print individual variables
-                if !stats.variables.is_empty() {
-                    eprintln!("   📋 Variables (by size):");
-                    let max_show = 15.min(stats.variables.len());
-                    for var in stats.variables.iter().take(max_show) {
-                        eprintln!(
-                            "      {:20} {:10} {:6} bytes",
-                            var.name, var.type_name, var.size_bytes
-                        );
-                    }
-                    if stats.variables.len() > max_show {
-                        eprintln!(
-                            "      ... and {} more variables",
-                            stats.variables.len() - max_show
-                        );
-                    }
-                }
-            }
-
-            eprintln!();
-            eprintln!("   🔧 JIT Runtime State:");
-            eprintln!("      Compiled Functions:  {}", stats.function_count);
-            eprintln!("      Active Promises:     {}", stats.promise_count);
-            eprintln!("      Memo Cache Entries:  {}", stats.memo_cache_entries);
-            eprintln!();
-            eprintln!("   ─────────────────────────────────────────\n");
-        }
         MemoryStats::None => {}
     }
+}
+
+/// Print explicit allocation counters collected by instrumented arena/bump helpers.
+/// These counters do not represent all process allocations or other threads.
+pub fn print_runtime_memory_report() {
+    let report = crate::utils::memory::get_memory_report();
+    eprintln!("\nAdeshLang Runtime Memory Report (instrumented helpers)");
+    eprintln!("  Instrumented allocations: {}", report.total_allocations());
+    eprintln!(
+        "  Instrumented releases:    {}",
+        report.total_deallocations()
+    );
+    eprintln!("  Current tracked bytes:    {}", report.current_bytes);
+    eprintln!("  Peak tracked bytes:       {}", report.peak_bytes);
+    eprintln!("  Tracked allocated bytes:  {}", report.total_bytes());
+    eprintln!("  Failed allocations:      {}", report.failed_allocations);
+    for (source, (count, bytes)) in &report.by_source {
+        eprintln!("  {source} allocations: {count} ({bytes} bytes)");
+    }
+    eprintln!("  Scope: this thread's instrumented arena/bump helpers only; not process-wide.\n");
 }

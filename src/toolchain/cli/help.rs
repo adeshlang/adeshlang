@@ -334,12 +334,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Always run with the interpreter",
         group: Group::Legacy,
     },
-    CommandSpec {
-        name: "run-jit",
-        aliases: &[],
-        summary: "Always run with the JIT",
-        group: Group::Legacy,
-    },
     // Reference
     CommandSpec {
         name: "language",
@@ -593,7 +587,7 @@ pub fn help_message() -> String {
 pub fn help_for_command(command: &str, _subtopic: Option<&str>) -> Option<String> {
     let canonical = canonical_command(command)?;
     let text = match canonical {
-        "run" | "run-interpret" | "run-jit" => run_help(),
+        "run" | "run-interpret" => run_help(),
         "test" => test_help(),
         "build" => build_help(),
         "check" => check_help(),
@@ -668,13 +662,10 @@ ARGS:
 
 EXECUTION BACKENDS:
     --interpreter, --interp      Standard interpreter (default, most compatible)
-    --jit                        JIT compilation (LIR interpreter)
     --jit-native                 Native JIT: machine code at runtime (10-232x faster)
     --native-jit, --njit         Aliases for --jit-native
-    --mixed, --hybrid            Interpret first, JIT hot functions
+    --adesh-jit, --adesh-njit    In-house Adesh Native JIT (Machine IR -> ADOB/W^X)
     --safe                       Safe mode: no JIT, full GC safety
-    --adaptive, --adaptive-jit, --ajit   Adaptive JIT with speculative optimization
-    --tiered, --tiered-jit, --tjit       Tiered JIT (T0 -> T1 -> T2)
     --aot, --aot-native, --compile       Ahead-of-time native backend
     --wasm                       WebAssembly backend (Wasmtime)
     --backend=<name>             Select a backend by name
@@ -682,7 +673,6 @@ EXECUTION BACKENDS:
 
 PERFORMANCE (compute-heavy workloads):
     Interpreter:   1.0x (baseline)
-    JIT (--jit):   0.8x (interpretation overhead)
     Native JIT:    10-232x faster (true native code execution)
     AOT compile:   similar to Native JIT (ahead-of-time compilation)
 
@@ -767,6 +757,9 @@ IO & OUTPUT:
     --debug                 Enable debug output
     --profile, --time       Print profiling/timing output
     --memory, --mem         Print memory usage statistics after execution
+    --memory-report         Print instrumented arena/bump counters
+    --profile-allocations    Alias for --memory-report
+    --heap-stats            Alias for --memory-report (not process-wide)
     --timeout <dur>         Kill the process if it has not finished (15s, 15000ms)
     --no-warnings, --disable-warnings, --allow-warnings
                             Disable compiler/runtime warnings
@@ -782,15 +775,15 @@ DIAGNOSTICS:
 
 EXAMPLES:
     adesh run program.adesh
-    adesh run --jit program.adesh
     adesh run --jit-native program.adesh
-    adesh run --jit --opt O3 program.adesh
+    adesh run --adesh-jit program.adesh
+    adesh run --njit --opt O3 program.adesh
     adesh run --safe program.adesh
     adesh run --embedded program.adesh
     adesh run -e "print(42)"
     adesh run program.adesh --profile
     adesh run program.adesh --timeout 20s
-    adesh run --jit --memory program.adesh
+    adesh run program.adesh --memory
     adesh run program.adesh -- arg1 arg2
     adesh run --type-check program.adesh
     adesh run --show-inferred program.adesh
@@ -814,8 +807,7 @@ ENVIRONMENT:
     ADESH_BACKTRACE=1            Show backtraces on internal errors
 
 LEGACY COMMANDS:
-    adesh run-interpret <file>   Always use the interpreter
-    adesh run-jit <file>         Always use the JIT"#;
+    adesh run-interpret <file>   Always use the interpreter"#;
     page("run", "execute a program", body)
 }
 
@@ -1833,19 +1825,15 @@ MEMORY MODEL (OWNERSHIP-BASED, NO GC):
 
 EXECUTION BACKENDS:
     --interpreter            Standard interpreter (default)
-    --jit                    JIT compilation (LIR interpreter)
     --jit-native             Native JIT via Cranelift (10-232x faster)
-    --mixed                  Hybrid: interpret, then JIT hot functions
+    --adesh-jit              In-house Adesh Native JIT (Machine IR -> ADOB/W^X)
     --safe                   Safe mode: no JIT, full GC safety
-    --adaptive               Adaptive JIT with speculative optimization
-    --tiered                 Tiered JIT (T0 -> T1 -> T2)
     --aot                    Ahead-of-time native backend
     --wasm                   WebAssembly backend via Wasmtime
     --gpu                    MLIR GPU backend (debug builds, compile-only)
 
 PERFORMANCE (compute-heavy workloads):
     Interpreter:   1.0x (baseline)
-    JIT (--jit):   0.8x (interpretation overhead)
     Native JIT:    10-232x faster
     AOT compile:   similar to Native JIT
 

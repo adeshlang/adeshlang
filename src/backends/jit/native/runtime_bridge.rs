@@ -39,6 +39,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const GEN_SHIFT: u32 = 32;
 const GEN_MASK: u64 = 0x0FFF_FFFF;
 const INDEX_MASK: u64 = 0xFFFF_FFFF;
+// Local JIT handles occupy domain 00 in the two bits below HANDLE_TAG.
+const HANDLE_DOMAIN_MASK: u64 = 0x3000_0000_0000_0000;
+const HANDLE_DOMAIN: u64 = 0x0000_0000_0000_0000;
 
 struct HandleSlot {
     generation: u32,
@@ -65,7 +68,9 @@ impl HandleSlab {
 
     #[inline]
     fn decode(handle: u64) -> Option<(usize, u32)> {
-        if !adesh_runtime::is_handle_tagged(handle) {
+        if !adesh_runtime::is_handle_tagged(handle)
+            || (handle & HANDLE_DOMAIN_MASK) != HANDLE_DOMAIN
+        {
             return None;
         }
         let generation = ((handle >> GEN_SHIFT) & GEN_MASK) as u32;
@@ -122,15 +127,67 @@ impl HandleSlab {
         if slot.generation == generation {
             let val = slot.value.take();
             if val.is_some() {
-                // Bump generation (wrapping in 1..=GEN_MASK) to invalidate stale handles.
-                let next_gen = (slot.generation + 1) & (GEN_MASK as u32);
-                slot.generation = if next_gen == 0 { 1 } else { next_gen };
-                self.free_list.push(idx as u32);
+                // Never wrap a generation: after its last representable value
+                // this slot is retired permanently, so an ancient handle can
+                // never become valid again. Retirement costs one slot only
+                // after 2^28 lifetimes of that slot.
+                if slot.generation < GEN_MASK as u32 {
+                    slot.generation += 1;
+                    self.free_list.push(idx as u32);
+                }
             }
             val
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod handle_slab_tests {
+    use super::{GEN_MASK, HandleSlab};
+    use crate::backends::common::builtins::RuntimeValue;
+
+    #[test]
+    fn stale_handle_is_rejected_after_slot_reuse() {
+        let mut slab = HandleSlab::new();
+        let stale = slab.insert(RuntimeValue::Int(1));
+        assert!(slab.remove(stale).is_some());
+        let current = slab.insert(RuntimeValue::Int(2));
+
+        assert_eq!(stale & 0xFFFF_FFFF, current & 0xFFFF_FFFF);
+        assert_ne!(stale, current);
+        assert!(slab.get_ref(stale).is_none());
+        assert!(matches!(slab.get_ref(current), Some(RuntimeValue::Int(2))));
+        assert!(slab.remove(stale).is_none());
+    }
+
+    #[test]
+    fn rejects_handles_from_other_handle_domains() {
+        let mut slab = HandleSlab::new();
+        let handle = slab.insert(RuntimeValue::Int(7));
+        let aot_domain_handle = handle | 0x2000_0000_0000_0000;
+
+        assert!(slab.get_ref(aot_domain_handle).is_none());
+        assert!(slab.remove(aot_domain_handle).is_none());
+        assert!(matches!(slab.get_ref(handle), Some(RuntimeValue::Int(7))));
+    }
+
+    #[test]
+    fn exhausted_generation_retires_slot_without_reviving_stale_handle() {
+        let mut slab = HandleSlab::new();
+        let old = slab.insert(RuntimeValue::Int(1));
+        let index = (old & 0xFFFF_FFFF) as usize;
+        slab.slots[index].generation = GEN_MASK as u32;
+        let last_generation_handle = HandleSlab::encode(index as u32, GEN_MASK as u32);
+
+        assert!(slab.remove(last_generation_handle).is_some());
+        let fresh = slab.insert(RuntimeValue::Int(2));
+
+        assert_ne!(fresh & 0xFFFF_FFFF, index as u64);
+        assert!(slab.get_ref(last_generation_handle).is_none());
+        assert!(slab.get_ref(old).is_none());
+        assert_eq!(slab.free_list.len(), 0);
     }
 }
 
@@ -1050,6 +1107,14 @@ pub unsafe extern "C" fn jit_object_set_str(
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
     let field_value = get_string_val(value as usize as u64).unwrap_or_default();
 
+    if crate::execution::arc_bridge::arc_set_object_field(
+        obj_handle,
+        &field_name,
+        &RuntimeValue::String(field_value.clone()),
+    ) {
+        return obj_handle;
+    }
+
     // Mutate in place so callers that keep the original handle (e.g. `new`
     // after `Class___ctor__`) still see field updates — matching AOT/Adesh.
     let ok = with_value_mut(obj_handle, |slot| {
@@ -1073,6 +1138,14 @@ pub unsafe extern "C" fn jit_object_set_int(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
+    if crate::execution::arc_bridge::arc_set_object_field(
+        obj_handle,
+        &field_name,
+        &RuntimeValue::Int(value),
+    ) {
+        return obj_handle;
+    }
+
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
             obj.insert(field_name, RuntimeValue::Int(value));
@@ -1094,6 +1167,14 @@ pub unsafe extern "C" fn jit_object_set_float(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
+    if crate::execution::arc_bridge::arc_set_object_field(
+        obj_handle,
+        &field_name,
+        &RuntimeValue::Float(value),
+    ) {
+        return obj_handle;
+    }
+
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
             obj.insert(field_name, RuntimeValue::Float(value));
@@ -1114,6 +1195,14 @@ pub unsafe extern "C" fn jit_object_set_bool(
     value: i64,
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
+
+    if crate::execution::arc_bridge::arc_set_object_field(
+        obj_handle,
+        &field_name,
+        &RuntimeValue::Bool(value != 0),
+    ) {
+        return obj_handle;
+    }
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
@@ -1146,6 +1235,10 @@ pub unsafe extern "C" fn jit_object_set_handle(
     } else {
         RuntimeValue::Null
     };
+
+    if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field_name, &nested_value) {
+        return obj_handle;
+    }
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
@@ -2439,11 +2532,11 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
     } else {
         return 0;
     };
-    let val = if let Some(v) = get_value(val_handle) {
-        v
-    } else {
-        RuntimeValue::Null
-    };
+    let val = get_value(val_handle).unwrap_or_else(|| unpack_jit_arg(val_handle));
+
+    if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field, &val) {
+        return obj_handle;
+    }
 
     let updated = with_value_mut(obj_handle, |v| {
         if let RuntimeValue::Object(obj) = v {
@@ -2544,7 +2637,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
             match rv {
                 RuntimeValue::Object(obj) => {
                     let value = obj.get(&field).cloned().unwrap_or(RuntimeValue::Null);
-                    return runtime_value_to_raw_or_handle(value);
+                    return store_value(value);
                 }
                 _ => return store_value(RuntimeValue::Null),
             }
@@ -3851,7 +3944,7 @@ fn unpack_jit_arg(raw: u64) -> RuntimeValue {
             return RuntimeValue::String(s);
         }
     }
-    if raw != 0 && raw < 0x10000 {
+    if crate::execution::arc_bridge::is_arc_handle(raw) {
         if let Ok(guard) = crate::execution::arc_bridge::arc_manager().lock() {
             if let Ok(v) = guard.get_value(raw) {
                 return ast_value_to_runtime_value(&v);

@@ -6,4 +6,4 @@ pub mod system;
 
 pub use arena::ArenaAllocator;
 pub use pool::PoolAllocator;
-pub use system::SystemAllocator;
+pub use system::{SystemAllocation, SystemAllocator};

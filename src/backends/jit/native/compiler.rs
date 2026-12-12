@@ -3011,23 +3011,7 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                        let sc = Self::call_runtime_fn_1(
-                            builder,
-                            module,
-                            "adesh_rt_arc_strong_count",
-                            handle_val,
-                        )?;
-                        let is_gt_zero = builder.ins().icmp_imm(IntCC::SignedGreaterThan, sc, 0);
-
-                        // If strong count > 0, clone the arc and return the handle, else return 0 (null)
-                        let cloned_handle = Self::call_runtime_fn_1(
-                            builder,
-                            module,
-                            "adesh_rt_arc_clone",
-                            handle_val,
-                        )?;
-                        let zero = builder.ins().iconst(types::I64, 0);
-                        let final_res = builder.ins().select(is_gt_zero, cloned_handle, zero);
+                        let final_res = Self::emit_arc_clone_if_alive(builder, module, handle_val)?;
                         value_map.insert(*dst, final_res);
                         value_types.insert(*dst, AotValueType::Handle);
                     }
@@ -4003,8 +3987,7 @@ impl NativeJitCompiler {
                 } else {
                     builder.ins().iconst(types::I64, 0)
                 };
-                let handle =
-                    Self::call_runtime_fn_1(builder, module, "adesh_rt_arc_clone", handle_input)?;
+                let handle = Self::emit_arc_clone_if_alive(builder, module, handle_input)?;
                 value_map.insert(*dst, handle);
                 value_types.insert(*dst, AotValueType::Handle);
                 Ok(())
@@ -6115,6 +6098,39 @@ impl NativeJitCompiler {
         let call_inst = builder.ins().call(func_ref, &[value]);
         let results = builder.inst_results(call_inst);
         Ok(results[0])
+    }
+
+    /// Clone an ARC handle if `strong_count > 0`, otherwise return a tagged `null` handle.
+    fn emit_arc_clone_if_alive(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        handle_val: Value,
+    ) -> Result<Value, String> {
+        let sc = Self::call_runtime_fn_1(builder, module, "adesh_rt_arc_strong_count", handle_val)?;
+        let is_gt_zero = builder.ins().icmp_imm(IntCC::SignedGreaterThan, sc, 0);
+
+        let alive_block = builder.create_block();
+        let dead_block = builder.create_block();
+        let merge_block = builder.create_block();
+        let final_res = builder.append_block_param(merge_block, types::I64);
+        builder
+            .ins()
+            .brif(is_gt_zero, alive_block, &[], dead_block, &[]);
+
+        builder.switch_to_block(alive_block);
+        builder.seal_block(alive_block);
+        let cloned_handle =
+            Self::call_runtime_fn_1(builder, module, "adesh_rt_arc_clone", handle_val)?;
+        builder.ins().jump(merge_block, &[cloned_handle.into()]);
+
+        builder.switch_to_block(dead_block);
+        builder.seal_block(dead_block);
+        let null_handle = Self::call_runtime_fn_0(builder, module, "jit_wrap_null")?;
+        builder.ins().jump(merge_block, &[null_handle.into()]);
+
+        builder.switch_to_block(merge_block);
+        builder.seal_block(merge_block);
+        Ok(final_res)
     }
 
     /// Define Phi incoming variables for block control transitions

@@ -1362,11 +1362,29 @@ pub(super) fn lower_expr(
                         .filter(|f| f.has_rest_param)
                         .map(|f| f.params.len() - 1);
 
-                    let final_args = if let Some(fixed) = rest_fixed {
+                    let mut final_args = if let Some(fixed) = rest_fixed {
                         lower_call_args_with_rest(lir, func, ctx, args, fixed)?
                     } else {
                         arg_vals
                     };
+
+                    let mut arc_temp_args = Vec::new();
+                    for (idx, arg_expr) in args.iter().enumerate() {
+                        if idx < final_args.len()
+                            && let HirExpr::LoadVar(var_name) = arg_expr
+                            && ctx.drop_kinds.get(var_name)
+                                == Some(&super::core::DropLoweringKind::Shared)
+                        {
+                            let cloned = func.alloc_value();
+                            func.push_to_block(
+                                ctx.current_block,
+                                LirInst::ArcClone(cloned, final_args[idx]),
+                            );
+                            ctx.value_types.insert(cloned, LirType::Ptr);
+                            final_args[idx] = cloned;
+                            arc_temp_args.push(cloned);
+                        }
+                    }
 
                     let target_name = if name == "main"
                         && lir.functions.iter().any(|f| f.name == "__user_main")
@@ -1380,6 +1398,9 @@ pub(super) fn lower_expr(
                         ctx.current_block,
                         LirInst::Call(result, target_name, final_args),
                     );
+                    for cloned in arc_temp_args {
+                        func.push_to_block(ctx.current_block, LirInst::ArcDrop(cloned));
+                    }
                     insert_exception_check(func, ctx);
                 }
             } else if let HirExpr::MemberAccess(target, method) = callee.as_ref() {

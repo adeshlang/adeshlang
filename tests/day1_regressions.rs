@@ -176,12 +176,6 @@ fn main() {
         vec!["run".into(), path_str.clone(), "--verbose".into()],
         vec![
             "run".into(),
-            "--jit".into(),
-            path_str.clone(),
-            "--verbose".into(),
-        ],
-        vec![
-            "run".into(),
             "--aot".into(),
             path_str.clone(),
             "--verbose".into(),

@@ -159,7 +159,9 @@ impl OwnershipKind {
 }
 
 /// Tracks ownership state of a runtime value (thread-safe packed atomic state:
-/// bits 0..8 = `OwnershipKind`, bit 8 = `mut_borrow_count`, bits 9..64 = `borrow_count`).
+/// bits 0..7 store the underlying owner state, bit 8 marks an exclusive borrow,
+/// and bits 9..64 store the immutable-borrow count. The public borrow state is
+/// derived from these fields so ending a borrow cannot erase Shared/Moved/Poisoned.
 #[derive(Debug)]
 pub struct OwnershipTracker {
     state: AtomicU64,
@@ -171,6 +173,7 @@ impl OwnershipTracker {
     const KIND_MASK: u64 = 0xFF;
     const MUT_BIT: u64 = 1 << 8;
     const BORROW_SHIFT: u32 = 9;
+    const MAX_BORROWS: usize = (u64::MAX >> Self::BORROW_SHIFT) as usize;
 
     #[inline]
     fn pack(kind: OwnershipKind, borrow_count: usize, mut_borrowed: bool) -> u64 {
@@ -207,7 +210,16 @@ impl OwnershipTracker {
     /// Get current ownership kind
     #[inline]
     pub fn kind(&self) -> OwnershipKind {
-        Self::unpack(self.state.load(Ordering::Acquire)).0
+        let (owner, borrow_count, mut_borrowed) = Self::unpack(self.state.load(Ordering::Acquire));
+        if matches!(owner, OwnershipKind::Moved | OwnershipKind::Poisoned) {
+            owner
+        } else if mut_borrowed {
+            OwnershipKind::BorrowedMut
+        } else if borrow_count > 0 {
+            OwnershipKind::Borrowed
+        } else {
+            owner
+        }
     }
 
     /// Try to borrow immutably - returns false if already mutably borrowed or moved
@@ -216,8 +228,14 @@ impl OwnershipTracker {
         loop {
             let (kind, borrow_count, mut_borrowed) = Self::unpack(cur);
             match kind {
-                OwnershipKind::Unique | OwnershipKind::Shared | OwnershipKind::Borrowed => {
-                    let next = Self::pack(OwnershipKind::Borrowed, borrow_count + 1, mut_borrowed);
+                OwnershipKind::Unique | OwnershipKind::Shared if !mut_borrowed => {
+                    let Some(next_count) = borrow_count.checked_add(1) else {
+                        return false;
+                    };
+                    if next_count > Self::MAX_BORROWS {
+                        return false;
+                    }
+                    let next = Self::pack(kind, next_count, false);
                     match self.state.compare_exchange_weak(
                         cur,
                         next,
@@ -228,9 +246,12 @@ impl OwnershipTracker {
                         Err(actual) => cur = actual,
                     }
                 }
-                OwnershipKind::BorrowedMut | OwnershipKind::Moved | OwnershipKind::Poisoned => {
-                    return false;
-                }
+                OwnershipKind::Borrowed
+                | OwnershipKind::BorrowedMut
+                | OwnershipKind::Moved
+                | OwnershipKind::Poisoned
+                | OwnershipKind::Unique
+                | OwnershipKind::Shared => return false,
             }
         }
     }
@@ -244,12 +265,7 @@ impl OwnershipTracker {
                 return;
             }
             let new_count = borrow_count - 1;
-            let new_kind = if new_count == 0 && !mut_borrowed {
-                OwnershipKind::Unique
-            } else {
-                kind
-            };
-            let next = Self::pack(new_kind, new_count, mut_borrowed);
+            let next = Self::pack(kind, new_count, mut_borrowed);
             match self
                 .state
                 .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
@@ -266,7 +282,7 @@ impl OwnershipTracker {
         loop {
             let (kind, borrow_count, mut_borrowed) = Self::unpack(cur);
             if kind == OwnershipKind::Unique && borrow_count == 0 && !mut_borrowed {
-                let next = Self::pack(OwnershipKind::BorrowedMut, 0, true);
+                let next = Self::pack(OwnershipKind::Unique, 0, true);
                 match self.state.compare_exchange_weak(
                     cur,
                     next,
@@ -286,11 +302,11 @@ impl OwnershipTracker {
     pub fn release_borrow_mut(&self) {
         let mut cur = self.state.load(Ordering::Acquire);
         loop {
-            let (_kind, borrow_count, mut_borrowed) = Self::unpack(cur);
+            let (kind, borrow_count, mut_borrowed) = Self::unpack(cur);
             if !mut_borrowed {
                 return;
             }
-            let next = Self::pack(OwnershipKind::Unique, borrow_count, false);
+            let next = Self::pack(kind, borrow_count, false);
             match self
                 .state
                 .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
@@ -353,13 +369,7 @@ impl OwnershipTracker {
     /// Check if value is valid (not moved or poisoned)
     #[inline]
     pub fn is_valid(&self) -> bool {
-        matches!(
-            self.kind(),
-            OwnershipKind::Unique
-                | OwnershipKind::Shared
-                | OwnershipKind::Borrowed
-                | OwnershipKind::BorrowedMut
-        )
+        !matches!(self.kind(), OwnershipKind::Moved | OwnershipKind::Poisoned)
     }
 
     /// Returns true if any immutable or mutable borrows are active
@@ -620,17 +630,30 @@ impl<T: Clone + Default> Default for SaoArray<T> {
 /// This allocator is very fast for allocation but cannot free individual
 /// objects - the entire arena is freed at once when reset or dropped.
 pub struct BumpAllocator {
-    /// Current chunk of memory
-    chunk: NonNull<u8>,
-    /// Size of current chunk
+    /// Preferred size of each newly allocated chunk.
     chunk_size: usize,
-    /// Current position in chunk
+    /// Position in the newest chunk.
+    chunk: Option<NonNull<u8>>,
     position: usize,
-    /// List of all allocated chunks for cleanup
-    chunks: Vec<(NonNull<u8>, usize)>,
+    /// Each pointer paired with the exact layout used to allocate it.
+    chunks: Vec<(NonNull<u8>, Layout)>,
+    /// Values allocated through `alloc<T>`; raw allocations have no drop glue.
+    drop_entries: Vec<DropEntry>,
     /// Statistics
     total_allocated: usize,
     allocation_count: usize,
+}
+
+#[derive(Clone, Copy)]
+struct DropEntry {
+    ptr: *mut u8,
+    drop_fn: unsafe fn(*mut u8),
+}
+
+unsafe fn drop_bump_value<T>(ptr: *mut u8) {
+    // SAFETY: `alloc<T>` wrote one initialized `T` at this pointer, and the
+    // entry is removed before invocation so it is run at most once.
+    unsafe { ptr.cast::<T>().drop_in_place() };
 }
 
 impl BumpAllocator {
@@ -644,82 +667,129 @@ impl BumpAllocator {
 
     /// Create a new bump allocator with specified chunk size
     pub fn with_chunk_size(chunk_size: usize) -> Self {
-        let chunk = Self::alloc_chunk(chunk_size);
         BumpAllocator {
-            chunk,
-            chunk_size,
+            chunk_size: chunk_size.max(1),
+            chunk: None,
             position: 0,
-            chunks: vec![(chunk, chunk_size)],
+            chunks: Vec::new(),
+            drop_entries: Vec::new(),
             total_allocated: 0,
             allocation_count: 0,
         }
     }
 
-    /// Allocate a new chunk
-    fn alloc_chunk(size: usize) -> NonNull<u8> {
-        let layout = Layout::from_size_align(size, 8).expect("Invalid layout");
-        unsafe {
-            let ptr = alloc(layout);
-            if ptr.is_null() {
-                panic!("BumpAllocator: allocation failed");
-            }
-            NonNull::new_unchecked(ptr)
-        }
+    fn allocate_chunk(&mut self, minimum_size: usize, align: usize) -> Option<NonNull<u8>> {
+        self.chunks.try_reserve(1).ok()?;
+        let size = self.chunk_size.max(minimum_size);
+        let layout = Layout::from_size_align(size, align.max(8)).ok()?;
+        // SAFETY: `layout` is valid and non-zero.
+        let ptr = NonNull::new(unsafe { alloc(layout) })?;
+        self.chunks.push((ptr, layout));
+        self.chunk = Some(ptr);
+        self.position = 0;
+        Some(ptr)
     }
 
     /// Allocate memory for a value of type T
     pub fn alloc<T>(&mut self, value: T) -> &mut T {
-        let layout = Layout::new::<T>();
-        let ptr = self.alloc_raw(layout);
-        unsafe {
-            let typed_ptr = ptr as *mut T;
-            typed_ptr.write(value);
-            &mut *typed_ptr
+        match self.try_alloc(value) {
+            Ok(value) => value,
+            Err(_) => std::alloc::handle_alloc_error(Layout::new::<T>()),
         }
     }
 
-    /// Allocate raw memory with given layout
-    pub fn alloc_raw(&mut self, layout: Layout) -> *mut u8 {
-        // Align position
-        let align = layout.align();
-        let aligned_pos = (self.position + align - 1) & !(align - 1);
-        let new_pos = aligned_pos + layout.size();
+    /// Fallible value allocation. On failure, returns the original value
+    /// unchanged so the caller can recover or drop it.
+    pub fn try_alloc<T>(&mut self, value: T) -> Result<&mut T, T> {
+        if std::mem::needs_drop::<T>() && self.drop_entries.try_reserve(1).is_err() {
+            return Err(value);
+        }
+        let Some(ptr) = self.try_alloc_raw(Layout::new::<T>()) else {
+            return Err(value);
+        };
+        let typed_ptr = ptr.cast::<T>();
+        // SAFETY: `try_alloc_raw` returns aligned storage with enough space for one T.
+        unsafe { typed_ptr.as_ptr().write(value) };
+        if std::mem::needs_drop::<T>() {
+            self.drop_entries.push(DropEntry {
+                ptr: ptr.as_ptr(),
+                drop_fn: drop_bump_value::<T>,
+            });
+        }
+        // SAFETY: the allocation remains owned by this allocator until reset/drop.
+        Ok(unsafe { &mut *typed_ptr.as_ptr() })
+    }
 
-        if new_pos > self.chunk_size {
-            // Need new chunk
-            let new_size = self.chunk_size.max(layout.size() * 2);
-            let new_chunk = Self::alloc_chunk(new_size);
-            self.chunks.push((new_chunk, new_size));
-            self.chunk = new_chunk;
-            self.chunk_size = new_size;
-            self.position = 0;
-            return self.alloc_raw(layout);
+    /// Allocate uninitialized raw memory with the given layout.
+    /// Returns null on allocation failure. The caller owns initialization and
+    /// destructor handling for any value placed in this memory.
+    pub fn alloc_raw(&mut self, layout: Layout) -> *mut u8 {
+        self.try_alloc_raw(layout)
+            .map_or(std::ptr::null_mut(), NonNull::as_ptr)
+    }
+
+    /// Fallible raw allocation. Raw allocations are uninitialized and carry
+    /// no destructor; callers must initialize and clean up values themselves.
+    pub fn try_alloc_raw(&mut self, layout: Layout) -> Option<NonNull<u8>> {
+        if layout.size() == 0 {
+            self.allocation_count = self.allocation_count.saturating_add(1);
+            return NonNull::new(layout.align() as *mut u8);
         }
 
-        self.total_allocated += layout.size();
-        self.allocation_count += 1;
-        self.position = new_pos;
+        if let Some(chunk) = self.chunk
+            && let Some(ptr) = self.try_alloc_from_chunk(chunk, layout)
+        {
+            return Some(ptr);
+        }
 
-        unsafe { self.chunk.as_ptr().add(aligned_pos) }
+        let minimum_size = layout.size().checked_add(layout.align() - 1)?;
+        let chunk = self.allocate_chunk(minimum_size, layout.align())?;
+        self.try_alloc_from_chunk(chunk, layout)
+    }
+
+    fn try_alloc_from_chunk(&mut self, chunk: NonNull<u8>, layout: Layout) -> Option<NonNull<u8>> {
+        let (current_chunk, chunk_layout) = self.chunks.last().copied()?;
+        if current_chunk != chunk {
+            return None;
+        }
+        let base = chunk.as_ptr() as usize;
+        let current = base.checked_add(self.position)?;
+        let aligned = current.checked_add(layout.align() - 1)? & !(layout.align() - 1);
+        let offset = aligned.checked_sub(base)?;
+        let end = offset.checked_add(layout.size())?;
+        if end > chunk_layout.size() {
+            return None;
+        }
+        self.position = end;
+        self.total_allocated = self.total_allocated.saturating_add(layout.size());
+        self.allocation_count = self.allocation_count.saturating_add(1);
+        // SAFETY: the checked range lies within the currently allocated chunk.
+        Some(unsafe { NonNull::new_unchecked(aligned as *mut u8) })
     }
 
     /// Reset the allocator (reuse memory without deallocation)
     pub fn reset(&mut self) {
+        let drop_panic = self.run_drop_entries();
         // Keep the first chunk, deallocate others
         while self.chunks.len() > 1 {
-            let (chunk, size) = self.chunks.pop().unwrap();
-            unsafe {
-                let layout = Layout::from_size_align_unchecked(size, 8);
-                dealloc(chunk.as_ptr(), layout);
+            if let Some((chunk, layout)) = self.chunks.pop() {
+                // SAFETY: the exact layout is stored with the original pointer.
+                unsafe { dealloc(chunk.as_ptr(), layout) };
             }
         }
-        if let Some((chunk, size)) = self.chunks.first() {
-            self.chunk = *chunk;
-            self.chunk_size = *size;
+        if let Some((chunk, _)) = self.chunks.first() {
+            self.chunk = Some(*chunk);
+        } else {
+            self.chunk = None;
         }
         self.position = 0;
         self.total_allocated = 0;
         self.allocation_count = 0;
+        if let Some(payload) = drop_panic
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     /// Get statistics
@@ -729,6 +799,23 @@ impl BumpAllocator {
             self.allocation_count,
             self.chunks.len(),
         )
+    }
+
+    fn run_drop_entries(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        let mut first_panic = None;
+        for entry in self.drop_entries.drain(..).rev() {
+            // SAFETY: each entry is created only after writing a fully
+            // initialized value and is drained exactly once before reuse/free.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                (entry.drop_fn)(entry.ptr)
+            }));
+            if let Err(payload) = result
+                && first_panic.is_none()
+            {
+                first_panic = Some(payload);
+            }
+        }
+        first_panic
     }
 }
 
@@ -740,18 +827,21 @@ impl Default for BumpAllocator {
 
 impl Drop for BumpAllocator {
     fn drop(&mut self) {
-        for (chunk, size) in &self.chunks {
-            unsafe {
-                let layout = Layout::from_size_align_unchecked(*size, 8);
-                dealloc(chunk.as_ptr(), layout);
-            }
+        let drop_panic = self.run_drop_entries();
+        for (chunk, layout) in &self.chunks {
+            // SAFETY: the exact layout is stored with the original pointer.
+            unsafe { dealloc(chunk.as_ptr(), *layout) };
+        }
+        if let Some(payload) = drop_panic
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(payload);
         }
     }
 }
 
-// SAFETY: BumpAllocator manages its own memory and uses proper synchronization
-// However, it's not Send/Sync by default since the pointers aren't thread-safe
-// For thread-safe usage, wrap in a Mutex
+// `BumpAllocator` is intentionally neither `Send` nor `Sync`; callers that need
+// cross-thread access must provide synchronization and an ownership protocol.
 
 // ============================================
 // ARENA ALLOCATOR
@@ -784,8 +874,13 @@ impl Arena {
 
     /// Reset the arena, invalidating all allocations
     pub fn reset(&mut self) {
-        self.bump.reset();
-        self.generation += 1;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.bump.reset()));
+        self.generation = self.generation.saturating_add(1);
+        if let Err(payload) = result
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     /// Get current generation
@@ -1279,14 +1374,20 @@ impl<T> Drop for Unique<T> {
 pub struct MemoryReport {
     /// Total heap allocations
     pub heap_allocations: usize,
+    /// Number of heap deallocation events recorded
+    pub heap_deallocations: usize,
     /// Total heap bytes allocated
     pub heap_bytes: usize,
     /// Total arena allocations
     pub arena_allocations: usize,
+    /// Number of arena release events recorded
+    pub arena_deallocations: usize,
     /// Total arena bytes
     pub arena_bytes: usize,
     /// Total bump allocations
     pub bump_allocations: usize,
+    /// Number of bump reset/release events recorded
+    pub bump_deallocations: usize,
     /// Total bump bytes
     pub bump_bytes: usize,
     /// Active shared pointers
@@ -1299,6 +1400,8 @@ pub struct MemoryReport {
     pub peak_bytes: usize,
     /// Current memory usage (bytes)
     pub current_bytes: usize,
+    /// Failed allocation requests reported by an instrumented allocator
+    pub failed_allocations: usize,
     /// Allocation breakdown by source
     pub by_source: std::collections::HashMap<String, (usize, usize)>, // source -> (count, bytes)
 }
@@ -1311,41 +1414,80 @@ impl MemoryReport {
 
     /// Record a heap allocation
     pub fn record_heap_alloc(&mut self, bytes: usize) {
-        self.heap_allocations += 1;
-        self.heap_bytes += bytes;
-        self.current_bytes += bytes;
+        self.heap_allocations = self.heap_allocations.saturating_add(1);
+        self.heap_bytes = self.heap_bytes.saturating_add(bytes);
+        self.current_bytes = self.current_bytes.saturating_add(bytes);
         self.peak_bytes = self.peak_bytes.max(self.current_bytes);
+        self.record_source_alloc("heap", bytes);
     }
 
     /// Record a heap deallocation
     pub fn record_heap_dealloc(&mut self, bytes: usize) {
+        self.heap_deallocations = self.heap_deallocations.saturating_add(1);
         self.current_bytes = self.current_bytes.saturating_sub(bytes);
     }
 
     /// Record an arena allocation
     pub fn record_arena_alloc(&mut self, bytes: usize) {
-        self.arena_allocations += 1;
-        self.arena_bytes += bytes;
-        self.current_bytes += bytes;
+        self.arena_allocations = self.arena_allocations.saturating_add(1);
+        self.arena_bytes = self.arena_bytes.saturating_add(bytes);
+        self.current_bytes = self.current_bytes.saturating_add(bytes);
         self.peak_bytes = self.peak_bytes.max(self.current_bytes);
+        self.record_source_alloc("arena", bytes);
     }
 
     /// Record a bump allocation
     pub fn record_bump_alloc(&mut self, bytes: usize) {
-        self.bump_allocations += 1;
-        self.bump_bytes += bytes;
-        self.current_bytes += bytes;
+        self.bump_allocations = self.bump_allocations.saturating_add(1);
+        self.bump_bytes = self.bump_bytes.saturating_add(bytes);
+        self.current_bytes = self.current_bytes.saturating_add(bytes);
         self.peak_bytes = self.peak_bytes.max(self.current_bytes);
+        self.record_source_alloc("bump", bytes);
+    }
+
+    /// Record a bulk arena release or reset. `bytes` is the region's live
+    /// allocation footprint at reset time, not its reserved capacity.
+    pub fn record_arena_dealloc(&mut self, bytes: usize) {
+        self.arena_deallocations = self.arena_deallocations.saturating_add(1);
+        self.current_bytes = self.current_bytes.saturating_sub(bytes);
+    }
+
+    /// Record a bump-region reset. `bytes` is the used footprint before reset.
+    pub fn record_bump_dealloc(&mut self, bytes: usize) {
+        self.bump_deallocations = self.bump_deallocations.saturating_add(1);
+        self.current_bytes = self.current_bytes.saturating_sub(bytes);
+    }
+
+    /// Record an allocation failure observed by an instrumented allocator.
+    pub fn record_allocation_failure(&mut self) {
+        self.failed_allocations = self.failed_allocations.saturating_add(1);
+    }
+
+    fn record_source_alloc(&mut self, source: &str, bytes: usize) {
+        let entry = self.by_source.entry(source.to_string()).or_default();
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = entry.1.saturating_add(bytes);
     }
 
     /// Get total allocations
     pub fn total_allocations(&self) -> usize {
-        self.heap_allocations + self.arena_allocations + self.bump_allocations
+        self.heap_allocations
+            .saturating_add(self.arena_allocations)
+            .saturating_add(self.bump_allocations)
+    }
+
+    /// Get total release events recorded across all allocation sources.
+    pub fn total_deallocations(&self) -> usize {
+        self.heap_deallocations
+            .saturating_add(self.arena_deallocations)
+            .saturating_add(self.bump_deallocations)
     }
 
     /// Get total bytes
     pub fn total_bytes(&self) -> usize {
-        self.heap_bytes + self.arena_bytes + self.bump_bytes
+        self.heap_bytes
+            .saturating_add(self.arena_bytes)
+            .saturating_add(self.bump_bytes)
     }
 
     /// Format as human-readable string
@@ -1358,6 +1500,8 @@ impl MemoryReport {
              ├─ Total: {} allocations, {} bytes\n\
              ├─ Peak: {} bytes\n\
              ├─ Current: {} bytes\n\
+             ├─ Deallocations: {} heap, {} arena resets, {} bump resets\n\
+             ├─ Failed allocations: {}\n\
              └─ Smart Pointers: {} shared, {} unique, {} weak",
             self.heap_allocations,
             format_bytes(self.heap_bytes),
@@ -1369,6 +1513,10 @@ impl MemoryReport {
             format_bytes(self.total_bytes()),
             format_bytes(self.peak_bytes),
             format_bytes(self.current_bytes),
+            self.heap_deallocations,
+            self.arena_deallocations,
+            self.bump_deallocations,
+            self.failed_allocations,
             self.active_shared,
             self.active_unique,
             self.active_weak
@@ -1402,41 +1550,89 @@ thread_local! {
 
     /// Thread-local memory report
     static THREAD_MEMORY_REPORT: std::cell::RefCell<MemoryReport> = std::cell::RefCell::new(MemoryReport::new());
+
+    /// Disabled by default; only a TLS flag check remains on the fast path.
+    static MEMORY_REPORTING_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Allocate in thread-local arena
 pub fn arena_alloc<T>(value: T) -> *mut T {
-    THREAD_ARENA.with(|arena| {
+    let ptr = THREAD_ARENA.with(|arena| {
         let mut arena = arena.borrow_mut();
         arena.alloc(value) as *mut T
-    })
+    });
+    if memory_reporting_enabled() {
+        record_alloc(AllocSource::Arena, std::mem::size_of::<T>());
+    }
+    ptr
 }
 
 /// Reset thread-local arena
 pub fn arena_reset() {
-    THREAD_ARENA.with(|arena| {
-        arena.borrow_mut().reset();
-    });
+    let bytes_used = THREAD_ARENA.with(|arena| arena.borrow().stats().0);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        THREAD_ARENA.with(|arena| {
+            arena.borrow_mut().reset();
+        });
+    }));
+    if memory_reporting_enabled() {
+        record_dealloc(AllocSource::Arena, bytes_used);
+    }
+    if let Err(payload) = result
+        && !std::thread::panicking()
+    {
+        std::panic::resume_unwind(payload);
+    }
 }
 
 /// Allocate in thread-local bump allocator
 pub fn bump_alloc<T>(value: T) -> *mut T {
-    THREAD_BUMP.with(|bump| {
+    let ptr = THREAD_BUMP.with(|bump| {
         let mut bump = bump.borrow_mut();
         bump.alloc(value) as *mut T
-    })
+    });
+    if memory_reporting_enabled() {
+        record_alloc(AllocSource::Bump, std::mem::size_of::<T>());
+    }
+    ptr
 }
 
 /// Reset thread-local bump allocator
 pub fn bump_reset() {
-    THREAD_BUMP.with(|bump| {
-        bump.borrow_mut().reset();
-    });
+    let bytes_used = THREAD_BUMP.with(|bump| bump.borrow().stats().0);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        THREAD_BUMP.with(|bump| {
+            bump.borrow_mut().reset();
+        });
+    }));
+    if memory_reporting_enabled() {
+        record_dealloc(AllocSource::Bump, bytes_used);
+    }
+    if let Err(payload) = result
+        && !std::thread::panicking()
+    {
+        std::panic::resume_unwind(payload);
+    }
 }
 
 /// Get thread-local memory report
 pub fn get_memory_report() -> MemoryReport {
     THREAD_MEMORY_REPORT.with(|report| report.borrow().clone())
+}
+
+/// Enable or disable per-thread allocation reporting. It is disabled by
+/// default; instrumented allocation helpers perform a TLS flag check.
+pub fn set_memory_reporting_enabled(enabled: bool) {
+    MEMORY_REPORTING_ENABLED.with(|state| state.set(enabled));
+}
+
+fn memory_reporting_enabled() -> bool {
+    MEMORY_REPORTING_ENABLED.with(std::cell::Cell::get)
+}
+
+/// Clear this thread's accumulated memory report.
+pub fn reset_memory_report() {
+    THREAD_MEMORY_REPORT.with(|report| *report.borrow_mut() = MemoryReport::new());
 }
 
 /// Record allocation in thread-local memory report
@@ -1450,6 +1646,19 @@ pub fn record_alloc(source: AllocSource, bytes: usize) {
             // Stack and Unknown allocations are not tracked in the memory report
             // since stack allocations don't go through the allocator and
             // unknown allocations represent legacy/untracked paths
+            AllocSource::Stack | AllocSource::Unknown => {}
+        }
+    });
+}
+
+/// Record a deallocation from an explicitly instrumented allocation path.
+pub fn record_dealloc(source: AllocSource, bytes: usize) {
+    THREAD_MEMORY_REPORT.with(|report| {
+        let mut report = report.borrow_mut();
+        match source {
+            AllocSource::Heap => report.record_heap_dealloc(bytes),
+            AllocSource::Arena => report.record_arena_dealloc(bytes),
+            AllocSource::Bump => report.record_bump_dealloc(bytes),
             AllocSource::Stack | AllocSource::Unknown => {}
         }
     });
@@ -1701,6 +1910,55 @@ mod tests {
 
         tracker.release_borrow_mut();
         assert_eq!(tracker.kind(), OwnershipKind::Unique);
+    }
+
+    #[test]
+    fn immutable_borrow_release_preserves_shared_owner_state() {
+        let tracker = OwnershipTracker::new_unique();
+        tracker.mark_shared();
+
+        assert!(tracker.try_borrow());
+        assert_eq!(tracker.kind(), OwnershipKind::Borrowed);
+        tracker.release_borrow();
+
+        assert_eq!(tracker.kind(), OwnershipKind::Shared);
+        assert!(tracker.is_valid());
+        assert!(tracker.can_move());
+    }
+
+    #[test]
+    fn releasing_borrow_does_not_revive_moved_or_poisoned_value() {
+        let moved = OwnershipTracker::new_unique();
+        assert!(moved.try_borrow());
+        moved.mark_moved();
+        moved.release_borrow();
+        assert_eq!(moved.kind(), OwnershipKind::Moved);
+        assert!(!moved.is_valid());
+        assert!(!moved.try_borrow());
+
+        let poisoned = OwnershipTracker::new_unique();
+        assert!(poisoned.try_borrow_mut());
+        #[cfg(debug_assertions)]
+        poisoned.poison();
+        poisoned.release_borrow_mut();
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(poisoned.kind(), OwnershipKind::Poisoned);
+            assert!(!poisoned.is_valid());
+        }
+    }
+
+    #[test]
+    fn immutable_borrow_count_saturates_without_corrupting_state() {
+        let tracker = OwnershipTracker::new_unique();
+        tracker.state.store(
+            OwnershipTracker::pack(OwnershipKind::Unique, OwnershipTracker::MAX_BORROWS, false),
+            Ordering::Release,
+        );
+
+        assert!(!tracker.try_borrow());
+        assert_eq!(tracker.kind(), OwnershipKind::Borrowed);
+        assert!(tracker.is_borrowed());
     }
 
     #[test]

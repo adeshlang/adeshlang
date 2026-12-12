@@ -247,6 +247,11 @@ fn main() {
 }
 
 fn real_main(parsed: ParsedArgs, args: Vec<String>) {
+    if parsed.config.show_memory {
+        // The lightweight runtime counters are opt-in and thread-local.
+        adeshlang::utils::memory::reset_memory_report();
+        adeshlang::utils::memory::set_memory_reporting_enabled(true);
+    }
     // Configure global FFI registry based on CLI flags
     cli_impl::apply_ffi_cli_config(&parsed.config);
 
@@ -268,15 +273,11 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 adesh_monitor_protocol::ExecutionMode::WebAssembly
             }
             "run-interpret" => adesh_monitor_protocol::ExecutionMode::Interpreter,
-            "run-jit" => adesh_monitor_protocol::ExecutionMode::Jit,
             _ => match parsed.config.backend {
                 ExecutionBackend::Interpreter => adesh_monitor_protocol::ExecutionMode::Interpreter,
-                ExecutionBackend::Jit => adesh_monitor_protocol::ExecutionMode::Jit,
                 ExecutionBackend::NativeJit | ExecutionBackend::AdeshNativeJit => {
                     adesh_monitor_protocol::ExecutionMode::Jit
                 }
-                ExecutionBackend::TieredJit => adesh_monitor_protocol::ExecutionMode::TieredJit,
-                ExecutionBackend::AdaptiveJit => adesh_monitor_protocol::ExecutionMode::AdaptiveJit,
                 ExecutionBackend::Aot => adesh_monitor_protocol::ExecutionMode::AotNative,
                 ExecutionBackend::Wasm => adesh_monitor_protocol::ExecutionMode::WebAssembly,
                 _ => adesh_monitor_protocol::ExecutionMode::Interpreter,
@@ -457,8 +458,6 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             // Auto-detect backend from @compile directive if present
             let backend = if let Some(directive) = cli_impl::detect_compile_directive(&src) {
                 match directive.as_str() {
-                    "jit" => ExecutionBackend::Jit,
-                    "mixed" => ExecutionBackend::Mixed,
                     "aot" => ExecutionBackend::Aot,
                     "wasm" => ExecutionBackend::Wasm,
                     #[cfg(debug_assertions)]
@@ -531,90 +530,52 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             }
 
             // Execute based on backend selection - async/await now natively supported in JIT/bytecode
-            let (result, memory_stats): (Result<(), String>, MemoryStats) = if parsed
-                .config
-                .run_tests
-            {
-                // If running tests, dispatch directly through the test runner
-                match cli_impl::run_with_interpreter(&path, &src, &parsed) {
-                    Ok(Some(stats)) => (Ok(()), MemoryStats::Interpreter(stats)),
-                    Ok(None) => (Ok(()), MemoryStats::None),
-                    Err(e) => (Err(e), MemoryStats::None),
-                }
-            } else {
-                match backend {
-                    ExecutionBackend::Jit => match cli_impl::run_with_jit(&path, &src, &parsed) {
-                        Ok(Some(stats)) => (Ok(()), MemoryStats::Jit(stats)),
+            let (result, memory_stats): (Result<(), String>, MemoryStats) =
+                if parsed.config.run_tests {
+                    // If running tests, dispatch directly through the test runner
+                    match cli_impl::run_with_interpreter(&path, &src, &parsed) {
+                        Ok(Some(stats)) => (Ok(()), MemoryStats::Interpreter(stats)),
                         Ok(None) => (Ok(()), MemoryStats::None),
                         Err(e) => (Err(e), MemoryStats::None),
-                    },
-                    ExecutionBackend::NativeJit => (
-                        cli_impl::run_with_native_jit(&path, &src, &parsed),
-                        MemoryStats::None,
-                    ),
-                    ExecutionBackend::AdeshNativeJit => {
-                        // Force the in-house engine even if --jit-backend was omitted.
-                        let mut parsed = parsed.clone();
-                        parsed.config.native_jit_engine = Some("adesh".to_string());
-                        parsed.config.backend = ExecutionBackend::AdeshNativeJit;
-                        (
+                    }
+                } else {
+                    match backend {
+                        ExecutionBackend::NativeJit => (
                             cli_impl::run_with_native_jit(&path, &src, &parsed),
                             MemoryStats::None,
-                        )
-                    }
-                    ExecutionBackend::Mixed => {
-                        // Mixed mode: try JIT first, fall back to interpreter
-                        if parsed.config.verbose {
-                            eprintln!("[mixed] Attempting JIT execution...");
+                        ),
+                        ExecutionBackend::AdeshNativeJit => {
+                            // Force the in-house engine even if --jit-backend was omitted.
+                            let mut parsed = parsed.clone();
+                            parsed.config.native_jit_engine = Some("adesh".to_string());
+                            parsed.config.backend = ExecutionBackend::AdeshNativeJit;
+                            (
+                                cli_impl::run_with_native_jit(&path, &src, &parsed),
+                                MemoryStats::None,
+                            )
                         }
-                        match cli_impl::run_with_jit(&path, &src, &parsed) {
-                            Ok(Some(stats)) => (Ok(()), MemoryStats::Jit(stats)),
-                            Ok(None) => (Ok(()), MemoryStats::None),
-                            Err(e) => {
-                                if parsed.config.verbose {
-                                    eprintln!(
-                                        "[mixed] JIT failed ({}), falling back to interpreter",
-                                        e
-                                    );
-                                }
-                                match cli_impl::run_with_interpreter(&path, &src, &parsed) {
-                                    Ok(Some(stats)) => (Ok(()), MemoryStats::Interpreter(stats)),
-                                    Ok(None) => (Ok(()), MemoryStats::None),
-                                    Err(e) => (Err(e), MemoryStats::None),
-                                }
+                        ExecutionBackend::Safe | ExecutionBackend::Interpreter => {
+                            match cli_impl::run_with_interpreter(&path, &src, &parsed) {
+                                Ok(Some(stats)) => (Ok(()), MemoryStats::Interpreter(stats)),
+                                Ok(None) => (Ok(()), MemoryStats::None),
+                                Err(e) => (Err(e), MemoryStats::None),
                             }
                         }
+                        ExecutionBackend::Aot => (
+                            cli_impl::run_with_aot(&path, &src, &parsed),
+                            MemoryStats::None,
+                        ),
+                        ExecutionBackend::Wasm => (
+                            cli_impl::run_with_wasm(&path, &src, &parsed),
+                            MemoryStats::None,
+                        ),
+                        #[cfg(debug_assertions)]
+                        ExecutionBackend::Gpu => (
+                            cli_impl::run_with_mlir_gpu(&path, &src, &parsed),
+                            MemoryStats::None,
+                        ),
                     }
-                    ExecutionBackend::Safe | ExecutionBackend::Interpreter => {
-                        match cli_impl::run_with_interpreter(&path, &src, &parsed) {
-                            Ok(Some(stats)) => (Ok(()), MemoryStats::Interpreter(stats)),
-                            Ok(None) => (Ok(()), MemoryStats::None),
-                            Err(e) => (Err(e), MemoryStats::None),
-                        }
-                    }
-                    ExecutionBackend::AdaptiveJit => (
-                        cli_impl::run_with_adaptive_jit(&path, &src, &parsed),
-                        MemoryStats::None,
-                    ),
-                    ExecutionBackend::TieredJit => (
-                        cli_impl::run_with_tiered_jit(&path, &src, &parsed),
-                        MemoryStats::None,
-                    ),
-                    ExecutionBackend::Aot => (
-                        cli_impl::run_with_aot(&path, &src, &parsed),
-                        MemoryStats::None,
-                    ),
-                    ExecutionBackend::Wasm => (
-                        cli_impl::run_with_wasm(&path, &src, &parsed),
-                        MemoryStats::None,
-                    ),
-                    #[cfg(debug_assertions)]
-                    ExecutionBackend::Gpu => (
-                        cli_impl::run_with_mlir_gpu(&path, &src, &parsed),
-                        MemoryStats::None,
-                    ),
-                }
-            };
+                };
 
             // Print timing if profiling enabled
             if let Some(start) = start_time {
@@ -625,6 +586,7 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             // Print memory usage if --memory flag is enabled
             if parsed.config.show_memory {
                 cli_impl::print_memory_stats(memory_stats);
+                cli_impl::print_runtime_memory_report();
             }
 
             // Print Phase 20 native async runtime diagnostics if `--async-stats` is enabled.
@@ -681,11 +643,13 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 Ok(Some(stats)) => {
                     if parsed.config.show_memory {
                         cli_impl::print_memory_stats(MemoryStats::Interpreter(stats));
+                        cli_impl::print_runtime_memory_report();
                     }
                 }
                 Ok(None) => {
                     if parsed.config.show_memory {
                         cli_impl::print_memory_stats(MemoryStats::None);
+                        cli_impl::print_runtime_memory_report();
                     }
                 }
                 Err(e) => {
@@ -699,50 +663,6 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             std::io::stderr().flush().ok();
             std::process::exit(0);
         }
-        "run-jit" => {
-            // Direct JIT command
-            if parsed.input_file.is_none() {
-                eprintln!("Error: No input file specified");
-                cli_impl::usage_for(&parsed.command);
-                return;
-            }
-            let input_path = parsed.input_file.clone().unwrap();
-            let orig_path = PathBuf::from(&input_path);
-            let (path, src) = match cli_impl::resolve_input_path(&orig_path) {
-                Ok(pair) => pair,
-                Err(msg) => {
-                    eprintln!("{}", msg);
-                    std::process::exit(1);
-                }
-            };
-
-            let start_time = if parsed.config.profile {
-                Some(Instant::now())
-            } else {
-                None
-            };
-
-            // Enforce ownership checks
-            if let Err(e) = cli_impl::check_ownership_and_parse_in(
-                &src,
-                &parsed.config,
-                Some(&path.to_string_lossy()),
-            ) {
-                eprintln!("Ownership Error: {}", e);
-                std::process::exit(1);
-            }
-
-            if let Err(e) = cli_impl::run_with_jit(&path, &src, &parsed) {
-                eprintln!("{}", e);
-                std::process::exit(1);
-            }
-
-            if let Some(start) = start_time {
-                let duration = start.elapsed();
-                eprintln!("\n⏱  Execution time: {:?}", duration);
-            }
-        }
-
         "repl" => {
             interp.repl();
         }

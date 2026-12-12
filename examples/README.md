@@ -8,11 +8,11 @@ Comprehensive examples demonstrating AdeshLang's features and capabilities.
 # Basic example
 adeshlang run examples/misc/basic.adesh
 
-# With JIT compilation
-adeshlang run examples/misc/basic.adesh --jit
+# With Native JIT compilation
+adeshlang run examples/misc/basic.adesh --njit
 
 # With verbose output
-adeshlang run examples/misc/basic.adesh --jit --verbose
+adeshlang run examples/misc/basic.adesh --njit --verbose
 ```
 
 ## Example Categories
@@ -38,14 +38,14 @@ adeshlang run examples/misc/basic.adesh --jit --verbose
 | Directory | Description | Key Flags |
 |-----------|-------------|-----------|
 | `recursion/` | Memoization, TCO, trampolining | `--fast-recursion` |
-| `jit/` | JIT modes and benchmarks | `--jit`, `--tiered`, `--adaptive` |
-| `fib/` | Fibonacci implementations | `--jit --fast-recursion` |
+| `jit/` | Native JIT modes and benchmarks | `--njit`, `--adesh-jit` |
+| `fib/` | Fibonacci implementations | `--njit --fast-recursion` |
 
 ### Advanced Features
 
 | Directory | Description | Key Flags |
 |-----------|-------------|-----------|
-| `ml/` | Tensors, neural networks | `--jit` |
+| `ml/` | Tensors, neural networks | `--njit` |
 | `concurrency/` | Async, threads, channels | `--parallel` |
 | `gpu/` | GPU acceleration | `--device=cuda/metal` |
 | `wasm/` | WebAssembly compilation | `--wasm` |
@@ -61,17 +61,11 @@ adeshlang run examples/misc/basic.adesh --jit --verbose
 # Interpreter (default)
 adeshlang run file.adesh
 
-# JIT compilation
-adeshlang run file.adesh --jit
+# Native JIT (Cranelift)
+adeshlang run file.adesh --njit
 
-# Tiered JIT (T0 -> T1 -> T2)
-adeshlang run file.adesh --tiered
-
-# Adaptive JIT (speculative optimization)
-adeshlang run file.adesh --adaptive
-
-# Mixed mode (interpreter + JIT for hot paths)
-adeshlang run file.adesh --mixed
+# Adesh Native JIT (in-house compiler/loader)
+adeshlang run file.adesh --adesh-jit
 
 # Safe mode (verified execution)
 adeshlang run file.adesh --safe
@@ -118,7 +112,7 @@ adeshlang run file.adesh --safe
 adeshlang run examples/recursion/naive_fib.adesh
 
 # With memoization (>1000x faster)
-adeshlang run examples/recursion/naive_fib.adesh --jit --fast-recursion
+adeshlang run examples/recursion/naive_fib.adesh --njit --fast-recursion
 ```
 
 **Expected Performance:**
@@ -134,8 +128,8 @@ adeshlang run examples/recursion/naive_fib.adesh --jit --fast-recursion
 # Interpreter baseline
 adeshlang run examples/jit/benchmark.adesh
 
-# JIT compilation
-adeshlang run examples/jit/benchmark.adesh --jit
+# Native JIT compilation
+adeshlang run examples/jit/benchmark.adesh --njit
 ```
 
 **Expected Speedup:** ~400x for compute-intensive code
@@ -154,7 +148,7 @@ adeshlang run examples/gpu/matmul_gpu.adesh --device=cuda
 # Run all examples in a directory
 for f in examples/recursion/*.adesh; do
     echo "Running $f..."
-    adeshlang run "$f" --jit --fast-recursion
+    adeshlang run "$f" --njit --fast-recursion
 done
 ```
 
@@ -178,7 +172,7 @@ main();
 ```
 
 ```bash
-adeshlang run my_example.adesh --jit --verbose
+adeshlang run my_example.adesh --njit --verbose
 ```
 
 ## Documentation

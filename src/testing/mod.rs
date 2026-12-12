@@ -328,7 +328,6 @@ fn filter_by_tags(test: &TestInfo, include_tags: &BTreeSet<String>) -> bool {
 pub fn all_execution_backends() -> Vec<ExecutionBackend> {
     vec![
         ExecutionBackend::Interpreter,
-        ExecutionBackend::Jit,
         ExecutionBackend::NativeJit,
         ExecutionBackend::AdeshNativeJit,
         ExecutionBackend::Aot,
@@ -818,13 +817,9 @@ pub fn build_per_backend_summaries(
 fn backend_short_name(b: ExecutionBackend) -> &'static str {
     match b {
         ExecutionBackend::Interpreter => "interp",
-        ExecutionBackend::Jit => "jit",
         ExecutionBackend::NativeJit => "njit",
         ExecutionBackend::AdeshNativeJit => "adesh-njit",
-        ExecutionBackend::Mixed => "mixed",
         ExecutionBackend::Safe => "safe",
-        ExecutionBackend::AdaptiveJit => "ajit",
-        ExecutionBackend::TieredJit => "tjit",
         ExecutionBackend::Aot => "aot",
         ExecutionBackend::Wasm => "wasm",
         #[cfg(debug_assertions)]
@@ -1318,7 +1313,7 @@ mod tests {
             },
         );
         row.insert(
-            ExecutionBackend::Jit,
+            ExecutionBackend::NativeJit,
             BackendExecutionResult {
                 status: TestStatus::Fail,
                 message: None,
@@ -1335,7 +1330,7 @@ mod tests {
         };
         let m = build_backend_matrix(
             &[case],
-            &[ExecutionBackend::Interpreter, ExecutionBackend::Jit],
+            &[ExecutionBackend::Interpreter, ExecutionBackend::NativeJit],
         );
         assert_eq!(m.inconsistencies.len(), 1);
     }

@@ -1,7 +1,7 @@
 //! Execution Backends
 //!
 //! Aggregates all execution backends:
-//! - `jit`: JIT compilation (Cranelift, tiered, adaptive, optimizations, array ops)
+//! - `jit`: Native JIT compilation (`--njit` / `--adesh-jit`)
 //! - `aot`: Ahead-of-time compilation (Cranelift AOT, linker, memory tracking)
 //! - `wasm_backend`: WebAssembly compilation and linking
 //! - `mlir`: MLIR backend (GPU acceleration, LLVM lowering)
@@ -31,15 +31,9 @@ pub use common::*;
 
 // Backward compatibility re-exports for old module names
 #[cfg(not(target_arch = "wasm32"))]
-pub use jit::adaptive as adaptive_jit;
-#[cfg(not(target_arch = "wasm32"))]
-pub use jit::array_ops as jit_array_ops;
-#[cfg(not(target_arch = "wasm32"))]
 pub use jit::optimizations as jit_opt;
 #[cfg(not(target_arch = "wasm32"))]
 pub use jit::optimizations::recursion as recursion_opt;
-#[cfg(not(target_arch = "wasm32"))]
-pub use jit::tiered as tiered_jit;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use aot::cranelift as cranelift_aot;

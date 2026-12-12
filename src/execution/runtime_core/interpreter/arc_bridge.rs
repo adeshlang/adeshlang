@@ -74,7 +74,16 @@ fn arc_value_to_i64(v: Value) -> i64 {
 fn runtime_value_to_ast_value(rv: &crate::backends::common::builtins::RuntimeValue) -> Value {
     match rv {
         crate::backends::common::builtins::RuntimeValue::Float(n) => Value::Number(*n),
+        crate::backends::common::builtins::RuntimeValue::F64(n) => Value::Number(*n),
+        crate::backends::common::builtins::RuntimeValue::F32(n) => Value::Number(*n as f64),
         crate::backends::common::builtins::RuntimeValue::Int(n) => Value::I64(*n),
+        crate::backends::common::builtins::RuntimeValue::I8(n) => Value::I64(*n as i64),
+        crate::backends::common::builtins::RuntimeValue::I16(n) => Value::I64(*n as i64),
+        crate::backends::common::builtins::RuntimeValue::I32(n) => Value::I64(*n as i64),
+        crate::backends::common::builtins::RuntimeValue::I64(n) => Value::I64(*n),
+        crate::backends::common::builtins::RuntimeValue::U8(n) => Value::U64(*n as u64),
+        crate::backends::common::builtins::RuntimeValue::U16(n) => Value::U64(*n as u64),
+        crate::backends::common::builtins::RuntimeValue::U32(n) => Value::U64(*n as u64),
         crate::backends::common::builtins::RuntimeValue::U64(n) => Value::U64(*n),
         crate::backends::common::builtins::RuntimeValue::Bool(b) => Value::Bool(*b),
         crate::backends::common::builtins::RuntimeValue::Char(c) => Value::Char(*c),
@@ -95,6 +104,33 @@ fn runtime_value_to_ast_value(rv: &crate::backends::common::builtins::RuntimeVal
         }
         _ => Value::Null,
     }
+}
+
+/// Returns `true` iff `handle` carries the ARC ID tag (`0x8000_0000_0000_0000`).
+#[inline]
+pub fn is_arc_handle(handle: u64) -> bool {
+    (handle & 0xC000_0000_0000_0000) == 0x8000_0000_0000_0000
+}
+
+/// Update a field on an ARC-managed `Value::Object` in place.
+pub fn arc_set_object_field(
+    handle: u64,
+    field: &str,
+    value: &crate::backends::common::builtins::RuntimeValue,
+) -> bool {
+    if !is_arc_handle(handle) {
+        return false;
+    }
+    if let Ok(mut guard) = arc_manager().lock()
+        && let Ok(Value::Object(map)) = guard.get_value(handle)
+    {
+        let mut new_map = (*map).clone();
+        new_map.insert(field.to_string(), runtime_value_to_ast_value(value));
+        return guard
+            .set_value(handle, Value::Object(std::sync::Arc::new(new_map)))
+            .is_ok();
+    }
+    false
 }
 
 // FFI exports for AOT runtime
@@ -138,6 +174,21 @@ pub extern "C" fn adesh_rt_arc_clone(handle: u64) -> u64 {
 }
 
 pub extern "C" fn adesh_rt_arc_drop(handle: u64) -> u64 {
+    if handle == 0 {
+        return 0;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if matches!(
+            crate::backends::aot::runtime_bridge::aot_get_value(handle),
+            Some(crate::backends::common::builtins::RuntimeValue::Null)
+        ) || matches!(
+            crate::backends::jit::native::runtime_bridge::get_runtime_value(handle),
+            Some(crate::backends::common::builtins::RuntimeValue::Null)
+        ) {
+            return 0;
+        }
+    }
     match arc_manager().lock() {
         Ok(mut guard) => {
             if let Err(e) = guard.drop_arc(handle) {

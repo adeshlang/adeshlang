@@ -255,24 +255,8 @@ fn test_input_slider_parameters_and_defaults() {
 }
 
 #[test]
-fn test_jit_and_native_jit_input_parity() {
-    use adeshlang::backends::jit::jit_run;
+fn test_native_jit_input_parity() {
     use adeshlang::backends::jit::native::native_jit_run;
-
-    // Test JIT backend with input.mock and input.slider
-    let jit_code = r#"
-    fn main() {
-        input.mock(["60"]);
-        let v = input.slider("Volume:", 0, 100, 5, 20);
-        return v;
-    }
-    "#;
-    let jit_res = jit_run(jit_code);
-    assert!(
-        jit_res.is_ok(),
-        "JIT slider test failed: {:?}",
-        jit_res.err()
-    );
 
     // Test Native JIT backend
     let native_code = r#"

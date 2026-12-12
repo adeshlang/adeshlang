@@ -126,6 +126,16 @@ impl DropPlanner {
 
         self.plan_block("fn".to_string(), &func.body, &mut scopes, &mut plan);
 
+        if let Some(fn_locals) = scopes.drops_by_scope.pop() {
+            for var in fn_locals.into_iter().rev() {
+                plan.events.push(DropEvent {
+                    var,
+                    location: "fn.exit".to_string(),
+                    reason: DropReason::Return,
+                });
+            }
+        }
+
         plan.planned = plan.events.len();
         plan
     }

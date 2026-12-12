@@ -53,7 +53,7 @@ impl super::CompileTimeMemorySafety {
                 // `strong x = v` / `weak x = v` lower to Let { init: Borrow(LoadVar("v"), false), is_borrowed: Some(false), .. }
                 // In both cases the source is NOT moved — ARC is a refcount bump.
                 let is_arc_decl = match init.as_ref() {
-                    Some(HirExpr::Share(_)) => true,
+                    Some(HirExpr::Share(_)) | Some(HirExpr::Downgrade(_)) => true,
                     Some(HirExpr::Borrow(_, false)) if is_borrowed.is_some() => true,
                     Some(HirExpr::BorrowImmut(_)) if is_borrowed.is_some() => true,
                     _ => false,

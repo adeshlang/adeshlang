@@ -40,7 +40,7 @@ print("after observe(), count:", counter.strong_count());
 
 // ── Reassignment ──────────────────────────────────────────────────────────
 print("\nPhase 4 – reassignment");
-share second = { label: "second" };
+share second = { value: 42 };
 
 strong handle = counter;
 print("handle -> counter, counter count:", counter.strong_count()); // 2

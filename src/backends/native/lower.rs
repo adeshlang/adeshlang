@@ -7140,6 +7140,15 @@ impl<'a> FunctionLoweringContext<'a> {
             {
                 Some(HirType::Int)
             }
+            HirExpr::MethodCall(_, method, _) if method == "is_alive" => Some(HirType::Bool),
+            HirExpr::MethodCall(target, method, _) if method == "upgrade" => {
+                match self.infer_expr_type(target) {
+                    Some(HirType::Weak(inner)) | Some(HirType::Shared(inner)) => {
+                        Some(HirType::Shared(inner))
+                    }
+                    _ => Some(HirType::Shared(Box::new(HirType::Any))),
+                }
+            }
             HirExpr::MethodCall(_, method, _) if self.scope.method_owners.contains_key(method) => {
                 let owners = &self.scope.method_owners[method];
                 let mut rets = owners.iter().map(|o| {
@@ -8486,6 +8495,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 name,
                 ty,
                 init,
+                is_borrowed,
                 is_atomic,
                 ..
             } => {
@@ -8561,15 +8571,38 @@ impl<'a> FunctionLoweringContext<'a> {
                             .runtime_capabilities
                             .allocation;
                     let set_literal_override;
+                    let strong_inner_override;
+                    let mut strong_needs_clone = false;
                     let lowered_init = if matches!(ty, Some(HirType::Set(_)))
                         && matches!(expr, HirExpr::ObjectLiteral(entries) if entries.is_empty())
                     {
                         set_literal_override = HirExpr::SetLiteral(Vec::new());
                         &set_literal_override
+                    } else if *is_borrowed == Some(false)
+                        && let HirExpr::Share(inner) = expr
+                    {
+                        // `strong x = y`: `y` is already a strong/shared handle
+                        // (or a call returning one), never wrap it in a new ARC.
+                        strong_inner_override = inner.as_ref();
+                        strong_needs_clone = !matches!(strong_inner_override, HirExpr::Call(..));
+                        strong_inner_override
                     } else {
                         expr
                     };
                     let vreg = self.lower_expression(lowered_init);
+                    let vreg = if strong_needs_clone {
+                        self.emit_call_with_args("adesh_rt_arc_clone", &[vreg]);
+                        let cloned = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(cloned)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        cloned
+                    } else {
+                        vreg
+                    };
                     self.current_let_non_escaping = false;
                     let vreg = self.coerce_to_declared_float(ty.as_ref(), expr, vreg);
                     let src_ty = self.normalize_target_int_type(expr, self.infer_expr_type(expr));
@@ -11295,24 +11328,105 @@ impl<'a> FunctionLoweringContext<'a> {
                     return out_reg;
                 }
 
-                if (method_name == "strong_count" || method_name == "weak_count")
-                    && args.is_empty()
-                    && matches!(
+                if matches!(
+                    method_name.as_str(),
+                    "strong_count" | "weak_count" | "is_alive" | "upgrade"
+                ) && args.is_empty()
+                    && (matches!(
                         self.infer_expr_type(target),
                         Some(HirType::Shared(_) | HirType::Weak(_))
-                    )
+                    ) || (matches!(
+                        self.infer_expr_type(target),
+                        None | Some(HirType::Any | HirType::Unknown)
+                    ) && !self.scope.method_owners.contains_key(method_name)))
                 {
                     let target_reg = self.lower_expression(target);
-                    let helper = if method_name == "strong_count" {
-                        "adesh_rt_arc_strong_count"
-                    } else {
-                        "adesh_rt_arc_weak_count"
-                    };
-                    self.emit_call_with_args(helper, &[target_reg]);
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
-                    });
+                    match method_name.as_str() {
+                        "strong_count" | "weak_count" => {
+                            let helper = if method_name == "strong_count" {
+                                "adesh_rt_arc_strong_count"
+                            } else {
+                                "adesh_rt_arc_weak_count"
+                            };
+                            self.emit_call_with_args(helper, &[target_reg]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    self.return_reg(),
+                                )),
+                            });
+                        }
+                        "is_alive" => {
+                            self.emit_call_with_args("adesh_rt_arc_strong_count", &[target_reg]);
+                            let sc_reg = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(sc_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    self.return_reg(),
+                                )),
+                            });
+                            let zero_reg = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
+                                src: MachineOperand::Immediate(0),
+                            });
+                            self.emit(MachineInstruction::Compare {
+                                lhs: MachineOperand::Register(MachineRegister::Virtual(sc_reg)),
+                                rhs: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
+                            });
+                            self.emit(MachineInstruction::SetCc {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                cc: ConditionCode::GreaterThan,
+                            });
+                        }
+                        "upgrade" => {
+                            self.emit_call_with_args("adesh_rt_arc_strong_count", &[target_reg]);
+                            let sc_reg = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(sc_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    self.return_reg(),
+                                )),
+                            });
+                            let zero_reg = self.func.alloc_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
+                                src: MachineOperand::Immediate(0),
+                            });
+                            self.emit(MachineInstruction::Compare {
+                                lhs: MachineOperand::Register(MachineRegister::Virtual(sc_reg)),
+                                rhs: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
+                            });
+                            let dead_lbl = self.fresh_label("arc_upgrade_dead");
+                            let end_lbl = self.fresh_label("arc_upgrade_end");
+                            self.emit(MachineInstruction::BranchCc {
+                                cc: ConditionCode::LessOrEqual,
+                                target: dead_lbl.clone(),
+                            });
+                            self.emit_call_with_args("adesh_rt_arc_clone", &[target_reg]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    self.return_reg(),
+                                )),
+                            });
+                            self.emit(MachineInstruction::Branch {
+                                target: end_lbl.clone(),
+                            });
+                            let dead_id = self.func.create_block(&dead_lbl);
+                            self.current_block_id = dead_id;
+                            self.emit_call_with_args("aot_make_null", &[]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    self.return_reg(),
+                                )),
+                            });
+                            let end_id = self.func.create_block(&end_lbl);
+                            self.current_block_id = end_id;
+                        }
+                        _ => unreachable!(),
+                    }
                     return out_reg;
                 }
 
@@ -13820,6 +13934,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 let is_sret = matches!(ret_loc, ReturnLocation::HiddenSret(_));
 
                 let mut arg_regs = Vec::new();
+                let mut arc_temp_args: Vec<VirtualRegister> = Vec::new();
                 let mut sret_ptr_reg: Option<VirtualRegister> = None;
                 // AAPCS64 puts the sret pointer in X8 (not an arg GPR); SysV
                 // uses RDI (first integer arg). Track indirect placement.
@@ -13932,6 +14047,25 @@ impl<'a> FunctionLoweringContext<'a> {
                                     } else {
                                         self.lower_expression(arg)
                                     };
+                                let r = if matches!(
+                                    self.infer_expr_type(arg),
+                                    Some(HirType::Shared(_))
+                                ) {
+                                    self.emit_call_with_args("adesh_rt_arc_clone", &[r]);
+                                    let cloned = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            cloned,
+                                        )),
+                                        src: MachineOperand::Register(MachineRegister::Physical(
+                                            PhysicalRegister(0),
+                                        )),
+                                    });
+                                    arc_temp_args.push(cloned);
+                                    cloned
+                                } else {
+                                    r
+                                };
                                 arg_regs.push(r);
                             }
                             let mut handles = Vec::new();
@@ -14009,6 +14143,25 @@ impl<'a> FunctionLoweringContext<'a> {
                                     let arg_ty = self
                                         .normalize_target_int_type(arg, self.infer_expr_type(arg));
                                     self.widen_to_32_if_needed(r, arg_ty.as_ref(), p_ty)
+                                } else {
+                                    r
+                                };
+                                let r = if matches!(
+                                    self.infer_expr_type(arg),
+                                    Some(HirType::Shared(_))
+                                ) {
+                                    self.emit_call_with_args("adesh_rt_arc_clone", &[r]);
+                                    let cloned = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            cloned,
+                                        )),
+                                        src: MachineOperand::Register(MachineRegister::Physical(
+                                            PhysicalRegister(0),
+                                        )),
+                                    });
+                                    arc_temp_args.push(cloned);
+                                    cloned
                                 } else {
                                     r
                                 };
@@ -14160,6 +14313,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
                 });
+
+                for cloned_r in arc_temp_args {
+                    self.emit_call_with_args("adesh_rt_arc_drop", &[cloned_r]);
+                }
 
                 out_reg
             }

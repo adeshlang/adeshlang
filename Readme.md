@@ -102,7 +102,7 @@ unifies OOP libraries and async `std:*` networking onto
 [`crates/adesh-runtime/src/net/`](crates/adesh-runtime/src/net/) with production
 **HTTP/1.1**, **HTTP/2** (HPACK/ALPN), **HTTP/3** (QUIC sans-IO via `quinn-proto`),
 WebSocket, TLS, DNS, URL, and **ATP** (Adesh Transport Protocol). Interpreter,
-NJIT, Cranelift/Tiered/Adaptive JIT, and Native AOT share that engine; WASM
+NJIT, Adesh Native JIT, and Native AOT share that engine; WASM
 refuses OS networking with structured diagnostics. See
 [`docs/phase-21/`](docs/phase-21/),
 [`examples/phase-21-networking/`](examples/phase-21-networking/) (including

@@ -194,8 +194,12 @@ impl ParsedArgs {
                 "--shell" => {
                     env_shell = true;
                 }
-                "--jit" => {
-                    config.backend = ExecutionBackend::Jit;
+                "--jit" | "--mixed" | "--hybrid" | "--adaptive" | "--adaptive-jit" | "--ajit"
+                | "--tiered" | "--tiered-jit" | "--tjit" => {
+                    return Err(format!(
+                        "Unsupported legacy flag '{}': the LIR-interpreter/tiered/adaptive JIT modes were removed. Use '--interpreter', '--njit', '--adesh-jit', '--aot', or '--wasm' instead.",
+                        arg
+                    ));
                 }
                 "--jit-native" | "--native-jit" | "--njit" => {
                     // Historical alias: Cranelift Native JIT unless --jit-backend= overrides.
@@ -212,9 +216,6 @@ impl ParsedArgs {
                 "--interpreter" | "--interp" => {
                     config.backend = ExecutionBackend::Interpreter;
                 }
-                "--mixed" | "--hybrid" => {
-                    config.backend = ExecutionBackend::Mixed;
-                }
                 "--safe" => {
                     config.backend = ExecutionBackend::Safe;
                 }
@@ -229,12 +230,6 @@ impl ParsedArgs {
                         "Unsupported legacy flag '{}': the deprecated bytecode VM was removed. Use '--dump-hir', '--dump-lir', '--dump-vir', or '--dump-mir' instead.",
                         arg
                     ));
-                }
-                "--adaptive" | "--adaptive-jit" | "--ajit" => {
-                    config.backend = ExecutionBackend::AdaptiveJit;
-                }
-                "--tiered" | "--tiered-jit" | "--tjit" => {
-                    config.backend = ExecutionBackend::TieredJit;
                 }
                 "--aot" | "--aot-native" | "--compile" => {
                     config.backend = ExecutionBackend::Aot;
@@ -520,7 +515,11 @@ impl ParsedArgs {
                 "--wasm" => {
                     config.backend = ExecutionBackend::Wasm;
                 }
-                "--memory" | "--mem" => {
+                "--memory"
+                | "--mem"
+                | "--memory-report"
+                | "--profile-allocations"
+                | "--heap-stats" => {
                     config.show_memory = true;
                 }
                 "--async-stats" => {
@@ -1230,11 +1229,11 @@ mod tests {
         let args = vec![
             "adesh".to_string(),
             "run".to_string(),
-            "--jit".to_string(),
+            "--njit".to_string(),
             "test.adesh".to_string(),
         ];
         let parsed = ParsedArgs::parse(&args).unwrap();
-        assert_eq!(parsed.config.backend, ExecutionBackend::Jit);
+        assert_eq!(parsed.config.backend, ExecutionBackend::NativeJit);
     }
 
     #[cfg(debug_assertions)]

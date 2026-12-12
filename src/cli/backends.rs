@@ -1,11 +1,10 @@
 //! Execution backend runners
 //!
 //! This module provides execution functions for different backends
-//! (JIT, Adaptive JIT, Tiered JIT, Bytecode VM, Interpreter).
+//! (Native JIT, Adesh Native JIT, AOT, WASM, Interpreter).
 
 #[allow(unused_imports)]
 use crate::ProgramMemoryStats;
-use crate::backends::jit::JitMemoryStats;
 use crate::cli::ParsedArgs;
 use crate::cli::ui::BuildProgress;
 use crate::execution::runtime::{Interpreter, ModuleLoader};
@@ -120,146 +119,15 @@ fn ensure_type_check(
     file: Option<&str>,
 ) -> Result<Vec<crate::parsing::ast::Stmt>, String> {
     let runtime_cfg = crate::toolchain::config::RuntimeConfig::default();
-    let (ast, _hir) = crate::cli::parsing::check_ownership_and_parse_in(body, &runtime_cfg, file)
-        .map_err(|e| format!("ownership/memory safety error: {}", e))?;
+    let (ast, _hir) = crate::cli::parsing::check_ownership_and_parse_in_with_warnings(
+        body,
+        &runtime_cfg,
+        file,
+        false,
+    )
+    .map_err(|e| format!("ownership/memory safety error: {}", e))?;
     crate::types::type_system::check_ast(&ast, file).map_err(|e| format!("type error: {}", e))?;
     Ok(ast)
-}
-
-/// Run program with JIT backend
-pub fn run_with_jit(
-    path: &PathBuf,
-    src: &str,
-    parsed: &ParsedArgs,
-) -> Result<Option<JitMemoryStats>, String> {
-    if !parsed.config.quiet {
-        let progress = BuildProgress::new("Compiling with JIT backend...");
-
-        let _body = super::directives::strip_compile_directive(src).to_string();
-
-        // JIT compilation is fast enough that we might just flash the spinner,
-        // but for larger programs it's useful.
-        // There isn't a separate "compile" step exposed here easily without refactoring JIT guts,
-        // but we can at least show we are starting.
-        progress.success("JIT backend ready");
-
-        // Note: The actual compilation happens inside jit_run_with_stats_and_config
-        // Ideally we would split compile/run, but for now this minimal wrapper adds consistency.
-    }
-
-    // Original logic continues...
-    let body = super::directives::strip_compile_directive(src).to_string();
-    ensure_type_check(&body, Some(&path.to_string_lossy()))?;
-    let collect_memory = parsed.config.show_memory;
-    let stack_size = parsed.config.stack_size;
-    let recursion_config = parsed.config.recursion_opt.to_config();
-
-    // Set program args for JIT runtime
-    crate::execution::runtime::set_program_args(
-        parsed.program_args.clone(),
-        Some(path.to_string_lossy().to_string()),
-    );
-
-    // Handle VIR/LIR backend selection
-    if parsed.config.use_lir {
-        // Force LIR backend by setting environment variable
-        // SAFETY: We're setting this before spawning the JIT thread, so it's safe
-        unsafe {
-            std::env::set_var("ADESH_USE_VIR", "0");
-        }
-    }
-
-    // Run JIT in a thread with configured stack size
-    let res = std::thread::Builder::new()
-        .stack_size(stack_size)
-        .spawn(move || {
-            use crate::backends::jit::jit_run_with_stats_and_config;
-            match jit_run_with_stats_and_config(&body, recursion_config) {
-                Ok((_result, stats)) => {
-                    if collect_memory {
-                        Ok(Some(stats))
-                    } else {
-                        Ok(None)
-                    }
-                }
-                Err(e) => Err(format!("JIT error: {}", e)),
-            }
-        });
-
-    match res {
-        Ok(handle) => match handle.join() {
-            Ok(result) => result,
-            Err(_) => Err("JIT thread panicked".to_string()),
-        },
-        Err(e) => Err(format!("Failed to spawn JIT thread: {}", e)),
-    }
-}
-
-/// Run program with adaptive JIT (speculative optimization)
-pub fn run_with_adaptive_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Result<(), String> {
-    use crate::backends::adaptive_jit::adaptive_jit_run;
-
-    let body = super::directives::strip_compile_directive(src);
-    ensure_type_check(&body, Some(&path.to_string_lossy()))?;
-
-    if !parsed.config.quiet {
-        let progress = BuildProgress::new("Compiling with Adaptive JIT...");
-        // Simulate brief setup or actual compile checking if feasible
-        progress.success("Adaptive JIT backend ready");
-    }
-
-    // Set program args for adaptive JIT runtime
-    crate::execution::runtime::set_program_args(
-        parsed.program_args.clone(),
-        Some(path.to_string_lossy().to_string()),
-    );
-
-    // Handle VIR/LIR backend selection
-    if parsed.config.use_lir {
-        // Force LIR backend by setting environment variable
-        // SAFETY: We're setting this before calling adaptive_jit_run, so it's safe
-        unsafe {
-            std::env::set_var("ADESH_USE_VIR", "0");
-        }
-    }
-
-    match adaptive_jit_run(&body) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(format!("Adaptive JIT error: {}", e)),
-    }
-}
-
-/// Run program with tiered JIT (T0->T1->T2)
-pub fn run_with_tiered_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Result<(), String> {
-    use crate::backends::tiered_jit::tiered_jit_run;
-
-    let body = super::directives::strip_compile_directive(src);
-    ensure_type_check(&body, Some(&path.to_string_lossy()))?;
-
-    if !parsed.config.quiet {
-        let progress = BuildProgress::new("Compiling with Tiered JIT...");
-        progress.success("Tiered JIT backend ready");
-    }
-
-    // Set program args for tiered JIT runtime
-    crate::execution::runtime::set_program_args(
-        parsed.program_args.clone(),
-        Some(path.to_string_lossy().to_string()),
-    );
-
-    // Handle VIR/LIR backend selection
-    if parsed.config.use_lir {
-        // Force LIR backend by setting environment variable
-        // SAFETY: We're setting this before calling tiered_jit_run, so it's safe
-        unsafe {
-            std::env::set_var("ADESH_USE_VIR", "0");
-        }
-    }
-
-    match tiered_jit_run(&body) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(format!("Tiered JIT error: {}", e)),
-    }
 }
 
 /// Run program with Native JIT (true native code generation)

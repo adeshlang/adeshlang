@@ -38,6 +38,10 @@ use std::sync::Arc;
 const AOT_GEN_SHIFT: u32 = 32;
 const AOT_GEN_MASK: u64 = 0x0FFF_FFFF;
 const AOT_INDEX_MASK: u64 = 0xFFFF_FFFF;
+// AOT uses domain 10 in the two bits below HANDLE_TAG. The runtime uses 01
+// and the native JIT uses 00, so handles cannot alias across those tables.
+const AOT_HANDLE_DOMAIN_MASK: u64 = 0x3000_0000_0000_0000;
+const AOT_HANDLE_DOMAIN: u64 = 0x2000_0000_0000_0000;
 
 struct AotHandleSlot {
     generation: u32,
@@ -59,12 +63,17 @@ impl AotHandleSlab {
 
     #[inline]
     fn encode(index: u32, generation: u32) -> u64 {
-        HANDLE_TAG | (((generation as u64) & AOT_GEN_MASK) << AOT_GEN_SHIFT) | (index as u64)
+        HANDLE_TAG
+            | AOT_HANDLE_DOMAIN
+            | (((generation as u64) & AOT_GEN_MASK) << AOT_GEN_SHIFT)
+            | (index as u64)
     }
 
     #[inline]
     fn decode(handle: u64) -> Option<(usize, u32)> {
-        if !adesh_runtime::is_handle_tagged(handle) {
+        if !adesh_runtime::is_handle_tagged(handle)
+            || (handle & AOT_HANDLE_DOMAIN_MASK) != AOT_HANDLE_DOMAIN
+        {
             return None;
         }
         let generation = ((handle >> AOT_GEN_SHIFT) & AOT_GEN_MASK) as u32;
@@ -121,14 +130,65 @@ impl AotHandleSlab {
         if slot.generation == generation {
             let val = slot.value.take();
             if val.is_some() {
-                let next_gen = (slot.generation + 1) & (AOT_GEN_MASK as u32);
-                slot.generation = if next_gen == 0 { 1 } else { next_gen };
-                self.free_list.push(idx as u32);
+                // Retire the slot at generation exhaustion instead of
+                // wrapping and potentially making a stale handle valid again.
+                if slot.generation < AOT_GEN_MASK as u32 {
+                    slot.generation += 1;
+                    self.free_list.push(idx as u32);
+                }
             }
             val
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod handle_slab_tests {
+    use super::{AOT_GEN_MASK, AotHandleSlab};
+    use crate::backends::common::builtins::RuntimeValue;
+
+    #[test]
+    fn stale_handle_is_rejected_after_slot_reuse() {
+        let mut slab = AotHandleSlab::new();
+        let stale = slab.insert(RuntimeValue::Int(1));
+        assert!(slab.remove(stale).is_some());
+        let current = slab.insert(RuntimeValue::Int(2));
+
+        assert_eq!(stale & 0xFFFF_FFFF, current & 0xFFFF_FFFF);
+        assert_ne!(stale, current);
+        assert!(slab.get_ref(stale).is_none());
+        assert!(matches!(slab.get_ref(current), Some(RuntimeValue::Int(2))));
+        assert!(slab.remove(stale).is_none());
+    }
+
+    #[test]
+    fn rejects_handles_from_other_handle_domains() {
+        let mut slab = AotHandleSlab::new();
+        let handle = slab.insert(RuntimeValue::Int(7));
+        let native_jit_domain_handle = handle & !0x3000_0000_0000_0000;
+
+        assert!(slab.get_ref(native_jit_domain_handle).is_none());
+        assert!(slab.remove(native_jit_domain_handle).is_none());
+        assert!(matches!(slab.get_ref(handle), Some(RuntimeValue::Int(7))));
+    }
+
+    #[test]
+    fn exhausted_generation_retires_slot_without_reviving_stale_handle() {
+        let mut slab = AotHandleSlab::new();
+        let old = slab.insert(RuntimeValue::Int(1));
+        let index = (old & 0xFFFF_FFFF) as usize;
+        slab.slots[index].generation = AOT_GEN_MASK as u32;
+        let last_generation_handle = AotHandleSlab::encode(index as u32, AOT_GEN_MASK as u32);
+
+        assert!(slab.remove(last_generation_handle).is_some());
+        let fresh = slab.insert(RuntimeValue::Int(2));
+
+        assert_ne!(fresh & 0xFFFF_FFFF, index as u64);
+        assert!(slab.get_ref(last_generation_handle).is_none());
+        assert!(slab.get_ref(old).is_none());
+        assert_eq!(slab.free_list.len(), 0);
     }
 }
 
@@ -485,15 +545,15 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     if raw == 0 {
         return RuntimeValue::Int(0);
     }
-    if let Some(s) = get_string_val(raw) {
-        return RuntimeValue::String(s);
-    }
-    if raw < 0x10000 {
+    if crate::execution::arc_bridge::is_arc_handle(raw) {
         if let Ok(guard) = crate::execution::arc_bridge::arc_manager().lock() {
             if let Ok(v) = guard.get_value(raw) {
                 return ast_value_to_runtime_value(&v);
             }
         }
+    }
+    if let Some(s) = get_string_val(raw) {
+        return RuntimeValue::String(s);
     }
     RuntimeValue::Int(raw as i64)
 }
@@ -769,6 +829,10 @@ pub extern "C" fn aot_set_field_str(
     };
     let value = aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
 
+    if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field_name, &value) {
+        return obj_handle;
+    }
+
     AOT_RUNTIME_VALUES.with(|values| {
         let mut map = values.borrow_mut();
         if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
@@ -922,6 +986,10 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
     };
 
     let value = aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
+
+    if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field_name, &value) {
+        return obj_handle;
+    }
 
     AOT_RUNTIME_VALUES.with(|values| {
         let mut map = values.borrow_mut();

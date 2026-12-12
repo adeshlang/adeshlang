@@ -920,6 +920,9 @@ pub(super) fn lower_hir_function(
         let loc = format!("fn.{}", idx);
         lower_stmt(lir, &mut func, &mut ctx, stmt, &loc, drop_plan)?;
     }
+    if !super::core::is_block_terminated(&func, ctx.current_block) {
+        super::memory::emit_drops_for_location(&mut func, &mut ctx, drop_plan, "fn.exit");
+    }
 
     // Untyped functions still need an ABI return type that distinguishes
     // runtime handles (arrays/objects) from unboxed integers. Infer it when

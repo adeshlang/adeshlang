@@ -12,8 +12,8 @@ use super::functions::{
     collect_free_vars, insert_exception_check, lower_class_def, lower_hir_function,
 };
 use super::memory::{
-    emit_all_defers, emit_defers_until_depth, emit_drops_for_location, emit_scope_defers,
-    record_var_kind,
+    emit_all_defers, emit_defers_until_depth, emit_drops_for_location,
+    emit_drops_for_location_except, emit_scope_defers, record_var_kind,
 };
 use super::types::{apply_type_conversion, hir_type_to_lir};
 use crate::parsing::drop_insertion::DropPlan;
@@ -61,11 +61,18 @@ pub(super) fn lower_stmt(
                 // If this is a strong declaration, we want to emit ArcClone instead of ArcNew
                 let val = if let HirExpr::Share(inner) = init_expr {
                     if is_borrowed == &Some(false) {
-                        let inner_val = lower_expr(lir, func, ctx, inner)?;
-                        let result = func.alloc_value();
-                        func.push_to_block(ctx.current_block, LirInst::ArcClone(result, inner_val));
-                        ctx.value_types.insert(result, LirType::Ptr);
-                        result
+                        if matches!(inner.as_ref(), HirExpr::Call(..)) {
+                            lower_expr(lir, func, ctx, inner)?
+                        } else {
+                            let inner_val = lower_expr(lir, func, ctx, inner)?;
+                            let result = func.alloc_value();
+                            func.push_to_block(
+                                ctx.current_block,
+                                LirInst::ArcClone(result, inner_val),
+                            );
+                            ctx.value_types.insert(result, LirType::Ptr);
+                            result
+                        }
                     } else {
                         lower_expr(lir, func, ctx, init_expr)?
                     }
@@ -320,11 +327,15 @@ pub(super) fn lower_stmt(
             // This unwinds every enclosing scope's defers (compile-time inlining, zero runtime overhead).
             emit_all_defers(lir, func, ctx, loc, drop_plan)?;
 
+            let skip_var = match expr.as_ref() {
+                Some(HirExpr::LoadVar(name)) => Some(name.as_str()),
+                _ => None,
+            };
             let ret_val = expr
                 .as_ref()
                 .map(|e| lower_expr(lir, func, ctx, e))
                 .transpose()?;
-            emit_drops_for_location(func, ctx, drop_plan, loc);
+            emit_drops_for_location_except(func, ctx, drop_plan, loc, skip_var);
             func.push_to_block(ctx.current_block, LirInst::Return(ret_val));
             Ok(())
         }

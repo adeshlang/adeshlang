@@ -577,7 +577,7 @@ Test categories:
        │
        ↓
 ┌─────────────┐
-│  Runtime    │  (ABI, memory management, GC)
+│  Runtime    │  (ABI, allocators, handles, resource cleanup)
 │     ABI     │
 └──────┬──────┘
        │
@@ -3401,8 +3401,8 @@ pub struct TypeContext {
 
 pub struct MemoryContext {
     // Memory management
-    heap: Heap,
-    gc_state: GCState,
+    allocator: AllocatorState,
+    regions: RegionState,
     allocations: AllocationTracker,
 }
 ```

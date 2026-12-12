@@ -10,20 +10,12 @@ pub enum ExecutionBackend {
     /// Standard interpreter (default, most compatible)
     #[default]
     Interpreter,
-    /// JIT compilation using LIR executor
-    Jit,
     /// Native JIT compilation using Cranelift (true native code generation)
     NativeJit,
     /// In-house Adesh Native JIT (Machine IR → encode → ADOB/W^X). Distinct from [`Self::NativeJit`].
     AdeshNativeJit,
-    /// Hybrid mode: interpret first, JIT hot functions
-    Mixed,
     /// Safe mode: no JIT, full GC safety checks
     Safe,
-    /// Adaptive JIT with speculative optimization
-    AdaptiveJit,
-    /// Tiered JIT compilation
-    TieredJit,
     /// Ahead-Of-Time native compilation via Cranelift
     Aot,
     /// WebAssembly backend
@@ -76,7 +68,6 @@ impl ExecutionBackend {
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "interpreter" | "interp" => Some(Self::Interpreter),
-            "jit" => Some(Self::Jit),
             // Cranelift Native JIT (default meaning of historical `njit` aliases)
             "native-jit" | "jit-native" | "njit" | "cranelift-njit" | "njit-cranelift"
             | "cranelift-jit" => Some(Self::NativeJit),
@@ -84,10 +75,7 @@ impl ExecutionBackend {
             "adesh-jit" | "adesh-njit" | "njit-adesh" | "adesh-native-jit" => {
                 Some(Self::AdeshNativeJit)
             }
-            "mixed" | "hybrid" => Some(Self::Mixed),
             "safe" => Some(Self::Safe),
-            "adaptive" | "adaptive-jit" | "ajit" => Some(Self::AdaptiveJit),
-            "tiered" | "tiered-jit" | "tjit" => Some(Self::TieredJit),
             "aot" | "native" => Some(Self::Aot),
             "wasm" => Some(Self::Wasm),
             #[cfg(debug_assertions)]
@@ -493,7 +481,7 @@ impl RuntimeConfig {
     /// Create a configuration optimized for production performance
     pub fn production() -> Self {
         Self {
-            backend: ExecutionBackend::Jit,
+            backend: ExecutionBackend::NativeJit,
             opt_level: OptLevel::O3,
             recursion_opt: RecursionOptMode::Full,
             dump: DumpOptions::default(),
@@ -687,16 +675,16 @@ mod tests {
     #[test]
     fn test_backend_from_str() {
         assert_eq!(
-            ExecutionBackend::from_str("jit"),
-            Some(ExecutionBackend::Jit)
+            ExecutionBackend::from_str("njit"),
+            Some(ExecutionBackend::NativeJit)
+        );
+        assert_eq!(
+            ExecutionBackend::from_str("adesh-jit"),
+            Some(ExecutionBackend::AdeshNativeJit)
         );
         assert_eq!(
             ExecutionBackend::from_str("interpreter"),
             Some(ExecutionBackend::Interpreter)
-        );
-        assert_eq!(
-            ExecutionBackend::from_str("mixed"),
-            Some(ExecutionBackend::Mixed)
         );
         assert_eq!(
             ExecutionBackend::from_str("safe"),
@@ -732,11 +720,11 @@ mod tests {
     #[test]
     fn test_config_builder() {
         let config = RuntimeConfig::new()
-            .with_backend(ExecutionBackend::Jit)
+            .with_backend(ExecutionBackend::NativeJit)
             .with_opt_level(OptLevel::O3)
             .with_profiling();
 
-        assert_eq!(config.backend, ExecutionBackend::Jit);
+        assert_eq!(config.backend, ExecutionBackend::NativeJit);
         assert_eq!(config.opt_level, OptLevel::O3);
         assert!(config.profile);
     }

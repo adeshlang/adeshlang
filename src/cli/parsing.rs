@@ -21,6 +21,15 @@ pub fn check_ownership_and_parse_in(
     config: &RuntimeConfig,
     file: Option<&str>,
 ) -> Result<(Vec<Stmt>, HirModule), String> {
+    check_ownership_and_parse_in_with_warnings(src, config, file, true)
+}
+
+pub(crate) fn check_ownership_and_parse_in_with_warnings(
+    src: &str,
+    config: &RuntimeConfig,
+    file: Option<&str>,
+    emit_unused_warnings: bool,
+) -> Result<(Vec<Stmt>, HirModule), String> {
     use crate::parsing::lexer::Lexer;
     use crate::parsing::parser::Parser;
 
@@ -81,7 +90,7 @@ pub fn check_ownership_and_parse_in(
         ));
     }
 
-    check_ownership_on_ast(ast, config, file, Some(&clean_src))
+    check_ownership_on_ast_with_warnings(ast, config, file, Some(&clean_src), emit_unused_warnings)
 }
 
 /// Run memory safety, compile-time decorators, RAII transformation, and borrow-checking on an existing AST without re-parsing.
