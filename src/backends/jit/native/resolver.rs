@@ -2167,15 +2167,21 @@ fn assertion_message(message_handle: u64) -> String {
     }
 }
 
-fn fail_assertion(message: String) -> ! {
-    eprintln!("Assertion failed{message}");
-    std::process::exit(1)
+fn fail_assertion(message: String) {
+    let full = format!("Assertion failed{message}");
+    crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {
+        let mut slot = exc.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(RuntimeValue::String(full));
+        }
+    });
 }
 
 pub extern "C" fn jit_aot_assert(condition_handle: u64, message_handle: u64) -> i64 {
     let condition = crate::backends::aot::runtime_bridge::unpack_aot_arg(condition_handle);
     if !condition.as_bool().unwrap_or(false) {
         fail_assertion(assertion_message(message_handle));
+        return 1;
     }
     0
 }
@@ -2213,6 +2219,7 @@ pub extern "C" fn jit_aot_assert_eq(
             left.as_string(),
             right.as_string(),
         ));
+        return 1;
     }
     0
 }
@@ -2230,6 +2237,7 @@ pub extern "C" fn jit_aot_assert_ne(
             assertion_message(message_handle),
             left.as_string(),
         ));
+        return 1;
     }
     0
 }

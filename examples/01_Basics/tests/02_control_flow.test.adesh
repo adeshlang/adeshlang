@@ -149,7 +149,7 @@ export test fn test_for_in_accumulator() {
     assert_eq(join_lengths([1, 2, 3, 4, 5]), 15);
     assert_eq(join_lengths([]), 0);
     let count = 0;
-    for (item in ["apple", "banana", "cherry"]) {
+    for (_item in ["apple", "banana", "cherry"]) {
         count = count + 1;
     }
     assert_eq(count, 3);

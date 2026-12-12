@@ -236,7 +236,7 @@ impl<'a> UnusedWarningPass<'a> {
         pass.push_scope();
 
         for func in &module.functions {
-            if !func.is_exported && func.name != "main" {
+            if !func.is_exported && !func.is_test && func.name != "main" {
                 pass.declare(func.name.clone(), EntityKind::Function, 1, 1);
             }
         }
@@ -417,7 +417,10 @@ impl<'a> UnusedWarningPass<'a> {
                 self.pop_scope();
             }
             StmtKind::Function(func, _) | StmtKind::ExportDefaultFunction(func) => {
-                if matches!(&stmt.kind, StmtKind::Function(_, false)) && func.name != "main" {
+                if matches!(&stmt.kind, StmtKind::Function(_, false))
+                    && !func.is_test
+                    && func.name != "main"
+                {
                     self.declare(func.name.clone(), EntityKind::Function, line, col);
                 }
                 self.push_scope();

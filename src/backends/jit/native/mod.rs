@@ -796,6 +796,7 @@ fn execute_hir_with_adesh_native_jit_timed(
     let compile_time = compile_start.elapsed();
 
     // 4. Obtain function pointer to main/entry and execute natively on CPU
+    crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| *exc.borrow_mut() = None);
     let exec_start = std::time::Instant::now();
     let result = unsafe {
         let entry_fn = loaded
@@ -805,6 +806,15 @@ fn execute_hir_with_adesh_native_jit_timed(
         entry_fn()
     };
     let exec_time = exec_start.elapsed();
+    if let Some(err) = crate::backends::common::builtins::CURRENT_EXCEPTION
+        .with(|exc| exc.borrow_mut().take())
+    {
+        let msg = match err {
+            crate::backends::common::builtins::RuntimeValue::String(s) => s,
+            other => format!("{:?}", other),
+        };
+        return Err(msg);
+    }
 
     Ok((
         result,

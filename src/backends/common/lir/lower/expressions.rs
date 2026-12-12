@@ -2273,6 +2273,16 @@ pub(super) fn lower_expr(
         }
 
         HirExpr::NewInstance(class_name, args) => {
+            let normalized = class_name.replace('.', "::");
+            if let Some((e_name, v_name)) = ctx
+                .enum_variants
+                .get(&normalized)
+                .or_else(|| ctx.enum_variants.get(class_name))
+                .cloned()
+            {
+                return lower_enum_construct(lir, func, ctx, &e_name, &v_name, args);
+            }
+
             let arg_vals: Result<Vec<_>, _> =
                 args.iter().map(|a| lower_expr(lir, func, ctx, a)).collect();
             let arg_vals = arg_vals?;
@@ -2663,11 +2673,72 @@ pub(super) fn lower_expr(
         }
 
         HirExpr::AssignTuple(names, target) => {
-            let val = lower_expr(lir, func, ctx, target)?;
-            for name in names {
-                func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
+            if let HirExpr::TupleLiteral(elems) = target.as_ref() {
+                // Evaluate all RHS elements before storing so `x, y = y, x` swaps cleanly.
+                let mut vals = Vec::with_capacity(elems.len());
+                for elem in elems {
+                    vals.push(lower_expr(lir, func, ctx, elem)?);
+                }
+                let mut last_val = vals.last().copied().unwrap_or_else(|| {
+                    let v = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::ConstNull(v));
+                    v
+                });
+                for (name, &val) in names.iter().zip(vals.iter()) {
+                    if ctx.boxed_vars.contains(name) {
+                        let cell_val = if let Some(v) = func.get_var(name) {
+                            v
+                        } else {
+                            let v = func.alloc_value();
+                            func.push_to_block(
+                                ctx.current_block,
+                                LirInst::LoadVar(v, name.clone()),
+                            );
+                            v
+                        };
+                        let idx_zero = func.alloc_value();
+                        func.push_to_block(ctx.current_block, LirInst::ConstI64(idx_zero, 0));
+                        let dummy = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                dummy,
+                                "set_index".to_string(),
+                                vec![cell_val, idx_zero, val],
+                            ),
+                        );
+                    } else {
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::StoreVar(name.clone(), val),
+                        );
+                        func.set_var(name.clone(), val);
+                    }
+                    last_val = val;
+                }
+                Ok(last_val)
+            } else {
+                let tuple_val = lower_expr(lir, func, ctx, target)?;
+                for (i, name) in names.iter().enumerate() {
+                    let idx_val = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::ConstI64(idx_val, i as i64));
+                    let elem_val = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            elem_val,
+                            "get_index".to_string(),
+                            vec![tuple_val, idx_val],
+                        ),
+                    );
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::StoreVar(name.clone(), elem_val),
+                    );
+                    func.set_var(name.clone(), elem_val);
+                }
+                Ok(tuple_val)
             }
-            Ok(val)
         }
 
         HirExpr::AssignObject(properties, target) => {

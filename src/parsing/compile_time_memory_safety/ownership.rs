@@ -63,43 +63,7 @@ impl super::CompileTimeMemorySafety {
                 let is_copy = is_arc_decl
                     || init
                         .as_ref()
-                        .map(|expr| {
-                            // Direct Copy literal
-                            if Self::is_literal_copy_type(expr) {
-                                return true;
-                            }
-                            // Loading from another Copy variable
-                            if let HirExpr::LoadVar(var_name) = expr {
-                                return self
-                                    .ownership_graph
-                                    .get(var_name)
-                                    .map(|n| n.is_copy_type)
-                                    .unwrap_or(false);
-                            }
-                            // Check if the inferred type is a primitive Copy type!
-                            if let Some(inferred_ty) = self.infer_type(expr) {
-                                match inferred_ty {
-                                    HirType::Int
-                                    | HirType::Float
-                                    | HirType::Bool
-                                    | HirType::Char
-                                    | HirType::I8
-                                    | HirType::I16
-                                    | HirType::I32
-                                    | HirType::I64
-                                    | HirType::I128
-                                    | HirType::U8
-                                    | HirType::U16
-                                    | HirType::U32
-                                    | HirType::U64
-                                    | HirType::U128
-                                    | HirType::F32
-                                    | HirType::F64 => return true,
-                                    _ => {}
-                                }
-                            }
-                            false
-                        })
+                        .map(|expr| self.is_expr_copy_type(expr))
                         .unwrap_or(false);
 
                 // New variable is owned
@@ -288,7 +252,15 @@ impl super::CompileTimeMemorySafety {
             }
 
             HirStmt::LetTuple { names, init, .. } => {
-                for name in names {
+                let tuple_elems = match init.as_ref() {
+                    Some(HirExpr::TupleLiteral(elems)) => Some(elems.as_slice()),
+                    _ => None,
+                };
+                for (idx, name) in names.iter().enumerate() {
+                    let elem_expr = tuple_elems.and_then(|elems| elems.get(idx));
+                    let is_copy = elem_expr
+                        .map(|expr| self.is_expr_copy_type(expr))
+                        .unwrap_or(false);
                     self.ownership_graph.insert(
                         name.clone(),
                         OwnershipNode {
@@ -296,9 +268,14 @@ impl super::CompileTimeMemorySafety {
                             owned_values: FastSet::default(),
                             state: OwnershipState::Owned,
                             location: self.get_source_location(0),
-                            is_copy_type: false,
+                            is_copy_type: is_copy,
                         },
                     );
+                    if let Some(expr) = elem_expr {
+                        if let Some(inferred) = self.infer_type(expr) {
+                            self.var_types.insert(name.clone(), inferred);
+                        }
+                    }
                 }
 
                 if let Some(expr) = init {
@@ -612,6 +589,42 @@ impl super::CompileTimeMemorySafety {
         }
 
         Ok(())
+    }
+
+    /// Check if an expression evaluates to a Copy type
+    pub(super) fn is_expr_copy_type(&self, expr: &HirExpr) -> bool {
+        if Self::is_literal_copy_type(expr) {
+            return true;
+        }
+        if let HirExpr::LoadVar(var_name) = expr {
+            return self
+                .ownership_graph
+                .get(var_name)
+                .map(|n| n.is_copy_type)
+                .unwrap_or(false);
+        }
+        if let Some(inferred_ty) = self.infer_type(expr) {
+            return matches!(
+                inferred_ty,
+                HirType::Int
+                    | HirType::Float
+                    | HirType::Bool
+                    | HirType::Char
+                    | HirType::I8
+                    | HirType::I16
+                    | HirType::I32
+                    | HirType::I64
+                    | HirType::I128
+                    | HirType::U8
+                    | HirType::U16
+                    | HirType::U32
+                    | HirType::U64
+                    | HirType::U128
+                    | HirType::F32
+                    | HirType::F64
+            );
+        }
+        false
     }
 
     /// Check if expression is a Copy type literal

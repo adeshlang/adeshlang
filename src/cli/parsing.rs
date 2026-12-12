@@ -86,10 +86,22 @@ pub fn check_ownership_and_parse_in(
 
 /// Run memory safety, compile-time decorators, RAII transformation, and borrow-checking on an existing AST without re-parsing.
 pub fn check_ownership_on_ast(
+    ast: Vec<Stmt>,
+    config: &RuntimeConfig,
+    file: Option<&str>,
+    clean_src: Option<&str>,
+) -> Result<(Vec<Stmt>, HirModule), String> {
+    check_ownership_on_ast_with_warnings(ast, config, file, clean_src, true)
+}
+
+/// Internal variant of [`check_ownership_on_ast`] that allows suppressing unused-symbol warnings
+/// when verifying filtered slices of imported modules.
+pub(crate) fn check_ownership_on_ast_with_warnings(
     mut ast: Vec<Stmt>,
     config: &RuntimeConfig,
     file: Option<&str>,
     clean_src: Option<&str>,
+    emit_unused_warnings: bool,
 ) -> Result<(Vec<Stmt>, HirModule), String> {
     use crate::parsing::compile_time_memory_safety::check_memory_safety_compile_time_in;
     use crate::parsing::decorator_compile::execute_compile_time_phases;
@@ -207,11 +219,14 @@ pub fn check_ownership_on_ast(
     }
 
     // Run unused warnings check with line and column precision
-    let src_ref = clean_src.unwrap_or("");
-    let unused_warnings =
-        crate::parsing::unused_warnings::UnusedWarningPass::check_ast(&ast, file, src_ref, config);
-    for warning in unused_warnings {
-        eprintln!("{}", warning);
+    if emit_unused_warnings {
+        let src_ref = clean_src.unwrap_or("");
+        let unused_warnings = crate::parsing::unused_warnings::UnusedWarningPass::check_ast(
+            &ast, file, src_ref, config,
+        );
+        for warning in unused_warnings {
+            eprintln!("{}", warning);
+        }
     }
 
     // Run ownership and borrow checking if enabled (legacy checks)
@@ -240,6 +255,14 @@ pub fn check_ownership_on_ast(
         }
     } else if config.verbose {
         eprintln!("⚠️  Legacy ownership checking disabled (compile-time checks still active)");
+    }
+
+    if emit_unused_warnings {
+        if let Some(entry_file) = file {
+            crate::cli::import_safety::verify_imported_modules_memory_safety(
+                &ast, entry_file, config,
+            )?;
+        }
     }
 
     Ok((ast, hir))

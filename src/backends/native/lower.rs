@@ -2895,6 +2895,24 @@ fn collect_lambda_captures(
     let mut captured = Vec::new();
     let mut captured_set = HashSet::new();
 
+    fn collect_pattern_bindings(pat: &HirPattern, out: &mut HashSet<String>) {
+        match pat {
+            HirPattern::Variable(name) => {
+                out.insert(name.clone());
+            }
+            HirPattern::Or(a, b) => {
+                collect_pattern_bindings(a, out);
+                collect_pattern_bindings(b, out);
+            }
+            HirPattern::EnumVariant(_, subs) => {
+                for s in subs {
+                    collect_pattern_bindings(s, out);
+                }
+            }
+            HirPattern::Wildcard | HirPattern::Literal(_) => {}
+        }
+    }
+
     fn scan_expr(
         expr: &HirExpr,
         param_set: &HashSet<String>,
@@ -3127,6 +3145,74 @@ fn collect_lambda_captures(
                     captured,
                     captured_set,
                 );
+            }
+            HirExpr::Match(scrut, arms) => {
+                scan_expr(
+                    scrut,
+                    param_set,
+                    local_set,
+                    enclosing_scope,
+                    captured,
+                    captured_set,
+                );
+                for (pat, arm) in arms {
+                    let mut arm_locals = local_set.clone();
+                    collect_pattern_bindings(pat, &mut arm_locals);
+                    scan_expr(
+                        arm,
+                        param_set,
+                        &mut arm_locals,
+                        enclosing_scope,
+                        captured,
+                        captured_set,
+                    );
+                }
+            }
+            HirExpr::Range(l, r, _) => {
+                scan_expr(
+                    l,
+                    param_set,
+                    local_set,
+                    enclosing_scope,
+                    captured,
+                    captured_set,
+                );
+                scan_expr(
+                    r,
+                    param_set,
+                    local_set,
+                    enclosing_scope,
+                    captured,
+                    captured_set,
+                );
+            }
+            HirExpr::Format(inner, _)
+            | HirExpr::NonNull(inner)
+            | HirExpr::OptionalGet(inner, _)
+            | HirExpr::Spread(inner)
+            | HirExpr::Await(inner)
+            | HirExpr::Spawn(inner)
+            | HirExpr::Move(inner) => {
+                scan_expr(
+                    inner,
+                    param_set,
+                    local_set,
+                    enclosing_scope,
+                    captured,
+                    captured_set,
+                );
+            }
+            HirExpr::NewInstance(_, args) => {
+                for a in args {
+                    scan_expr(
+                        a,
+                        param_set,
+                        local_set,
+                        enclosing_scope,
+                        captured,
+                        captured_set,
+                    );
+                }
             }
             HirExpr::Lambda(inner_params, inner_body, _) => {
                 let mut inner_locals = local_set.clone();

@@ -16154,21 +16154,10 @@ impl Interpreter {
                 let val = self.eval_expr(value, env, loader)?;
                 for (pat, expr) in arms {
                     if let Some(bindings) = self.match_pattern(&val, pat) {
-                        // create new env for bindings
-                        let new_env = self.envs.len();
-                        self.envs.push(Env {
-                            values: bindings,
-                            enclosing: Some(env),
-                            exports: HashMap::default(),
-                            consts: HashMap::default(),
-                            type_ann: HashMap::default(),
-                            ownership: HashMap::default(),
-                            defers: Vec::new(),
-                            is_captured: false,
-                        });
+                        let new_env = self.acquire_scope(Some(env));
+                        self.envs[new_env].values = bindings;
                         let res = self.eval_expr(expr, new_env, loader);
-                        // pop the env
-                        self.envs.pop();
+                        self.release_scope(new_env);
                         return res;
                     }
                 }

@@ -26,6 +26,7 @@ pub mod config;
 pub mod directives;
 pub mod editor_launcher;
 pub mod import_linking;
+pub mod import_safety;
 pub mod ir_utils;
 pub mod memory_stats;
 pub mod native_engine;

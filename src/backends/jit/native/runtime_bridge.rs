@@ -515,6 +515,36 @@ fn runtime_bridge_sizeof_value(value: &RuntimeValue) -> usize {
     }
 }
 
+/// Return compact integer type name (`u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`i64`) for `int`.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_int_typeof(val: i64) -> *const c_char {
+    let ty_val =
+        crate::backends::common::builtins::conversion::runtime_type(&[RuntimeValue::Int(val)]);
+    if let RuntimeValue::String(s) = ty_val {
+        return intern_cstr(&s);
+    }
+    intern_cstr("i64")
+}
+
+/// Return compact byte size (`1`/`2`/`4`/`8`) for `int` based on value range.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_int_sizeof(val: i64) -> i64 {
+    crate::backends::common::builtins::conversion::sizeof_value(&RuntimeValue::Int(val)) as i64
+}
+
+/// Unbox a RuntimeValue handle (or convert an integer/float) to f64.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_unbox_f64(handle_or_int: i64) -> f64 {
+    let raw = handle_or_int as u64;
+    if adesh_runtime::is_handle_tagged(raw) {
+        if let Some(val) = get_value(raw) {
+            return val.as_float().unwrap_or(0.0);
+        }
+        return 0.0;
+    }
+    handle_or_int as f64
+}
+
 /// Compute deep sizeof for a RuntimeValue handle (objects, arrays, etc.)
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_sizeof_handle(handle: u64) -> i64 {
@@ -3497,6 +3527,32 @@ pub extern "C" fn jit_assert_eq(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
                 false
             }
         }
+        (0, 2) => {
+            if let Some(rs) = get_string_val(r_val) {
+                if adesh_runtime::is_handle_tagged(l_val) {
+                    get_value(l_val).is_some_and(|lv| value_to_simple_string(&lv) == rs)
+                } else if let Some(ls) = get_string_val(l_val) {
+                    ls == rs
+                } else {
+                    (l_val as i64).to_string() == rs
+                }
+            } else {
+                false
+            }
+        }
+        (2, 0) => {
+            if let Some(ls) = get_string_val(l_val) {
+                if adesh_runtime::is_handle_tagged(r_val) {
+                    get_value(r_val).is_some_and(|rv| value_to_simple_string(&rv) == ls)
+                } else if let Some(rs) = get_string_val(r_val) {
+                    ls == rs
+                } else {
+                    (r_val as i64).to_string() == ls
+                }
+            } else {
+                false
+            }
+        }
         _ => {
             let ls = get_string_val_typed(l_val, l_tag);
             let rs = get_string_val_typed(r_val, r_tag);
@@ -3592,6 +3648,32 @@ pub extern "C" fn jit_assert_ne(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
                     value_to_simple_string(&rv) == s
                 } else {
                     false
+                }
+            } else {
+                false
+            }
+        }
+        (0, 2) => {
+            if let Some(rs) = get_string_val(r_val) {
+                if adesh_runtime::is_handle_tagged(l_val) {
+                    get_value(l_val).is_some_and(|lv| value_to_simple_string(&lv) == rs)
+                } else if let Some(ls) = get_string_val(l_val) {
+                    ls == rs
+                } else {
+                    (l_val as i64).to_string() == rs
+                }
+            } else {
+                false
+            }
+        }
+        (2, 0) => {
+            if let Some(ls) = get_string_val(l_val) {
+                if adesh_runtime::is_handle_tagged(r_val) {
+                    get_value(r_val).is_some_and(|rv| value_to_simple_string(&rv) == ls)
+                } else if let Some(rs) = get_string_val(r_val) {
+                    ls == rs
+                } else {
+                    (r_val as i64).to_string() == ls
                 }
             } else {
                 false
@@ -5027,6 +5109,9 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_call_closure", jit_call_closure as *const u8),
         ("jit_typeof", jit_typeof as *const u8),
         ("jit_sizeof_handle", jit_sizeof_handle as *const u8),
+        ("jit_int_typeof", jit_int_typeof as *const u8),
+        ("jit_int_sizeof", jit_int_sizeof as *const u8),
+        ("jit_unbox_f64", jit_unbox_f64 as *const u8),
         ("jit_wrap_i64", jit_wrap_i64 as *const u8),
         ("jit_wrap_i8", jit_wrap_i8 as *const u8),
         ("jit_wrap_i16", jit_wrap_i16 as *const u8),
