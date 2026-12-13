@@ -1217,6 +1217,16 @@ pub unsafe extern "C" fn aot_array_to_fixed_raw(
     aot_store_value(res)
 }
 
+pub unsafe extern "C" fn aot_array_to_raw(arr_handle: u64, type_handle_or_ptr: u64) -> u64 {
+    let arr = unpack_aot_arg(arr_handle);
+    let type_str = get_string_val(type_handle_or_ptr).unwrap_or_else(|| "any".to_string());
+    let res = crate::backends::common::builtins::objects::runtime_array_to_raw(&[
+        arr,
+        RuntimeValue::String(type_str),
+    ]);
+    aot_store_value(res)
+}
+
 // Method calls and array operations
 pub unsafe extern "C" fn aot_call_method(
     obj_handle: u64,
@@ -1302,6 +1312,23 @@ pub unsafe extern "C" fn aot_call_method(
         )
         && aot_update_value(obj_handle, res.clone())
     {
+        if method_name == "pop" {
+            let popped = match &method_args[0] {
+                RuntimeValue::Array(arr) | RuntimeValue::DynArray { data: arr, .. } => {
+                    if let Some(idx_val) = method_args.get(2).and_then(|v| v.as_int()) {
+                        if idx_val >= 0 && (idx_val as usize) < arr.len() {
+                            arr[idx_val as usize].clone()
+                        } else {
+                            RuntimeValue::Null
+                        }
+                    } else {
+                        arr.last().cloned().unwrap_or(RuntimeValue::Null)
+                    }
+                }
+                _ => RuntimeValue::Null,
+            };
+            return aot_store_value(popped);
+        }
         return obj_handle;
     }
     aot_store_value(res)

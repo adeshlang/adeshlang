@@ -609,6 +609,23 @@ impl NativeJitCompiler {
                         builder.def_var(v_i64, i64_val);
                     }
                 }
+
+                // Constructors and methods name the receiver parameter `this` in LIR,
+                // while class bodies often access it via `self`. Alias `self` to `this`
+                // when `self` is not a separate explicit parameter.
+                if param_name == "this" && !func.params.iter().any(|(n, _)| n == "self") {
+                    var_namespace.insert("self".to_string(), param_value);
+                    var_types.insert("self".to_string(), aot_type.clone());
+                    if let Some(&(v_i64, v_f64)) = cranelift_vars.get("self") {
+                        if matches!(aot_type, AotValueType::F64 | AotValueType::F32) {
+                            let f64_val = Self::to_f64(&mut builder, param_value);
+                            builder.def_var(v_f64, f64_val);
+                        } else {
+                            let i64_val = Self::to_i64_unsigned(&mut builder, param_value);
+                            builder.def_var(v_i64, i64_val);
+                        }
+                    }
+                }
             }
 
             // Compile all blocks

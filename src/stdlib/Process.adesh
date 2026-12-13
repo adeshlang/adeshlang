@@ -93,6 +93,7 @@ export class ProcessHandle {
     let _id;
     let _pid;
 
+    // `id` is an opaque runtime handle; `pid` is the OS process identifier.
     ProcessHandle(id, pid) {
         self._id = id;
         self._pid = pid;

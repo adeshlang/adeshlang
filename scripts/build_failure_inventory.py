@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a clustered three-engine failure inventory from the full audit.
+"""Build a clustered active-backend failure inventory from the full audit.
 
 Re-executes every EXIT_MISMATCH / STDOUT_MISMATCH / BACKEND_IDENTITY_FAILURE /
 TIMEOUT record with full stdout/stderr capture, then clusters by normalized
@@ -20,7 +20,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from three_engine_diff import ENGINES, classify, find_adesh_bin, strip_ansi
+from backend_diff import ENGINES, classify, find_adesh_bin, strip_ansi
 from full_example_audit import run_one_with_input
 
 _PATH_RE = re.compile(r"(/[^\s:]+)+\.adesh")
@@ -99,10 +99,10 @@ def main() -> int:
         status = classify(eng_res)
         outs = {e["engine"]: strip_ansi(e.get("stdout") or "") for e in eng_res}
         errs = {e["engine"]: normalize_diag(e.get("stderr") or "") for e in eng_res}
-        # Divergence key: status + cranelift/adesh stderr head + stdout len pattern
+        # Divergence key: status + active-engine stderr heads + stdout lengths.
         sig_parts = [status]
-        for eng in ("interpreter", "cranelift-njit", "adesh-njit"):
-            e = next(x for x in eng_res if x["engine"] == eng)
+        for e in eng_res:
+            eng = e["engine"]
             sig_parts.append(
                 f"{eng}:exit={e.get('exit_code')}:id={e.get('identity_ok')}:"
                 f"t={e.get('timeout')}:{errs[eng][:160]}"

@@ -11,18 +11,28 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener as StdTcpListener, TcpStream as StdTcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 static NEXT_SOCKET_ID: AtomicU64 = AtomicU64::new(1);
 
-pub static TCP_STREAMS: Lazy<Mutex<HashMap<u64, Arc<Mutex<Option<StdTcpStream>>>>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
-static TCP_LISTENERS: Lazy<Mutex<HashMap<u64, Arc<Mutex<Option<StdTcpListener>>>>>> =
+pub static TCP_STREAMS: Lazy<Mutex<HashMap<u64, Weak<Mutex<Option<StdTcpStream>>>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 pub fn allocate_socket_id() -> u64 {
-    NEXT_SOCKET_ID.fetch_add(1, Ordering::SeqCst)
+    try_allocate_socket_id().unwrap_or(0)
+}
+
+fn allocate_socket_id_from(counter: &AtomicU64) -> Option<u64> {
+    counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(1)
+        })
+        .ok()
+}
+
+pub(crate) fn try_allocate_socket_id() -> Option<u64> {
+    allocate_socket_id_from(&NEXT_SOCKET_ID)
 }
 
 pub fn clone_tcp_stream(id: u64) -> Result<StdTcpStream, String> {
@@ -31,7 +41,11 @@ pub fn clone_tcp_stream(id: u64) -> Result<StdTcpStream, String> {
         .map_err(|_| "TCP registry lock poisoned".to_string())?;
     let stream_arc = registry
         .get(&id)
+        .and_then(Weak::upgrade)
         .ok_or_else(|| format!("TcpStream with id {id} not found or closed"))?;
+    // Do not hold the registry lock while locking the stream. Close paths
+    // take the stream lock first, so releasing here prevents lock inversion.
+    drop(registry);
     let guard = stream_arc
         .lock()
         .map_err(|_| "TcpStream lock poisoned".to_string())?;
@@ -41,6 +55,15 @@ pub fn clone_tcp_stream(id: u64) -> Result<StdTcpStream, String> {
     stream
         .try_clone()
         .map_err(|e| format!("Failed to clone TcpStream: {e}"))
+}
+
+fn register_tcp_stream(id: u64, stream: &Arc<Mutex<Option<StdTcpStream>>>) {
+    if let Ok(mut registry) = TCP_STREAMS.lock() {
+        // IDs are monotonic and never reused; prune dead weak entries to keep
+        // this lookup index bounded by currently live TCP streams.
+        registry.retain(|_, entry| entry.strong_count() != 0);
+        registry.insert(id, Arc::downgrade(stream));
+    }
 }
 
 pub struct TcpStreamHandle {
@@ -107,12 +130,17 @@ pub fn tcp_connect(host_or_ip: &str, port: u16) -> Result<Value, Value> {
         }
     };
 
-    let id = allocate_socket_id();
+    let Some(id) = try_allocate_socket_id() else {
+        return Err(make_net_error(
+            NetworkErrorKind::ResourceLimitExceeded,
+            "TCP socket identifier space exhausted".to_string(),
+            Some("connect"),
+            Some(&addr_str),
+        ));
+    };
     let stream_arc = Arc::new(Mutex::new(Some(stream)));
 
-    if let Ok(mut registry) = TCP_STREAMS.lock() {
-        registry.insert(id, stream_arc.clone());
-    }
+    register_tcp_stream(id, &stream_arc);
 
     Ok(build_tcp_stream_value(id, stream_arc))
 }
@@ -133,12 +161,15 @@ pub fn tcp_listen(host_or_ip: &str, port: u16) -> Result<Value, Value> {
         )
     })?;
 
-    let id = allocate_socket_id();
+    let Some(id) = try_allocate_socket_id() else {
+        return Err(make_net_error(
+            NetworkErrorKind::ResourceLimitExceeded,
+            "TCP listener identifier space exhausted".to_string(),
+            Some("listen"),
+            Some(&addr_str),
+        ));
+    };
     let listener_arc = Arc::new(Mutex::new(Some(listener)));
-
-    if let Ok(mut registry) = TCP_LISTENERS.lock() {
-        registry.insert(id, listener_arc.clone());
-    }
 
     Ok(build_tcp_listener_value(id, listener_arc))
 }
@@ -567,11 +598,11 @@ pub fn build_tcp_listener_value(
 
             match listener.accept() {
                 Ok((stream, _addr)) => {
-                    let stream_id = allocate_socket_id();
+                    let Some(stream_id) = try_allocate_socket_id() else {
+                        return Err("TCP socket identifier space exhausted".to_string());
+                    };
                     let stream_arc = Arc::new(Mutex::new(Some(stream)));
-                    if let Ok(mut registry) = TCP_STREAMS.lock() {
-                        registry.insert(stream_id, stream_arc.clone());
-                    }
+                    register_tcp_stream(stream_id, &stream_arc);
                     let stream_val = build_tcp_stream_value(stream_id, stream_arc);
                     Ok(stream_val)
                 }
@@ -601,12 +632,53 @@ pub fn build_tcp_listener_value(
         Value::Function(crate::parsing::ast::NativeFn(Arc::new(move |_, _| {
             let mut guard = l3.lock().map_err(|_| "Mutex poison".to_string())?;
             guard.take();
-            if let Ok(mut registry) = TCP_LISTENERS.lock() {
-                registry.remove(&id);
-            }
             Ok(Value::Bool(true))
         }))),
     );
 
     Value::Object(Arc::new(map))
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn dropping_tcp_value_releases_registry_ownership() {
+        let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind local listener");
+        let address = listener.local_addr().expect("listener address");
+        let client = StdTcpStream::connect(address).expect("connect local stream");
+        let (_server, _) = listener.accept().expect("accept local stream");
+
+        let id = allocate_socket_id();
+        let stream = Arc::new(Mutex::new(Some(client)));
+        register_tcp_stream(id, &stream);
+        let value = build_tcp_stream_value(id, stream.clone());
+        drop(stream);
+
+        let cloned = clone_tcp_stream(id).expect("live value should remain accessible");
+        drop(cloned);
+        drop(value);
+
+        assert!(clone_tcp_stream(id).is_err(), "dropped value must expire");
+    }
+
+    #[test]
+    fn dropping_tcp_listener_value_releases_bound_port() {
+        let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind local listener");
+        let address = listener.local_addr().expect("listener address");
+        let listener = Arc::new(Mutex::new(Some(listener)));
+        let value = build_tcp_listener_value(allocate_socket_id(), listener.clone());
+        drop(listener);
+        drop(value);
+
+        StdTcpListener::bind(address).expect("dropped listener should release its port");
+    }
+
+    #[test]
+    fn socket_identifier_allocator_does_not_wrap() {
+        let counter = AtomicU64::new(u64::MAX);
+        assert_eq!(allocate_socket_id_from(&counter), None);
+        assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+    }
 }

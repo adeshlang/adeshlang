@@ -5,7 +5,7 @@ Traverses `examples/` recursively (not relying solely on the pre-generated
 manifest), cross-checks classifications against
 `docs/three-engine-audit/examples_inventory.json`, executes every eligible
 STANDALONE, MULTI_FILE (via entry file), and INTERACTIVE (via controlled stdin)
-program independently on Interpreter, Cranelift Native JIT, and Adesh Native JIT,
+program independently on the Interpreter and Adesh Native JIT,
 and produces:
   - docs/three-engine-audit/full_audit_summary.json
   - docs/three-engine-audit/FULL_AUDIT_REPORT.md
@@ -23,7 +23,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from three_engine_diff import ENGINES, IDENTITY, classify, find_adesh_bin, strip_ansi
+from backend_diff import ENGINES, IDENTITY, classify, find_adesh_bin, strip_ansi
 
 NON_EXEC_REASONS = {
     "MODULE": "Importable library module consumed by other examples/programs",

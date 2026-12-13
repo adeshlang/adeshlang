@@ -38,6 +38,8 @@ fn is_copy_type(ty: &HirType) -> bool {
         | HirType::F64 => true,
         // Simd vectors are Copy (fixed-size, bitwise-copyable)
         HirType::Simd(..) => true,
+        // ARC handles (`share`, `strong`, `weak`) are reference-counted, not moved on assignment
+        HirType::Shared(_) | HirType::Weak(_) => true,
         // Everything else is non-Copy (moved on assignment)
         _ => false,
     }
@@ -90,6 +92,8 @@ pub struct OwnershipContext {
     scope_depth: usize,
     /// Variables that need explicit ARC (shared ownership)
     needs_arc: HashSet<String>,
+    /// Variables holding ARC-managed references (`share`, `strong`, `weak`, `upgrade()`)
+    arc_vars: HashSet<String>,
     /// Variables that escape their scope (need heap allocation)
     escaping_vars: HashSet<String>,
 }
@@ -101,6 +105,7 @@ impl OwnershipContext {
             active_borrows: Vec::new(),
             scope_depth: 0,
             needs_arc: HashSet::new(),
+            arc_vars: HashSet::new(),
             escaping_vars: HashSet::new(),
         }
     }
@@ -705,14 +710,27 @@ fn check_stmt_moves(stmt: &HirStmt, ctx: &mut OwnershipContext, errors: &mut Vec
             // Register new variable as owned
             ctx.register_owned(name.clone());
 
+            let is_arc_var = ty
+                .as_ref()
+                .is_some_and(|t| matches!(t, HirType::Shared(_) | HirType::Weak(_)))
+                || init.as_ref().is_some_and(|e| match e {
+                    HirExpr::Share(_) | HirExpr::Downgrade(_) => true,
+                    HirExpr::MethodCall(_, m, _) if m == "upgrade" => true,
+                    HirExpr::LoadVar(src) => ctx.arc_vars.contains(src),
+                    _ => false,
+                });
+            if is_arc_var {
+                ctx.arc_vars.insert(name.clone());
+            }
+
             // Check initializer for use of moved variables
             if let Some(expr) = init {
                 check_expr_moves(expr, ctx, errors);
 
                 // If init is a LoadVar, it's a move — but ONLY for non-Copy types.
-                // Copy types (numbers, bools, chars, SIMD) are bitwise-copied, not moved.
+                // Copy types (numbers, bools, chars, SIMD) and ARC handles are not moved.
                 if let HirExpr::LoadVar(src) = expr {
-                    if should_move_on_use(ty.as_ref()) {
+                    if !ctx.arc_vars.contains(src) && should_move_on_use(ty.as_ref()) {
                         if let Err(e) = ctx.move_variable(src, 0) {
                             errors.push(e);
                         }
@@ -738,11 +756,13 @@ fn check_stmt_moves(stmt: &HirStmt, ctx: &mut OwnershipContext, errors: &mut Vec
             // Check RHS for moved variable usage
             check_expr_moves(value, ctx, errors);
 
-            // If this is a move assignment, mark source as moved
+            // If this is a move assignment, mark source as moved (unless it's an ARC handle)
             if *is_move {
                 if let HirExpr::LoadVar(src) = value {
-                    if let Err(e) = ctx.move_variable(src, 0) {
-                        errors.push(e);
+                    if !ctx.arc_vars.contains(src) {
+                        if let Err(e) = ctx.move_variable(src, 0) {
+                            errors.push(e);
+                        }
                     }
                 }
             }

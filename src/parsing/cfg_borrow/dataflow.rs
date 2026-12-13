@@ -38,6 +38,8 @@ pub struct CfgBorrowChecker {
     errors: Vec<CfgBorrowError>,
     /// Variables known to hold non-Copy owned values (String, Array, Struct, Class, Alloc, etc.)
     non_copy_vars: HashSet<String>,
+    /// Variables holding ARC-managed references (`share`, `strong`, `weak`, `upgrade()`).
+    arc_vars: HashSet<String>,
 }
 
 impl CfgBorrowChecker {
@@ -45,6 +47,7 @@ impl CfgBorrowChecker {
         Self {
             errors: Vec::new(),
             non_copy_vars: HashSet::default(),
+            arc_vars: HashSet::default(),
         }
     }
 
@@ -67,6 +70,7 @@ impl CfgBorrowChecker {
         // Step 2: Compute reachability, reads, redefinitions, borrower bindings, and non-Copy vars.
         let reach = Reachability::compute(cfg);
         self.non_copy_vars = collect_non_copy_vars(cfg, &reach.rpo);
+        self.arc_vars = collect_arc_vars(cfg, &reach.rpo);
         let reads_map = find_reads_in_cfg(cfg);
         let redefs_map = find_redefs_in_cfg(cfg);
 
@@ -347,7 +351,9 @@ impl CfgBorrowChecker {
                 }
                 self.process_expr(value, state, span);
                 if let HirExpr::LoadVar(src) = value {
-                    if *is_move || self.non_copy_vars.contains(src) {
+                    if !self.arc_vars.contains(src)
+                        && (*is_move || self.non_copy_vars.contains(src))
+                    {
                         self.process_move(src, state, span);
                     }
                 }
@@ -1195,6 +1201,37 @@ fn collect_non_copy_vars(cfg: &ControlFlowGraph, rpo: &[BlockId]) -> HashSet<Str
         }
     }
     non_copy
+}
+
+fn collect_arc_vars(cfg: &ControlFlowGraph, rpo: &[BlockId]) -> HashSet<String> {
+    let mut arc_vars = HashSet::new();
+    for _pass in 0..2 {
+        let prev_len = arc_vars.len();
+        for &block_id in rpo {
+            if let Some(block) = cfg.get_block(block_id) {
+                for stmt in &block.statements {
+                    if let HirStmt::Let { name, ty, init, .. } = stmt {
+                        let ty_arc = ty
+                            .as_ref()
+                            .is_some_and(|t| matches!(t, HirType::Shared(_) | HirType::Weak(_)));
+                        let init_arc = init.as_ref().is_some_and(|e| match e {
+                            HirExpr::Share(_) | HirExpr::Downgrade(_) => true,
+                            HirExpr::MethodCall(_, m, _) if m == "upgrade" => true,
+                            HirExpr::LoadVar(src) => arc_vars.contains(src),
+                            _ => false,
+                        });
+                        if ty_arc || init_arc {
+                            arc_vars.insert(name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if arc_vars.len() == prev_len {
+            break;
+        }
+    }
+    arc_vars
 }
 
 fn find_redefs_in_cfg(cfg: &ControlFlowGraph) -> HashMap<String, HashSet<(BlockId, usize)>> {

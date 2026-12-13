@@ -466,6 +466,18 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_make_array as *const u8,
         );
         symbols.insert(
+            "aot_array_to_fixed".to_string(),
+            crate::backends::aot::runtime_bridge::aot_array_to_fixed as *const u8,
+        );
+        symbols.insert(
+            "aot_array_to_fixed_raw".to_string(),
+            crate::backends::aot::runtime_bridge::aot_array_to_fixed_raw as *const u8,
+        );
+        symbols.insert(
+            "aot_array_to_raw".to_string(),
+            crate::backends::aot::runtime_bridge::aot_array_to_raw as *const u8,
+        );
+        symbols.insert(
             "aot_string_concat".to_string(),
             crate::backends::aot::runtime_bridge::aot_string_concat as *const u8,
         );

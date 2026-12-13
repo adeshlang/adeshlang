@@ -1161,6 +1161,9 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     if let Some(v) = aot_get_value(raw) {
         return v;
     }
+    if let Some(v) = arc_get_runtime_value(raw) {
+        return v;
+    }
     if is_handle_tagged(raw) {
         if !is_adesh_runtime_handle(raw) {
             let ext = EXTERNAL_VALUE_RESOLVER.load(Ordering::Acquire);
@@ -1819,6 +1822,9 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
         };
         let value = unpack_aot_arg(val_handle);
 
+        if arc_set_object_field(obj_handle, &field_name, &value) {
+            return obj_handle;
+        }
         match aot_get_value(obj_handle) {
             Some(RuntimeValue::Object(mut obj)) => {
                 obj.insert(field_name, value);
@@ -1846,6 +1852,9 @@ pub extern "C" fn aot_set_field_str(
         };
         let value = unpack_aot_arg(val_handle);
 
+        if arc_set_object_field(obj_handle, &field_name, &value) {
+            return obj_handle;
+        }
         match aot_get_value(obj_handle) {
             Some(RuntimeValue::Object(mut obj)) => {
                 obj.insert(field_name, value);
@@ -1868,7 +1877,9 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
             Err(_) => return aot_store_value(RuntimeValue::Null),
         };
 
-        let resolved = aot_get_value(obj_handle).unwrap_or(RuntimeValue::Null);
+        let resolved = aot_get_value(obj_handle)
+            .or_else(|| arc_get_runtime_value(obj_handle))
+            .unwrap_or(RuntimeValue::Null);
         match resolved {
             RuntimeValue::Object(obj) => {
                 let val = obj.get(field_name).cloned().unwrap_or(RuntimeValue::Null);
@@ -1956,7 +1967,9 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
             },
         };
 
-        let resolved = aot_get_value(obj_handle).unwrap_or(RuntimeValue::Null);
+        let resolved = aot_get_value(obj_handle)
+            .or_else(|| arc_get_runtime_value(obj_handle))
+            .unwrap_or(RuntimeValue::Null);
         match resolved {
             RuntimeValue::Object(obj) => {
                 let val = obj.get(&field_name).cloned().unwrap_or(RuntimeValue::Null);
@@ -3268,7 +3281,37 @@ struct ArcControlBlock {
 
 static ARC_MAP: RuntimeMutex<BTreeMap<u64, Arc<ArcControlBlock>>> =
     RuntimeMutex::new(BTreeMap::new());
-static ARC_COUNTER: AtomicU64 = AtomicU64::new(1000);
+static ARC_COUNTER: AtomicU64 = AtomicU64::new(0x8000_0000_0000_0001);
+
+#[inline]
+fn is_arc_handle(handle: u64) -> bool {
+    (handle & HANDLE_TAG_MASK) == 0x8000_0000_0000_0000
+}
+
+pub(crate) fn arc_get_runtime_value(handle: u64) -> Option<RuntimeValue> {
+    if !is_arc_handle(handle) {
+        return None;
+    }
+    let block = get_arc_map().get(&handle).cloned()?;
+    let guard = block.value.lock();
+    guard.clone()
+}
+
+fn arc_set_object_field(handle: u64, field: &str, value: &RuntimeValue) -> bool {
+    if !is_arc_handle(handle) {
+        return false;
+    }
+    let Some(block) = get_arc_map().get(&handle).cloned() else {
+        return false;
+    };
+    let mut guard = block.value.lock();
+    if let Some(RuntimeValue::Object(obj)) = guard.as_mut() {
+        obj.insert(field.to_string(), value.clone());
+        true
+    } else {
+        false
+    }
+}
 
 fn get_arc_map() -> RuntimeMutexGuard<'static, BTreeMap<u64, Arc<ArcControlBlock>>> {
     ARC_MAP.lock()

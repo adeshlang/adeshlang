@@ -18,8 +18,7 @@
 //! These tests execute the real CLI binary per backend and assert stdout
 //! parity and exit codes — no library-internal shortcuts.
 //!
-//! Cranelift native JIT PLT support is x86-64-only, so these tests do not
-//! compile on Apple Silicon until that backend support is implemented.
+//! The tested native code path currently targets x86-64.
 #![cfg(target_arch = "x86_64")]
 
 use std::path::{Path, PathBuf};

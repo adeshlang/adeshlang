@@ -522,7 +522,8 @@ pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {
     let RuntimeValue::String(target) = get_runtime_value_or_cstr(class) else {
         return 0;
     };
-    let mut current = match crate::aot_get_value(obj) {
+    let mut current = match crate::aot_get_value(obj).or_else(|| crate::arc_get_runtime_value(obj))
+    {
         Some(RuntimeValue::Object(map)) => match map.get(crate::CLASS_TAG_KEY) {
             Some(RuntimeValue::String(tag)) => Some(tag.clone()),
             _ => None,

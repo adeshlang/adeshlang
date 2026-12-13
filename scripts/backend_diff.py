@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Differential runner for Interpreter / Cranelift Native JIT / Adesh Native JIT.
+"""Differential runner for the Interpreter and Adesh Native JIT.
 
 Usage:
-  python3 scripts/three_engine_diff.py path/to/example.adesh
-  python3 scripts/three_engine_diff.py --inventory docs/three-engine-audit/examples_inventory.json
+  python3 scripts/backend_diff.py path/to/example.adesh
+  python3 scripts/backend_diff.py --inventory docs/three-engine-audit/examples_inventory.json
 
 Records requested backend, engine identity line, exit code, stdout/stderr, and
 duration. A missing `[engine]` identity marker for JIT backends is a failure
@@ -22,12 +22,10 @@ from pathlib import Path
 
 ENGINES = (
     ("interpreter", ["run", "--backend=interpreter", "--quiet"]),
-    ("cranelift-njit", ["run", "--backend=njit", "--jit-backend=cranelift", "--quiet"]),
     ("adesh-njit", ["run", "--adesh-njit", "--quiet"]),
 )
 
 IDENTITY = {
-    "cranelift-njit": "[engine] Cranelift Native JIT",
     "adesh-njit": "[engine] Adesh Native JIT",
 }
 

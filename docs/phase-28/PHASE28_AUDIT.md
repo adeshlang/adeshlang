@@ -24,7 +24,7 @@ The requested `src/memory/` exists, but substantial memory infrastructure also l
 | Allocators | `src/utils/memory.rs`; `src/memory/allocators/mod.rs`; `crates/adesh-runtime/src/allocator/{mod,arena,pool,system}.rs`; `crates/adesh-runtime/src/allocator_v2.rs`; `src/backends/aot/memory/` |
 | FFI/runtime ABI | `crates/adesh-runtime/src/{abi,abi_v1,native_abi,lib}.rs`; `crates/adesh-codegen/src/abi/`; `crates/adesh-object/src/abi.rs`; `linker/src/abi/` |
 | CLI stats | `src/cli/memory_stats.rs`; `src/execution/runtime_core/interpreter/memory_stats.rs`; CLI parsing/dispatch in `src/cli/` |
-| Existing tests/examples/docs | `tests/ownership.rs`, `tests/borrow/`, `tests/memory/`, `tests/memory_safety/`, `tests/production*_memory_safety_tests.rs`, `tests/native_phase19_memory_lifetime_test.rs`, `tests/native_phase19_win64_seh_test.rs`, `tests/three_engine_*`; `examples/memory*`, `examples/ownership/`, `examples/arc/`; `docs/memory-safety-guide.md`, `docs/memory/memory_management_research.md`, `docs/ARCHITECTURE_AND_DESIGN.md`, `docs/backends-guide.md`, `linker/docs/architecture.md` |
+| Existing tests/examples/docs | `tests/ownership.rs`, `tests/borrow/`, `tests/memory/`, `tests/memory_safety/`, `tests/production*_memory_safety_tests.rs`, `tests/native_phase19_memory_lifetime_test.rs`, `tests/native_phase19_win64_seh_test.rs`, `tests/backend_parity_test.rs`; `examples/memory*`, `examples/ownership/`, `examples/arc/`; `docs/memory-safety-guide.md`, `docs/memory/memory_management_research.md`, `docs/ARCHITECTURE_AND_DESIGN.md`, `docs/backends-guide.md`, `linker/docs/architecture.md` |
 
 ## Implemented functionality (bounded claims)
 
@@ -49,7 +49,7 @@ The requested `src/memory/` exists, but substantial memory infrastructure also l
 - **Arena semantics:** raw bump/arena allocation and bulk reset exist. Reset cannot run arbitrary language destructors for objects allocated into raw regions; lifetime/escape exclusion must be proven by compiler or API contract.
 - **Instrumentation:** counters and CLI memory stats exist, but no unified optional per-allocation source/type/category profiler or fragmentation estimator was found.
 - **Resource RAII:** Rust runtime types naturally use `Drop`, and language examples use scope/defer patterns. A complete language-level owned/borrowed/shared OS-handle abstraction spanning files, sockets, processes, threads, mappings and FFI was not located.
-- **Engine parity:** three-engine tests exist for interpreter, Cranelift NJIT and Adesh NJIT. AOT has its own bridge and tests, but the requested full lifecycle matrix with destruction order/resource cleanup for all four is not evidenced.
+- **Engine parity:** the retired Cranelift NJIT-specific cases were removed from the active tests; retained parity coverage compares interpreter and Adesh NJIT. AOT has its own bridge and tests, but the requested full lifecycle matrix with destruction order/resource cleanup across active engines is not evidenced.
 
 ## Missing or unverified functionality
 
@@ -138,9 +138,19 @@ This stage used repository source inspection, `git` history/state, tracked sourc
 
 ## Post-audit implementation note
 
+### Interpreter socket ownership
+
+Follow-up inspection found the TCP stream, TCP listener and UDP registries retained strong `Arc` references. That could keep OS sockets alive after the language value was gone. TCP stream lookup is needed by TLS, so its registry now stores weak references and prunes expired entries; TLS calls the shared lookup helper and validates the runtime type tag. Listener and UDP registries had no lookup consumers and were removed. TCP/UDP now share a checked monotonic ID allocator that retires on overflow. Focused local-port lifecycle, ID overflow and TLS type-validation regressions passed. See `PHASE28_RESOURCE_MANAGEMENT.md` for exact semantics and remaining gaps.
+
+The AOT/native process-table inspection found that high-level process operations used OS PIDs as language handles. This was changed to opaque monotonic high-level IDs, separate from the returned PID and from the low-level `sys_spawn`/`sys_wait` ABI. Handle overflow fails closed and attempts to terminate and reap a just-spawned child. Focused process-handle and overflow tests passed. Explicit wait is still required after kill; dropping a language wrapper does not yet release the global child table entry. File descriptors are removed on close, with in-flight operations retaining a safe `Arc` lease; descriptor overflow and shutdown cleanup policies remain open.
+
+After the local engine-test cleanup, the full library unit suite passed with 902 passed and 1 ignored. The standalone `adesh-runtime` crate passed all tests serially after process-handle changes (149 unit tests plus its integration targets). A default-parallel run once had a Windows `STATUS_INVALID_HANDLE` exit in the web-protocol integration target; a subsequent stress test also flaked when another Cargo suite ran concurrently, then passed in isolation and in the full serial run. The cause is not established; runtime stress outcomes should be reviewed without concurrent test-suite execution.
+
+Cross-engine testing remains incomplete. The phase 22 differential parity suite passed four tests before `parity_capability_diagnostics` stalled. The case reproduced in isolation; a bounded direct CLI reproduction of its WASM build timed out after 30 seconds with only an unused-import warning. The test process was stopped after the reproduction. Do not count this suite as passing.
+
 Subsequent Phase 28 work changed both JIT and AOT slab removal to retire a slot instead of wrapping its generation, and assigned separate domain bits to native JIT, runtime-crate and AOT handles. Six focused slab tests and five existing native memory-lifetime integration tests passed for those changes. Details are in [PHASE28_HANDLE_LIFECYCLE.md](PHASE28_HANDLE_LIFECYCLE.md). This update supersedes the audit's baseline observation that the checked-in slabs wrapped generations; it does not change the remaining gap analysis or imply Phase 28 certification.
 
-The runtime `OwnershipTracker` was also updated to keep its underlying owner state separate from active borrow indicators. This prevents borrow release from restoring a shared, moved or poisoned value to `Unique`, and makes immutable borrow count saturation fail closed. Six ownership integration tests now pass; the internal saturation test remains unrun because the library unit-test target compiles stale test-only references to removed/deprecated JIT variants. See [PHASE28_OWNERSHIP_MODEL.md](PHASE28_OWNERSHIP_MODEL.md).
+The runtime `OwnershipTracker` was also updated to keep its underlying owner state separate from active borrow indicators. This prevents borrow release from restoring a shared, moved or poisoned value to `Unique`, and makes immutable borrow count saturation fail closed. Six ownership integration tests and the internal saturation unit test have passed. See [PHASE28_OWNERSHIP_MODEL.md](PHASE28_OWNERSHIP_MODEL.md).
 
 The pointer-oriented `adesh-runtime::allocator::SystemAllocator` was changed to reject zero-byte allocation and to expose deallocation/reallocation as unsafe operations with exact-layout safety contracts. Three focused tests initially passed; the expanded allocator-family suite now passes 9/9, and runtime-crate Clippy passed with warnings denied. See [PHASE28_ALLOCATOR_DESIGN.md](PHASE28_ALLOCATOR_DESIGN.md). Obsolete architecture-guide references to a runtime GC were corrected; they were documentation errors, not evidence of a collector implementation.
 

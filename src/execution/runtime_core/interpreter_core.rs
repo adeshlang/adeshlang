@@ -11722,7 +11722,9 @@ impl Interpreter {
                         TokenKind::Minus => abi_sub(&lv, &rv).map_err(|e| e.message),
                         TokenKind::Star => abi_mul(&lv, &rv).map_err(|e| e.message),
                         TokenKind::Slash => abi_div(&lv, &rv).map_err(|e| e.message),
-                        TokenKind::Equal => Ok(Value::Bool(equals(&lv, &rv))),
+                        TokenKind::Equal | TokenKind::EqualEqual => {
+                            Ok(Value::Bool(equals(&lv, &rv)))
+                        }
                         TokenKind::BangEqual => Ok(Value::Bool(!equals(&lv, &rv))),
                         TokenKind::In => {
                             let check_in = |val: &Value, container: &Value| -> bool {
@@ -12393,6 +12395,7 @@ impl Interpreter {
                                 | "sort"
                                 | "reverse"
                                 | "set"
+                                | "set_index"
                         );
 
                     // If it's a bound method, call it directly
@@ -12525,6 +12528,34 @@ impl Interpreter {
                                         if is_mutating {
                                             self.write_back(env, loader, obj, res.clone())?;
                                         }
+                                        if is_array_or_collection && name == "pop" {
+                                            let popped = match &obj_val {
+                                                Value::Array(arr) => {
+                                                    if let Some(Value::Number(n)) = av.first() {
+                                                        let i = *n as usize;
+                                                        arr.get(i).cloned().unwrap_or(Value::Null)
+                                                    } else {
+                                                        arr.last().cloned().unwrap_or(Value::Null)
+                                                    }
+                                                }
+                                                Value::DynArray(da) => {
+                                                    if let Some(Value::Number(n)) = av.first() {
+                                                        let i = *n as usize;
+                                                        da.data
+                                                            .get(i)
+                                                            .cloned()
+                                                            .unwrap_or(Value::Null)
+                                                    } else {
+                                                        da.data
+                                                            .last()
+                                                            .cloned()
+                                                            .unwrap_or(Value::Null)
+                                                    }
+                                                }
+                                                _ => Value::Null,
+                                            };
+                                            return Ok(popped);
+                                        }
                                         return Ok(res);
                                     }
                                 }
@@ -12603,9 +12634,32 @@ impl Interpreter {
                                     | "sort"
                                     | "reverse"
                                     | "set"
+                                    | "set_index"
                             );
                         if is_mutating {
                             self.write_back(env, loader, obj, res.clone())?;
+                        }
+                        if is_array_or_collection && method_name == "pop" {
+                            let popped = match &obj_val {
+                                Value::Array(arr) => {
+                                    if let Some(Value::Number(n)) = av.first() {
+                                        let i = *n as usize;
+                                        arr.get(i).cloned().unwrap_or(Value::Null)
+                                    } else {
+                                        arr.last().cloned().unwrap_or(Value::Null)
+                                    }
+                                }
+                                Value::DynArray(da) => {
+                                    if let Some(Value::Number(n)) = av.first() {
+                                        let i = *n as usize;
+                                        da.data.get(i).cloned().unwrap_or(Value::Null)
+                                    } else {
+                                        da.data.last().cloned().unwrap_or(Value::Null)
+                                    }
+                                }
+                                _ => Value::Null,
+                            };
+                            return Ok(popped);
                         }
                         return Ok(res);
                     }

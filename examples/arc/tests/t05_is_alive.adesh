@@ -1,20 +1,20 @@
-// examples/arc/tests/t05_is_alive.adesh
+﻿// examples/arc/tests/t05_is_alive.adesh
 // T05 – is_alive(): true while any strong ref exists, false after all drop
 
 
+fn _t05_check(cond, msg) {
+    if (cond) {
+        print("  ✓ PASS:", msg);
+        return 1;
+    } else {
+        print("  ✗ FAIL:", msg);
+        return 0;
+    }
+}
+
 export fn run() {
     let PASS = 0;
-    let FAIL = 0;
-
-    fn check(cond, msg) {
-        if (cond) {
-            print("  ✓ PASS:", msg);
-            PASS = PASS + 1;
-        } else {
-            print("  ✗ FAIL:", msg);
-            FAIL = FAIL + 1;
-        }
-    }
+    let TOTAL = 0;
 
 print("=== T05: is_alive() behaviour ===\n");
 
@@ -22,29 +22,30 @@ print("=== T05: is_alive() behaviour ===\n");
 share alive_obj = { tag: "alive" };
 weak wk = alive_obj;
 
-check(wk.is_alive() == true, "is_alive true while owner in scope");
+TOTAL = TOTAL + 1; PASS = PASS + _t05_check(wk.is_alive() == true, "is_alive true while owner in scope");
 
 // Case B – multiple weak refs, all see alive = true
 weak w2 = alive_obj;
 weak w3 = alive_obj;
-check(w2.is_alive() == true, "w2.is_alive true");
-check(w3.is_alive() == true, "w3.is_alive true");
+TOTAL = TOTAL + 1; PASS = PASS + _t05_check(w2.is_alive() == true, "w2.is_alive true");
+TOTAL = TOTAL + 1; PASS = PASS + _t05_check(w3.is_alive() == true, "w3.is_alive true");
 
 // Case C – adding/removing strong refs doesn't break is_alive for weaks
 {
-    strong tmp = alive_obj;
-    check(wk.is_alive() == true, "is_alive true while additional strong ref held");
+    strong _tmp = alive_obj;
+    TOTAL = TOTAL + 1; PASS = PASS + _t05_check(wk.is_alive() == true, "is_alive true while additional strong ref held");
 }
-check(wk.is_alive() == true, "is_alive still true after temp strong dropped (owner still in scope)");
+TOTAL = TOTAL + 1; PASS = PASS + _t05_check(wk.is_alive() == true, "is_alive still true after temp strong dropped (owner still in scope)");
 
 // Case D – is_alive on a weak obtained through upgrade
 let up = wk.upgrade();
 if (up != null) {
     weak from_upgrade = up;
-    check(from_upgrade.is_alive() == true,
+    TOTAL = TOTAL + 1; PASS = PASS + _t05_check(from_upgrade.is_alive() == true,
           "is_alive true on weak made from upgraded value");
 }
 
+let FAIL = TOTAL - PASS;
 print("\nPASS:", PASS, " FAIL:", FAIL);
 
     return { pass: PASS, fail: FAIL };

@@ -8608,6 +8608,101 @@ impl<'a> FunctionLoweringContext<'a> {
                     let src_ty = self.normalize_target_int_type(expr, self.infer_expr_type(expr));
                     let mut vreg =
                         self.widen_to_32_if_needed(vreg, src_ty.as_ref(), inferred_ty.as_ref());
+                    if !matches!(expr, HirExpr::Literal(HirLiteral::Null)) {
+                        let array_ty = match ty.as_ref() {
+                            Some(HirType::Array(elem, kind)) => Some((elem.as_ref(), kind)),
+                            _ => None,
+                        };
+                        if let Some((elem_ty, kind)) = array_ty {
+                            use crate::ir::hir::ArrayKind;
+                            let type_str = match elem_ty {
+                                HirType::I8 => "i8",
+                                HirType::I16 => "i16",
+                                HirType::I32 => "i32",
+                                HirType::I64 | HirType::Int => "i64",
+                                HirType::U8 => "u8",
+                                HirType::U16 => "u16",
+                                HirType::U32 => "u32",
+                                HirType::U64 => "u64",
+                                HirType::F32 => "f32",
+                                HirType::F64 | HirType::Float => "f64",
+                                HirType::Bool => "bool",
+                                HirType::String => "string",
+                                _ => "any",
+                            };
+                            match kind {
+                                ArrayKind::Fixed(n) => {
+                                    let type_reg =
+                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    let cap_reg = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            cap_reg,
+                                        )),
+                                        src: MachineOperand::Immediate(*n as i64),
+                                    });
+                                    self.emit_call_with_args(
+                                        "aot_array_to_fixed",
+                                        &[vreg, type_reg, cap_reg],
+                                    );
+                                    let conv = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            conv,
+                                        )),
+                                        src: MachineOperand::Register(MachineRegister::Physical(
+                                            self.return_reg(),
+                                        )),
+                                    });
+                                    vreg = conv;
+                                }
+                                ArrayKind::FixedRaw(n) => {
+                                    let type_reg =
+                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    let cap_reg = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            cap_reg,
+                                        )),
+                                        src: MachineOperand::Immediate(*n as i64),
+                                    });
+                                    self.emit_call_with_args(
+                                        "aot_array_to_fixed_raw",
+                                        &[vreg, type_reg, cap_reg],
+                                    );
+                                    let conv = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            conv,
+                                        )),
+                                        src: MachineOperand::Register(MachineRegister::Physical(
+                                            self.return_reg(),
+                                        )),
+                                    });
+                                    vreg = conv;
+                                }
+                                ArrayKind::Raw => {
+                                    let type_reg =
+                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    self.emit_call_with_args(
+                                        "aot_array_to_raw",
+                                        &[vreg, type_reg],
+                                    );
+                                    let conv = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            conv,
+                                        )),
+                                        src: MachineOperand::Register(MachineRegister::Physical(
+                                            self.return_reg(),
+                                        )),
+                                    });
+                                    vreg = conv;
+                                }
+                                ArrayKind::Dynamic => {}
+                            }
+                        }
+                    }
                     if matches!(inferred_ty, Some(HirType::Shared(_)))
                         && matches!(
                             expr,

@@ -2637,7 +2637,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
             match rv {
                 RuntimeValue::Object(obj) => {
                     let value = obj.get(&field).cloned().unwrap_or(RuntimeValue::Null);
-                    return store_value(value);
+                    return runtime_value_to_raw_or_handle(value);
                 }
                 _ => return store_value(RuntimeValue::Null),
             }
@@ -4535,8 +4535,15 @@ pub extern "C" fn jit_push(arr_handle: u64, val_handle: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_pop(arr_handle: u64) -> u64 {
     let arr = unpack_jit_arg(arr_handle);
+    let popped = match &arr {
+        RuntimeValue::Array(items) | RuntimeValue::DynArray { data: items, .. } => {
+            items.last().cloned().unwrap_or(RuntimeValue::Null)
+        }
+        _ => RuntimeValue::Null,
+    };
     let res = crate::backends::common::builtins::arrays::runtime_pop(&[arr]);
-    store_value(res)
+    update_value(arr_handle, res);
+    runtime_value_to_raw_or_handle(popped)
 }
 
 // ============================================================================
@@ -4752,6 +4759,7 @@ pub extern "C" fn jit_call_method(
             | "insert"
             | "remove"
             | "clear"
+            | "extend"
             | "set_index"
             | "array_to_dynamic"
             | "array_to_fixed"
@@ -4759,6 +4767,23 @@ pub extern "C" fn jit_call_method(
             | "array_to_raw"
     ) {
         update_value(obj_handle, res.clone());
+    }
+    if method_name == "pop" {
+        let popped = match &method_args[0] {
+            RuntimeValue::Array(arr) | RuntimeValue::DynArray { data: arr, .. } => {
+                if let Some(idx_val) = method_args.get(2).and_then(|v| v.as_int()) {
+                    if idx_val >= 0 && (idx_val as usize) < arr.len() {
+                        arr[idx_val as usize].clone()
+                    } else {
+                        RuntimeValue::Null
+                    }
+                } else {
+                    arr.last().cloned().unwrap_or(RuntimeValue::Null)
+                }
+            }
+            _ => RuntimeValue::Null,
+        };
+        return runtime_value_to_raw_or_handle(popped);
     }
     // `__call_method` results are tracked as handles by the LIR compiler.
     // Keep that ABI consistent for scalar and null results too, otherwise a
@@ -5168,6 +5193,7 @@ pub extern "C" fn jit_call_builtin(
             | "insert"
             | "remove"
             | "clear"
+            | "extend"
             | "set_index"
             | "array_to_dynamic"
             | "array_to_fixed"

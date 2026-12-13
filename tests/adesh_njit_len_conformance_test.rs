@@ -1,4 +1,4 @@
-//! Adesh Native JIT must match interpreter/Cranelift on `.len()` / `.length`
+//! Adesh Native JIT must match the interpreter on `.len()` / `.length`
 //! for strings and arrays (regression: method dispatch returned Float bits /
 //! zero for DynArray receivers).
 
@@ -49,14 +49,9 @@ fn main() {
     );
 
     let interp = run_backend(&["run", "--backend=interpreter", "--quiet"], f.path());
-    let cranelift = run_backend(
-        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
-        f.path(),
-    );
     let adesh_njit = run_backend(&["run", "--adesh-njit", "--quiet"], f.path());
 
     assert_eq!(interp, "2\n5\n3\n0\n9\n1 - 2 - 3");
-    assert_eq!(cranelift, interp, "cranelift diverged from interpreter");
     assert_eq!(adesh_njit, interp, "adesh-njit diverged from interpreter");
 }
 
@@ -77,13 +72,8 @@ fn main() {
     );
 
     let interp = run_backend(&["run", "--backend=interpreter", "--quiet"], f.path());
-    let cranelift = run_backend(
-        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
-        f.path(),
-    );
     let adesh_njit = run_backend(&["run", "--adesh-njit", "--quiet"], f.path());
     assert_eq!(interp, "3\n[1, 2, 3]\n5\n[1, 2, 3, 4, 5]");
-    assert_eq!(cranelift, interp, "cranelift push/extend diverged");
     assert_eq!(adesh_njit, interp, "adesh-njit push/extend diverged");
 }
 
@@ -103,13 +93,8 @@ fn main() {
     );
 
     let interp = run_backend(&["run", "--backend=interpreter", "--quiet"], f.path());
-    let cranelift = run_backend(
-        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
-        f.path(),
-    );
     let adesh_njit = run_backend(&["run", "--adesh-njit", "--quiet"], f.path());
     assert_eq!(interp, "[1, 99, 3, 4]\n[1, 99, 3, 4]");
-    assert_eq!(cranelift, interp, "cranelift index assign diverged");
     assert_eq!(adesh_njit, interp, "adesh-njit index assign diverged");
 }
 
@@ -126,12 +111,7 @@ fn main() {
 "#,
     );
     let interp = run_backend(&["run", "--backend=interpreter", "--quiet"], f.path());
-    let cranelift = run_backend(
-        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
-        f.path(),
-    );
     let adesh_njit = run_backend(&["run", "--adesh-njit", "--quiet"], f.path());
     assert_eq!(interp, "[10, 20]\n[20, 40, 60, 80, 100]\n160");
-    assert_eq!(cranelift, interp, "cranelift filter/map/reduce diverged");
     assert_eq!(adesh_njit, interp, "adesh-njit filter/map/reduce diverged");
 }

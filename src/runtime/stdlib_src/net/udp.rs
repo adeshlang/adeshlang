@@ -7,16 +7,8 @@ use super::errors::{NetworkErrorKind, make_net_error};
 use super::ip::IPAddress;
 use crate::parsing::ast::Value;
 use crate::utils::collections::FastMap;
-use once_cell::sync::Lazy;
-use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket as StdUdpSocket};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-
-static NEXT_UDP_ID: AtomicU64 = AtomicU64::new(1);
-
-static UDP_SOCKETS: Lazy<Mutex<HashMap<u64, Arc<Mutex<Option<StdUdpSocket>>>>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
 
 pub fn udp_bind(host_or_ip: &str, port: u16) -> Result<Value, Value> {
     let addr_str = if host_or_ip.contains(':') && !host_or_ip.starts_with('[') {
@@ -34,12 +26,15 @@ pub fn udp_bind(host_or_ip: &str, port: u16) -> Result<Value, Value> {
         )
     })?;
 
-    let id = NEXT_UDP_ID.fetch_add(1, Ordering::SeqCst);
+    let Some(id) = super::tcp::try_allocate_socket_id() else {
+        return Err(make_net_error(
+            NetworkErrorKind::ResourceLimitExceeded,
+            "UDP socket identifier space exhausted".to_string(),
+            Some("bind"),
+            Some(&addr_str),
+        ));
+    };
     let socket_arc = Arc::new(Mutex::new(Some(socket)));
-
-    if let Ok(mut registry) = UDP_SOCKETS.lock() {
-        registry.insert(id, socket_arc.clone());
-    }
 
     Ok(build_udp_socket_value(id, socket_arc))
 }
@@ -276,12 +271,26 @@ pub fn build_udp_socket_value(id: u64, socket_arc: Arc<Mutex<Option<StdUdpSocket
         Value::Function(crate::parsing::ast::NativeFn(Arc::new(move |_, _| {
             let mut guard = u7.lock().map_err(|_| "Mutex poison".to_string())?;
             guard.take();
-            if let Ok(mut registry) = UDP_SOCKETS.lock() {
-                registry.remove(&id);
-            }
             Ok(Value::Bool(true))
         }))),
     );
 
     Value::Object(Arc::new(map))
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn dropping_udp_value_releases_bound_port() {
+        let socket = StdUdpSocket::bind("127.0.0.1:0").expect("bind local UDP socket");
+        let address = socket.local_addr().expect("socket address");
+        let socket = Arc::new(Mutex::new(Some(socket)));
+        let value = build_udp_socket_value(1, socket.clone());
+        drop(socket);
+        drop(value);
+
+        StdUdpSocket::bind(address).expect("dropped socket should release its port");
+    }
 }

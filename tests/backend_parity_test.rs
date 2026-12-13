@@ -1,10 +1,9 @@
-//! Comprehensive Three-Engine Parity, Stdlib Compatibility, and Seeded
+//! Two-Engine Parity, Stdlib Compatibility, and Seeded
 //! Differential Fuzzing Suite.
 //!
 //! Independently executes every test program on:
 //! 1. Interpreter (`--backend=interpreter`)
-//! 2. Cranelift Native JIT (`--njit --jit-backend=cranelift`)
-//! 3. Adesh Native JIT (`--adesh-njit`)
+//! 2. Adesh Native JIT (`--adesh-njit`)
 //!
 //! Verifies `[engine]` identity markers on stderr for JIT backends so no test
 //! can silently pass via fallback.
@@ -57,14 +56,9 @@ fn run_engine(args: &[&str], path: &std::path::Path, expected_marker: Option<&st
     }
 }
 
-fn assert_three_engine_parity(name: &str, src: &str, expected_stdout: &str) {
+fn assert_engine_parity(name: &str, src: &str, expected_stdout: &str) {
     let f = write_temp(src);
     let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
-    let cranelift = run_engine(
-        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
-        f.path(),
-        Some("[engine] Cranelift Native JIT"),
-    );
     let adesh_njit = run_engine(
         &["run", "--adesh-njit", "--quiet"],
         f.path(),
@@ -78,12 +72,6 @@ fn assert_three_engine_parity(name: &str, src: &str, expected_stdout: &str) {
         interp.stderr
     );
     assert_eq!(
-        cranelift.exit_code,
-        Some(0),
-        "[{name}] cranelift failed: stderr={}",
-        cranelift.stderr
-    );
-    assert_eq!(
         adesh_njit.exit_code,
         Some(0),
         "[{name}] adesh-njit failed: stderr={}",
@@ -95,10 +83,6 @@ fn assert_three_engine_parity(name: &str, src: &str, expected_stdout: &str) {
         "[{name}] interpreter stdout"
     );
     assert_eq!(
-        cranelift.stdout, interp.stdout,
-        "[{name}] cranelift diverged from interpreter"
-    );
-    assert_eq!(
         adesh_njit.stdout, interp.stdout,
         "[{name}] adesh-njit diverged from interpreter"
     );
@@ -106,7 +90,7 @@ fn assert_three_engine_parity(name: &str, src: &str, expected_stdout: &str) {
 
 #[test]
 fn parity_language_fundamentals_and_short_circuit() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "fundamentals",
         r#"
 let side = 0;
@@ -139,7 +123,7 @@ fn main() {
 
 #[test]
 fn parity_control_flow_loops_and_early_return() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "control_flow",
         r#"
 fn classify(n: int): string {
@@ -174,7 +158,7 @@ fn main() {
 
 #[test]
 fn parity_functions_recursion_and_closures() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "functions_closures",
         r#"
 fn fib(n: int): int {
@@ -204,7 +188,7 @@ fn main() {
 
 #[test]
 fn parity_collections_sets_tuples_and_nested_mutation() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "collections",
         r#"
 fn main() {
@@ -228,7 +212,7 @@ fn main() {
 
 #[test]
 fn parity_match_value_arms_all_pattern_categories() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "match_value_arms",
         r#"
 enum Shape { Circle(r), Square(s), Empty }
@@ -294,7 +278,7 @@ fn main() {
 
 #[test]
 fn parity_match_expressions_and_enum_patterns() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "match_enums",
         r#"
 enum Shape {
@@ -334,7 +318,7 @@ fn main() {
 
 #[test]
 fn parity_try_catch_and_defer_lifo() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "try_catch_defer",
         r#"
 fn risky(flag: bool): int {
@@ -362,7 +346,7 @@ fn main() {
 
 #[test]
 fn parity_defer_unwinding_scopes_rethrow_and_exactly_once() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "defer_unwinding",
         r#"
 fn inner(): int {
@@ -438,7 +422,7 @@ fn main() {
 
 #[test]
 fn parity_stdlib_json_and_path_and_math_constants() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "stdlib_json_math",
         r#"
 import Math;
@@ -454,9 +438,9 @@ fn main() {
 
 #[test]
 fn parity_stdlib_path_env_process_time() {
-    // Flat NativeFn / Spec / .adesh-static APIs shared across Interpreter,
-    // Cranelift Native JIT, and Adesh Native JIT.
-    assert_three_engine_parity(
+    // Flat NativeFn / Spec / .adesh-static APIs shared across the active
+    // interpreter and Adesh Native JIT engines.
+    assert_engine_parity(
         "stdlib_path_env_process_time",
         r#"
 import Path;
@@ -478,8 +462,8 @@ fn main() {
 #[test]
 fn parity_process_run_forwards_argv() {
     // Regression: DynArray/RawArray argv used to be dropped by extract_string_array,
-    // and Cranelift CallBuiltin stripped CommandResult method callables.
-    assert_three_engine_parity(
+    // and backend dispatch stripped CommandResult method callables.
+    assert_engine_parity(
         "process_run_forwards_argv",
         r#"
 import Process;
@@ -496,8 +480,8 @@ fn main() {
 #[test]
 fn parity_json_stringify_ints_and_arrays() {
     // Interpreter Number whole-ints stringify as JSON ints; typed array
-    // literals stringify as JSON arrays on Cranelift (RawArray/DynArray).
-    assert_three_engine_parity(
+    // literals stringify as JSON arrays on the active native backend.
+    assert_engine_parity(
         "json_stringify_ints_and_arrays",
         r#"
 fn main() {
@@ -512,10 +496,10 @@ fn main() {
 
 #[test]
 fn parity_stdlib_encoding_crypto_random_native_modules() {
-    // NativeFn-backed stdlib namespaces that previously resolved to Null on
-    // Cranelift because BuiltinRegistry wrappers looked up lowercase names
-    // (`encoding.base64Encode`) while create_stdlib registers PascalCase.
-    assert_three_engine_parity(
+    // NativeFn-backed stdlib namespaces previously resolved to Null when
+    // BuiltinRegistry wrappers looked up lowercase names while create_stdlib
+    // registers PascalCase.
+    assert_engine_parity(
         "stdlib_encoding_crypto_random",
         r#"
 import Encoding;
@@ -534,11 +518,10 @@ fn main() {
 
 #[test]
 fn parity_std_bit_intrinsics_width64() {
-    // Cranelift previously failed: `std` was not seeded via jit_get_stdlib_module,
-    // and NativeFn Int args shrank via infer_int_value_type (204 → U8).
-    // Adesh previously printed garbage for bit_mask because U64 returns were
+    // Regressions: `std` was not seeded for JIT execution, NativeFn Int args
+    // shrank via infer_int_value_type (204 → U8), and U64 returns were
     // unboxed as tagged handles.
-    assert_three_engine_parity(
+    assert_engine_parity(
         "std_bit_intrinsics",
         r#"
 fn main() {
@@ -562,7 +545,7 @@ fn main() {
 fn parity_nested_array_object_index_no_refcell_ice() {
     // aot_get_index_i64_unboxed used to call aot_store_value while
     // AOT_RUNTIME_VALUES was borrowed → RefCell re-entrancy ICE on Adesh NJIT.
-    assert_three_engine_parity(
+    assert_engine_parity(
         "nested_array_object_index",
         r#"
 fn main() {
@@ -580,7 +563,7 @@ fn main() {
 fn parity_input_mock_chain() {
     // Adesh previously aborted on undefined `input`, and did not desugar
     // `expr.mock(v)` to seed playback before evaluating `expr`.
-    assert_three_engine_parity(
+    assert_engine_parity(
         "input_mock_chain",
         r#"
 fn main() {
@@ -602,7 +585,7 @@ fn main() {
 fn parity_raw_pointer_byte_index() {
     // Adesh treated `*u8` (HirType::Class("*u8")) as a runtime array handle,
     // so `p[i]` used aot_get_index and printed null.
-    assert_three_engine_parity(
+    assert_engine_parity(
         "raw_pointer_byte_index",
         r#"
 fn main() {
@@ -623,7 +606,7 @@ fn main() {
 #[test]
 fn parity_untyped_shift_width64() {
     // ConstI64 used to shrink `1` to U8 so `1 << 8` hit trap_shift_overflow (SIGILL).
-    assert_three_engine_parity(
+    assert_engine_parity(
         "untyped_shift_width64",
         r#"
 fn main() {
@@ -638,10 +621,10 @@ fn main() {
 
 #[test]
 fn parity_runtime_decorators_log_cache_validate() {
-    // Decorator defs were dropped in HIR (empty Block), so Cranelift called
+    // Decorator defs were dropped in HIR (empty Block), so JIT execution called
     // jit_call_closure on 0 and Adesh silently skipped wrappers. Rewrite now
     // binds Runtime phases as functions and expands `@dec` into top-level lets.
-    assert_three_engine_parity(
+    assert_engine_parity(
         "runtime_decorators",
         r#"
 decorator log(target, meta) {
@@ -682,9 +665,9 @@ fn main() {
 
 #[test]
 fn parity_oop_super_ctor_and_inherited_methods() {
-    // Cranelift previously failed to resolve `super`, skipped constructors in
-    // `__new_class`, and could not walk subclass→parent method links.
-    assert_three_engine_parity(
+    // Native execution previously failed to resolve `super`, skipped
+    // constructors in `__new_class`, and could not walk subclass→parent links.
+    assert_engine_parity(
         "oop_super_and_inheritance",
         r#"
 class Person {
@@ -732,9 +715,9 @@ fn main() {
 
 #[test]
 fn parity_dict_index_set_ctor_and_keys() {
-    // Cranelift previously: Set() unresolved, obj["k"]= wiped via i64 index,
-    // typed `let d: dict` unbound, and dict get returned handles so `>` broke.
-    assert_three_engine_parity(
+    // Regressions: Set() unresolved, obj["k"]= wiped via i64 index, typed
+    // `let d: dict` unbound, and dict get returned handles so `>` broke.
+    assert_engine_parity(
         "dict_set_keys",
         r#"
 fn main() {
@@ -758,8 +741,9 @@ fn main() {
 fn parity_float_array_index_and_arithmetic() {
     // Adesh previously left float Index bits in GPRs (denormals / wrong ALU)
     // and boxed dotted literals as Float so typeof(1.0) collapsed to u8.
-    // (Array-element typeof still differs: interp f32 / Cranelift u8 / Adesh f64.)
-    assert_three_engine_parity(
+    // Array-element typeof still differs between the interpreter and native
+    // execution; this case checks the currently supported observable values.
+    assert_engine_parity(
         "float_array_index",
         r#"
 fn main() {
@@ -777,7 +761,7 @@ fn main() {
 
 #[test]
 fn parity_parallel_and_array_foreach() {
-    assert_three_engine_parity(
+    assert_engine_parity(
         "parallel_foreach",
         r#"
 import Parallel;
@@ -793,14 +777,9 @@ fn main() {
     );
 }
 
-fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src: &str) {
+fn fuzz_assert_engines(family: &str, case_idx: usize, start_seed: u64, src: &str) {
     let f = write_temp(src);
     let interp = run_engine(&["run", "--backend=interpreter", "--quiet"], f.path(), None);
-    let cranelift = run_engine(
-        &["run", "--njit", "--jit-backend=cranelift", "--quiet"],
-        f.path(),
-        Some("[engine] Cranelift Native JIT"),
-    );
     let adesh_njit = run_engine(
         &["run", "--adesh-njit", "--quiet"],
         f.path(),
@@ -813,20 +792,10 @@ fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src
         interp.stderr
     );
     assert_eq!(
-        cranelift.exit_code,
-        Some(0),
-        "{family}/{case_idx} start=0x{start_seed:x} cranelift failed: {}",
-        cranelift.stderr
-    );
-    assert_eq!(
         adesh_njit.exit_code,
         Some(0),
         "{family}/{case_idx} start=0x{start_seed:x} adesh-njit failed: {}",
         adesh_njit.stderr
-    );
-    assert_eq!(
-        cranelift.stdout, interp.stdout,
-        "{family}/{case_idx} start=0x{start_seed:x} cranelift diverged:\nsrc:\n{src}"
     );
     assert_eq!(
         adesh_njit.stdout, interp.stdout,
@@ -835,7 +804,7 @@ fn fuzz_assert_three_engines(family: &str, case_idx: usize, start_seed: u64, src
 }
 
 #[test]
-fn seeded_differential_fuzzing_three_engines() {
+fn seeded_differential_fuzzing_active_engines() {
     // Deterministic LCG covering mixed smoke + short-circuit, loops,
     // recursion, closures, collections, enums/match, exceptions/defer, stdlib.
     use std::cell::Cell;
@@ -883,7 +852,7 @@ fn main() {{
 }}
 "#
         );
-        fuzz_assert_three_engines("mixed_legacy", case_idx, start, &src);
+        fuzz_assert_engines("mixed_legacy", case_idx, start, &src);
     }
 
     for case_idx in 0..6 {
@@ -903,7 +872,7 @@ fn main() {{
 }}
 "#
         );
-        fuzz_assert_three_engines("short_circuit", case_idx, start, &src);
+        fuzz_assert_engines("short_circuit", case_idx, start, &src);
     }
 
     for case_idx in 0..4 {
@@ -922,7 +891,7 @@ fn main() {{
 }}
 "#
         );
-        fuzz_assert_three_engines("recursion", case_idx, start, &src);
+        fuzz_assert_engines("recursion", case_idx, start, &src);
     }
 
     for case_idx in 0..6 {
@@ -943,7 +912,7 @@ fn main() {{
 }}
 "#
         );
-        fuzz_assert_three_engines("enums_match", case_idx, start, &src);
+        fuzz_assert_engines("enums_match", case_idx, start, &src);
     }
 
     for case_idx in 0..4 {
@@ -966,7 +935,7 @@ fn main() {{
 }}
 "#
         );
-        fuzz_assert_three_engines("exceptions_defer", case_idx, start, &src);
+        fuzz_assert_engines("exceptions_defer", case_idx, start, &src);
     }
 
     for case_idx in 0..4 {
@@ -982,7 +951,7 @@ fn main() {{
 }}
 "#
         );
-        fuzz_assert_three_engines("stdlib_native", case_idx, start, &src);
+        fuzz_assert_engines("stdlib_native", case_idx, start, &src);
     }
 
     for case_idx in 0..5 {
@@ -1005,7 +974,7 @@ fn main() {{
 }}
 "#
         );
-        fuzz_assert_three_engines("collections_json", case_idx, start, &src);
+        fuzz_assert_engines("collections_json", case_idx, start, &src);
     }
 
     for case_idx in 0..4 {
@@ -1025,6 +994,6 @@ fn main() {{
 }}
 "#
         );
-        fuzz_assert_three_engines("closures_fn_values", case_idx, start, &src);
+        fuzz_assert_engines("closures_fn_values", case_idx, start, &src);
     }
 }

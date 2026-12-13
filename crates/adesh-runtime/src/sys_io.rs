@@ -28,6 +28,7 @@ pub enum IoDescriptor {
 }
 
 static NEXT_FD: AtomicI64 = AtomicI64::new(3);
+static NEXT_PROCESS_HANDLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 const MAX_SINGLE_IO_READ: usize = 64 * 1024 * 1024;
 
@@ -65,6 +66,58 @@ fn process_table() -> &'static RwLock<BTreeMap<i64, Arc<Mutex<Child>>>> {
     static TABLE: std::sync::OnceLock<RwLock<BTreeMap<i64, Arc<Mutex<Child>>>>> =
         std::sync::OnceLock::new();
     TABLE.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+// High-level process handles are monotonically allocated runtime IDs, not OS
+// PIDs. This prevents stale language handles from resolving to a later child
+// after the operating system reuses a PID.
+fn managed_process_table() -> &'static RwLock<BTreeMap<u64, Arc<Mutex<Child>>>> {
+    static TABLE: std::sync::OnceLock<RwLock<BTreeMap<u64, Arc<Mutex<Child>>>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+fn allocate_process_handle_from(counter: &std::sync::atomic::AtomicU64) -> Option<u64> {
+    counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(1)
+        })
+        .ok()
+}
+
+fn allocate_process_handle() -> Option<u64> {
+    allocate_process_handle_from(&NEXT_PROCESS_HANDLE)
+}
+
+fn register_managed_process(mut child: Child) -> Option<(u64, u64)> {
+    let Some(handle) = allocate_process_handle() else {
+        // Do not orphan a successfully spawned child if the logical handle
+        // space is exhausted. Make a best-effort terminate and reap.
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let pid = u64::from(child.id());
+    let mut table = lock_rw_write(managed_process_table());
+    table.insert(handle, Arc::new(Mutex::new(child)));
+    Some((handle, pid))
+}
+
+fn get_managed_process(handle: u64) -> Option<Arc<Mutex<Child>>> {
+    let table = lock_rw_read(managed_process_table());
+    table.get(&handle).cloned()
+}
+
+fn terminate_managed_process(handle: u64) {
+    let child_arc = {
+        let mut table = lock_rw_write(managed_process_table());
+        table.remove(&handle)
+    };
+    if let Some(child_arc) = child_arc {
+        let mut child = lock_mutex(&child_arc);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 fn make_empty_object() -> u64 {
@@ -455,6 +508,10 @@ pub extern "C" fn sys_exit(code: i32) -> ! {
 // ============================================================================
 
 /// `processSpawn(cmd_val: u64, args_val: u64, cwd_val: u64, env_val: u64, stdio_val: u64) -> u64`
+///
+/// The returned object's `handle` is an opaque monotonic runtime identifier;
+/// `pid` is the operating-system process ID. High-level process operations
+/// accept the opaque handle. The low-level `sys_spawn`/`sys_wait` ABI uses PIDs.
 #[unsafe(no_mangle)]
 pub extern "C" fn processSpawn(
     cmd_val: u64,
@@ -488,13 +545,22 @@ pub extern "C" fn processSpawn(
 
         match cmd.spawn() {
             Ok(child) => {
-                let pid = child.id() as i64;
-                let mut table = lock_rw_write(process_table());
-                table.insert(pid, Arc::new(Mutex::new(child)));
+                let Some((handle, pid)) = register_managed_process(child) else {
+                    return 0;
+                };
 
                 let obj = make_empty_object();
-                aot_set_field_str(obj, c"handle".as_ptr() as *const _, pid as u64);
-                aot_set_field_str(obj, c"pid".as_ptr() as *const _, pid as u64);
+                if obj == 0 {
+                    terminate_managed_process(handle);
+                    return 0;
+                }
+                if aot_set_field_str(obj, c"handle".as_ptr() as *const _, handle) == 0
+                    || aot_set_field_str(obj, c"pid".as_ptr() as *const _, pid) == 0
+                {
+                    crate::aot_free_handle(obj);
+                    terminate_managed_process(handle);
+                    return 0;
+                }
                 obj
             }
             Err(_) => 0,
@@ -506,8 +572,27 @@ pub extern "C" fn processSpawn(
 #[unsafe(no_mangle)]
 pub extern "C" fn processWait(handle_id: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let pid = handle_id as i64;
-        let code = sys_wait(pid);
+        let child_arc = {
+            let mut table = lock_rw_write(managed_process_table());
+            table.remove(&handle_id)
+        };
+        let code = if let Some(child_arc) = child_arc {
+            let mut child = lock_mutex(&child_arc);
+            let wait_result = child.wait();
+            drop(child);
+            match wait_result {
+                Ok(status) => status.code().unwrap_or(-1) as i64,
+                Err(_) => {
+                    // Preserve the only runtime handle if waiting failed so
+                    // callers can retry rather than orphaning the child.
+                    let mut table = lock_rw_write(managed_process_table());
+                    table.entry(handle_id).or_insert(child_arc);
+                    -1
+                }
+            }
+        } else {
+            -1
+        };
 
         let obj = make_empty_object();
         aot_set_field_str(obj, c"code".as_ptr() as *const _, code as u64);
@@ -524,11 +609,7 @@ pub extern "C" fn processWait(handle_id: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processWaitTimeout(handle_id: u64, timeout_ms: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let pid = handle_id as i64;
-        let child_arc = {
-            let table = lock_rw_read(process_table());
-            table.get(&pid).cloned()
-        };
+        let child_arc = { get_managed_process(handle_id) };
 
         if let Some(child_arc) = child_arc {
             let start = std::time::Instant::now();
@@ -539,8 +620,8 @@ pub extern "C" fn processWaitTimeout(handle_id: u64, timeout_ms: u64) -> u64 {
                     match child.try_wait() {
                         Ok(Some(status)) => {
                             let code = status.code().unwrap_or(-1) as i64;
-                            let mut table = lock_rw_write(process_table());
-                            table.remove(&pid);
+                            let mut table = lock_rw_write(managed_process_table());
+                            table.remove(&handle_id);
 
                             let obj = make_empty_object();
                             aot_set_field_str(obj, c"code".as_ptr() as *const _, code as u64);
@@ -580,11 +661,7 @@ pub extern "C" fn processTerminate(handle_id: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processKill(handle_id: u64, _sig_code: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let pid = handle_id as i64;
-        let child_arc = {
-            let table = lock_rw_read(process_table());
-            table.get(&pid).cloned()
-        };
+        let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
@@ -599,11 +676,7 @@ pub extern "C" fn processKill(handle_id: u64, _sig_code: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadStdout(handle_id: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let pid = handle_id as i64;
-        let child_arc = {
-            let table = lock_rw_read(process_table());
-            table.get(&pid).cloned()
-        };
+        let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
@@ -622,11 +695,7 @@ pub extern "C" fn processReadStdout(handle_id: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadStderr(handle_id: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let pid = handle_id as i64;
-        let child_arc = {
-            let table = lock_rw_read(process_table());
-            table.get(&pid).cloned()
-        };
+        let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
@@ -645,11 +714,7 @@ pub extern "C" fn processReadStderr(handle_id: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processWriteStdin(handle_id: u64, data_val: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let pid = handle_id as i64;
-        let child_arc = {
-            let table = lock_rw_read(process_table());
-            table.get(&pid).cloned()
-        };
+        let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
@@ -680,11 +745,7 @@ pub extern "C" fn processWriteLine(handle_id: u64, line_val: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadLine(handle_id: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let pid = handle_id as i64;
-        let child_arc = {
-            let table = lock_rw_read(process_table());
-            table.get(&pid).cloned()
-        };
+        let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
@@ -704,15 +765,11 @@ pub extern "C" fn processReadLine(handle_id: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadBytes(handle_id: u64, count_val: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let pid = handle_id as i64;
         let count = extract_usize_arg(count_val);
         let Some(mut buf) = try_alloc_zeroed(count) else {
             return 0;
         };
-        let child_arc = {
-            let table = lock_rw_read(process_table());
-            table.get(&pid).cloned()
-        };
+        let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
@@ -753,4 +810,109 @@ pub extern "C" fn processGetInfo(pid_val: u64) -> u64 {
 
         obj
     })
+}
+
+#[cfg(test)]
+mod process_handle_tests {
+    use super::*;
+
+    fn completed_child() -> Child {
+        #[cfg(windows)]
+        {
+            Command::new("cmd.exe")
+                .args(["/C", "exit", "0"])
+                .spawn()
+                .expect("spawn test child")
+        }
+        #[cfg(not(windows))]
+        {
+            Command::new("sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .expect("spawn test child")
+        }
+    }
+
+    #[test]
+    fn logical_process_handles_are_removed_after_wait_and_never_reused() {
+        let (handle, pid) = register_managed_process(completed_child()).expect("register child");
+        assert!(handle > 0);
+        assert!(pid > 0);
+        assert!(get_managed_process(handle).is_some());
+
+        let result = processWait(handle);
+        assert_ne!(result, 0);
+        assert!(get_managed_process(handle).is_none());
+        assert_eq!(processKill(handle, 9), 0);
+
+        let next = allocate_process_handle().expect("next process handle");
+        assert_ne!(handle, next, "a stale process handle must never be revived");
+    }
+
+    #[test]
+    fn high_level_spawn_returns_separate_opaque_handle_and_pid() {
+        #[cfg(windows)]
+        let (command, args) = (
+            "cmd.exe",
+            vec![
+                RuntimeValue::String("/C".into()),
+                RuntimeValue::String("exit 0".into()),
+            ],
+        );
+        #[cfg(not(windows))]
+        let (command, args) = (
+            "sh",
+            vec![
+                RuntimeValue::String("-c".into()),
+                RuntimeValue::String("exit 0".into()),
+            ],
+        );
+
+        let command = aot_store_value(RuntimeValue::String(command.into()));
+        let args = aot_store_value(RuntimeValue::Array(args));
+        let cwd = aot_store_value(RuntimeValue::String(String::new()));
+        let spawned = processSpawn(command, args, cwd, 0, 0);
+        assert_ne!(spawned, 0, "process spawn should return its result object");
+
+        let process = aot_get_value(spawned).expect("spawn result object");
+        let RuntimeValue::Object(process) = process else {
+            panic!("spawn result must be an object");
+        };
+        let handle = match process.get("handle") {
+            Some(RuntimeValue::Int(id)) if *id > 0 => *id as u64,
+            other => panic!("expected positive logical handle, got {other:?}"),
+        };
+        let pid = match process.get("pid") {
+            Some(RuntimeValue::Int(id)) if *id > 0 => *id as u64,
+            other => panic!("expected positive OS PID, got {other:?}"),
+        };
+
+        assert!(get_managed_process(handle).is_some());
+        let status = processWait(handle);
+        assert_ne!(status, 0);
+        assert!(get_managed_process(handle).is_none());
+
+        // Release temporary ABI handles used by the test.
+        crate::aot_free_handle(command);
+        crate::aot_free_handle(args);
+        crate::aot_free_handle(cwd);
+        crate::aot_free_handle(spawned);
+        crate::aot_free_handle(status);
+        assert!(pid > 0);
+    }
+
+    #[test]
+    fn process_handle_allocator_retires_at_overflow() {
+        let counter = std::sync::atomic::AtomicU64::new(u64::MAX);
+        assert_eq!(allocate_process_handle_from(&counter), None);
+        assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+    }
+
+    #[test]
+    fn failed_result_construction_can_remove_and_reap_registered_child() {
+        let (handle, _) = register_managed_process(completed_child()).expect("register child");
+        assert!(get_managed_process(handle).is_some());
+        terminate_managed_process(handle);
+        assert!(get_managed_process(handle).is_none());
+    }
 }

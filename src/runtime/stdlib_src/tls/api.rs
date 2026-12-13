@@ -436,25 +436,36 @@ fn builtin_connect_with_options(
 pub fn extract_tcp_stream(val: &Value) -> Result<std::net::TcpStream, String> {
     match val {
         Value::Object(m) => {
+            if !matches!(m.get("type"), Some(Value::Str(kind)) if kind == "TcpStream") {
+                return Err("TLS requires a TcpStream resource".into());
+            }
             if let Some(Value::U64(id)) = m.get("id") {
-                let registry = crate::runtime::stdlib_src::net::tcp::TCP_STREAMS
-                    .lock()
-                    .map_err(|_| "Registry lock failed")?;
-                let stream_arc = registry
-                    .get(id)
-                    .ok_or_else(|| format!("TcpStream with id {} not found or closed", id))?;
-                let guard = stream_arc.lock().map_err(|_| "Socket lock failed")?;
-                let stream = guard
-                    .as_ref()
-                    .ok_or_else(|| "TcpStream is closed".to_string())?;
-                stream
-                    .try_clone()
-                    .map_err(|e| format!("Failed to clone socket: {}", e))
+                crate::runtime::stdlib_src::net::tcp::clone_tcp_stream(*id)
             } else {
                 Err("Invalid TcpStream object parameter".into())
             }
         }
         _ => Err("Invalid TCP socket parameter".into()),
+    }
+}
+
+#[cfg(test)]
+mod resource_type_tests {
+    use super::*;
+
+    #[test]
+    fn tls_rejects_non_tcp_objects_even_when_they_have_numeric_ids() {
+        let mut map = FastMap::default();
+        map.insert("id".to_string(), Value::U64(1));
+        map.insert("type".to_string(), Value::Str("UdpSocket".to_string()));
+        assert!(extract_tcp_stream(&Value::Object(Arc::new(map))).is_err());
+    }
+
+    #[test]
+    fn tls_rejects_objects_without_a_resource_type() {
+        let mut map = FastMap::default();
+        map.insert("id".to_string(), Value::U64(1));
+        assert!(extract_tcp_stream(&Value::Object(Arc::new(map))).is_err());
     }
 }
 

@@ -231,9 +231,30 @@ pub(super) fn lower_stmt(
                         // Keep the same cell binding; mutation is in-place.
                         let _ = updated;
                     } else {
-                        func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), val));
+                        let stored_val =
+                            if matches!(ctx.drop_kinds.get(name), Some(DropLoweringKind::Shared)) {
+                                let cloned = func.alloc_value();
+                                func.push_to_block(
+                                    ctx.current_block,
+                                    LirInst::ArcClone(cloned, val),
+                                );
+                                ctx.value_types.insert(cloned, LirType::Ptr);
+                                let old_val = func.alloc_value();
+                                func.push_to_block(
+                                    ctx.current_block,
+                                    LirInst::LoadVar(old_val, name.clone()),
+                                );
+                                func.push_to_block(ctx.current_block, LirInst::ArcDrop(old_val));
+                                cloned
+                            } else {
+                                val
+                            };
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::StoreVar(name.clone(), stored_val),
+                        );
                         if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
-                            func.set_var(name.clone(), val);
+                            func.set_var(name.clone(), stored_val);
                         }
                     }
                 }

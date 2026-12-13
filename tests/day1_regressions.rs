@@ -506,35 +506,25 @@ fn main() {
 }
 
 #[test]
-fn regression_print_compact_options_parity_njit_aot() {
+fn regression_print_compact_options_parity_interpreter_aot() {
     let src_path = PathBuf::from("examples/print/05_combined_options.adesh");
     assert!(src_path.exists(), "example missing: {}", src_path.display());
 
-    let reference_args = if cfg!(target_arch = "x86_64") {
-        vec![
-            "run".to_string(),
-            "--njit".to_string(),
-            src_path.to_string_lossy().to_string(),
-            "--quiet".to_string(),
-        ]
-    } else {
-        // Cranelift's native JIT PLT support is x86-64-only. Keep the AOT
-        // regression active on Apple Silicon and compare it to the interpreter.
-        vec![
-            "run".to_string(),
-            src_path.to_string_lossy().to_string(),
-            "--quiet".to_string(),
-        ]
-    };
-    let njit_result = run_adesh_with_timeout(&reference_args, Duration::from_secs(60));
-    trace_cmd("reference-run", &njit_result);
+    let reference_args = vec![
+        "run".to_string(),
+        "--backend=interpreter".to_string(),
+        src_path.to_string_lossy().to_string(),
+        "--quiet".to_string(),
+    ];
+    let reference_result = run_adesh_with_timeout(&reference_args, Duration::from_secs(60));
+    trace_cmd("interpreter-run", &reference_result);
     assert!(
-        njit_result.status.success(),
+        reference_result.status.success(),
         "reference backend run failed\nstdout:\n{}\nstderr:\n{}",
-        njit_result.stdout,
-        njit_result.stderr
+        reference_result.stdout,
+        reference_result.stderr
     );
-    let njit_out = strip_ansi_codes(&njit_result.stdout.replace('\r', ""));
+    let interpreter_out = strip_ansi_codes(&reference_result.stdout.replace('\r', ""));
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -576,7 +566,7 @@ fn regression_print_compact_options_parity_njit_aot() {
     );
     let aot_out = strip_ansi_codes(&run_aot_result.stdout.replace('\r', ""));
 
-    for out in [&njit_out, &aot_out] {
+    for out in [&interpreter_out, &aot_out] {
         assert!(
             out.contains("\"Result:\" => {"),
             "compact pretty prefix mismatch:\n{}",
