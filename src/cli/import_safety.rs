@@ -238,7 +238,22 @@ fn enqueue_import_refs(
     }
 }
 
+/// Runtime / ADOB namespaces (`std:async`, `std::fs`, …) are not on-disk modules.
+/// Calling [`resolve_path`] for them walks the workspace looking for a matching
+/// `.adesh` file and can hang for minutes inside `target/`.
+fn is_virtual_stdlib_import(import_path: &str) -> bool {
+    let p = import_path.trim();
+    p == "std"
+        || p.starts_with("std:")
+        || p.starts_with("std::")
+        || p.starts_with("std/")
+        || p.starts_with("std\\")
+}
+
 fn resolve_module_path(import_path: &str, current_file: &str) -> Option<PathBuf> {
+    if is_virtual_stdlib_import(import_path) {
+        return None;
+    }
     let resolved = resolve_path(import_path, current_file);
     let p = Path::new(&resolved);
     if !p.is_file() {
