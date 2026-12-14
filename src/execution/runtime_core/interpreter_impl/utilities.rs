@@ -135,8 +135,10 @@ pub fn find_file_recursive(start: &Path, target: &str) -> Option<PathBuf> {
 
 /// Resolve a module import path relative to the current module.
 ///
-/// Handles relative paths, adds .adesh extension if needed, and searches
-/// parent directories recursively to find the module file.
+/// Handles relative paths, adds .adesh extension if needed, and for bare
+/// module names may search under the importing directory. Explicit `./` /
+/// `../` / absolute imports never climb to filesystem root or recursively
+/// scan the machine — that previously hung CI on missing-file diagnostics.
 pub fn resolve_path(path: &str, module_id: &str) -> String {
     // Embedder-registered virtual modules (browser workspace) win over disk.
     if let Some(v) = crate::execution::runtime_core::vfs::resolve_virtual(path, module_id) {
@@ -144,31 +146,44 @@ pub fn resolve_path(path: &str, module_id: &str) -> String {
     }
     use std::path::{Path, PathBuf};
     let base = Path::new(module_id).parent().unwrap_or(Path::new("."));
+    let trimmed = path.trim();
+    let explicit_relative = trimmed.starts_with("./")
+        || trimmed.starts_with(".\\")
+        || trimmed.starts_with("../")
+        || trimmed.starts_with("..\\");
+    let p = Path::new(path);
+    let absolute = p.is_absolute();
 
-    // Check if the path refers to a package in adl_modules by climbing parents
-    let mut probe_dir = Some(base);
-    while let Some(dir) = probe_dir {
-        let adl_modules_path = dir.join("adl_modules").join(path);
-        if adl_modules_path.exists() && adl_modules_path.is_dir() {
-            for entry_file in &[
-                "src/lib.adesh",
-                "src/main.adesh",
-                "lib.adesh",
-                "main.adesh",
-                "lib.adl",
-                "main.adl",
-                "adesh.adl",
-            ] {
-                let entry_path = adl_modules_path.join(entry_file);
-                if entry_path.exists() {
-                    return entry_path.to_string_lossy().to_string();
+    // Package installs live in `adl_modules/` (bare names only). Climbing parents
+    // here is cheap (`exists()` on a single path) and required for ecosystem tests.
+    if !explicit_relative && !absolute {
+        let mut probe_dir = Some(base);
+        while let Some(dir) = probe_dir {
+            let adl_modules_path = dir.join("adl_modules").join(path);
+            if adl_modules_path.exists() && adl_modules_path.is_dir() {
+                for entry_file in &[
+                    "src/lib.adesh",
+                    "src/main.adesh",
+                    "lib.adesh",
+                    "main.adesh",
+                    "lib.adl",
+                    "main.adl",
+                    "adesh.adl",
+                ] {
+                    let entry_path = adl_modules_path.join(entry_file);
+                    if entry_path.exists() {
+                        return entry_path.to_string_lossy().to_string();
+                    }
                 }
             }
+            // Stop before walking from filesystem root.
+            if dir.parent().is_none_or(|parent| parent == dir) {
+                break;
+            }
+            probe_dir = dir.parent();
         }
-        probe_dir = dir.parent();
     }
 
-    let p = Path::new(path);
     if p.extension().is_none() {
         for ext in ["adesh", "adl", "ind"] {
             let candidate = base.join(p).with_extension(ext);
@@ -190,43 +205,30 @@ pub fn resolve_path(path: &str, module_id: &str) -> String {
     if joined.exists() {
         return joined.to_string_lossy().to_string();
     }
+
+    // Explicit relative/absolute imports are path-addressed: do not fuzzy-search.
+    if explicit_relative || absolute {
+        return if p.extension().is_some() {
+            base.join(p).to_string_lossy().to_string()
+        } else {
+            joined.to_string_lossy().to_string()
+        };
+    }
+
+    // Bare names only: search under the importing module's directory (not parents,
+    // not cwd, never `/`) so a typo cannot scan the whole disk.
     let target_name = p.file_name().and_then(|n| n.to_str()).unwrap_or(path);
     if p.extension().is_some() {
-        let target_ind = target_name.to_string();
-        let mut probe: Option<&Path> = Some(base);
-        while let Some(dir) = probe {
-            if let Some(found) = find_file_recursive(dir, &target_ind) {
-                return found.to_string_lossy().to_string();
-            }
-            probe = dir.parent();
-        }
-        if let Some(found) = find_file_recursive(Path::new("."), &target_ind) {
+        if let Some(found) = find_file_recursive(base, target_name) {
             return found.to_string_lossy().to_string();
         }
     } else {
-        // Try primary extension (.adesh) first
-        let target_adesh = format!("{}.adesh", target_name);
-        let mut probe: Option<&Path> = Some(base);
-        while let Some(dir) = probe {
-            if let Some(found) = find_file_recursive(dir, &target_adesh) {
-                return found.to_string_lossy().to_string();
-            }
-            probe = dir.parent();
-        }
-        if let Some(found) = find_file_recursive(Path::new("."), &target_adesh) {
+        let target_adesh = format!("{target_name}.adesh");
+        if let Some(found) = find_file_recursive(base, &target_adesh) {
             return found.to_string_lossy().to_string();
         }
-
-        // Try secondary extension (.adl) next
-        let target_adl = format!("{}.adl", target_name);
-        let mut probe = Some(base);
-        while let Some(dir) = probe {
-            if let Some(found) = find_file_recursive(dir, &target_adl) {
-                return found.to_string_lossy().to_string();
-            }
-            probe = dir.parent();
-        }
-        if let Some(found) = find_file_recursive(Path::new("."), &target_adl) {
+        let target_adl = format!("{target_name}.adl");
+        if let Some(found) = find_file_recursive(base, &target_adl) {
             return found.to_string_lossy().to_string();
         }
     }
