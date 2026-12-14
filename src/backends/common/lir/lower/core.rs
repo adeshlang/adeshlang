@@ -282,6 +282,9 @@ pub(super) enum DropLoweringKind {
     Shared,
     Weak,
     Borrow,
+    /// Heap-backed language values (arrays/objects/strings) that need a
+    /// runtime drop helper when the lowering plan ends their lifetime.
+    Owned,
     Unknown,
 }
 

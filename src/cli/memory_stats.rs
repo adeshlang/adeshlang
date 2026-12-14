@@ -151,6 +151,14 @@ pub fn print_runtime_memory_report() {
     eprintln!("  Peak tracked bytes:       {}", report.peak_bytes);
     eprintln!("  Tracked allocated bytes:  {}", report.total_bytes());
     eprintln!("  Failed allocations:      {}", report.failed_allocations);
+    eprintln!(
+        "  Active smart pointers:   shared={}, unique={}, weak={}",
+        report.active_shared, report.active_unique, report.active_weak
+    );
+    eprintln!(
+        "  Bump fragmentation est.: {} bp (live {} / reserved {})",
+        report.bump_fragmentation_bp, report.bump_live_bytes, report.bump_reserved_bytes
+    );
     for (source, (count, bytes)) in &report.by_source {
         eprintln!("  {source} allocations: {count} ({bytes} bytes)");
     }

@@ -116,6 +116,47 @@ pub struct ProcessState {
 static PROCESS_TABLE: Lazy<Mutex<HashMap<i64, ProcessState>>> =
     Lazy::new(|| Mutex::new(HashMap::default()));
 
+/// RAII owner for a managed process handle. Dropping the last strong owner
+/// releases the process-table entry (best-effort kill/reap if still running).
+struct ProcessOwnerGuard {
+    handle: i64,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl ProcessOwnerGuard {
+    fn new(handle: i64) -> Arc<Self> {
+        Arc::new(Self {
+            handle,
+            released: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn release_now(&self) -> bool {
+        if self
+            .released
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        release_process_table_entry(self.handle)
+    }
+}
+
+impl Drop for ProcessOwnerGuard {
+    fn drop(&mut self) {
+        let _ = self.release_now();
+    }
+}
+
+fn make_owner_token(owner: Arc<ProcessOwnerGuard>) -> Value {
+    // A no-op native function that captures the owner Arc. When the language
+    // value graph drops this function, the process table entry is released.
+    Value::Function(NativeFn(Arc::new(move |_env, _args| {
+        let _keep_alive = &owner;
+        Ok(Value::Null)
+    })))
+}
+
 fn allocate_process_handle_id_from(counter: &AtomicI64) -> Option<i64> {
     counter
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
@@ -580,9 +621,11 @@ pub fn builtin_process_spawn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Res
     drop(table);
     adesh_runtime::resource_trace::trace_process_spawn(handle_id as u64, pid as u64);
 
+    let owner = ProcessOwnerGuard::new(handle_id);
     Ok(make_dict(vec![
         ("handle", Value::Number(handle_id as f64)),
         ("pid", Value::Number(pid as f64)),
+        ("__owner", make_owner_token(owner)),
     ]))
 }
 
@@ -762,6 +805,11 @@ pub fn builtin_process_release(
         adesh_runtime::resource_trace::trace_process_stale(handle_id as u64, "release");
     }
     Ok(Value::Bool(released))
+}
+
+/// Returns true when a managed process handle is still registered.
+pub fn process_table_contains(handle_id: i64) -> bool {
+    PROCESS_TABLE.lock().unwrap().contains_key(&handle_id)
 }
 
 pub fn builtin_process_terminate(
@@ -1297,5 +1345,17 @@ mod process_release_tests {
         let counter = AtomicI64::new(i64::MAX);
         assert_eq!(allocate_process_handle_id_from(&counter), None);
         assert_eq!(counter.load(Ordering::SeqCst), i64::MAX);
+    }
+
+    #[test]
+    fn owner_token_drop_releases_abandoned_process_handle() {
+        let handle = spawn_completed_child();
+        assert!(process_table_contains(handle));
+        let owner = ProcessOwnerGuard::new(handle);
+        drop(owner);
+        assert!(
+            !process_table_contains(handle),
+            "dropping the owner token must release the managed process entry"
+        );
     }
 }

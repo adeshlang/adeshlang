@@ -10,11 +10,11 @@ This report records verified Phase 28 progress. Features are marked complete onl
 |---|---|---|
 | A Audit | Complete | [PHASE28_AUDIT.md](PHASE28_AUDIT.md) plus source re-check of process/FD/handle/allocator paths |
 | B Ownership design | Complete (spec) | [PHASE28_OWNERSHIP_MODEL.md](PHASE28_OWNERSHIP_MODEL.md); runtime tracker Shared/Moved/Poisoned preservation |
-| C Move-aware destruction | Partial→improved | Bump reverse-order destructors verified; DropPlanner now emits Break/Continue loop-local drops; Unique/composite/all-exit elaboration remains open |
-| D Shared/weak + handles | Partial→improved | Concurrent Shared/Weak tests; weak non-resurrection; prior slab retirement retained |
-| E Resource cleanup | Improved | `processRelease`, FD overflow fail-closed, shutdown reap, Process.adesh `close`/`release` |
-| F Allocator/profiling | Improved | Existing bump/report retained; `--trace-resources` added; allocation stress tests added |
-| G Cross-engine tests | Partial | Interpreter + native ABI process release tests; Shared/Weak concurrency; full three-engine destruction parity still open |
+| C Move-aware destruction | Improved | Bump reverse-order destructors verified; DropPlanner emits Break/Continue loop-local drops; LIR lowers Shared→`ArcDrop` and owned Object/Instance→`value_drop` |
+| D Shared/weak + handles | Improved | Concurrent Shared/Weak tests; weak non-resurrection; prior slab retirement retained |
+| E Resource cleanup | Improved | `processRelease`, ProcessOwnerGuard/`__owner` auto-release, FD overflow fail-closed, shutdown reap, TCP/UDP socket open/close tracing |
+| F Allocator/profiling | Improved | MemoryReport `active_*` smart-pointer counts + bump fragmentation estimate; `--trace-resources` socket events |
+| G Cross-engine tests | Improved | Interpreter + Native JIT + AOT differential ownership/defer suite (`phase28_ownership_differential`) |
 | H Documentation | Updated | This report, resource/handle/diagnostics/test-matrix updates |
 
 ## Feature matrix (verified vs pending)
@@ -22,24 +22,25 @@ This report records verified Phase 28 progress. Features are marked complete onl
 | Feature | Interpreter | Adesh Native JIT | Native AOT | Notes |
 |---|---|---|---|---|
 | Ownership trackers | Partial | Partial | Partial | Runtime tracker + compile-time passes; not universal end-to-end certification |
-| Shared / Weak | Verified helpers | Shared host ARC | Shared host ARC | Concurrent clone/upgrade tests pass; strong cycles still leak by design |
+| Shared / Weak | Verified helpers | Shared host ARC | Shared host ARC | Concurrent clone/upgrade tests pass; strong counts match across engines in differential |
 | Unique move helpers | Verified helpers | N/A wrapper | N/A wrapper | Host `Unique<T>` move-only; language-wide move elaboration incomplete |
-| Process abandon cleanup | Verified | Uses runtime ABI when linked | Verified | `processRelease` + stdlib `ChildProcess.close/release` |
+| Process abandon cleanup | Verified | Uses runtime ABI when linked | Verified | `processRelease` + `__owner` RAII + stdlib `ChildProcess.release` |
 | FD overflow policy | N/A (different path) | Runtime ABI | Verified | Checked FD allocator refuses wrap |
 | Handle slab non-revival | N/A | Verified earlier | Verified earlier | Generation exhaustion retires slots |
 | Drop order (bump/arena) | Verified helpers | Shared helpers | Shared helpers | Reverse allocation order; panic continuation |
-| Drop order (language all exits) | Partial | Partial | Partial | Defer/scope coverage exists; full matrix open |
-| `--memory-report` | Verified | Verified flag | Verified flag | Instrumented arena/bump helpers only |
-| `--trace-resources` | Verified flag/API | Verified API | Verified API | Process/FD lifecycle ring; not full OS audit |
-| Cross-engine destruction parity | Pending | Pending | Pending | Differential ownership/destruction suite incomplete |
+| Drop order (language all exits) | Partial | Partial | Partial | Defer + break/continue LIR drops verified; full matrix open |
+| `--memory-report` | Verified | Verified flag | Verified flag | Instrumented arena/bump + active smart pointers |
+| `--trace-resources` | Verified | Verified API | Verified API | Process/FD/socket lifecycle ring |
+| Cross-engine destruction parity | Improved | Improved | Improved | share/weak counts + defer LIFO match; not full destructor matrix |
 
 ## Destruction order (documented)
 
 1. **Bump/arena typed allocations:** reverse allocation order on reset/drop. A destructor panic is caught so remaining destructors still run; the first panic is resumed after cleanup when the thread is not already unwinding.
 2. **Interpreter scopes:** defers run on normal exit, return, break/continue and error paths before scope teardown.
-3. **Managed processes:** explicit `wait` reaps and retires the handle (AOT removes immediately; interpreter may retain exited metadata until `processRelease`). `processRelease`/`close` removes the table entry and best-effort kills/reaps a still-running child.
+3. **Managed processes:** explicit `wait` reaps and retires the handle (AOT removes immediately; interpreter may retain exited metadata until `processRelease`). Dropping the last `__owner` token or calling `processRelease`/`close` removes the table entry and best-effort kills/reaps a still-running child.
 4. **File descriptors:** `sys_close` removes the owning table entry; in-flight operations may retain an `Arc` lease until completion.
-5. **Shared/Weak:** last strong drop destroys the value; weak upgrades fail afterward and never resurrect the object.
+5. **Sockets:** TCP stream Drop and TCP/UDP/listener `close` emit resource-trace close events; opens are traced at connect/listen/bind/accept.
+6. **Shared/Weak:** last strong drop destroys the value; weak upgrades fail afterward and never resurrect the object.
 
 Moved values must not be destroyed twice: bump drop records are drained once; process/FD table removals are idempotent; handle slabs refuse stale generation reuse.
 
@@ -54,26 +55,35 @@ Moved values must not be destroyed twice: bump drop records are drained once; pr
 | Memory report counters | Saturating arithmetic |
 | Shared strong cycles | Not collected; use Weak back-edges |
 
-## Test evidence (this continuation)
+## Test evidence (this continuation, debug builds only)
 
 ```text
-cargo test -p adesh-runtime --lib process_handle_tests -- --test-threads=1
-  → 7 passed (release, overflow, shutdown, prior spawn/wait cases)
+cargo test --test phase28_resource_lifecycle
+  → 7 passed
 
-cargo test -p adesh-runtime --lib resource_trace -- --test-threads=1
-  → 1 passed
-
-cargo test --lib process_release_tests -- --test-threads=1
-  → 2 passed (interpreter release + overflow)
-
-cargo test --test phase28_resource_lifecycle -- --test-threads=1
-  → 7 passed (Shared/Weak concurrency, nested ownership, CLI flag, trace)
-
-cargo test --test phase28_alloc_stress -- --test-threads=1
+cargo test --test phase28_alloc_stress
   → 2 passed
 
-cargo test --test phase28_memory_report -- --test-threads=1
-  → 4 passed
+cargo test --test phase28_memory_report
+  → 5 passed (includes active_* + bump fragmentation)
+
+cargo test --test phase28_ownership_differential
+  → 2 passed (interpreter / NJIT / AOT share+defer + break/continue)
+
+cargo test --lib process_release
+  → 3 passed (release idempotent, overflow, owner-token drop)
+
+cargo test --lib break_emits_arc_drop
+  → 1 passed
+
+cargo test --lib owned_object_drop
+  → 1 passed
+
+cargo test -p adesh-runtime --lib process_handle
+  → 7 passed
+
+cargo test -p adesh-runtime --lib resource_trace
+  → 1 passed
 ```
 
 ## Performance samples
@@ -82,17 +92,17 @@ cargo test --test phase28_memory_report -- --test-threads=1
 
 ## Known limitations
 
-- Language-level automatic destructor invocation for every `ChildProcess` drop path is not fully elaborated across all engines; callers should use `close()`/`release()` or `wait()`.
-- `--trace-resources` covers process/FD lifecycle events wired into the native ABI and interpreter process builtins, not every OS resource type.
+- Language-level automatic destructor invocation for every composite type across all engines is not fully elaborated; process wrappers rely on retained `__owner` or explicit `close()`/`release()`/`wait()`.
+- `--trace-resources` covers process/FD/socket lifecycle events wired into the native ABI and interpreter builtins, not every OS resource type.
 - Memory reporting remains helper-scoped, not process-wide heap interception.
-- Cross-engine differential destruction/order tests remain incomplete; the prior phase-22 capability-diagnostic hang is unrelated and still unresolved.
+- Cross-engine differential coverage is limited to share/weak introspection and defer/break order, not every destructor/panic path.
 - Strong reference cycles still leak by reference-counting semantics.
 - Async task cancellation ownership and lock/channel RAII across engines remain open.
 
 ## Suggested next phase
 
 1. Finish language drop elaboration for composites, partial init, and all control-flow exits with three-engine differential traces.
-2. Wire automatic `ChildProcess`/`File` destruction into interpreter/NJIT/AOT drop glue where ownership is unique.
-3. Expand `--trace-resources` to sockets/tasks/locks with per-type counters in the memory report.
+2. Expand automatic File/socket destruction glue where ownership is unique across NJIT/AOT.
+3. Expand `--trace-resources` to tasks/locks with per-type counters in the memory report.
 4. Add Criterion benches for bump/arena/handle slabs with instrumentation on/off.
 5. Isolate or fix the hanging phase-22 capability diagnostic before claiming broader parity.

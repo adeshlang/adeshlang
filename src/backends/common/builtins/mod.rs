@@ -160,7 +160,7 @@ use conversion::{
     runtime_bool, runtime_borrow_immut, runtime_borrow_mut, runtime_borrow_release, runtime_char,
     runtime_f32, runtime_f64, runtime_float, runtime_i8, runtime_i16, runtime_i32,
     runtime_i64_conv, runtime_i128, runtime_int, runtime_sizeof, runtime_str, runtime_type,
-    runtime_u8, runtime_u16, runtime_u32, runtime_u64, runtime_u128,
+    runtime_u8, runtime_u16, runtime_u32, runtime_u64, runtime_u128, runtime_value_drop,
 };
 
 // Import control flow and exception handling builtin functions for registration
@@ -937,6 +937,7 @@ impl BuiltinRegistry {
         self.register("borrow_immut", runtime_borrow_immut);
         self.register("borrow_mut", runtime_borrow_mut);
         self.register("borrow_release", runtime_borrow_release);
+        self.register("value_drop", runtime_value_drop);
 
         // Regex builtins
         self.register("Regex.new", runtime_regex_new);

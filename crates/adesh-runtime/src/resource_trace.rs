@@ -24,6 +24,8 @@ pub enum ResourceEventKind {
     FdClose,
     FdStale,
     FdOverflow,
+    SocketOpen,
+    SocketClose,
     HandleOverflow,
     ShutdownCleanup,
 }
@@ -40,6 +42,8 @@ impl ResourceEventKind {
             Self::FdClose => "fd.close",
             Self::FdStale => "fd.stale",
             Self::FdOverflow => "fd.overflow",
+            Self::SocketOpen => "socket.open",
+            Self::SocketClose => "socket.close",
             Self::HandleOverflow => "handle.overflow",
             Self::ShutdownCleanup => "shutdown.cleanup",
         }
@@ -68,10 +72,13 @@ pub struct ResourceTraceReport {
     pub fd_closes: u64,
     pub fd_stale: u64,
     pub fd_overflows: u64,
+    pub socket_opens: u64,
+    pub socket_closes: u64,
     pub handle_overflows: u64,
     pub shutdown_cleanups: u64,
     pub active_process_handles: u64,
     pub active_fds: u64,
+    pub active_sockets: u64,
     pub events: Vec<ResourceEvent>,
     pub dropped_events: u64,
 }
@@ -93,8 +100,12 @@ impl ResourceTraceReport {
             self.fd_opens, self.fd_closes, self.fd_stale, self.fd_overflows
         ));
         out.push_str(&format!(
-            "  active: processes={}, fds={}\n",
-            self.active_process_handles, self.active_fds
+            "  sockets: open={}, close={}\n",
+            self.socket_opens, self.socket_closes
+        ));
+        out.push_str(&format!(
+            "  active: processes={}, fds={}, sockets={}\n",
+            self.active_process_handles, self.active_fds, self.active_sockets
         ));
         out.push_str(&format!(
             "  handle overflows: {}, shutdown cleanups: {}, dropped events: {}\n",
@@ -172,10 +183,13 @@ static FD_OPENS: AtomicU64 = AtomicU64::new(0);
 static FD_CLOSES: AtomicU64 = AtomicU64::new(0);
 static FD_STALE: AtomicU64 = AtomicU64::new(0);
 static FD_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
+static SOCKET_OPENS: AtomicU64 = AtomicU64::new(0);
+static SOCKET_CLOSES: AtomicU64 = AtomicU64::new(0);
 static HANDLE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 static SHUTDOWN_CLEANUPS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_PROCESSES: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_FDS: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_SOCKETS: AtomicU64 = AtomicU64::new(0);
 
 fn ring() -> &'static Mutex<TraceState> {
     static RING: OnceLock<Mutex<TraceState>> = OnceLock::new();
@@ -210,10 +224,13 @@ pub fn reset_resource_trace() {
     FD_CLOSES.store(0, Ordering::Relaxed);
     FD_STALE.store(0, Ordering::Relaxed);
     FD_OVERFLOWS.store(0, Ordering::Relaxed);
+    SOCKET_OPENS.store(0, Ordering::Relaxed);
+    SOCKET_CLOSES.store(0, Ordering::Relaxed);
     HANDLE_OVERFLOWS.store(0, Ordering::Relaxed);
     SHUTDOWN_CLEANUPS.store(0, Ordering::Relaxed);
     ACTIVE_PROCESSES.store(0, Ordering::Relaxed);
     ACTIVE_FDS.store(0, Ordering::Relaxed);
+    ACTIVE_SOCKETS.store(0, Ordering::Relaxed);
     if let Ok(mut state) = ring().lock() {
         *state = TraceState::new();
     }
@@ -313,6 +330,22 @@ pub fn trace_fd_overflow() {
     record(ResourceEventKind::FdOverflow, 0, "fd allocator exhausted");
 }
 
+/// Record a language-level socket open (TCP/UDP).
+pub fn trace_socket_open(id: u64, kind: &str) {
+    bump(&SOCKET_OPENS);
+    ACTIVE_SOCKETS.fetch_add(1, Ordering::Relaxed);
+    record(ResourceEventKind::SocketOpen, id, kind);
+}
+
+/// Record a language-level socket close/drop.
+pub fn trace_socket_close(id: u64, kind: &str) {
+    bump(&SOCKET_CLOSES);
+    let _ = ACTIVE_SOCKETS.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(1))
+    });
+    record(ResourceEventKind::SocketClose, id, kind);
+}
+
 /// Record process/handle identifier exhaustion.
 pub fn trace_handle_overflow(kind: &str) {
     bump(&HANDLE_OVERFLOWS);
@@ -359,10 +392,13 @@ pub fn get_resource_trace_report() -> ResourceTraceReport {
         fd_closes: FD_CLOSES.load(Ordering::Relaxed),
         fd_stale: FD_STALE.load(Ordering::Relaxed),
         fd_overflows: FD_OVERFLOWS.load(Ordering::Relaxed),
+        socket_opens: SOCKET_OPENS.load(Ordering::Relaxed),
+        socket_closes: SOCKET_CLOSES.load(Ordering::Relaxed),
         handle_overflows: HANDLE_OVERFLOWS.load(Ordering::Relaxed),
         shutdown_cleanups: SHUTDOWN_CLEANUPS.load(Ordering::Relaxed),
         active_process_handles: ACTIVE_PROCESSES.load(Ordering::Relaxed),
         active_fds: ACTIVE_FDS.load(Ordering::Relaxed),
+        active_sockets: ACTIVE_SOCKETS.load(Ordering::Relaxed),
         events,
         dropped_events: dropped,
     }

@@ -1,0 +1,181 @@
+//! Phase 28 cross-engine ownership/defer differential tests (debug builds).
+//! Compares Interpreter and Adesh Native JIT; AOT is included on Linux x86_64.
+
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+fn adesh_bin() -> String {
+    std::env::var("CARGO_BIN_EXE_adesh").unwrap_or_else(|_| "target/debug/adesh".into())
+}
+
+fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> (String, String, i32) {
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = {
+                    let mut s = String::new();
+                    if let Some(mut out) = child.stdout.take() {
+                        use std::io::Read;
+                        let _ = out.read_to_string(&mut s);
+                    }
+                    s
+                };
+                let stderr = {
+                    let mut s = String::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        use std::io::Read;
+                        let _ = err.read_to_string(&mut s);
+                    }
+                    s
+                };
+                return (stdout, stderr, status.code().unwrap_or(1));
+            }
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("command timed out after {:?}", timeout);
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => panic!("wait failed: {e}"),
+        }
+    }
+}
+
+fn write_src(dir: &Path, name: &str, src: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, src).expect("write source");
+    path
+}
+
+fn run_interpreter(src_path: &Path) -> (String, String, i32) {
+    let mut cmd = Command::new(adesh_bin());
+    cmd.args(["run", "--quiet"]).arg(src_path);
+    run_with_timeout(&mut cmd, Duration::from_secs(30))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn run_njit(src_path: &Path) -> (String, String, i32) {
+    let mut cmd = Command::new(adesh_bin());
+    cmd.args(["run", "--quiet", "--njit"]).arg(src_path);
+    run_with_timeout(&mut cmd, Duration::from_secs(30))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn run_aot(dir: &Path, src_path: &Path) -> Option<(String, String, i32)> {
+    let exe = dir.join("aot_out");
+    let mut build_cmd = Command::new(adesh_bin());
+    build_cmd
+        .arg("build")
+        .arg(src_path)
+        .arg("-o")
+        .arg(&exe)
+        .arg("--quiet");
+    let (b_out, b_err, b_code) = run_with_timeout(&mut build_cmd, Duration::from_secs(90));
+    if b_code != 0 {
+        if b_err.contains("No runtime archive for target") {
+            eprintln!("SKIP AOT: missing debug runtime archive ({b_err})");
+            return None;
+        }
+        panic!("AOT build failed (code={b_code}):\nstdout:\n{b_out}\nstderr:\n{b_err}");
+    }
+    let mut run_cmd = Command::new(&exe);
+    Some(run_with_timeout(&mut run_cmd, Duration::from_secs(30)))
+}
+
+fn normalize(s: &str) -> String {
+    s.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn share_and_defer_match_across_primary_engines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Avoid printing the share object itself: Display differs across engines
+    // (interpreter shows strong-ref metadata; NJIT/AOT may emit a sentinel int).
+    // Compare ownership/destruction semantics that must match: counts, weak upgrade, defer LIFO.
+    let src = r#"
+fn main() {
+    defer { print("d1"); }
+    defer { print("d2"); }
+    share s = 7;
+    print(s.strong_count());
+    print(s.weak_count());
+    weak w = s;
+    print(s.strong_count());
+    print(s.weak_count());
+    print(w.is_alive());
+}
+"#;
+    let path = write_src(dir.path(), "share_defer.adesh", src);
+
+    let (i_out, i_err, i_code) = run_interpreter(&path);
+    assert_eq!(i_code, 0, "interpreter failed: {i_err}");
+    let expected = normalize(&i_out);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (j_out, j_err, j_code) = run_njit(&path);
+        assert_eq!(j_code, 0, "njit failed: {j_err}");
+        assert_eq!(
+            normalize(&j_out),
+            expected,
+            "interpreter vs njit mismatch\ninterp:\n{expected}\nnjit:\n{}",
+            normalize(&j_out)
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        if let Some((a_out, a_err, a_code)) = run_aot(dir.path(), &path) {
+            assert_eq!(a_code, 0, "aot failed: {a_err}");
+            assert_eq!(
+                normalize(&a_out),
+                expected,
+                "interpreter vs aot mismatch\ninterp:\n{expected}\naot:\n{}",
+                normalize(&a_out)
+            );
+        }
+    }
+}
+
+#[test]
+fn break_continue_defer_order_matches_across_engines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = r#"
+fn main() {
+    let i = 0;
+    while i < 3 {
+        defer { print("L"); }
+        i = i + 1;
+        if i == 2 {
+            break;
+        }
+        continue;
+    }
+    print(i);
+}
+"#;
+    let path = write_src(dir.path(), "break_defer.adesh", src);
+    let (i_out, i_err, i_code) = run_interpreter(&path);
+    assert_eq!(i_code, 0, "interpreter failed: {i_err}");
+    let expected = normalize(&i_out);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (j_out, j_err, j_code) = run_njit(&path);
+        assert_eq!(j_code, 0, "njit failed: {j_err}");
+        assert_eq!(normalize(&j_out), expected);
+    }
+}

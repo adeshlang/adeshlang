@@ -13,8 +13,8 @@ TCP listener and UDP registries were removed because repository search found no 
 - This change covers the interpreter TCP, TCP listener and UDP wrappers, plus the TLS bridge that resolves TCP streams by ID.
 - `Value::Object` and its method closures use explicit Rust `Arc` sharing internally. The last retained object or method closure owns the cleanup point. This is not language-wide automatic cycle collection.
 - Native AOT/FFI file descriptors, process handles, other socket wrappers, and asynchronous tasks still require separate ownership audits.
-- These resources do not yet emit `--trace-resources` events or contribute per-type counters to the memory report.
-- Numeric socket IDs remain runtime-local identifiers, not serialized stable handles. The independent `AtomicU64` counters need an overflow policy review before certification.
+- TCP/UDP open and close paths emit `--trace-resources` socket events when tracing is enabled. They do not yet contribute per-type counters to the memory report beyond the resource-trace ring.
+- Numeric socket IDs remain runtime-local identifiers, not serialized stable handles. Socket ID allocation is fail-closed on exhaustion.
 
 ## Process-table audit findings
 
@@ -26,7 +26,7 @@ High-level process creation also cleans up transactionally if the result object 
 
 ### Abandoned wrapper cleanup
 
-`processRelease(handle)` (native ABI and interpreter builtin) removes the managed-table entry and best-effort kills/reaps a still-running child. It is idempotent for already-waited or unknown handles. `Process.adesh` exposes this as `ChildProcess.close()` / `release()` and `ProcessHandle.close()` / `release()`. Prefer `wait()` when the exit status is required; use `release()` when abandoning a wrapper so the runtime table cannot leak the child.
+`processRelease(handle)` (native ABI and interpreter builtin) removes the managed-table entry and best-effort kills/reaps a still-running child. It is idempotent for already-waited or unknown handles. Spawn also returns an opaque `__owner` token; `Process.adesh` retains it on `ProcessHandle`/`ChildProcess` so dropping the last language reference releases the table entry via `ProcessOwnerGuard`. Prefer `wait()` when the exit status is required; use `release()`/`close()` when abandoning a wrapper explicitly.
 
 `shutdown_managed_io_resources()` reaps remaining managed processes and clears remaining FD table entries for orderly teardown/tests. It is not a substitute for language-level deterministic destruction.
 

@@ -81,6 +81,7 @@ impl Drop for TcpStreamHandle {
                 let _ = stream.shutdown(Shutdown::Both);
             }
         }
+        adesh_runtime::resource_trace::trace_socket_close(self.id, "tcp-stream");
     }
 }
 
@@ -141,6 +142,7 @@ pub fn tcp_connect(host_or_ip: &str, port: u16) -> Result<Value, Value> {
     let stream_arc = Arc::new(Mutex::new(Some(stream)));
 
     register_tcp_stream(id, &stream_arc);
+    adesh_runtime::resource_trace::trace_socket_open(id, "tcp-stream");
 
     Ok(build_tcp_stream_value(id, stream_arc))
 }
@@ -170,6 +172,7 @@ pub fn tcp_listen(host_or_ip: &str, port: u16) -> Result<Value, Value> {
         ));
     };
     let listener_arc = Arc::new(Mutex::new(Some(listener)));
+    adesh_runtime::resource_trace::trace_socket_open(id, "tcp-listener");
 
     Ok(build_tcp_listener_value(id, listener_arc))
 }
@@ -603,6 +606,7 @@ pub fn build_tcp_listener_value(
                     };
                     let stream_arc = Arc::new(Mutex::new(Some(stream)));
                     register_tcp_stream(stream_id, &stream_arc);
+                    adesh_runtime::resource_trace::trace_socket_open(stream_id, "tcp-stream");
                     let stream_val = build_tcp_stream_value(stream_id, stream_arc);
                     Ok(stream_val)
                 }
@@ -631,7 +635,10 @@ pub fn build_tcp_listener_value(
         "close".to_string(),
         Value::Function(crate::parsing::ast::NativeFn(Arc::new(move |_, _| {
             let mut guard = l3.lock().map_err(|_| "Mutex poison".to_string())?;
-            guard.take();
+            let was_open = guard.take().is_some();
+            if was_open {
+                adesh_runtime::resource_trace::trace_socket_close(id, "tcp-listener");
+            }
             Ok(Value::Bool(true))
         }))),
     );

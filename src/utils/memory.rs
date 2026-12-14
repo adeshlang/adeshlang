@@ -801,6 +801,13 @@ impl BumpAllocator {
         )
     }
 
+    /// Sum of reserved chunk capacities (not just live payload bytes).
+    pub fn reserved_capacity(&self) -> usize {
+        self.chunks
+            .iter()
+            .fold(0usize, |acc, (_, layout)| acc.saturating_add(layout.size()))
+    }
+
     fn run_drop_entries(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
         let mut first_panic = None;
         for entry in self.drop_entries.drain(..).rev() {
@@ -1102,6 +1109,7 @@ impl<T> Shared<T> {
     /// Create a new shared value
     pub fn new(value: T) -> Self {
         assert_arc_enabled();
+        note_active_delta("shared", 1);
         Shared {
             data: Arc::new(SharedInner {
                 value,
@@ -1116,6 +1124,7 @@ impl<T> Shared<T> {
     /// Create with allocation source tag
     pub fn with_source(value: T, source: AllocSource) -> Self {
         assert_arc_enabled();
+        note_active_delta("shared", 1);
         Shared {
             data: Arc::new(SharedInner {
                 value,
@@ -1131,6 +1140,7 @@ impl<T> Shared<T> {
     #[cfg(debug_assertions)]
     pub fn with_location(value: T, location: String) -> Self {
         assert_arc_enabled();
+        note_active_delta("shared", 1);
         Shared {
             data: Arc::new(SharedInner {
                 value,
@@ -1168,6 +1178,7 @@ impl<T> Shared<T> {
     /// Create a weak reference to this value
     pub fn downgrade(&self) -> Weak<T> {
         assert_weak_enabled();
+        note_active_delta("weak", 1);
         Weak {
             data: Arc::downgrade(&self.data),
         }
@@ -1206,9 +1217,16 @@ impl<T: Clone> Shared<T> {
 impl<T> Clone for Shared<T> {
     fn clone(&self) -> Self {
         assert_arc_enabled();
+        note_active_delta("shared", 1);
         Shared {
             data: Arc::clone(&self.data),
         }
+    }
+}
+
+impl<T> Drop for Shared<T> {
+    fn drop(&mut self) {
+        note_active_delta("shared", -1);
     }
 }
 
@@ -1229,6 +1247,7 @@ pub struct Weak<T> {
 impl<T> Weak<T> {
     /// Create a new dangling weak reference
     pub fn new() -> Self {
+        note_active_delta("weak", 1);
         Weak {
             data: std::sync::Weak::new(),
         }
@@ -1237,7 +1256,10 @@ impl<T> Weak<T> {
     /// Try to upgrade to a strong reference
     pub fn upgrade(&self) -> Option<Shared<T>> {
         assert_arc_enabled();
-        self.data.upgrade().map(|data| Shared { data })
+        self.data.upgrade().map(|data| {
+            note_active_delta("shared", 1);
+            Shared { data }
+        })
     }
 
     /// Check if the value is still alive
@@ -1253,6 +1275,7 @@ impl<T> Weak<T> {
 
 impl<T> Clone for Weak<T> {
     fn clone(&self) -> Self {
+        note_active_delta("weak", 1);
         Weak {
             data: self.data.clone(),
         }
@@ -1262,6 +1285,12 @@ impl<T> Clone for Weak<T> {
 impl<T> Default for Weak<T> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl<T> Drop for Weak<T> {
+    fn drop(&mut self) {
+        note_active_delta("weak", -1);
     }
 }
 
@@ -1277,6 +1306,7 @@ pub struct Unique<T> {
 impl<T> Unique<T> {
     /// Create a new unique value
     pub fn new(value: T) -> Self {
+        note_active_delta("unique", 1);
         Unique {
             value: Box::new(value),
             ownership: OwnershipTracker::new_unique(),
@@ -1286,6 +1316,7 @@ impl<T> Unique<T> {
 
     /// Create with allocation source
     pub fn with_source(value: T, source: AllocSource) -> Self {
+        note_active_delta("unique", 1);
         Unique {
             value: Box::new(value),
             ownership: OwnershipTracker::new_unique(),
@@ -1313,6 +1344,7 @@ impl<T> Unique<T> {
     pub fn into_inner(self) -> T {
         // Use ManuallyDrop to prevent Drop from running (which would poison the value)
         use std::mem::ManuallyDrop;
+        note_active_delta("unique", -1);
         let this = ManuallyDrop::new(self);
         // SAFETY: We're consuming self and only reading the value once.
         // ManuallyDrop ensures our Drop impl doesn't run.
@@ -1359,6 +1391,7 @@ impl<T> std::ops::DerefMut for Unique<T> {
 
 impl<T> Drop for Unique<T> {
     fn drop(&mut self) {
+        note_active_delta("unique", -1);
         // Poison in debug mode
         #[cfg(debug_assertions)]
         self.ownership.poison();
@@ -1404,6 +1437,13 @@ pub struct MemoryReport {
     pub failed_allocations: usize,
     /// Allocation breakdown by source
     pub by_source: std::collections::HashMap<String, (usize, usize)>, // source -> (count, bytes)
+    /// Estimated bump-allocator internal fragmentation in basis points
+    /// (`unused_capacity * 10000 / reserved_capacity`). None/0 when unknown.
+    pub bump_fragmentation_bp: usize,
+    /// Reserved bump capacity observed while reporting is enabled
+    pub bump_reserved_bytes: usize,
+    /// Live bump payload bytes observed while reporting is enabled
+    pub bump_live_bytes: usize,
 }
 
 impl MemoryReport {
@@ -1502,6 +1542,7 @@ impl MemoryReport {
              ├─ Current: {} bytes\n\
              ├─ Deallocations: {} heap, {} arena resets, {} bump resets\n\
              ├─ Failed allocations: {}\n\
+             ├─ Bump fragmentation (estimate): {} bp (live {} / reserved {})\n\
              └─ Smart Pointers: {} shared, {} unique, {} weak",
             self.heap_allocations,
             format_bytes(self.heap_bytes),
@@ -1517,11 +1558,61 @@ impl MemoryReport {
             self.arena_deallocations,
             self.bump_deallocations,
             self.failed_allocations,
+            self.bump_fragmentation_bp,
+            format_bytes(self.bump_live_bytes),
+            format_bytes(self.bump_reserved_bytes),
             self.active_shared,
             self.active_unique,
             self.active_weak
         )
     }
+
+    fn adjust_active(slot: &mut usize, delta: isize) {
+        if delta >= 0 {
+            *slot = slot.saturating_add(delta as usize);
+        } else {
+            *slot = slot.saturating_sub((-delta) as usize);
+        }
+    }
+}
+
+fn note_active_delta(kind: &str, delta: isize) {
+    if !memory_reporting_enabled() {
+        return;
+    }
+    THREAD_MEMORY_REPORT.with(|report| {
+        let mut report = report.borrow_mut();
+        match kind {
+            "shared" => MemoryReport::adjust_active(&mut report.active_shared, delta),
+            "unique" => MemoryReport::adjust_active(&mut report.active_unique, delta),
+            "weak" => MemoryReport::adjust_active(&mut report.active_weak, delta),
+            _ => {}
+        }
+    });
+}
+
+/// Refresh bump fragmentation estimate from the thread-local bump allocator.
+pub fn refresh_bump_fragmentation_estimate() {
+    if !memory_reporting_enabled() {
+        return;
+    }
+    let (live, reserved) = THREAD_BUMP.with(|bump| {
+        let bump = bump.borrow();
+        let (live, _, _) = bump.stats();
+        let reserved = bump.reserved_capacity();
+        (live, reserved)
+    });
+    THREAD_MEMORY_REPORT.with(|report| {
+        let mut report = report.borrow_mut();
+        report.bump_live_bytes = live;
+        report.bump_reserved_bytes = reserved;
+        report.bump_fragmentation_bp = if reserved == 0 {
+            0
+        } else {
+            let unused = reserved.saturating_sub(live);
+            (unused.saturating_mul(10_000)) / reserved
+        };
+    });
 }
 
 /// Format bytes in human-readable form
@@ -1617,6 +1708,7 @@ pub fn bump_reset() {
 
 /// Get thread-local memory report
 pub fn get_memory_report() -> MemoryReport {
+    refresh_bump_fragmentation_estimate();
     THREAD_MEMORY_REPORT.with(|report| report.borrow().clone())
 }
 

@@ -41,11 +41,18 @@ pub(crate) fn runtime_borrow_release(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
+/// Marker builtin for owned-value drop elaboration. Consuming the argument list
+/// drops temporary clones; backends also end the SSA lifetime of the source.
+#[allow(dead_code)]
+pub(crate) fn runtime_value_drop(args: &[RuntimeValue]) -> RuntimeValue {
+    let _ = args;
+    RuntimeValue::Null
+}
+
 // ============================================================================
 // Type Conversion Functions
 // ============================================================================
 
-#[allow(dead_code)]
 #[allow(dead_code)]
 pub(crate) fn runtime_int(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {

@@ -17,6 +17,13 @@ pub(super) fn drop_kind_from_hir_type(hir_type: &HirType) -> DropLoweringKind {
         HirType::BorrowImmut(_) | HirType::BorrowMut(_) | HirType::Borrow(_, _) => {
             DropLoweringKind::Borrow
         }
+        HirType::Array(_, _)
+        | HirType::Dict(_, _)
+        | HirType::Set(_)
+        | HirType::String
+        | HirType::Object
+        | HirType::Class(_)
+        | HirType::Instance(_) => DropLoweringKind::Owned,
         _ => DropLoweringKind::Unknown,
     }
 }
@@ -155,7 +162,15 @@ pub(super) fn emit_drops_for_location_except(
                             LirInst::CallBuiltin(tmp, "borrow_release".to_string(), vec![val]),
                         );
                     }
-                    _ => {}
+                    DropLoweringKind::Owned => {
+                        // Generic owned-value teardown for aggregates/strings.
+                        let tmp = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(tmp, "value_drop".to_string(), vec![val]),
+                        );
+                    }
+                    DropLoweringKind::Unknown => {}
                 }
             }
         }

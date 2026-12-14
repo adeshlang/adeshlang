@@ -93,12 +93,16 @@ export class ProcessHandle {
     let _id;
     let _pid;
     let _released;
+    let _owner;
 
     // `id` is an opaque runtime handle; `pid` is the OS process identifier.
-    ProcessHandle(id, pid) {
+    // `owner` is an optional runtime ownership token (`__owner`) that releases
+    // the managed process table entry when the last language reference drops.
+    ProcessHandle(id, pid, owner = null) {
         self._id = id;
         self._pid = pid;
         self._released = false;
+        self._owner = owner;
     }
 
     fn id() { return self._id; }
@@ -112,7 +116,9 @@ export class ProcessHandle {
             return false;
         }
         self._released = true;
-        return processRelease(self._id);
+        let ok = processRelease(self._id);
+        self._owner = null;
+        return ok;
     }
 
     fn close() {
@@ -233,8 +239,8 @@ export class ChildProcess {
     let _stdoutStream;
     let _stderrStream;
 
-    ChildProcess(handleId, pid) {
-        self._handle = new ProcessHandle(handleId, pid);
+    ChildProcess(handleId, pid, owner = null) {
+        self._handle = new ProcessHandle(handleId, pid, owner);
         self._pid = pid;
         self._stdinStream = new ProcessStream(handleId, "stdin");
         self._stdoutStream = new ProcessStream(handleId, "stdout");
@@ -562,7 +568,8 @@ export class ProcessBuilder {
             throw new ProcessError(res);
         }
 
-        return new ChildProcess(res.handle, res.pid);
+        // Retain `__owner` so abandoning the ChildProcess releases the table entry.
+        return new ChildProcess(res.handle, res.pid, res.__owner);
     }
 
     fn run() {
