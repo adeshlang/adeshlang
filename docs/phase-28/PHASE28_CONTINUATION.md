@@ -14,6 +14,7 @@ Continue Phase 28 ownership/resource lifecycle work without treating Cranelift N
 - Added `shutdown_managed_io_resources()` for orderly test/runtime teardown of remaining managed processes and FDs.
 - Added opt-in `--trace-resources` with a bounded event ring and counters in `adesh-runtime::resource_trace`.
 - Added concurrent Shared/Weak, nested shared ownership, moved-owner, allocation stress, and process-release execution tests.
+- DropPlanner now records LIFO drops for loop locals on `break`/`continue` (aligned with existing LIR emit sites); outer locals are preserved.
 - Documented destruction order, overflow policies, feature matrix and remaining gaps in `PHASE28_IMPLEMENTATION_REPORT.md`.
 
 ## Verification
@@ -24,10 +25,11 @@ Continue Phase 28 ownership/resource lifecycle work without treating Cranelift N
 - `cargo test --test phase28_resource_lifecycle -- --test-threads=1` → 7 passed
 - `cargo test --test phase28_alloc_stress -- --test-threads=1` → 2 passed
 - `cargo test --test phase28_memory_report -- --test-threads=1` → 4 passed
+- `cargo test --lib drop_insertion -- --test-threads=1` → 7 passed (includes break/continue)
 
 ## Still open
 
-- Full language drop elaboration across all exits/engines.
+- Full language drop elaboration across all exits/engines (Unique/composite/owned beyond Shared/Weak/Borrow lowering).
 - Automatic destructor glue for abandoned language wrappers beyond explicit `close`/`release`.
 - Process-wide heap profiling and fragmentation estimates.
 - Broader resource tracing (sockets/tasks/locks) and three-engine destruction differential suite.

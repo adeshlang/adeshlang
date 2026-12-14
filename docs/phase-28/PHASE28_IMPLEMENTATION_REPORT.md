@@ -10,7 +10,7 @@ This report records verified Phase 28 progress. Features are marked complete onl
 |---|---|---|
 | A Audit | Complete | [PHASE28_AUDIT.md](PHASE28_AUDIT.md) plus source re-check of process/FD/handle/allocator paths |
 | B Ownership design | Complete (spec) | [PHASE28_OWNERSHIP_MODEL.md](PHASE28_OWNERSHIP_MODEL.md); runtime tracker Shared/Moved/Poisoned preservation |
-| C Move-aware destruction | Partial | Bump reverse-order destructors verified; language-wide drop elaboration across all exits remains open |
+| C Move-aware destruction | Partial→improved | Bump reverse-order destructors verified; DropPlanner now emits Break/Continue loop-local drops; Unique/composite/all-exit elaboration remains open |
 | D Shared/weak + handles | Partial→improved | Concurrent Shared/Weak tests; weak non-resurrection; prior slab retirement retained |
 | E Resource cleanup | Improved | `processRelease`, FD overflow fail-closed, shutdown reap, Process.adesh `close`/`release` |
 | F Allocator/profiling | Improved | Existing bump/report retained; `--trace-resources` added; allocation stress tests added |

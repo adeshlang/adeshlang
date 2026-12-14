@@ -13,6 +13,10 @@ pub enum DropReason {
     ScopeExit,
     Return,
     RegionExit,
+    /// Locals nested inside a loop when `break` exits the loop early.
+    Break,
+    /// Locals nested inside a loop body when `continue` starts the next iteration.
+    Continue,
 }
 
 impl DropReason {
@@ -21,6 +25,8 @@ impl DropReason {
             Self::ScopeExit => "scope_exit",
             Self::Return => "return",
             Self::RegionExit => "region_exit",
+            Self::Break => "break",
+            Self::Continue => "continue",
         }
     }
 }
@@ -123,8 +129,15 @@ impl DropPlanner {
         let mut scopes = ScopedDrops {
             drops_by_scope: vec![Vec::new()],
         };
+        let mut loop_frames = Vec::new();
 
-        self.plan_block("fn".to_string(), &func.body, &mut scopes, &mut plan);
+        self.plan_block(
+            "fn".to_string(),
+            &func.body,
+            &mut scopes,
+            &mut loop_frames,
+            &mut plan,
+        );
 
         if let Some(fn_locals) = scopes.drops_by_scope.pop() {
             for var in fn_locals.into_iter().rev() {
@@ -145,11 +158,40 @@ impl DropPlanner {
         loc: String,
         block: &std::sync::Arc<Vec<HirStmt>>,
         scopes: &mut ScopedDrops,
+        loop_frames: &mut Vec<usize>,
         plan: &mut DropPlan,
     ) {
         for (idx, stmt) in block.iter().enumerate() {
             let this_loc = format!("{loc}.{idx}");
-            self.plan_stmt(this_loc, stmt, scopes, plan);
+            self.plan_stmt(this_loc, stmt, scopes, loop_frames, plan);
+        }
+    }
+
+    /// Emit LIFO drops for every scope nested inside the current loop frame.
+    /// Events are recorded without removing ownership from the planner state so
+    /// normal loop-exit paths still plan their own drops.
+    fn emit_loop_local_drops(
+        &self,
+        loc: &str,
+        reason: DropReason,
+        scopes: &ScopedDrops,
+        loop_frames: &[usize],
+        plan: &mut DropPlan,
+    ) {
+        let Some(&frame) = loop_frames.last() else {
+            return;
+        };
+        if frame >= scopes.drops_by_scope.len() {
+            return;
+        }
+        for scope_idx in (frame..scopes.drops_by_scope.len()).rev() {
+            for var in scopes.drops_by_scope[scope_idx].iter().rev() {
+                plan.events.push(DropEvent {
+                    var: var.clone(),
+                    location: loc.to_string(),
+                    reason,
+                });
+            }
         }
     }
 
@@ -158,6 +200,7 @@ impl DropPlanner {
         loc: String,
         stmt: &HirStmt,
         scopes: &mut ScopedDrops,
+        loop_frames: &mut Vec<usize>,
         plan: &mut DropPlan,
     ) {
         match stmt {
@@ -199,7 +242,7 @@ impl DropPlanner {
                 scopes.drops_by_scope.push(Vec::new());
                 for (i, s) in stmts.iter().enumerate() {
                     let inner_loc = format!("{loc}.b{i}");
-                    self.plan_stmt(inner_loc, s, scopes, plan);
+                    self.plan_stmt(inner_loc, s, scopes, loop_frames, plan);
                 }
                 // Scope exit: drop locals from this scope
                 if let Some(locals) = scopes.drops_by_scope.pop() {
@@ -219,7 +262,13 @@ impl DropPlanner {
             } => {
                 self.visit_expr_moves(cond, scopes);
                 scopes.drops_by_scope.push(Vec::new());
-                self.plan_stmt(format!("{loc}.then"), then_branch, scopes, plan);
+                self.plan_stmt(
+                    format!("{loc}.then"),
+                    then_branch,
+                    scopes,
+                    loop_frames,
+                    plan,
+                );
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals {
                         plan.events.push(DropEvent {
@@ -231,7 +280,7 @@ impl DropPlanner {
                 }
                 if let Some(else_b) = else_branch {
                     scopes.drops_by_scope.push(Vec::new());
-                    self.plan_stmt(format!("{loc}.else"), else_b, scopes, plan);
+                    self.plan_stmt(format!("{loc}.else"), else_b, scopes, loop_frames, plan);
                     if let Some(locals) = scopes.drops_by_scope.pop() {
                         for v in locals {
                             plan.events.push(DropEvent {
@@ -246,7 +295,9 @@ impl DropPlanner {
             HirStmt::While { cond, body } => {
                 self.visit_expr_moves(cond, scopes);
                 scopes.drops_by_scope.push(Vec::new());
-                self.plan_stmt(format!("{loc}.loop"), body, scopes, plan);
+                loop_frames.push(scopes.drops_by_scope.len() - 1);
+                self.plan_stmt(format!("{loc}.loop"), body, scopes, loop_frames, plan);
+                loop_frames.pop();
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals {
                         plan.events.push(DropEvent {
@@ -260,7 +311,9 @@ impl DropPlanner {
             HirStmt::ForIn { iter, body, .. } => {
                 self.visit_expr_moves(iter, scopes);
                 scopes.drops_by_scope.push(Vec::new());
-                self.plan_stmt(format!("{loc}.forin"), body, scopes, plan);
+                loop_frames.push(scopes.drops_by_scope.len() - 1);
+                self.plan_stmt(format!("{loc}.forin"), body, scopes, loop_frames, plan);
+                loop_frames.pop();
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals {
                         plan.events.push(DropEvent {
@@ -278,7 +331,7 @@ impl DropPlanner {
             } => {
                 // Handle try block
                 scopes.drops_by_scope.push(Vec::new());
-                self.plan_stmt(format!("{loc}.try"), try_block, scopes, plan);
+                self.plan_stmt(format!("{loc}.try"), try_block, scopes, loop_frames, plan);
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals {
                         plan.events.push(DropEvent {
@@ -290,7 +343,13 @@ impl DropPlanner {
                 }
                 // Handle catch block
                 scopes.drops_by_scope.push(Vec::new());
-                self.plan_stmt(format!("{loc}.catch"), catch_block, scopes, plan);
+                self.plan_stmt(
+                    format!("{loc}.catch"),
+                    catch_block,
+                    scopes,
+                    loop_frames,
+                    plan,
+                );
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals {
                         plan.events.push(DropEvent {
@@ -303,7 +362,7 @@ impl DropPlanner {
             }
             HirStmt::Region { body, .. } => {
                 scopes.drops_by_scope.push(Vec::new());
-                self.plan_stmt(format!("{loc}.region"), body, scopes, plan);
+                self.plan_stmt(format!("{loc}.region"), body, scopes, loop_frames, plan);
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals {
                         plan.events.push(DropEvent {
@@ -315,7 +374,7 @@ impl DropPlanner {
                 }
             }
             HirStmt::Unsafe(inner) => {
-                self.plan_stmt(format!("{loc}.unsafe"), inner, scopes, plan);
+                self.plan_stmt(format!("{loc}.unsafe"), inner, scopes, loop_frames, plan);
             }
             HirStmt::Return(_) => {
                 // On return: drop everything still owned in all open scopes
@@ -328,6 +387,12 @@ impl DropPlanner {
                         });
                     }
                 }
+            }
+            HirStmt::Break => {
+                self.emit_loop_local_drops(&loc, DropReason::Break, scopes, loop_frames, plan);
+            }
+            HirStmt::Continue => {
+                self.emit_loop_local_drops(&loc, DropReason::Continue, scopes, loop_frames, plan);
             }
             HirStmt::Expr(e) => {
                 self.visit_expr_moves(e, scopes);
@@ -367,8 +432,15 @@ impl DropPlanner {
                 let mut nested = ScopedDrops {
                     drops_by_scope: vec![Vec::new()],
                 };
+                let mut nested_loops = Vec::new();
                 for s in body.iter() {
-                    self.plan_stmt("closure".into(), s, &mut nested, &mut DropPlan::default());
+                    self.plan_stmt(
+                        "closure".into(),
+                        s,
+                        &mut nested,
+                        &mut nested_loops,
+                        &mut DropPlan::default(),
+                    );
                 }
             }
             _ => {
@@ -599,5 +671,143 @@ mod tests {
         let report = plan.debug_report();
         assert!(report.contains("Total drops planned: 2"));
         assert!(report.contains("scope_exit"));
+    }
+
+    #[test]
+    fn break_plans_drops_for_loop_locals() {
+        // while { let x; break } → x must be dropped at the break location
+        let loop_body = HirStmt::Block(vec![
+            HirStmt::Let {
+                name: "x".into(),
+                ty: None,
+                init: None,
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Break,
+        ]);
+        let body = vec![HirStmt::While {
+            cond: HirExpr::Literal(crate::parsing::hir::HirLiteral::Bool(true)),
+            body: Box::new(loop_body),
+        }];
+        let f = HirFunction {
+            name: "loop_break".into(),
+            params: vec![],
+            body: std::sync::Arc::new(body),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+        let plan = DropPlanner::new().plan(&f);
+        let break_drops: Vec<_> = plan
+            .events
+            .iter()
+            .filter(|e| e.var == "x" && matches!(e.reason, DropReason::Break))
+            .collect();
+        assert!(
+            !break_drops.is_empty(),
+            "break must plan drops for loop locals; plan={:?}",
+            plan.events
+        );
+    }
+
+    #[test]
+    fn continue_plans_drops_for_loop_locals() {
+        let loop_body = HirStmt::Block(vec![
+            HirStmt::Let {
+                name: "item".into(),
+                ty: None,
+                init: None,
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Continue,
+        ]);
+        let body = vec![HirStmt::While {
+            cond: HirExpr::Literal(crate::parsing::hir::HirLiteral::Bool(true)),
+            body: Box::new(loop_body),
+        }];
+        let f = HirFunction {
+            name: "loop_continue".into(),
+            params: vec![],
+            body: std::sync::Arc::new(body),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+        let plan = DropPlanner::new().plan(&f);
+        assert!(
+            plan.events
+                .iter()
+                .any(|e| e.var == "item" && matches!(e.reason, DropReason::Continue)),
+            "continue must plan drops for loop locals; plan={:?}",
+            plan.events
+        );
+    }
+
+    #[test]
+    fn break_does_not_drop_outer_locals() {
+        let loop_body = HirStmt::Block(vec![HirStmt::Break]);
+        let body = vec![
+            HirStmt::Let {
+                name: "outer".into(),
+                ty: None,
+                init: None,
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::While {
+                cond: HirExpr::Literal(crate::parsing::hir::HirLiteral::Bool(true)),
+                body: Box::new(loop_body),
+            },
+        ];
+        let f = HirFunction {
+            name: "outer_preserved".into(),
+            params: vec![],
+            body: std::sync::Arc::new(body),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+        let plan = DropPlanner::new().plan(&f);
+        assert!(
+            !plan
+                .events
+                .iter()
+                .any(|e| e.var == "outer" && matches!(e.reason, DropReason::Break)),
+            "break must not drop locals outside the loop; plan={:?}",
+            plan.events
+        );
+        assert!(
+            plan.events
+                .iter()
+                .any(|e| e.var == "outer" && matches!(e.reason, DropReason::Return)),
+            "outer local should still drop at function exit; plan={:?}",
+            plan.events
+        );
     }
 }
