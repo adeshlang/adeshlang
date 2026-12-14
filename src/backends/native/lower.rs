@@ -8632,8 +8632,8 @@ impl<'a> FunctionLoweringContext<'a> {
                             };
                             match kind {
                                 ArrayKind::Fixed(n) => {
-                                    let type_reg =
-                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    let type_reg = self
+                                        .lower_literal(&HirLiteral::String(type_str.to_string()));
                                     let cap_reg = self.func.alloc_vreg();
                                     self.emit(MachineInstruction::Move {
                                         dst: MachineOperand::Register(MachineRegister::Virtual(
@@ -8657,8 +8657,8 @@ impl<'a> FunctionLoweringContext<'a> {
                                     vreg = conv;
                                 }
                                 ArrayKind::FixedRaw(n) => {
-                                    let type_reg =
-                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    let type_reg = self
+                                        .lower_literal(&HirLiteral::String(type_str.to_string()));
                                     let cap_reg = self.func.alloc_vreg();
                                     self.emit(MachineInstruction::Move {
                                         dst: MachineOperand::Register(MachineRegister::Virtual(
@@ -8682,12 +8682,9 @@ impl<'a> FunctionLoweringContext<'a> {
                                     vreg = conv;
                                 }
                                 ArrayKind::Raw => {
-                                    let type_reg =
-                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
-                                    self.emit_call_with_args(
-                                        "aot_array_to_raw",
-                                        &[vreg, type_reg],
-                                    );
+                                    let type_reg = self
+                                        .lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    self.emit_call_with_args("aot_array_to_raw", &[vreg, type_reg]);
                                     let conv = self.func.alloc_vreg();
                                     self.emit(MachineInstruction::Move {
                                         dst: MachineOperand::Register(MachineRegister::Virtual(
@@ -12957,12 +12954,12 @@ impl<'a> FunctionLoweringContext<'a> {
                                 );
                                 let elem_reg = self.func.alloc_vreg();
                                 self.emit(MachineInstruction::Move {
-                                    dst: MachineOperand::Register(
-                                        MachineRegister::Virtual(elem_reg),
-                                    ),
-                                    src: MachineOperand::Register(
-                                        MachineRegister::Physical(PhysicalRegister(0)),
-                                    ),
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(
+                                        elem_reg,
+                                    )),
+                                    src: MachineOperand::Register(MachineRegister::Physical(
+                                        PhysicalRegister(0),
+                                    )),
                                 });
                                 self.emit_call_with_args("aot_typeof", &[elem_reg]);
                             }
@@ -12972,9 +12969,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         }
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(
-                                MachineRegister::Physical(PhysicalRegister(0)),
-                            ),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
                         });
                     }
                 }

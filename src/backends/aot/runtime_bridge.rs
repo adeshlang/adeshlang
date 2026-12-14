@@ -1884,10 +1884,9 @@ pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64)
                     } else {
                         element_type.as_str()
                     };
-                    Some(crate::backends::common::builtins::arrays::coerce_to_typed_val(
-                        raw,
-                        ty_str,
-                    ))
+                    Some(
+                        crate::backends::common::builtins::arrays::coerce_to_typed_val(raw, ty_str),
+                    )
                 }
                 _ => None,
             }) {

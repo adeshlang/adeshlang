@@ -6,7 +6,9 @@
 
 Instrumentation is disabled by default. `set_memory_reporting_enabled(true)` enables per-thread collection by the existing `arena_alloc` and `bump_alloc` helpers. Reset helpers record their prior live payload bytes as release events. `get_memory_report()` snapshots the current thread's report, and `reset_memory_report()` clears it. Direct allocator APIs, Rust/global allocations and other runtime threads are not automatically intercepted.
 
-`adesh run file.adesh --memory-report`, `--profile-allocations`, and `--heap-stats` currently enable the same opt-in counters and print them after execution. The names are accepted for forward compatibility, but the report must be read as instrumented-helper statistics rather than process-wide heap profiling. The legacy `--memory`/`--mem` option prints the interpreter variable estimate and the runtime helper counters. `--trace-resources` is not implemented yet.
+`adesh run file.adesh --memory-report`, `--profile-allocations`, and `--heap-stats` currently enable the same opt-in counters and print them after execution. The names are accepted for forward compatibility, but the report must be read as instrumented-helper statistics rather than process-wide heap profiling. The legacy `--memory`/`--mem` option prints the interpreter variable estimate and the runtime helper counters.
+
+`--trace-resources` enables the opt-in process/FD lifecycle tracer in `adesh-runtime::resource_trace`. It records a bounded ring of spawn/wait/kill/release/open/close/stale/overflow/shutdown events and prints a report after execution. It is not a full OS resource audit and does not intercept arbitrary Rust allocations.
 
 ## Validation
 
@@ -14,12 +16,12 @@ Instrumentation is disabled by default. `set_memory_reporting_enabled(true)` ena
 
 ## Not yet implemented
 
-- `--trace-resources` and detailed resource lifecycle traces.
 - Global/heap allocation interception or per-allocation source file, line and function metadata.
-- Per-resource-type counts and integration with JIT/AOT handle occupancy/stale-release events.
+- Full per-resource-type coverage beyond process/FD events (sockets/tasks/locks/channels).
+- Integration of JIT/AOT handle-slab occupancy into the printed resource report.
 - Allocation-size histograms, failed-allocation rates from every allocator, heap capacity and largest free block.
 - Internal/external fragmentation estimates with documented accuracy limits.
-- Cross-thread aggregation. Current counters are per-thread and do not scan or stop other threads.
-- Benchmark output and overhead comparison with instrumentation enabled/disabled.
+- Cross-thread aggregation of memory-report counters. Resource-trace counters are process-global atomics; memory-report counters remain per-thread.
+- Formal Criterion benchmark output and overhead comparison with instrumentation enabled/disabled.
 
 These diagnostics are explicit counters, not a tracing collector. They never scan object graphs, determine liveness, or free memory based on reachability.

@@ -29,12 +29,16 @@ Added regressions cover preservation of shared state, no resurrection after move
 
 The focused slab tests and native lifetime tests also passed earlier in this turn. Full workspace tests remain unverified because test-only CLI/backend references still name removed/deprecated JIT variants and modules.
 
+## Concurrent shared ownership
+
+`Shared<T>` is `Arc`-backed; clones and weak upgrades are atomic. Focused concurrent clone/upgrade tests pass (`tests/phase28_resource_lifecycle.rs`). Weak upgrades never resurrect a destroyed value. Strong cycles still leak and must be broken with `Weak`.
+
 ## Remaining requirements
 
 - Audit every move/borrow/release call site for balanced transitions on errors, panic and early return.
 - Give invalid transitions observable results and map them to existing diagnostic codes without duplicating registry entries.
 - Verify mutable borrow guard lifetime and error paths through RAII in interpreter/runtime APIs.
-- Integrate ownership checks consistently into interpreter, Cranelift NJIT, Adesh NJIT and AOT.
+- Integrate ownership checks consistently into interpreter, Adesh Native JIT and AOT (Cranelift NJIT is deprecated/removed).
 - Complete drop elaboration for partial initialization, composites, moves and all control-flow exits.
 - Document FFI ownership transfer for each exported resource API.
-- Test the same ownership program and observed destruction trace on all engines.
+- Test the same ownership program and observed destruction trace on all primary engines.

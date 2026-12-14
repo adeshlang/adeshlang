@@ -92,16 +92,32 @@ export class ProcessError {
 export class ProcessHandle {
     let _id;
     let _pid;
+    let _released;
 
     // `id` is an opaque runtime handle; `pid` is the OS process identifier.
     ProcessHandle(id, pid) {
         self._id = id;
         self._pid = pid;
+        self._released = false;
     }
 
     fn id() { return self._id; }
     fn pid() { return self._pid; }
     fn toString() { return "ProcessHandle(id=" + str(self._id) + ", pid=" + str(self._pid) + ")"; }
+
+    // Explicitly abandon the managed process table entry. Best-effort kills and
+    // reaps a still-running child. Idempotent after wait/release.
+    fn release() {
+        if self._released {
+            return false;
+        }
+        self._released = true;
+        return processRelease(self._id);
+    }
+
+    fn close() {
+        return self.release();
+    }
 }
 
 export class ProcessInfo {
@@ -247,6 +263,17 @@ export class ChildProcess {
 
     fn waitAsync() {
         return self.wait();
+    }
+
+    // Abandon this wrapper: release the runtime process-table entry and
+    // best-effort terminate/reap the OS child if it is still running.
+    // Prefer wait() when the exit status is needed.
+    fn release() {
+        return self._handle.release();
+    }
+
+    fn close() {
+        return self.release();
     }
 
     fn terminate() {

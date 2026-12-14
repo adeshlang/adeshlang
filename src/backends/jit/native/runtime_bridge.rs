@@ -561,17 +561,19 @@ pub extern "C" fn jit_typeof(handle_or_ptr: u64) -> *const c_char {
             // Not a valid handle — treat as raw i64 integer (e.g. from
             // `jit_get_index` fast path for typed array elements with negative
             // values, which appear as huge u64 but are actually negative i64).
-            let ty_val = crate::backends::common::builtins::conversion::runtime_type(&[
-                RuntimeValue::Int(handle_or_ptr as i64),
-            ]);
+            let ty_val =
+                crate::backends::common::builtins::conversion::runtime_type(&[RuntimeValue::Int(
+                    handle_or_ptr as i64,
+                )]);
             if let RuntimeValue::String(s) = ty_val {
                 return intern_cstr(&s);
             }
         }
     } else {
-        let ty_val = crate::backends::common::builtins::conversion::runtime_type(&[
-            RuntimeValue::Int(handle_or_ptr as i64),
-        ]);
+        let ty_val =
+            crate::backends::common::builtins::conversion::runtime_type(&[RuntimeValue::Int(
+                handle_or_ptr as i64,
+            )]);
         if let RuntimeValue::String(s) = ty_val {
             return intern_cstr(&s);
         }

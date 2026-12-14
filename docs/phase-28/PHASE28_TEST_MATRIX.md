@@ -1,6 +1,6 @@
 # Phase 28 Test Matrix
 
-Updated: 2026-12-13
+Updated: 2026-12-14
 
 This matrix records observed coverage, not feature claims. A passing unit test for a helper does not establish language-level or cross-engine parity.
 
@@ -12,27 +12,21 @@ This matrix records observed coverage, not feature claims. A passing unit test f
 | Borrowing | Tracker regressions pass; complete lifetime and NLL conformance remains open. | Deprecated/removed; not verified. | Compile-time checks run before backend; native borrow behavior is not fully parity-tested. | Compile-time checks run before backend; AOT borrow/drop conformance is not fully verified. |
 | Drop semantics | `defer_tests` passes 11/11; this is not proof for every destructor, error or panic path. | Deprecated/removed; not verified. | LIR/drop lowering unit coverage exists; end-to-end reverse-order behavior across all exits remains incomplete. | AOT callbacks and internal tests exist; end-to-end parity remains incomplete. |
 | Handle lifecycle | Ordinary interpreter values do not use the JIT slab. Socket/TLS lifecycle and type validation have focused tests. | Deprecated/removed; not verified. | Handle-slab stale generation, domain and overflow-retirement tests pass. | AOT slab stale generation, domain and overflow-retirement tests pass. |
-| Resource cleanup | TCP/UDP/listener drop tests pass; ARC and weak-reference tests pass. Other OS resources remain incomplete. | Retired; its engine-specific tests were removed. | `test_all_backends_input` includes native-JIT parity, but no complete resource cleanup conformance. | Runtime crate process/allocator/I/O suites pass serially; language-level resource cleanup parity is incomplete. |
-| Allocation profiling | Opt-in arena/bump helper counters and CLI output are tested; not heap-wide. | Deprecated/removed; not verified. | No engine-wide allocation attribution yet. | No engine-wide allocation attribution yet. |
+| Resource cleanup | TCP/UDP/listener drop tests pass; interpreter `processRelease` tests pass; ARC/weak tests pass. | Deprecated/removed; not verified. | Uses shared runtime ABI when linked; no complete language wrapper conformance. | `processRelease`, FD overflow, shutdown reap unit tests pass. |
+| Allocation profiling | Opt-in arena/bump helper counters and CLI output are tested; not heap-wide. | Deprecated/removed; not verified. | No engine-wide allocation attribution yet. | Resource-trace API/tests exist; no engine-wide heap attribution. |
 
 ## Checks run in the current continuation
 
 | Check | Result |
 |---|---|
-| `cargo fmt --all -- --check` | Passed. |
-| `cargo check --lib` | Passed after the socket and ID allocator changes. |
-| `cargo clippy --lib -- -D warnings` | Passed. |
-| `cargo clippy -p adesh-runtime --lib -- -D warnings` | Passed after process-handle changes. |
-| `cargo test --lib` | 902 passed, 1 ignored. |
-| `cargo test -p adesh-runtime -- --test-threads=1` | 149 unit tests and all listed integration/doc-test targets passed serially after process transaction cleanup. |
-| `cargo test --test ownership` | 6 passed. |
-| `cargo test --test arc_tests` | 18 passed. |
-| `cargo test --test defer_tests` | 11 passed. |
-| `cargo test --test native_phase19_memory_lifetime_test` | 5 passed. |
-| `cargo test --test production_memory_safety_tests` | 3 passed. |
-| `cargo test --test production_backend_memory_safety_tests` | 6 passed. |
-| `cargo test --test test_all_backends_input` | 10 passed, including native-JIT input parity. |
-| `cargo test --test phase22_differential_parity_test` | Incomplete: four tests passed; `parity_capability_diagnostics` hung. Isolated rerun also hung; bounded direct reproduction timed out after 30 seconds. |
+| `cargo test -p adesh-runtime --lib process_handle_tests -- --test-threads=1` | 7 passed (includes processRelease, FD overflow, shutdown). |
+| `cargo test -p adesh-runtime --lib resource_trace -- --test-threads=1` | 1 passed. |
+| `cargo test --lib process_release_tests -- --test-threads=1` | 2 passed. |
+| `cargo test --test phase28_resource_lifecycle -- --test-threads=1` | 7 passed. |
+| `cargo test --test phase28_alloc_stress -- --test-threads=1` | 2 passed. |
+| `cargo test --test phase28_memory_report -- --test-threads=1` | 4 passed. |
+| Earlier continuation library/ownership/defer/backend suites | See prior checkpoint; not all re-run in this turn. |
+| `cargo test --test phase22_differential_parity_test` | Still incomplete historically (`parity_capability_diagnostics` hang); not re-certified here. |
 
 ## Test reliability notes
 

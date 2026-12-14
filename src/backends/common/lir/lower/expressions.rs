@@ -2207,8 +2207,8 @@ pub(super) fn lower_expr(
                     // popped element back into the variable would clobber the
                     // binding (e.g. `base.pop(2)` would receive the previous
                     // pop's return value instead of the array).
-                    "push" | "append" | "shift" | "unshift" | "insert" | "remove"
-                    | "clear" | "extend" | "sort" | "reverse" => {
+                    "push" | "append" | "shift" | "unshift" | "insert" | "remove" | "clear"
+                    | "extend" | "sort" | "reverse" => {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(var_name.clone(), result),

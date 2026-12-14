@@ -522,6 +522,9 @@ impl ParsedArgs {
                 | "--heap-stats" => {
                     config.show_memory = true;
                 }
+                "--trace-resources" => {
+                    config.trace_resources = true;
+                }
                 "--async-stats" => {
                     config.async_stats = true;
                 }

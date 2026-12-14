@@ -24,7 +24,15 @@ TCP listener and UDP registries were removed because repository search found no 
 
 High-level process creation also cleans up transactionally if the result object cannot be allocated or either required field cannot be stored: it removes the process-table entry and attempts to kill and reap the child before returning failure.
 
-The file descriptor table is a global owning table keyed by monotonically allocated integers. `sys_close` removes an entry, while an in-flight read/write can retain an `Arc` lease until that operation completes. This preserves memory safety under concurrent close, but descriptor number overflow and process-wide shutdown cleanup still need explicit policies.
+### Abandoned wrapper cleanup
+
+`processRelease(handle)` (native ABI and interpreter builtin) removes the managed-table entry and best-effort kills/reaps a still-running child. It is idempotent for already-waited or unknown handles. `Process.adesh` exposes this as `ChildProcess.close()` / `release()` and `ProcessHandle.close()` / `release()`. Prefer `wait()` when the exit status is required; use `release()` when abandoning a wrapper so the runtime table cannot leak the child.
+
+`shutdown_managed_io_resources()` reaps remaining managed processes and clears remaining FD table entries for orderly teardown/tests. It is not a substitute for language-level deterministic destruction.
+
+Interpreter process-handle allocation now fails closed on overflow instead of wrapping. Native FD allocation (`sys_open` / `sys_socket`) likewise refuses wrap; exhaustion returns `-1`.
+
+The file descriptor table is a global owning table keyed by monotonically allocated integers. `sys_close` removes an entry, while an in-flight read/write can retain an `Arc` lease until that operation completes. This preserves memory safety under concurrent close. Descriptor overflow is fail-closed; process-wide shutdown cleanup is available via `shutdown_managed_io_resources()`.
 
 ## Regression coverage
 

@@ -156,3 +156,10 @@ pub fn print_runtime_memory_report() {
     }
     eprintln!("  Scope: this thread's instrumented arena/bump helpers only; not process-wide.\n");
 }
+
+/// Print opt-in process/FD lifecycle events collected by the runtime resource tracer.
+pub fn print_resource_trace_report() {
+    let report = adesh_runtime::resource_trace::get_resource_trace_report();
+    eprintln!("\n{}", report.format());
+    eprintln!("  Scope: opt-in process/FD lifecycle events only; not a full OS resource audit.\n");
+}

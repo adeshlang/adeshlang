@@ -5,9 +5,15 @@
 //! - Networking sockets: `sys_socket`, `sys_bind`, `sys_connect`, `sys_send`, `sys_recv`
 //! - Process lifecycle: `sys_spawn`, `sys_wait`, `sys_exit`
 //! - Adesh high-level process ABI: `processSpawn`, `processWait`, `processWaitTimeout`,
-//!   `processKill`, `processTerminate`, `processReadStdout`, `processReadStderr`,
-//!   `processWriteStdin`, `processWriteLine`, `processReadLine`, `processReadBytes`, `processGetInfo`
+//!   `processKill`, `processTerminate`, `processRelease`, `processReadStdout`,
+//!   `processReadStderr`, `processWriteStdin`, `processWriteLine`, `processReadLine`,
+//!   `processReadBytes`, `processGetInfo`
 
+use crate::resource_trace::{
+    set_active_fd_count, set_active_process_count, trace_fd_close, trace_fd_open,
+    trace_fd_overflow, trace_handle_overflow, trace_process_kill, trace_process_release,
+    trace_process_spawn, trace_process_stale, trace_process_wait, trace_shutdown_cleanup,
+};
 use crate::stream_io::{arg_to_string, extract_bytes_from_arg, extract_usize_arg};
 use crate::{RuntimeValue, aot_get_value, aot_make_object, aot_set_field_str, aot_store_value};
 use std::collections::BTreeMap;
@@ -29,6 +35,29 @@ pub enum IoDescriptor {
 
 static NEXT_FD: AtomicI64 = AtomicI64::new(3);
 static NEXT_PROCESS_HANDLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn allocate_fd_from(counter: &AtomicI64) -> Option<i64> {
+    counter
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+            // Keep stdio (0/1/2) reserved and refuse wrap/negative revival.
+            if current < 3 || current == i64::MAX {
+                None
+            } else {
+                current.checked_add(1)
+            }
+        })
+        .ok()
+}
+
+fn allocate_fd() -> Option<i64> {
+    match allocate_fd_from(&NEXT_FD) {
+        Some(fd) => Some(fd),
+        None => {
+            trace_fd_overflow();
+            None
+        }
+    }
+}
 
 const MAX_SINGLE_IO_READ: usize = 64 * 1024 * 1024;
 
@@ -86,7 +115,13 @@ fn allocate_process_handle_from(counter: &std::sync::atomic::AtomicU64) -> Optio
 }
 
 fn allocate_process_handle() -> Option<u64> {
-    allocate_process_handle_from(&NEXT_PROCESS_HANDLE)
+    match allocate_process_handle_from(&NEXT_PROCESS_HANDLE) {
+        Some(handle) => Some(handle),
+        None => {
+            trace_handle_overflow("process");
+            None
+        }
+    }
 }
 
 fn register_managed_process(mut child: Child) -> Option<(u64, u64)> {
@@ -100,6 +135,7 @@ fn register_managed_process(mut child: Child) -> Option<(u64, u64)> {
     let pid = u64::from(child.id());
     let mut table = lock_rw_write(managed_process_table());
     table.insert(handle, Arc::new(Mutex::new(child)));
+    set_active_process_count(table.len() as u64);
     Some((handle, pid))
 }
 
@@ -111,13 +147,66 @@ fn get_managed_process(handle: u64) -> Option<Arc<Mutex<Child>>> {
 fn terminate_managed_process(handle: u64) {
     let child_arc = {
         let mut table = lock_rw_write(managed_process_table());
-        table.remove(&handle)
+        let removed = table.remove(&handle);
+        set_active_process_count(table.len() as u64);
+        removed
     };
     if let Some(child_arc) = child_arc {
         let mut child = lock_mutex(&child_arc);
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+/// Release a high-level process handle: remove the table entry and best-effort
+/// kill/reap the child if it is still running. Idempotent for stale handles.
+fn release_managed_process(handle: u64) -> bool {
+    let child_arc = {
+        let mut table = lock_rw_write(managed_process_table());
+        let removed = table.remove(&handle);
+        set_active_process_count(table.len() as u64);
+        removed
+    };
+    let had_entry = child_arc.is_some();
+    if let Some(child_arc) = child_arc {
+        let mut child = lock_mutex(&child_arc);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    trace_process_release(handle, had_entry);
+    if !had_entry {
+        trace_process_stale(handle, "release");
+    }
+    had_entry
+}
+
+/// Best-effort shutdown cleanup for remaining managed processes and FDs.
+/// Intended for tests and orderly runtime teardown; not a substitute for
+/// language-level deterministic destruction.
+pub fn shutdown_managed_io_resources() -> (u64, u64) {
+    let processes = {
+        let mut table = lock_rw_write(managed_process_table());
+        let handles: Vec<u64> = table.keys().copied().collect();
+        let count = handles.len() as u64;
+        for handle in handles {
+            if let Some(child_arc) = table.remove(&handle) {
+                let mut child = lock_mutex(&child_arc);
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        set_active_process_count(0);
+        count
+    };
+    let fds = {
+        let mut table = lock_rw_write(fd_table());
+        let count = table.len() as u64;
+        table.clear();
+        set_active_fd_count(0);
+        count
+    };
+    trace_shutdown_cleanup(processes, fds);
+    (processes, fds)
 }
 
 fn make_empty_object() -> u64 {
@@ -169,9 +258,13 @@ pub extern "C" fn sys_open(path_raw: u64, flags: i64, _mode: i64) -> i64 {
 
         match opts.open(&path_str) {
             Ok(file) => {
-                let fd = NEXT_FD.fetch_add(1, Ordering::SeqCst);
+                let Some(fd) = allocate_fd() else {
+                    return -1;
+                };
                 let mut table = lock_rw_write(fd_table());
                 table.insert(fd, Arc::new(Mutex::new(IoDescriptor::File(file))));
+                set_active_fd_count(table.len() as u64);
+                trace_fd_open(fd);
                 fd
             }
             Err(_) => -1,
@@ -322,7 +415,10 @@ pub extern "C" fn sys_close(fd: i64) -> i64 {
             return -1;
         }
         let mut table = lock_rw_write(fd_table());
-        if table.remove(&fd).is_some() { 0 } else { -1 }
+        let existed = table.remove(&fd).is_some();
+        set_active_fd_count(table.len() as u64);
+        trace_fd_close(fd, existed);
+        if existed { 0 } else { -1 }
     })
 }
 
@@ -375,7 +471,7 @@ pub extern "C" fn sys_seek(fd: i64, offset: i64, whence: i64) -> i64 {
 /// `sys_socket(domain: i32, sock_type: i32, protocol: i32) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_socket(_domain: i32, _sock_type: i32, _protocol: i32) -> i64 {
-    crate::ffi_guard(-1, || NEXT_FD.fetch_add(1, Ordering::SeqCst))
+    crate::ffi_guard(-1, || allocate_fd().unwrap_or(-1))
 }
 
 /// `sys_bind(fd: i64, addr_ptr: u64, port: u16) -> i64`
@@ -548,6 +644,7 @@ pub extern "C" fn processSpawn(
                 let Some((handle, pid)) = register_managed_process(child) else {
                     return 0;
                 };
+                trace_process_spawn(handle, pid);
 
                 let obj = make_empty_object();
                 if obj == 0 {
@@ -574,23 +671,31 @@ pub extern "C" fn processWait(handle_id: u64) -> u64 {
     crate::ffi_guard(0, || {
         let child_arc = {
             let mut table = lock_rw_write(managed_process_table());
-            table.remove(&handle_id)
+            let removed = table.remove(&handle_id);
+            set_active_process_count(table.len() as u64);
+            removed
         };
         let code = if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
             let wait_result = child.wait();
             drop(child);
             match wait_result {
-                Ok(status) => status.code().unwrap_or(-1) as i64,
+                Ok(status) => {
+                    let code = status.code().unwrap_or(-1) as i64;
+                    trace_process_wait(handle_id, code);
+                    code
+                }
                 Err(_) => {
                     // Preserve the only runtime handle if waiting failed so
                     // callers can retry rather than orphaning the child.
                     let mut table = lock_rw_write(managed_process_table());
                     table.entry(handle_id).or_insert(child_arc);
+                    set_active_process_count(table.len() as u64);
                     -1
                 }
             }
         } else {
+            trace_process_stale(handle_id, "wait");
             -1
         };
 
@@ -602,6 +707,22 @@ pub extern "C" fn processWait(handle_id: u64) -> u64 {
             if code == 0 { 1 } else { 0 },
         );
         obj
+    })
+}
+
+/// `processRelease(handle_id: u64) -> u64`
+///
+/// Abandon a high-level process handle. Removes the managed-table entry and
+/// best-effort kills/reaps the child if it is still running. Safe and
+/// idempotent for already-waited or unknown handles (returns 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn processRelease(handle_id: u64) -> u64 {
+    crate::ffi_guard(0, || {
+        if release_managed_process(handle_id) {
+            1
+        } else {
+            0
+        }
     })
 }
 
@@ -620,8 +741,12 @@ pub extern "C" fn processWaitTimeout(handle_id: u64, timeout_ms: u64) -> u64 {
                     match child.try_wait() {
                         Ok(Some(status)) => {
                             let code = status.code().unwrap_or(-1) as i64;
-                            let mut table = lock_rw_write(managed_process_table());
-                            table.remove(&handle_id);
+                            {
+                                let mut table = lock_rw_write(managed_process_table());
+                                table.remove(&handle_id);
+                                set_active_process_count(table.len() as u64);
+                            }
+                            trace_process_wait(handle_id, code);
 
                             let obj = make_empty_object();
                             aot_set_field_str(obj, c"code".as_ptr() as *const _, code as u64);
@@ -665,8 +790,12 @@ pub extern "C" fn processKill(handle_id: u64, _sig_code: u64) -> u64 {
 
         if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
-            if child.kill().is_ok() { 1 } else { 0 }
+            let ok = child.kill().is_ok();
+            trace_process_kill(handle_id, ok);
+            if ok { 1 } else { 0 }
         } else {
+            trace_process_kill(handle_id, false);
+            trace_process_stale(handle_id, "kill");
             0
         }
     })
@@ -913,6 +1042,44 @@ mod process_handle_tests {
         let (handle, _) = register_managed_process(completed_child()).expect("register child");
         assert!(get_managed_process(handle).is_some());
         terminate_managed_process(handle);
+        assert!(get_managed_process(handle).is_none());
+    }
+
+    #[test]
+    fn process_release_removes_abandoned_handle_and_is_idempotent() {
+        let (handle, _) = register_managed_process(completed_child()).expect("register child");
+        assert!(get_managed_process(handle).is_some());
+
+        assert_eq!(processRelease(handle), 1);
+        assert!(get_managed_process(handle).is_none());
+        assert_eq!(processRelease(handle), 0);
+        assert_eq!(processKill(handle, 9), 0);
+
+        // Stale wait still returns a status object with a failure code; the
+        // handle must not reappear in the managed table.
+        let status = processWait(handle);
+        assert_ne!(status, 0);
+        assert!(get_managed_process(handle).is_none());
+        crate::aot_free_handle(status);
+    }
+
+    #[test]
+    fn fd_allocator_retires_at_overflow_without_wrapping() {
+        let counter = AtomicI64::new(i64::MAX);
+        assert_eq!(allocate_fd_from(&counter), None);
+        assert_eq!(counter.load(Ordering::SeqCst), i64::MAX);
+
+        let low = AtomicI64::new(2);
+        assert_eq!(allocate_fd_from(&low), None);
+        assert_eq!(low.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn shutdown_managed_io_resources_reaps_remaining_children() {
+        let (handle, _) = register_managed_process(completed_child()).expect("register child");
+        assert!(get_managed_process(handle).is_some());
+        let (processes, _fds) = shutdown_managed_io_resources();
+        assert!(processes >= 1);
         assert!(get_managed_process(handle).is_none());
     }
 }

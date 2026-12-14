@@ -252,6 +252,10 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
         adeshlang::utils::memory::reset_memory_report();
         adeshlang::utils::memory::set_memory_reporting_enabled(true);
     }
+    if parsed.config.trace_resources {
+        adesh_runtime::resource_trace::reset_resource_trace();
+        adesh_runtime::resource_trace::set_resource_tracing_enabled(true);
+    }
     // Configure global FFI registry based on CLI flags
     cli_impl::apply_ffi_cli_config(&parsed.config);
 
@@ -589,6 +593,10 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 cli_impl::print_runtime_memory_report();
             }
 
+            if parsed.config.trace_resources {
+                cli_impl::print_resource_trace_report();
+            }
+
             // Print Phase 20 native async runtime diagnostics if `--async-stats` is enabled.
             if parsed.config.async_stats {
                 let snap = adesh_runtime::async_rt::global_runtime_snapshot();
@@ -645,11 +653,17 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                         cli_impl::print_memory_stats(MemoryStats::Interpreter(stats));
                         cli_impl::print_runtime_memory_report();
                     }
+                    if parsed.config.trace_resources {
+                        cli_impl::print_resource_trace_report();
+                    }
                 }
                 Ok(None) => {
                     if parsed.config.show_memory {
                         cli_impl::print_memory_stats(MemoryStats::None);
                         cli_impl::print_runtime_memory_report();
+                    }
+                    if parsed.config.trace_resources {
+                        cli_impl::print_resource_trace_report();
                     }
                 }
                 Err(e) => {
