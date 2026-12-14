@@ -10,11 +10,11 @@ This report records verified Phase 28 progress. Features are marked complete onl
 |---|---|---|
 | A Audit | Complete | [PHASE28_AUDIT.md](PHASE28_AUDIT.md) plus source re-check of process/FD/handle/allocator paths |
 | B Ownership design | Complete (spec) | [PHASE28_OWNERSHIP_MODEL.md](PHASE28_OWNERSHIP_MODEL.md); runtime tracker Shared/Moved/Poisoned preservation |
-| C Move-aware destruction | Improved | Bump reverse-order destructors verified; DropPlanner emits Break/Continue loop-local drops; LIR lowers Shared→`ArcDrop` and owned Object/Instance→`value_drop` |
-| D Shared/weak + handles | Improved | Concurrent Shared/Weak tests; weak non-resurrection; prior slab retirement retained |
-| E Resource cleanup | Improved | `processRelease`, ProcessOwnerGuard/`__owner` auto-release, FD overflow fail-closed, shutdown reap, TCP/UDP socket open/close tracing |
-| F Allocator/profiling | Improved | MemoryReport `active_*` smart-pointer counts + bump fragmentation estimate; `--trace-resources` socket events |
-| G Cross-engine tests | Improved | Interpreter + Native JIT + AOT differential ownership/defer suite (`phase28_ownership_differential`) |
+| C Move-aware destruction | Improved | DropPlanner Break/Continue/Throw (LIFO + partial-init); LIR Shared→`ArcDrop`, owned→`value_drop`; native Shared params cleaned on EH |
+| D Shared/weak + handles | Improved | Concurrent Shared/Weak tests; Win64 SEH Shared strong-count leak fixed via callee-owned Shared params |
+| E Resource cleanup | Improved | process/FD/socket + task spawn/join + mutex acquire/release tracing; ProcessOwnerGuard auto-release |
+| F Allocator/profiling | Improved | MemoryReport `active_*` + bump fragmentation; process-wide `ProfilingAllocator` heap counters |
+| G Cross-engine tests | Improved | share/weak, break/continue, early-return/throw defers, nested share scopes |
 | H Documentation | Updated | This report, resource/handle/diagnostics/test-matrix updates |
 
 ## Feature matrix (verified vs pending)
