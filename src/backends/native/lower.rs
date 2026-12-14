@@ -4630,20 +4630,26 @@ impl<'a> FunctionLoweringContext<'a> {
 
             if has_cleanup {
                 self.emit_call_with_args("adesh_rt_unwind_cleanup_enter", &[]);
-                for stmt in job.defers.iter().rev() {
-                    self.lower_statement(stmt);
-                }
+                // Snapshot owned handles into vregs *before* running defers so a
+                // smashed RSP/RBP during defer calls cannot prevent ARC drops.
+                let mut owned_regs: Vec<(VirtualRegister, &'static str, i32)> = Vec::new();
                 for owned in &job.owned_locals {
                     let vreg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(vreg)),
                         src: MachineOperand::StackSlot(owned.slot),
                     });
-                    self.emit_call_with_args(owned.release_sym, &[vreg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::StackSlot(owned.slot),
                         src: MachineOperand::Immediate(0),
                     });
+                    owned_regs.push((vreg, owned.release_sym, owned.slot));
+                }
+                for stmt in job.defers.iter().rev() {
+                    self.lower_statement(stmt);
+                }
+                for (vreg, release_sym, _slot) in &owned_regs {
+                    self.emit_call_with_args(release_sym, &[*vreg]);
                 }
                 let exit_sym = if self.target.architecture == Architecture::X86 {
                     "adesh_rt_scope_exit_i686"

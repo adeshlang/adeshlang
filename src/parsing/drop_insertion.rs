@@ -248,9 +248,9 @@ impl DropPlanner {
                     let inner_loc = format!("{loc}.b{i}");
                     self.plan_stmt(inner_loc, s, scopes, loop_frames, plan);
                 }
-                // Scope exit: drop locals from this scope
+                // Scope exit: drop locals from this scope (LIFO).
                 if let Some(locals) = scopes.drops_by_scope.pop() {
-                    for v in locals {
+                    for v in locals.into_iter().rev() {
                         plan.events.push(DropEvent {
                             var: v,
                             location: loc.clone(),
@@ -274,7 +274,7 @@ impl DropPlanner {
                     plan,
                 );
                 if let Some(locals) = scopes.drops_by_scope.pop() {
-                    for v in locals {
+                    for v in locals.into_iter().rev() {
                         plan.events.push(DropEvent {
                             var: v,
                             location: loc.clone(),
@@ -286,7 +286,7 @@ impl DropPlanner {
                     scopes.drops_by_scope.push(Vec::new());
                     self.plan_stmt(format!("{loc}.else"), else_b, scopes, loop_frames, plan);
                     if let Some(locals) = scopes.drops_by_scope.pop() {
-                        for v in locals {
+                        for v in locals.into_iter().rev() {
                             plan.events.push(DropEvent {
                                 var: v,
                                 location: loc.clone(),
@@ -303,7 +303,7 @@ impl DropPlanner {
                 self.plan_stmt(format!("{loc}.loop"), body, scopes, loop_frames, plan);
                 loop_frames.pop();
                 if let Some(locals) = scopes.drops_by_scope.pop() {
-                    for v in locals {
+                    for v in locals.into_iter().rev() {
                         plan.events.push(DropEvent {
                             var: v,
                             location: loc.clone(),
@@ -316,10 +316,12 @@ impl DropPlanner {
                 self.visit_expr_moves(iter, scopes);
                 scopes.drops_by_scope.push(Vec::new());
                 loop_frames.push(scopes.drops_by_scope.len() - 1);
-                self.plan_stmt(format!("{loc}.forin"), body, scopes, loop_frames, plan);
+                // Use `.loop` so break/continue locs align with LIR lowering
+                // (same suffix as `While`).
+                self.plan_stmt(format!("{loc}.loop"), body, scopes, loop_frames, plan);
                 loop_frames.pop();
                 if let Some(locals) = scopes.drops_by_scope.pop() {
-                    for v in locals {
+                    for v in locals.into_iter().rev() {
                         plan.events.push(DropEvent {
                             var: v,
                             location: loc.clone(),
@@ -337,7 +339,7 @@ impl DropPlanner {
                 scopes.drops_by_scope.push(Vec::new());
                 self.plan_stmt(format!("{loc}.try"), try_block, scopes, loop_frames, plan);
                 if let Some(locals) = scopes.drops_by_scope.pop() {
-                    for v in locals {
+                    for v in locals.into_iter().rev() {
                         plan.events.push(DropEvent {
                             var: v,
                             location: loc.clone(),
@@ -355,7 +357,7 @@ impl DropPlanner {
                     plan,
                 );
                 if let Some(locals) = scopes.drops_by_scope.pop() {
-                    for v in locals {
+                    for v in locals.into_iter().rev() {
                         plan.events.push(DropEvent {
                             var: v,
                             location: loc.clone(),
@@ -368,7 +370,7 @@ impl DropPlanner {
                 scopes.drops_by_scope.push(Vec::new());
                 self.plan_stmt(format!("{loc}.region"), body, scopes, loop_frames, plan);
                 if let Some(locals) = scopes.drops_by_scope.pop() {
-                    for v in locals {
+                    for v in locals.into_iter().rev() {
                         plan.events.push(DropEvent {
                             var: v,
                             location: loc.clone(),

@@ -20,6 +20,7 @@ pub(super) fn drop_kind_from_hir_type(hir_type: &HirType) -> DropLoweringKind {
         HirType::Array(_, _)
         | HirType::Dict(_, _)
         | HirType::Set(_)
+        | HirType::Tuple(_)
         | HirType::String
         | HirType::Object
         | HirType::Class(_)

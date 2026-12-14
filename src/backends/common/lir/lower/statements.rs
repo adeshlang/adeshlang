@@ -55,6 +55,15 @@ pub(super) fn lower_stmt(
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
                     }
+                    HirExpr::ArrayLiteral(_)
+                    | HirExpr::DictLiteral(_)
+                    | HirExpr::ObjectLiteral(_)
+                    | HirExpr::SetLiteral(_)
+                    | HirExpr::StructLiteral { .. }
+                    | HirExpr::NewInstance { .. }
+                    | HirExpr::TupleLiteral(_) => {
+                        ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
+                    }
                     _ => {}
                 }
 
