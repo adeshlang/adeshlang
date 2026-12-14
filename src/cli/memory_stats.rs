@@ -162,7 +162,21 @@ pub fn print_runtime_memory_report() {
     for (source, (count, bytes)) in &report.by_source {
         eprintln!("  {source} allocations: {count} ({bytes} bytes)");
     }
-    eprintln!("  Scope: this thread's instrumented arena/bump helpers only; not process-wide.\n");
+    let heap = crate::utils::memory::get_process_heap_profile();
+    if heap.enabled {
+        eprintln!(
+            "  Process heap (GlobalAlloc): allocs={}, deallocs={}, live={}, peak={}, failures={}",
+            heap.allocations, heap.deallocations, heap.live_bytes, heap.peak_bytes, heap.failures
+        );
+        eprintln!(
+            "  Process heap bytes: allocated={}, deallocated={}",
+            heap.bytes_allocated, heap.bytes_deallocated
+        );
+    }
+    eprintln!(
+        "  Scope: this thread's instrumented arena/bump helpers{}; process heap when profiling allocator is installed.\n",
+        if heap.enabled { "" } else { " only" }
+    );
 }
 
 /// Print opt-in process/FD lifecycle events collected by the runtime resource tracer.

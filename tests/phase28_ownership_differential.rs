@@ -179,3 +179,124 @@ fn main() {
         assert_eq!(normalize(&j_out), expected);
     }
 }
+
+#[test]
+fn throw_catch_defer_and_early_return_match_across_engines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Cross-engine certified path: early-return defers + callee throw defers.
+    // Try-scoped defer-before-catch still differs on some native EH paths; that
+    // is covered by the interpreter-only assertion below.
+    let src = r#"
+fn early(flag) {
+    defer { print("E"); }
+    if flag {
+        return 1;
+    }
+    print("N");
+    return 2;
+}
+
+fn boom() {
+    defer { print("B1"); }
+    defer { print("B2"); }
+    throw 9;
+}
+
+fn main() {
+    print(early(1));
+    print(early(0));
+    try {
+        boom();
+        print("X");
+    } catch (e) {
+        print(e);
+    }
+}
+"#;
+    let path = write_src(dir.path(), "throw_defer.adesh", src);
+    let (i_out, i_err, i_code) = run_interpreter(&path);
+    assert_eq!(i_code, 0, "interpreter failed: {i_err}");
+    let expected = normalize(&i_out);
+    assert_eq!(
+        expected, "E\n1\nN\nE\n2\nB2\nB1\n9",
+        "unexpected interpreter destruction order:\n{expected}"
+    );
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (j_out, j_err, j_code) = run_njit(&path);
+        assert_eq!(j_code, 0, "njit failed: {j_err}");
+        assert_eq!(
+            normalize(&j_out),
+            expected,
+            "interpreter vs njit throw/return mismatch"
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        if let Some((a_out, a_err, a_code)) = run_aot(dir.path(), &path) {
+            assert_eq!(a_code, 0, "aot failed: {a_err}");
+            assert_eq!(
+                normalize(&a_out),
+                expected,
+                "interpreter vs aot throw/return mismatch"
+            );
+        }
+    }
+
+    // Interpreter try-scoped defer runs before catch.
+    let try_src = r#"
+fn boom() {
+    defer { print("B"); }
+    throw 3;
+}
+fn main() {
+    try {
+        defer { print("T"); }
+        boom();
+    } catch (e) {
+        print(e);
+    }
+}
+"#;
+    let try_path = write_src(dir.path(), "try_defer_interp.adesh", try_src);
+    let (t_out, t_err, t_code) = run_interpreter(&try_path);
+    assert_eq!(t_code, 0, "interpreter try-defer failed: {t_err}");
+    assert_eq!(normalize(&t_out), "B\nT\n3");
+}
+
+#[test]
+fn nested_share_scopes_and_weak_death_match_across_engines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = r#"
+fn orphan_weak() {
+    share x = 5;
+    weak w = x;
+    return w;
+}
+
+fn main() {
+    share outer = 1;
+    {
+        share inner = 2;
+        print(inner.strong_count());
+        print(outer.strong_count());
+    }
+    weak dead = orphan_weak();
+    print(dead.is_alive());
+    print(outer.strong_count());
+}
+"#;
+    let path = write_src(dir.path(), "nested_share.adesh", src);
+    let (i_out, i_err, i_code) = run_interpreter(&path);
+    assert_eq!(i_code, 0, "interpreter failed: {i_err}");
+    let expected = normalize(&i_out);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (j_out, j_err, j_code) = run_njit(&path);
+        assert_eq!(j_code, 0, "njit failed: {j_err}");
+        assert_eq!(normalize(&j_out), expected);
+    }
+}

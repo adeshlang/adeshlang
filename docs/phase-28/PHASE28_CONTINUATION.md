@@ -8,31 +8,19 @@ Continue Phase 28 ownership/resource lifecycle work without treating Cranelift N
 
 ## Implemented in the latest continuation
 
-- Added `processRelease` to the native AOT/process ABI and interpreter builtins. Release removes the managed table entry and best-effort kills/reaps a still-running child; stale releases are idempotent.
-- Added `ProcessOwnerGuard` / `__owner` retention so abandoning a `ChildProcess` releases the managed table entry when the last language reference drops.
-- Added `ChildProcess`/`ProcessHandle` `close()`/`release()` in `src/stdlib/Process.adesh`.
-- Hardened FD allocation against wrap/revival; exhaustion fails closed and can emit `fd.overflow` when tracing.
-- Added `shutdown_managed_io_resources()` for orderly test/runtime teardown of remaining managed processes and FDs.
-- Added opt-in `--trace-resources` with a bounded event ring and counters in `adesh-runtime::resource_trace`, including TCP/UDP socket open/close.
-- MemoryReport tracks `active_shared` / `active_unique` / `active_weak` and a bump fragmentation estimate; CLI prints them.
-- LIR drop lowering emits `ArcDrop` for Shared and `value_drop` for owned Object/Instance/collections; DropPlanner covers break/continue loop locals.
-- Added concurrent Shared/Weak, nested shared ownership, moved-owner, allocation stress, process-release, and cross-engine ownership/defer differential tests.
+- `processRelease` + `ProcessOwnerGuard`/`__owner` auto-release for abandoned process wrappers.
+- FD overflow fail-closed; `shutdown_managed_io_resources()`; `--trace-resources` for process/FD/socket/**task**/**lock** events.
+- MemoryReport `active_*` + bump fragmentation; **process-wide heap profiling** via `ProfilingAllocator` (installed in the `adesh` binary when `mimalloc` is off) gated by `--memory-report` / `--profile-allocations`.
+- DropPlanner: break/continue + **throw** (LIFO, partial-init prefix); LIR `ArcDrop` / `value_drop`.
+- Native Shared argument ownership transferred to callee so EH/SEH cleanup drops Shared params (fixes Win64 strong-count leak after catch).
+- Cross-engine differential suite: share/weak, break/continue, early-return/throw defers, nested share scopes.
 
 ## Verification (debug)
 
-- `cargo test -p adesh-runtime --lib process_handle -- --test-threads=1` → 7 passed
-- `cargo test -p adesh-runtime --lib resource_trace -- --test-threads=1` → 1 passed
-- `cargo test --lib process_release -- --test-threads=1` → 3 passed
-- `cargo test --lib break_emits_arc_drop` / `owned_object_drop` → passed
-- `cargo test --test phase28_resource_lifecycle` → 7 passed
-- `cargo test --test phase28_alloc_stress` → 2 passed
-- `cargo test --test phase28_memory_report` → 5 passed
-- `cargo test --test phase28_ownership_differential` → 2 passed (interp/NJIT/AOT)
+See [PHASE28_TEST_MATRIX.md](PHASE28_TEST_MATRIX.md) and [PHASE28_IMPLEMENTATION_REPORT.md](PHASE28_IMPLEMENTATION_REPORT.md).
 
 ## Still open
 
-- Full language drop elaboration across all exits/engines for every composite/partial-init path.
-- Broader resource tracing (tasks/locks) and heap-wide profiling.
-- Phase 28 certification (do not claim complete).
-
-See [PHASE28_IMPLEMENTATION_REPORT.md](PHASE28_IMPLEMENTATION_REPORT.md).
+- Try-scoped defer-before-catch parity on some native EH paths (interpreter certified; NJIT may omit try defer).
+- Broader File/FFI destructor glue and multi-OS certification.
+- Phase 28 end-to-end certification (do not claim complete).

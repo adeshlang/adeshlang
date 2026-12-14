@@ -14,10 +14,10 @@
 //! NOTE: This is foundational infrastructure, not a full borrow checker.
 //! It provides internal safety mechanisms that can be extended in the future.
 
-use std::alloc::{Layout, alloc, dealloc};
+use std::alloc::{GlobalAlloc, Layout, System, alloc, dealloc};
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::memory::policy::memory_policy;
 
@@ -1725,6 +1725,138 @@ fn memory_reporting_enabled() -> bool {
 /// Clear this thread's accumulated memory report.
 pub fn reset_memory_report() {
     THREAD_MEMORY_REPORT.with(|report| *report.borrow_mut() = MemoryReport::new());
+    reset_process_heap_profile();
+}
+
+// ============================================
+// PROCESS-WIDE HEAP PROFILING (opt-in)
+// ============================================
+
+static HEAP_PROFILING_ENABLED: AtomicBool = AtomicBool::new(false);
+static HEAP_ALLOCS: AtomicU64 = AtomicU64::new(0);
+static HEAP_DEALLOCS: AtomicU64 = AtomicU64::new(0);
+static HEAP_BYTES_ALLOCATED: AtomicU64 = AtomicU64::new(0);
+static HEAP_BYTES_DEALLOCATED: AtomicU64 = AtomicU64::new(0);
+static HEAP_LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
+static HEAP_PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
+static HEAP_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Enable or disable process-wide GlobalAlloc interception counters.
+pub fn set_heap_profiling_enabled(enabled: bool) {
+    HEAP_PROFILING_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether the process-wide heap profiler is enabled.
+pub fn heap_profiling_enabled() -> bool {
+    HEAP_PROFILING_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Reset process-wide heap profiler counters.
+pub fn reset_process_heap_profile() {
+    HEAP_ALLOCS.store(0, Ordering::Relaxed);
+    HEAP_DEALLOCS.store(0, Ordering::Relaxed);
+    HEAP_BYTES_ALLOCATED.store(0, Ordering::Relaxed);
+    HEAP_BYTES_DEALLOCATED.store(0, Ordering::Relaxed);
+    HEAP_LIVE_BYTES.store(0, Ordering::Relaxed);
+    HEAP_PEAK_BYTES.store(0, Ordering::Relaxed);
+    HEAP_FAILURES.store(0, Ordering::Relaxed);
+}
+
+/// Snapshot of process-wide heap profiler counters.
+#[derive(Debug, Clone, Default)]
+pub struct ProcessHeapProfile {
+    pub enabled: bool,
+    pub allocations: u64,
+    pub deallocations: u64,
+    pub bytes_allocated: u64,
+    pub bytes_deallocated: u64,
+    pub live_bytes: u64,
+    pub peak_bytes: u64,
+    pub failures: u64,
+}
+
+/// Read process-wide heap profiler counters.
+pub fn get_process_heap_profile() -> ProcessHeapProfile {
+    ProcessHeapProfile {
+        enabled: heap_profiling_enabled(),
+        allocations: HEAP_ALLOCS.load(Ordering::Relaxed),
+        deallocations: HEAP_DEALLOCS.load(Ordering::Relaxed),
+        bytes_allocated: HEAP_BYTES_ALLOCATED.load(Ordering::Relaxed),
+        bytes_deallocated: HEAP_BYTES_DEALLOCATED.load(Ordering::Relaxed),
+        live_bytes: HEAP_LIVE_BYTES.load(Ordering::Relaxed),
+        peak_bytes: HEAP_PEAK_BYTES.load(Ordering::Relaxed),
+        failures: HEAP_FAILURES.load(Ordering::Relaxed),
+    }
+}
+
+fn note_global_alloc(bytes: usize) {
+    if !heap_profiling_enabled() {
+        return;
+    }
+    HEAP_ALLOCS.fetch_add(1, Ordering::Relaxed);
+    HEAP_BYTES_ALLOCATED.fetch_add(bytes as u64, Ordering::Relaxed);
+    let live = HEAP_LIVE_BYTES.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64;
+    HEAP_PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+}
+
+fn note_global_dealloc(bytes: usize) {
+    if !heap_profiling_enabled() {
+        return;
+    }
+    HEAP_DEALLOCS.fetch_add(1, Ordering::Relaxed);
+    HEAP_BYTES_DEALLOCATED.fetch_add(bytes as u64, Ordering::Relaxed);
+    let _ = HEAP_LIVE_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(bytes as u64))
+    });
+}
+
+fn note_global_failure() {
+    if heap_profiling_enabled() {
+        HEAP_FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Opt-in `GlobalAlloc` wrapper around the system allocator that feeds
+/// [`get_process_heap_profile`]. Install from the `adesh` binary with
+/// `#[global_allocator]` when the `mimalloc` feature is not selected.
+pub struct ProfilingAllocator;
+
+unsafe impl GlobalAlloc for ProfilingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc(layout) };
+        if ptr.is_null() {
+            note_global_failure();
+        } else {
+            note_global_alloc(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if ptr.is_null() {
+            note_global_failure();
+        } else {
+            note_global_alloc(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        note_global_dealloc(layout.size());
+        unsafe { System.dealloc(ptr, layout) };
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+        if new_ptr.is_null() {
+            note_global_failure();
+        } else {
+            note_global_dealloc(layout.size());
+            note_global_alloc(new_size);
+        }
+        new_ptr
+    }
 }
 
 /// Record allocation in thread-local memory report

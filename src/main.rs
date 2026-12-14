@@ -9,6 +9,12 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// Process-wide heap profiling hooks System allocations when mimalloc is off.
+#[cfg(not(feature = "mimalloc"))]
+#[global_allocator]
+static GLOBAL: adeshlang::utils::memory::ProfilingAllocator =
+    adeshlang::utils::memory::ProfilingAllocator;
+
 use adeshlang::cli::{
     ExecutionBackend, MemoryStats, ParsedArgs, help_for_command, help_message, is_known_command,
     unknown_command_message, version_message,
@@ -248,9 +254,10 @@ fn main() {
 
 fn real_main(parsed: ParsedArgs, args: Vec<String>) {
     if parsed.config.show_memory {
-        // The lightweight runtime counters are opt-in and thread-local.
+        // Thread-local helper counters plus process-wide GlobalAlloc counters.
         adeshlang::utils::memory::reset_memory_report();
         adeshlang::utils::memory::set_memory_reporting_enabled(true);
+        adeshlang::utils::memory::set_heap_profiling_enabled(true);
     }
     if parsed.config.trace_resources {
         adesh_runtime::resource_trace::reset_resource_trace();

@@ -93,11 +93,11 @@ cargo test -p adesh-runtime --lib resource_trace
 ## Known limitations
 
 - Language-level automatic destructor invocation for every composite type across all engines is not fully elaborated; process wrappers rely on retained `__owner` or explicit `close()`/`release()`/`wait()`.
-- `--trace-resources` covers process/FD/socket lifecycle events wired into the native ABI and interpreter builtins, not every OS resource type.
-- Memory reporting remains helper-scoped, not process-wide heap interception.
-- Cross-engine differential coverage is limited to share/weak introspection and defer/break order, not every destructor/panic path.
+- Try-scoped defer-before-catch can still diverge on some Native JIT EH paths (interpreter path certified).
+- `--trace-resources` covers process/FD/socket/task/lock events wired into interpreter concurrency builtins; not every OS resource type.
+- Process-wide heap profiling requires the `adesh` binary `ProfilingAllocator` (non-`mimalloc` builds); lib tests exercise the counter API only.
 - Strong reference cycles still leak by reference-counting semantics.
-- Async task cancellation ownership and lock/channel RAII across engines remain open.
+- Async task cancellation ownership and full lock/channel RAII across engines remain open.
 
 ## Suggested next phase
 

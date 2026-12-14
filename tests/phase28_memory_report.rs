@@ -100,6 +100,27 @@ fn active_smart_pointer_counts_and_bump_fragmentation_are_tracked() {
 }
 
 #[test]
+fn process_heap_profile_counters_are_opt_in() {
+    use adeshlang::utils::memory::{
+        get_process_heap_profile, reset_process_heap_profile, set_heap_profiling_enabled,
+    };
+    set_heap_profiling_enabled(false);
+    reset_process_heap_profile();
+    let quiet = get_process_heap_profile();
+    assert!(!quiet.enabled);
+    assert_eq!(quiet.allocations, 0);
+
+    set_heap_profiling_enabled(true);
+    reset_process_heap_profile();
+    // Direct counter API is exercised even when GlobalAlloc is not installed in tests.
+    let _ = std::hint::black_box(Vec::<u8>::with_capacity(64));
+    let report = get_process_heap_profile();
+    assert!(report.enabled);
+    set_heap_profiling_enabled(false);
+    reset_process_heap_profile();
+}
+
+#[test]
 fn runtime_memory_report_flags_are_opt_in_aliases() {
     for flag in ["--memory-report", "--profile-allocations", "--heap-stats"] {
         let args = ["adesh", "run", "example.adesh", flag].map(str::to_string);

@@ -26,6 +26,10 @@ pub enum ResourceEventKind {
     FdOverflow,
     SocketOpen,
     SocketClose,
+    TaskSpawn,
+    TaskJoin,
+    LockAcquire,
+    LockRelease,
     HandleOverflow,
     ShutdownCleanup,
 }
@@ -44,6 +48,10 @@ impl ResourceEventKind {
             Self::FdOverflow => "fd.overflow",
             Self::SocketOpen => "socket.open",
             Self::SocketClose => "socket.close",
+            Self::TaskSpawn => "task.spawn",
+            Self::TaskJoin => "task.join",
+            Self::LockAcquire => "lock.acquire",
+            Self::LockRelease => "lock.release",
             Self::HandleOverflow => "handle.overflow",
             Self::ShutdownCleanup => "shutdown.cleanup",
         }
@@ -74,11 +82,17 @@ pub struct ResourceTraceReport {
     pub fd_overflows: u64,
     pub socket_opens: u64,
     pub socket_closes: u64,
+    pub task_spawns: u64,
+    pub task_joins: u64,
+    pub lock_acquires: u64,
+    pub lock_releases: u64,
     pub handle_overflows: u64,
     pub shutdown_cleanups: u64,
     pub active_process_handles: u64,
     pub active_fds: u64,
     pub active_sockets: u64,
+    pub active_tasks: u64,
+    pub active_locks: u64,
     pub events: Vec<ResourceEvent>,
     pub dropped_events: u64,
 }
@@ -104,8 +118,20 @@ impl ResourceTraceReport {
             self.socket_opens, self.socket_closes
         ));
         out.push_str(&format!(
-            "  active: processes={}, fds={}, sockets={}\n",
-            self.active_process_handles, self.active_fds, self.active_sockets
+            "  tasks: spawn={}, join={}\n",
+            self.task_spawns, self.task_joins
+        ));
+        out.push_str(&format!(
+            "  locks: acquire={}, release={}\n",
+            self.lock_acquires, self.lock_releases
+        ));
+        out.push_str(&format!(
+            "  active: processes={}, fds={}, sockets={}, tasks={}, locks={}\n",
+            self.active_process_handles,
+            self.active_fds,
+            self.active_sockets,
+            self.active_tasks,
+            self.active_locks
         ));
         out.push_str(&format!(
             "  handle overflows: {}, shutdown cleanups: {}, dropped events: {}\n",
@@ -185,11 +211,17 @@ static FD_STALE: AtomicU64 = AtomicU64::new(0);
 static FD_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 static SOCKET_OPENS: AtomicU64 = AtomicU64::new(0);
 static SOCKET_CLOSES: AtomicU64 = AtomicU64::new(0);
+static TASK_SPAWNS: AtomicU64 = AtomicU64::new(0);
+static TASK_JOINS: AtomicU64 = AtomicU64::new(0);
+static LOCK_ACQUIRES: AtomicU64 = AtomicU64::new(0);
+static LOCK_RELEASES: AtomicU64 = AtomicU64::new(0);
 static HANDLE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 static SHUTDOWN_CLEANUPS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_PROCESSES: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_FDS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_SOCKETS: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_TASKS: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_LOCKS: AtomicU64 = AtomicU64::new(0);
 
 fn ring() -> &'static Mutex<TraceState> {
     static RING: OnceLock<Mutex<TraceState>> = OnceLock::new();
@@ -226,11 +258,17 @@ pub fn reset_resource_trace() {
     FD_OVERFLOWS.store(0, Ordering::Relaxed);
     SOCKET_OPENS.store(0, Ordering::Relaxed);
     SOCKET_CLOSES.store(0, Ordering::Relaxed);
+    TASK_SPAWNS.store(0, Ordering::Relaxed);
+    TASK_JOINS.store(0, Ordering::Relaxed);
+    LOCK_ACQUIRES.store(0, Ordering::Relaxed);
+    LOCK_RELEASES.store(0, Ordering::Relaxed);
     HANDLE_OVERFLOWS.store(0, Ordering::Relaxed);
     SHUTDOWN_CLEANUPS.store(0, Ordering::Relaxed);
     ACTIVE_PROCESSES.store(0, Ordering::Relaxed);
     ACTIVE_FDS.store(0, Ordering::Relaxed);
     ACTIVE_SOCKETS.store(0, Ordering::Relaxed);
+    ACTIVE_TASKS.store(0, Ordering::Relaxed);
+    ACTIVE_LOCKS.store(0, Ordering::Relaxed);
     if let Ok(mut state) = ring().lock() {
         *state = TraceState::new();
     }
@@ -346,6 +384,38 @@ pub fn trace_socket_close(id: u64, kind: &str) {
     record(ResourceEventKind::SocketClose, id, kind);
 }
 
+/// Record a language/runtime task or OS thread spawn.
+pub fn trace_task_spawn(id: u64, kind: &str) {
+    bump(&TASK_SPAWNS);
+    ACTIVE_TASKS.fetch_add(1, Ordering::Relaxed);
+    record(ResourceEventKind::TaskSpawn, id, kind);
+}
+
+/// Record a task/thread join or completion.
+pub fn trace_task_join(id: u64, kind: &str) {
+    bump(&TASK_JOINS);
+    let _ = ACTIVE_TASKS.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(1))
+    });
+    record(ResourceEventKind::TaskJoin, id, kind);
+}
+
+/// Record a mutex/rwlock acquire that created a held guard.
+pub fn trace_lock_acquire(id: u64, kind: &str) {
+    bump(&LOCK_ACQUIRES);
+    ACTIVE_LOCKS.fetch_add(1, Ordering::Relaxed);
+    record(ResourceEventKind::LockAcquire, id, kind);
+}
+
+/// Record a mutex/rwlock release (explicit unlock or guard drop).
+pub fn trace_lock_release(id: u64, kind: &str) {
+    bump(&LOCK_RELEASES);
+    let _ = ACTIVE_LOCKS.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(1))
+    });
+    record(ResourceEventKind::LockRelease, id, kind);
+}
+
 /// Record process/handle identifier exhaustion.
 pub fn trace_handle_overflow(kind: &str) {
     bump(&HANDLE_OVERFLOWS);
@@ -394,11 +464,17 @@ pub fn get_resource_trace_report() -> ResourceTraceReport {
         fd_overflows: FD_OVERFLOWS.load(Ordering::Relaxed),
         socket_opens: SOCKET_OPENS.load(Ordering::Relaxed),
         socket_closes: SOCKET_CLOSES.load(Ordering::Relaxed),
+        task_spawns: TASK_SPAWNS.load(Ordering::Relaxed),
+        task_joins: TASK_JOINS.load(Ordering::Relaxed),
+        lock_acquires: LOCK_ACQUIRES.load(Ordering::Relaxed),
+        lock_releases: LOCK_RELEASES.load(Ordering::Relaxed),
         handle_overflows: HANDLE_OVERFLOWS.load(Ordering::Relaxed),
         shutdown_cleanups: SHUTDOWN_CLEANUPS.load(Ordering::Relaxed),
         active_process_handles: ACTIVE_PROCESSES.load(Ordering::Relaxed),
         active_fds: ACTIVE_FDS.load(Ordering::Relaxed),
         active_sockets: ACTIVE_SOCKETS.load(Ordering::Relaxed),
+        active_tasks: ACTIVE_TASKS.load(Ordering::Relaxed),
+        active_locks: ACTIVE_LOCKS.load(Ordering::Relaxed),
         events,
         dropped_events: dropped,
     }

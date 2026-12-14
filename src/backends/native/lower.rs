@@ -66,6 +66,13 @@ pub fn is_composite_handle_type(ty: Option<&HirType>) -> bool {
     )
 }
 
+/// Shared parameters receive a caller-side `adesh_rt_arc_clone` that transfers
+/// ownership into the callee. Those params must be released on every exit,
+/// including EH cleanup pads; other parameter kinds remain caller-owned.
+fn is_callee_owned_shared_param(ty: Option<&HirType>) -> bool {
+    matches!(ty, Some(HirType::Shared(_)))
+}
+
 /// Packed C-ABI POD layout for Phase 18 ≤16-byte aggregate returns
 /// (≤8 bytes in one INTEGER register; 9–16 bytes in an INTEGER:INTEGER pair).
 #[derive(Debug, Clone)]
@@ -4197,9 +4204,11 @@ impl<'a> FunctionLoweringContext<'a> {
         let popped = self.var_scopes.pop().unwrap_or_default();
         let order = self.var_scope_order.pop().unwrap_or_default();
         for name in order.iter().rev() {
-            if !self.param_names.contains(name)
-                && let Some((slot, ty)) = popped.get(name)
-            {
+            if let Some((slot, ty)) = popped.get(name) {
+                let is_param = self.param_names.contains(name);
+                if is_param && !is_callee_owned_shared_param(ty.as_ref()) {
+                    continue;
+                }
                 self.emit_release_local(ty.as_ref(), *slot);
             }
         }
@@ -4236,12 +4245,16 @@ impl<'a> FunctionLoweringContext<'a> {
                 if !seen.insert(name.clone()) {
                     continue;
                 }
-                if self.param_names.contains(name) || except_name == Some(name.as_str()) {
+                if except_name == Some(name.as_str()) {
                     continue;
                 }
                 if let Some((slot, ty)) = scope.get(name)
                     && self.is_owned_handle_type(ty.as_ref())
                 {
+                    if self.param_names.contains(name) && !is_callee_owned_shared_param(ty.as_ref())
+                    {
+                        continue;
+                    }
                     handles.push((*slot, ty.clone()));
                 }
             }
@@ -4432,12 +4445,13 @@ impl<'a> FunctionLoweringContext<'a> {
             .rev()
         {
             for name in order.iter().rev() {
-                if self.param_names.contains(name) {
-                    continue;
-                }
                 if let Some((slot, ty)) = scope.get(name)
                     && self.is_owned_handle_type(ty.as_ref())
                 {
+                    if self.param_names.contains(name) && !is_callee_owned_shared_param(ty.as_ref())
+                    {
+                        continue;
+                    }
                     let release_sym = match ty.as_ref() {
                         Some(HirType::Shared(_)) => "adesh_rt_arc_drop",
                         Some(HirType::Weak(_)) => "adesh_rt_weak_drop",
@@ -4734,9 +4748,6 @@ impl<'a> FunctionLoweringContext<'a> {
             .map(|(scope, order)| {
                 let mut items: Vec<(i32, Option<HirType>)> = Vec::new();
                 for name in order.iter().rev() {
-                    if self.param_names.contains(name) {
-                        continue;
-                    }
                     if !skipped_except && except_var == Some(name.as_str()) {
                         skipped_except = true;
                         continue;
@@ -4744,6 +4755,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     if let Some((slot, ty)) = scope.get(name)
                         && self.is_owned_handle_type(ty.as_ref())
                     {
+                        if self.param_names.contains(name)
+                            && !is_callee_owned_shared_param(ty.as_ref())
+                        {
+                            continue;
+                        }
                         items.push((*slot, ty.clone()));
                     }
                 }
@@ -14452,9 +14468,12 @@ impl<'a> FunctionLoweringContext<'a> {
                     src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
                 });
 
-                for cloned_r in arc_temp_args {
-                    self.emit_call_with_args("adesh_rt_arc_drop", &[cloned_r]);
-                }
+                // Shared arg clones are transferred to the callee. The callee
+                // drops Shared parameters on normal return and in EH cleanup
+                // pads. Dropping them here after the call would race with that
+                // model and — worse — never run when the callee throws, which
+                // previously leaked strong refs across Win64 SEH unwind.
+                let _transferred_shared_args = arc_temp_args;
 
                 out_reg
             }

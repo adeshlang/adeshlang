@@ -17,6 +17,9 @@ pub enum DropReason {
     Break,
     /// Locals nested inside a loop body when `continue` starts the next iteration.
     Continue,
+    /// Unwinding via `throw`: drop every still-owned local in open scopes
+    /// (including partially initialized prefixes of a scope).
+    Throw,
 }
 
 impl DropReason {
@@ -27,6 +30,7 @@ impl DropReason {
             Self::RegionExit => "region_exit",
             Self::Break => "break",
             Self::Continue => "continue",
+            Self::Throw => "throw",
         }
     }
 }
@@ -377,16 +381,13 @@ impl DropPlanner {
                 self.plan_stmt(format!("{loc}.unsafe"), inner, scopes, loop_frames, plan);
             }
             HirStmt::Return(_) => {
-                // On return: drop everything still owned in all open scopes
-                for scope_locals in scopes.drops_by_scope.iter_mut().rev() {
-                    for v in std::mem::take(scope_locals).into_iter() {
-                        plan.events.push(DropEvent {
-                            var: v,
-                            location: loc.clone(),
-                            reason: DropReason::Return,
-                        });
-                    }
-                }
+                self.emit_all_scope_drops(&loc, DropReason::Return, scopes, plan);
+            }
+            HirStmt::Throw(expr) => {
+                self.visit_expr_moves(expr, scopes);
+                // Throw unwinds through open scopes; plan LIFO drops for every
+                // local that was successfully bound (partial-init prefix stays).
+                self.emit_all_scope_drops(&loc, DropReason::Throw, scopes, plan);
             }
             HirStmt::Break => {
                 self.emit_loop_local_drops(&loc, DropReason::Break, scopes, loop_frames, plan);
@@ -398,6 +399,25 @@ impl DropPlanner {
                 self.visit_expr_moves(e, scopes);
             }
             _ => {}
+        }
+    }
+
+    /// Drain every open scope in LIFO order (function-wide exits: return/throw).
+    fn emit_all_scope_drops(
+        &self,
+        loc: &str,
+        reason: DropReason,
+        scopes: &mut ScopedDrops,
+        plan: &mut DropPlan,
+    ) {
+        for scope_locals in scopes.drops_by_scope.iter_mut().rev() {
+            for v in std::mem::take(scope_locals).into_iter().rev() {
+                plan.events.push(DropEvent {
+                    var: v,
+                    location: loc.to_string(),
+                    reason,
+                });
+            }
         }
     }
 
@@ -538,7 +558,7 @@ impl DropPlanner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parsing::hir::{HirExpr, HirFunction, HirStmt};
+    use crate::parsing::hir::{HirExpr, HirFunction, HirLiteral, HirStmt};
 
     #[test]
     fn planner_smoke() {
@@ -807,6 +827,59 @@ mod tests {
                 .iter()
                 .any(|e| e.var == "outer" && matches!(e.reason, DropReason::Return)),
             "outer local should still drop at function exit; plan={:?}",
+            plan.events
+        );
+    }
+
+    #[test]
+    fn throw_drops_partially_initialized_prefix() {
+        let body = vec![
+            HirStmt::Let {
+                name: "a".into(),
+                ty: Some(crate::parsing::hir::HirType::Shared(Box::new(
+                    crate::parsing::hir::HirType::I32,
+                ))),
+                init: Some(HirExpr::Literal(HirLiteral::Int(1))),
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Let {
+                name: "b".into(),
+                ty: Some(crate::parsing::hir::HirType::Object),
+                init: Some(HirExpr::Literal(HirLiteral::Null)),
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Throw(HirExpr::Literal(HirLiteral::Int(7))),
+        ];
+        let f = HirFunction {
+            name: "partial".into(),
+            params: vec![],
+            body: std::sync::Arc::new(body),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+        let plan = DropPlanner::new().plan(&f);
+        let throw_vars: Vec<_> = plan
+            .events
+            .iter()
+            .filter(|e| matches!(e.reason, DropReason::Throw))
+            .map(|e| e.var.as_str())
+            .collect();
+        assert_eq!(
+            throw_vars,
+            vec!["b", "a"],
+            "throw must drop initialized locals in LIFO order; plan={:?}",
             plan.events
         );
     }
