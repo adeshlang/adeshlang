@@ -37,9 +37,11 @@ fn test_array_mutation_methods_and_semantics() {
         assert_eq(p.length, 5);
         assert_eq(p[4], 50);
         
+        // pop returns the removed element and mutates the array in place.
         let popped = p.pop();
-        assert_eq(popped.length, 4);
-        assert_eq(popped[3], 40);
+        assert_eq(popped, 50);
+        assert_eq(p.length, 4);
+        assert_eq(p[3], 40);
         
         let a2 = [10, 20, 30, 40];
         let shifted = a2.shift();

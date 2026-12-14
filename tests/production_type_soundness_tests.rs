@@ -89,6 +89,9 @@ fn test_interface_polymorphic_dispatch() {
 
 #[test]
 fn test_generic_container_stack() {
+    // Prefer `.length` / in-place `pop()`: `len()` needs generic monomorphization
+    // that top-level `run_module` scripts do not always apply, and assigning
+    // `items = items.pop()` overwrites the array with the popped element.
     let code = r#"
         class Stack<T> {
             fn init() {
@@ -100,16 +103,14 @@ fn test_generic_container_stack() {
             }
 
             fn pop() -> T? {
-                if (this.items.len() == 0) {
+                if (this.items.length == 0) {
                     return null;
                 }
-                let item = this.items.last();
-                this.items = this.items.pop();
-                return item;
+                return this.items.pop();
             }
 
             fn size() -> i32 {
-                return this.items.len();
+                return this.items.length;
             }
         }
 

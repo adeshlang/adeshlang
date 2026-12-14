@@ -145,7 +145,14 @@ pub fn resolve_path(path: &str, module_id: &str) -> String {
         return v;
     }
     use std::path::{Path, PathBuf};
-    let base = Path::new(module_id).parent().unwrap_or(Path::new("."));
+    // Callers may pass either a source file path or a root directory
+    // (`load_imports` / `ModuleLoader`). Directories are the search base as-is.
+    let module_path = Path::new(module_id);
+    let base = if module_path.is_dir() {
+        module_path
+    } else {
+        module_path.parent().unwrap_or(Path::new("."))
+    };
     let trimmed = path.trim();
     let explicit_relative = trimmed.starts_with("./")
         || trimmed.starts_with(".\\")
