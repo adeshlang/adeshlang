@@ -1,0 +1,8 @@
+import Math;
+import Encoding;
+import Parallel;
+fn main() {
+    print(Math.sqrt(16.0));
+    print(Encoding.base64Encode("hi"));
+    print(Parallel.sum([1, 2, 3]));
+}

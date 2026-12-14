@@ -69,8 +69,10 @@ pub fn link_ast(ast: Vec<Stmt>, base_dir: &Path) -> Result<Vec<Stmt>, String> {
     Ok(result)
 }
 
-fn is_virtual_module(path: &str) -> bool {
-    path.starts_with("std:")
+pub(crate) fn is_virtual_module(path: &str) -> bool {
+    let path = path.trim();
+    path == "std"
+        || path.starts_with("std:")
         || path.starts_with("std::")
         || matches!(
             path,

@@ -557,6 +557,23 @@ pub extern "C" fn jit_typeof(handle_or_ptr: u64) -> *const c_char {
             if let RuntimeValue::String(s) = ty_val {
                 return intern_cstr(&s);
             }
+        } else {
+            // Not a valid handle — treat as raw i64 integer (e.g. from
+            // `jit_get_index` fast path for typed array elements with negative
+            // values, which appear as huge u64 but are actually negative i64).
+            let ty_val = crate::backends::common::builtins::conversion::runtime_type(&[
+                RuntimeValue::Int(handle_or_ptr as i64),
+            ]);
+            if let RuntimeValue::String(s) = ty_val {
+                return intern_cstr(&s);
+            }
+        }
+    } else {
+        let ty_val = crate::backends::common::builtins::conversion::runtime_type(&[
+            RuntimeValue::Int(handle_or_ptr as i64),
+        ]);
+        if let RuntimeValue::String(s) = ty_val {
+            return intern_cstr(&s);
         }
     }
     intern_cstr("object")
@@ -608,7 +625,12 @@ pub extern "C" fn jit_sizeof_handle(handle: u64) -> i64 {
     if let Some(val) = get_value(handle) {
         runtime_bridge_sizeof_value(&val) as i64
     } else {
-        8
+        // Non-handle raw value (e.g. from `jit_get_index` fast path for typed
+        // array elements). Compute size based on value range so
+        // `sizeof(arr[i])` reports 1/2/4/8 instead of always 8.
+        crate::backends::common::builtins::conversion::sizeof_value(&RuntimeValue::Int(
+            handle as i64,
+        )) as i64
     }
 }
 
@@ -4191,13 +4213,16 @@ pub extern "C" fn jit_get_index(arr_handle: u64, idx: i64) -> u64 {
                 None
             }
         }) {
-            // Scalars as raw i64 so `freq[k] > maxCount` works; containers stay handles.
-            return runtime_value_to_raw_or_handle(elem);
+            // Return a handle (not a raw integer) so that `typeof arr[i]`,
+            // `sizeof(arr[i])`, etc. see the proper RuntimeValue type instead
+            // of inferring from the raw value range. Arithmetic/comparison
+            // unwraps handles via `jit_unwrap_i64` in the compiler.
+            return store_value(elem);
         }
     }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_get_index(&[arr, index_val]);
-    runtime_value_to_raw_or_handle(res)
+    store_value(res)
 }
 
 // ============================================================================

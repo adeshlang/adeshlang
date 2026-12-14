@@ -8,7 +8,9 @@
 //! Verifies `[engine]` identity markers on stderr for JIT backends so no test
 //! can silently pass via fallback.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 fn adesh() -> Command {
     Command::new(env!("CARGO_BIN_EXE_adesh"))
@@ -32,12 +34,34 @@ struct EngineRun {
 }
 
 fn run_engine(args: &[&str], path: &std::path::Path, expected_marker: Option<&str>) -> EngineRun {
-    let out = adesh()
+    let mut child = adesh()
         .args(args)
         .arg(path)
         .env("ADESH_REPORT_ENGINE", "1")
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("run adesh");
+    let started = Instant::now();
+    loop {
+        if child.try_wait().expect("wait for adesh").is_some() {
+            break;
+        }
+        if started.elapsed() >= Duration::from_secs(30) {
+            let _ = child.kill();
+            let output = child
+                .wait_with_output()
+                .expect("collect timed-out adesh output");
+            panic!(
+                "backend {:?} timed out after 30 seconds; stdout={} stderr={}",
+                args,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().expect("collect adesh output");
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if let Some(marker) = expected_marker {
         assert!(
@@ -455,7 +479,11 @@ fn main() {
     print(Time.now_ms() > 0);
 }
 "#,
-        "note.txt\n/tmp\ntrue\ntrue\ntrue",
+        if cfg!(windows) {
+            "note.txt\n\\tmp\ntrue\ntrue\ntrue"
+        } else {
+            "note.txt\n/tmp\ntrue\ntrue\ntrue"
+        },
     );
 }
 
@@ -463,18 +491,22 @@ fn main() {
 fn parity_process_run_forwards_argv() {
     // Regression: DynArray/RawArray argv used to be dropped by extract_string_array,
     // and backend dispatch stripped CommandResult method callables.
-    assert_engine_parity(
-        "process_run_forwards_argv",
-        r#"
+    let (command, args) = if cfg!(windows) {
+        ("cmd.exe", "[\"/C\", \"echo\", \"parity-argv\"]")
+    } else {
+        ("echo", "[\"parity-argv\"]")
+    };
+    let src = r#"
 import Process;
 fn main() {
-    let result = Process.run("/bin/echo", ["parity-argv"]);
+    let result = Process.run("__COMMAND__", __ARGS__);
     print(result.success());
     print(result.stdoutText().trim());
 }
-"#,
-        "true\nparity-argv",
-    );
+"#
+    .replace("__COMMAND__", command)
+    .replace("__ARGS__", args);
+    assert_engine_parity("process_run_forwards_argv", &src, "true\nparity-argv");
 }
 
 #[test]

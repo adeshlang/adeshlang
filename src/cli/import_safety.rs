@@ -238,20 +238,12 @@ fn enqueue_import_refs(
     }
 }
 
-/// Runtime / ADOB namespaces (`std:async`, `std::fs`, …) are not on-disk modules.
-/// Calling [`resolve_path`] for them walks the workspace looking for a matching
-/// `.adesh` file and can hang for minutes inside `target/`.
-fn is_virtual_stdlib_import(import_path: &str) -> bool {
-    let p = import_path.trim();
-    p == "std"
-        || p.starts_with("std:")
-        || p.starts_with("std::")
-        || p.starts_with("std/")
-        || p.starts_with("std\\")
-}
-
 fn resolve_module_path(import_path: &str, current_file: &str) -> Option<PathBuf> {
-    if is_virtual_stdlib_import(import_path) {
+    // Keep virtual-module classification in sync with the static linker. Bare
+    // built-in names such as `Math` and `Parallel` are valid stdlib imports too;
+    // treating them as file paths can recursively scan the workspace (including
+    // `target/`) while doing ownership validation.
+    if crate::cli::static_imports::is_virtual_module(import_path) {
         return None;
     }
     let resolved = resolve_path(import_path, current_file);
@@ -260,6 +252,32 @@ fn resolve_module_path(import_path: &str, current_file: &str) -> Option<PathBuf>
         return None;
     }
     Some(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_module_path;
+
+    #[test]
+    fn builtin_stdlib_imports_are_not_resolved_as_files() {
+        for import in [
+            "Math",
+            "Parallel",
+            "Process",
+            "Encoding",
+            "Crypto",
+            "Random",
+            "JSON",
+            "std:Math",
+            "std::Parallel",
+            "std",
+        ] {
+            assert!(
+                resolve_module_path(import, "D:/workspace/main.adesh").is_none(),
+                "virtual import {import:?} must bypass filesystem search"
+            );
+        }
+    }
 }
 
 fn extract_imports(ast: &[Stmt], current_file: &str) -> Vec<ImportEdge> {

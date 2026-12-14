@@ -12922,13 +12922,59 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     UnaryOp::Typeof => {
-                        let handle = self.lower_to_handle(inner);
-                        self.emit_call_with_args("aot_typeof", &[handle]);
+                        // When the operand is `arr[i]`, prefer the HIR type if
+                        // it is a specific integer type (e.g. I32 for
+                        // `[i32] readonly`) — it is more authoritative than the
+                        // runtime concrete_type which may be inferred
+                        // incorrectly. Otherwise (generic Int), use
+                        // `aot_get_index` to obtain the runtime element type
+                        // (e.g. u16 for `[255, 300, 1000][0]`).
+                        if let HirExpr::Index(target, index) = &**inner {
+                            let hir_ty = self.infer_expr_type(inner);
+                            let is_specific_int = matches!(
+                                hir_ty,
+                                Some(
+                                    HirType::I8
+                                        | HirType::I16
+                                        | HirType::I32
+                                        | HirType::I64
+                                        | HirType::U8
+                                        | HirType::U16
+                                        | HirType::U32
+                                        | HirType::U64
+                                )
+                            );
+                            if is_specific_int {
+                                let value = self.lower_expression(inner);
+                                let handle_reg = self.wrap_vreg_to_handle(inner, value);
+                                self.emit_call_with_args("aot_typeof", &[handle_reg]);
+                            } else {
+                                let target_handle = self.lower_to_handle(target);
+                                let index_handle = self.lower_to_handle(index);
+                                self.emit_call_with_args(
+                                    "aot_get_index",
+                                    &[target_handle, index_handle],
+                                );
+                                let elem_reg = self.func.alloc_vreg();
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(
+                                        MachineRegister::Virtual(elem_reg),
+                                    ),
+                                    src: MachineOperand::Register(
+                                        MachineRegister::Physical(PhysicalRegister(0)),
+                                    ),
+                                });
+                                self.emit_call_with_args("aot_typeof", &[elem_reg]);
+                            }
+                        } else {
+                            let handle = self.lower_to_handle(inner);
+                            self.emit_call_with_args("aot_typeof", &[handle]);
+                        }
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
+                            src: MachineOperand::Register(
+                                MachineRegister::Physical(PhysicalRegister(0)),
+                            ),
                         });
                     }
                 }

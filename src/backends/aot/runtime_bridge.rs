@@ -1872,7 +1872,23 @@ pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64)
                 RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
                     items.get(idx as usize).cloned()
                 }
-                RuntimeValue::DynArray { data, .. } => data.get(idx as usize).cloned(),
+                RuntimeValue::DynArray {
+                    data,
+                    concrete_type,
+                    element_type,
+                    ..
+                } => {
+                    let raw = data.get(idx as usize).cloned()?;
+                    let ty_str = if !concrete_type.is_empty() {
+                        concrete_type.as_str()
+                    } else {
+                        element_type.as_str()
+                    };
+                    Some(crate::backends::common::builtins::arrays::coerce_to_typed_val(
+                        raw,
+                        ty_str,
+                    ))
+                }
                 _ => None,
             }) {
                 return aot_store_value(elem);
@@ -3029,6 +3045,9 @@ pub extern "C" fn aot_fs_path_dirname(path_val: u64) -> u64 {
         .parent()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(String::new);
+    // Keep this backend aligned with Path.adesh's Windows separator policy.
+    #[cfg(windows)]
+    let dir = dir.replace('/', "\\");
     aot_store_value(RuntimeValue::String(dir))
 }
 

@@ -103,6 +103,10 @@ fn builtin_path_dirname(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<V
         .parent()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
+    // The language-level Path type normalizes separators to the host
+    // convention. Keep the NativeFn implementation observably identical.
+    #[cfg(windows)]
+    let d = d.replace('/', "\\");
     Ok(Value::Str(d))
 }
 

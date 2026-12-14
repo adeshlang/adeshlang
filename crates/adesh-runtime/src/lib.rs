@@ -4058,6 +4058,10 @@ pub extern "C" fn aot_fs_path_dirname(path_val: u64) -> u64 {
         .parent()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // Path.adesh normalizes path separators to the host convention. Preserve
+    // that observable behavior for native-JIT/AOT callers on Windows too.
+    #[cfg(windows)]
+    let dir = dir.replace('/', "\\");
     aot_store_value(RuntimeValue::String(dir))
 }
 
