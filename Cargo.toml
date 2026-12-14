@@ -148,7 +148,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 # Compression dependencies
 flate2 = "1.1"
-brotli = "7.0"
+brotli = "9.1"
 zstd = "0.13.6"
 lz4_flex = "0.14"
 lzma-rs = "0.3"
