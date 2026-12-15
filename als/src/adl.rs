@@ -8,12 +8,13 @@
 //! This is the ADL equivalent of the rich `package.json` / `package-lock.json`
 //! editing experience in the JavaScript ecosystem.
 
+use crate::uri_compat::Url;
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CompletionItem, CompletionItemKind,
     Diagnostic, DiagnosticSeverity, DocumentLink, DocumentSymbol, Documentation, FoldingRange,
     FoldingRangeKind, Hover, HoverContents, InsertTextFormat, MarkupContent, MarkupKind, Position,
     Range, SelectionRange, SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens,
-    SymbolKind, TextEdit, Url, WorkspaceEdit,
+    SymbolKind, TextEdit, WorkspaceEdit,
 };
 
 // ============================================================================
@@ -22,13 +23,13 @@ use lsp_types::{
 
 /// Check whether a URI refers to an ADL file.
 pub fn is_adl_uri(uri: &Url) -> bool {
-    let path = uri.path();
+    let path = crate::uri_compat::path_str(uri);
     path.ends_with(".adl")
 }
 
 /// Check whether a URI refers to a lockfile (`adesh.lock.adl`).
 pub fn is_lockfile_uri(uri: &Url) -> bool {
-    let path = uri.path();
+    let path = crate::uri_compat::path_str(uri);
     path.ends_with("adesh.lock.adl")
 }
 
@@ -2301,7 +2302,7 @@ pub fn get_adl_document_links(content: &str, uri: &Url) -> Vec<DocumentLink> {
                     let location = &trimmed[str_start_rel + 1..str_start_rel + 1 + str_end_rel];
                     let target =
                         if location.starts_with("http://") || location.starts_with("https://") {
-                            Url::parse(location).ok()
+                            crate::uri_compat::parse(location).ok()
                         } else {
                             resolve_path(uri, location)
                         };
@@ -2333,16 +2334,16 @@ pub fn get_adl_document_links(content: &str, uri: &Url) -> Vec<DocumentLink> {
 
 fn resolve_path(base: &Url, relative: &str) -> Option<Url> {
     // Resolve a relative path against the base URI's directory
-    let base_path = base.path();
+    let base_path = crate::uri_compat::path_str(base);
     let base_dir = base_path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
     let resolved = if relative.starts_with('/') {
         relative.to_string()
     } else {
         format!("{}/{}", base_dir, relative)
     };
-    let scheme = base.scheme();
-    let authority = base.authority();
-    Url::parse(&format!("{}://{}{}", scheme, authority, resolved)).ok()
+    let scheme = crate::uri_compat::scheme_str(base);
+    let authority = crate::uri_compat::authority_str(base);
+    crate::uri_compat::parse(&format!("{}://{}{}", scheme, authority, resolved)).ok()
 }
 
 // ============================================================================
@@ -2778,7 +2779,7 @@ mod tests {
     use super::*;
 
     fn make_url(name: &str) -> Url {
-        Url::parse(&format!("file:///{}", name)).unwrap()
+        crate::uri_compat::parse(&format!("file:///{}", name)).unwrap()
     }
 
     // --- Context detection ---

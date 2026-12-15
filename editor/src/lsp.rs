@@ -41,6 +41,18 @@ impl Default for LspClient {
     }
 }
 
+fn path_to_lsp_uri(path: &std::path::Path) -> Option<lsp_types::Uri> {
+    use std::str::FromStr;
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    // Absolute Unix paths already begin with `/`, so `file://` + path => `file:///...`.
+    let s = format!("file://{}", path.to_string_lossy());
+    lsp_types::Uri::from_str(&s).ok()
+}
+
 impl LspClient {
     pub fn new() -> Self {
         Self {
@@ -260,7 +272,7 @@ impl LspClient {
             });
         }
 
-        let root_uri = Url::from_directory_path(workspace_root).ok();
+        let root_uri = path_to_lsp_uri(workspace_root);
         #[allow(deprecated)]
         let init_params = InitializeParams {
             root_uri,
@@ -279,7 +291,7 @@ impl LspClient {
         if !self.active {
             return;
         }
-        if let Ok(uri) = Url::from_file_path(path) {
+        if let Some(uri) = path_to_lsp_uri(path) {
             let params = DidOpenTextDocumentParams {
                 text_document: TextDocumentItem {
                     uri,
@@ -299,7 +311,7 @@ impl LspClient {
         if !self.active {
             return;
         }
-        if let Ok(uri) = Url::from_file_path(path) {
+        if let Some(uri) = path_to_lsp_uri(path) {
             let params = DidChangeTextDocumentParams {
                 text_document: VersionedTextDocumentIdentifier { uri, version },
                 content_changes: vec![TextDocumentContentChangeEvent {
@@ -319,7 +331,7 @@ impl LspClient {
         if !self.active {
             return;
         }
-        if let Ok(uri) = Url::from_file_path(path) {
+        if let Some(uri) = path_to_lsp_uri(path) {
             let params = CompletionParams {
                 text_document_position: TextDocumentPositionParams {
                     text_document: TextDocumentIdentifier { uri },
@@ -343,7 +355,7 @@ impl LspClient {
         if !self.active {
             return;
         }
-        if let Ok(uri) = Url::from_file_path(path) {
+        if let Some(uri) = path_to_lsp_uri(path) {
             let params = HoverParams {
                 text_document_position_params: TextDocumentPositionParams {
                     text_document: TextDocumentIdentifier { uri },
@@ -365,7 +377,7 @@ impl LspClient {
         if !self.active {
             return;
         }
-        if let Ok(uri) = Url::from_file_path(path) {
+        if let Some(uri) = path_to_lsp_uri(path) {
             let params = DocumentSymbolParams {
                 text_document: TextDocumentIdentifier { uri },
                 work_done_progress_params: WorkDoneProgressParams::default(),

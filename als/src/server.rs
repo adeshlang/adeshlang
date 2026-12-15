@@ -10,6 +10,8 @@ use lsp_types::*;
 use serde_json::Value;
 use std::collections::HashMap;
 
+use crate::uri_compat::{UriExt, Url};
+
 use crate::completion::get_completions_with_config;
 use crate::config::AlsConfig;
 use crate::diagnostics::compute_diagnostics_semantic_with_config;
@@ -601,7 +603,7 @@ impl AdeshLanguageServer {
             let content = params.text_document.text;
             let version = params.text_document.version;
 
-            info!("Document opened: {}", uri);
+            info!("Document opened: {}", uri.as_str());
             self.documents.open(uri.clone(), content.clone(), version);
 
             // ADL files use schema-driven validation diagnostics
@@ -685,7 +687,7 @@ impl AdeshLanguageServer {
     fn handle_did_close(&mut self, params: Value) {
         if let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(params) {
             let uri = params.text_document.uri;
-            info!("Document closed: {}", uri);
+            info!("Document closed: {}", uri.as_str());
             self.documents.close(&uri);
             self.workspace.close_document(&uri);
             self.diagnostics_cache.remove(&uri);
@@ -695,7 +697,7 @@ impl AdeshLanguageServer {
     fn handle_did_save(&mut self, params: Value) -> Option<Notification> {
         if let Ok(params) = serde_json::from_value::<DidSaveTextDocumentParams>(params) {
             let uri = params.text_document.uri;
-            info!("Document saved: {}", uri);
+            info!("Document saved: {}", uri.as_str());
             if !self.config.diagnostics.refresh_on_save {
                 return None;
             }

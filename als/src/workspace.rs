@@ -8,11 +8,11 @@
 //! - Module path resolution & relative import path calculation for auto-imports
 //! - Workspace-wide symbol search with relevance ranking
 
+use crate::uri_compat::{UriExt, Url};
 use adeshlang::parsing::ast::StmtKind;
 use adeshlang::semantics::{
     index_source_in, SemanticIndex, SymbolEntry, TypeDefinition, TypeMember,
 };
-use lsp_types::Url;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -124,7 +124,7 @@ impl WorkspaceIndex {
                     }
                     stack.push(path);
                 } else if is_adesh_path(&path) {
-                    if let Ok(uri) = Url::from_file_path(&path) {
+                    if let Ok(uri) = crate::uri_compat::from_file_path(&path) {
                         if self.open_docs.contains(&uri) {
                             continue;
                         }
@@ -469,7 +469,7 @@ impl WorkspaceIndex {
         if let Ok(base_path) = base_uri.to_file_path() {
             if let Some(parent) = base_path.parent() {
                 if let Some(found) = try_resolve_in_dir(parent, clean) {
-                    return Url::from_file_path(found).ok();
+                    return crate::uri_compat::from_file_path(&found).ok();
                 }
             }
         }
@@ -477,13 +477,13 @@ impl WorkspaceIndex {
         // Try workspace roots and their `src/` / `lib/` subdirectories
         for root in &self.roots {
             if let Some(found) = try_resolve_in_dir(root, clean) {
-                return Url::from_file_path(found).ok();
+                return crate::uri_compat::from_file_path(&found).ok();
             }
             for sub in ["src", "lib", "src/stdlib"] {
                 let dir = root.join(sub);
                 if dir.is_dir() {
                     if let Some(found) = try_resolve_in_dir(&dir, clean) {
-                        return Url::from_file_path(found).ok();
+                        return crate::uri_compat::from_file_path(&found).ok();
                     }
                 }
             }

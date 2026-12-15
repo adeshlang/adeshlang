@@ -621,7 +621,7 @@ mod tests {
     fn hover_value(source: &str, line: u32, col: u32) -> Option<String> {
         let index = adeshlang::semantics::index_source(source);
         let workspace = WorkspaceIndex::new();
-        let uri = lsp_types::Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let doc = Document::new(uri, source.to_string(), 1);
         let hover = get_hover_semantic(&index, &workspace, &doc, line, col)?;
         match hover.contents {

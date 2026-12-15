@@ -390,8 +390,11 @@ fn workspace_disk_lifecycle_preserves_open_buffers() {
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("disk.adesh");
     std::fs::write(&path, "export fn disk_original() {}").unwrap();
-    let uri = lsp_types::Url::from_file_path(&path).unwrap().to_string();
-    let root = lsp_types::Url::from_directory_path(&dir.0).unwrap();
+    let uri = als::uri_compat::from_file_path(&path)
+        .unwrap()
+        .as_str()
+        .to_string();
+    let root = als::uri_compat::from_directory_path(&dir.0).unwrap();
     let mut s = AdeshLanguageServer::new();
     let params: lsp_types::InitializeParams = serde_json::from_value(json!({
         "capabilities":{},"workspaceFolders":[{"uri":root,"name":"temporary"}],

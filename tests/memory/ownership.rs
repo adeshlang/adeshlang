@@ -63,9 +63,7 @@ fn mem_e_diagnostics_registered() {
 
 #[test]
 fn mem_e001_emitted_on_use_after_move() {
-    use adeshlang::parsing::compile_time_memory_safety::{
-        CompileTimeMemoryError, SourceLocation,
-    };
+    use adeshlang::parsing::compile_time_memory_safety::{CompileTimeMemoryError, SourceLocation};
     let err = CompileTimeMemoryError::UseAfterMove {
         variable: "buffer".into(),
         moved_at: SourceLocation::new("t.adesh", 12, 12, "let other = buffer;"),
@@ -79,5 +77,8 @@ fn mem_e001_emitted_on_use_after_move() {
         formatted.contains("MEM-E001") || formatted.contains("moved"),
         "formatted={formatted}"
     );
-    assert!(!lang.related.is_empty(), "expected move-site related location");
+    assert!(
+        !lang.related.is_empty(),
+        "expected move-site related location"
+    );
 }

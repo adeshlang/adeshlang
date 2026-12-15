@@ -75,7 +75,12 @@ fn run_adesh_jit(path: &Path) -> (String, String, i32) {
 fn run_aot(dir: &Path, path: &Path) -> Option<(String, String, i32)> {
     let exe = dir.join("mem_aot");
     let mut build = Command::new(adesh_bin());
-    build.arg("build").arg(path).arg("-o").arg(&exe).arg("--quiet");
+    build
+        .arg("build")
+        .arg(path)
+        .arg("-o")
+        .arg(&exe)
+        .arg("--quiet");
     let (_o, err, code) = run_with_timeout(&mut build, Duration::from_secs(120));
     if code != 0 {
         if err.contains("No runtime archive") || err.contains("undefined reference") {
@@ -84,7 +89,10 @@ fn run_aot(dir: &Path, path: &Path) -> Option<(String, String, i32)> {
         }
         panic!("AOT build failed: {err}");
     }
-    Some(run_with_timeout(&mut Command::new(&exe), Duration::from_secs(30)))
+    Some(run_with_timeout(
+        &mut Command::new(&exe),
+        Duration::from_secs(30),
+    ))
 }
 
 #[test]

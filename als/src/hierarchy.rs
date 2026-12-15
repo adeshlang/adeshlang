@@ -11,13 +11,14 @@ use crate::type_utils::{
     enclosing_function_span, find_best_declaration_for_line, find_block_end_line,
     visit_exprs_in_stmts,
 };
+use crate::uri_compat::Url;
 use crate::workspace::WorkspaceIndex;
 use adeshlang::parsing::ast::{ExprKind, Function, Stmt, StmtKind};
 use adeshlang::semantics::{SemanticIndex, SemanticSymbolKind, SymbolEntry, TypeDefinition};
 use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, DocumentLink,
     FoldingRange, FoldingRangeKind, LinkedEditingRanges, Position, Range, SelectionRange,
-    SymbolKind, TypeHierarchyItem, Url,
+    SymbolKind, TypeHierarchyItem,
 };
 use std::collections::HashMap;
 

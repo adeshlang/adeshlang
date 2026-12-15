@@ -36,6 +36,7 @@ mod server;
 pub mod signature_help;
 mod symbols;
 pub mod type_utils;
+pub mod uri_compat;
 mod workspace;
 
 pub use config::AlsConfig;

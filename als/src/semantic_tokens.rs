@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn test_semantic_tokens_never_panics_with_keywords_and_symbols() {
         let src = "share config = 1;\nfn main() {\n    let x = 42;\n    assert(x == 42);\n}\n";
-        let uri = Url::parse("file:///tokens.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///tokens.adesh").unwrap();
         let doc = Document::new(uri, src.to_string(), 1);
         let index = adeshlang::semantics::index_source(src);
         let tokens = get_semantic_tokens_semantic(&doc, &index);

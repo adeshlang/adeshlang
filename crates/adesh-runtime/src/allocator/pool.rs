@@ -123,11 +123,7 @@ impl PoolAllocator {
             reserved_bytes: reserved,
             live_bytes,
             free_bytes,
-            largest_free_block: if free_slots == 0 {
-                0
-            } else {
-                self.chunk_size
-            },
+            largest_free_block: if free_slots == 0 { 0 } else { self.chunk_size },
             external_fragmentation_bp: 0,
             notes: "fixed-size pool: external_fragmentation_bp is always 0 (size-class free slots are interchangeable); internal waste is stride padding only",
         }

@@ -177,9 +177,7 @@ impl CompileTimeMemoryError {
                 format!("value `{}` moved here", variable),
             ))
             .with_help(sanitize_suggestion(suggestion, variable))
-            .push_note(
-                "ownership is exclusive: after a move, the original name is no longer valid",
-            )
+            .push_note("ownership is exclusive: after a move, the original name is no longer valid")
             .push_note("diagnostic alias: E0382 (Rust-compatible use-after-move)"),
 
             CompileTimeMemoryError::UseAfterFree {
@@ -381,7 +379,9 @@ impl CompileTimeMemoryError {
             .with_code("MEM-E005")
             .with_help(sanitize_suggestion(suggestion, ""))
             .push_note(ownership_help::use_weak_for_cycle())
-            .push_note("diagnostic alias: E0733; also see MEM-E007 for retained-allocation warnings"),
+            .push_note(
+                "diagnostic alias: E0733; also see MEM-E007 for retained-allocation warnings",
+            ),
 
             CompileTimeMemoryError::UninitializedVariable { variable, used_at } => {
                 LangError::located(

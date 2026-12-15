@@ -454,10 +454,7 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_stdlib_builtin_call as *const u8,
         );
         // Phase 28 / memory-engineering: native lowerer emits direct C ABI calls.
-        symbols.insert(
-            "fileOpen".to_string(),
-            adesh_runtime::fileOpen as *const u8,
-        );
+        symbols.insert("fileOpen".to_string(), adesh_runtime::fileOpen as *const u8);
         symbols.insert(
             "fileRelease".to_string(),
             adesh_runtime::fileRelease as *const u8,

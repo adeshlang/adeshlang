@@ -1547,11 +1547,7 @@ impl MemoryReport {
         if site.category.is_none() {
             site.category = Some("heap".into());
         }
-        if let Some(existing) = self
-            .allocation_sites
-            .iter_mut()
-            .find(|s| s.site == site)
-        {
+        if let Some(existing) = self.allocation_sites.iter_mut().find(|s| s.site == site) {
             existing.count = existing.count.saturating_add(1);
             existing.bytes = existing.bytes.saturating_add(bytes);
         } else if self.allocation_sites.len() < 256 {
@@ -2096,13 +2092,15 @@ pub fn record_alloc(source: AllocSource, bytes: usize) {
                 .with(|slot| slot.borrow().clone())
                 .unwrap_or_default();
             if site.category.is_none() {
-                site.category = Some(match source {
-                    AllocSource::Heap => "heap",
-                    AllocSource::Arena => "arena",
-                    AllocSource::Bump => "bump",
-                    AllocSource::Stack | AllocSource::Unknown => "unknown",
-                }
-                .into());
+                site.category = Some(
+                    match source {
+                        AllocSource::Heap => "heap",
+                        AllocSource::Arena => "arena",
+                        AllocSource::Bump => "bump",
+                        AllocSource::Stack | AllocSource::Unknown => "unknown",
+                    }
+                    .into(),
+                );
             }
             report.record_allocation_site(site, bytes);
         }

@@ -499,7 +499,7 @@ mod tests {
     #[test]
     fn test_inlay_hints_types_params_and_return() {
         let src = "fn add(a: i32, b: i32) {\n    return a + b;\n}\nlet x = 42;\nlet y: i32 = 10;\nlet sum = add(1, 2);\n";
-        let uri = Url::parse("file:///hints.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///hints.adesh").unwrap();
         let doc = Document::new(uri.clone(), src.to_string(), 1);
         let mut ws = WorkspaceIndex::new();
         ws.index_document(&uri, src);

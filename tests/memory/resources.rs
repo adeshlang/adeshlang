@@ -80,7 +80,8 @@ fn write_allocator_benchmark_json_smoke() {
         std::env::consts::ARCH,
         samples.join(",")
     );
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/allocator_results");
+    let dir =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/allocator_results");
     std::fs::create_dir_all(&dir).expect("mkdir");
     let path = dir.join("latest.json");
     std::fs::write(&path, &body).expect("write json");
