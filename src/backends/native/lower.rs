@@ -3498,8 +3498,8 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Emit pending defers above `mark` without draining the compile-time
-    /// stack. Used on a conditional throw path so normal try fallthrough can
-    /// still emit its own cleanup path.
+    /// stack. Used on a conditional throw/return path so sibling CFG arms can
+    /// still see outer defers for their own epilogues.
     fn emit_defers_since(&mut self, mark: usize) {
         let pending: Vec<HirStmt> = self
             .defer_stack
@@ -3511,6 +3511,17 @@ impl<'a> FunctionLoweringContext<'a> {
             .collect();
         for stmt in pending {
             self.lower_statement(&stmt);
+        }
+    }
+
+    /// Drop compile-time defer entries above `mark` without emitting them.
+    /// Used after a terminating then/else/block arm that already ran cleanup
+    /// via `emit_defers_since` / `Return` / `Throw`, so branch-local defers
+    /// (e.g. `if (c) { defer { … }; return }`) do not leak onto sibling arms.
+    fn discard_defers_down_to(&mut self, mark: usize) {
+        while self.defer_stack.len() > mark {
+            let _ = self.defer_stack.pop();
+            let _ = self.defer_ids.pop();
         }
     }
 
@@ -9350,17 +9361,18 @@ impl<'a> FunctionLoweringContext<'a> {
                 } else {
                     self.emit_call_with_args("aot_throw_exception", &[handle]);
                     if let Some(try_ctx) = self.try_stack.last().cloned() {
-                        // Drain try-scoped defers: this path jumps to catch and must
-                        // not leave the same defers for Block/If epilogues or a
-                        // follow-up cooperative exception check to emit again
-                        // (Darwin AOT previously printed inner defer twice).
-                        self.run_defers_down_to(try_ctx.defer_mark);
+                        // Emit try-scoped defers without draining the compile-time
+                        // stack: sibling CFG arms (e.g. `if flag { throw }` fallthrough)
+                        // still need those entries for normal-return epilogues.
+                        // Exactly-once comes from skipping Block/If defer epilogues
+                        // when `block_is_terminated()` after this Branch.
+                        self.emit_defers_since(try_ctx.defer_mark);
                         self.abandon_tracked_scopes_down_to(try_ctx.tracked_mark);
                         self.emit(MachineInstruction::Branch {
                             target: try_ctx.catch_coop_label,
                         });
                     } else {
-                        self.run_defers_down_to(0);
+                        self.emit_defers_since(0);
                         self.emit_exit_scopes_down_to_non_destructive(0, None);
                         self.emit(MachineInstruction::Return);
                     }
@@ -9465,6 +9477,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.lower_statement(then_branch);
                 if !self.block_is_terminated() {
                     self.run_defers_down_to(then_defer_mark);
+                } else {
+                    // Return/throw already emitted cleanup; drop then-local
+                    // defers so the join / else arm does not inherit them.
+                    self.discard_defers_down_to(then_defer_mark);
                 }
 
                 if let Some(else_b) = else_branch {
@@ -9484,6 +9500,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.lower_statement(else_b);
                     if !self.block_is_terminated() {
                         self.run_defers_down_to(else_defer_mark);
+                    } else {
+                        self.discard_defers_down_to(else_defer_mark);
                     }
                     // Nested if/else as the last stmt in `else` leaves current
                     // on the nested `end_if`. Always jump to the outer join so
@@ -9751,6 +9769,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 if !self.block_is_terminated() {
                     self.run_defers_down_to(defer_mark);
+                } else {
+                    // Terminating stmt already emitted block-scoped defers;
+                    // discard so enclosing scopes do not see them twice.
+                    self.discard_defers_down_to(defer_mark);
                 }
                 self.pop_var_scope();
             }

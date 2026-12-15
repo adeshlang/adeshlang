@@ -49,7 +49,7 @@ This report audits ownership/destruction paths on PR #82, records what was fixed
 7. **CI remediation after deep-review push (`6b465e3`)**  
    - Cranelift NJIT: register `aot_release_handle` / `aot_free_handle` in `get_runtime_symbols` (fixes `can't resolve symbol aot_release_handle` on Workspace/Windows/Mach-O).  
    - Cranelift AOT: declare + lower `aot_release_handle`/`value_drop` to `aot_free_handle` (was silent no-op via unknown-builtin).  
-   - Native AOT cooperative throw: drain try-scoped defers with `run_defers_down_to` and skip Block/If epilogues / post-stmt exception checks when the block already terminated (fixes Darwin `NNT2T1CM` double inner-defer).  
+   - Native cooperative throw/return: emit cleanup with non-destructive `emit_defers_since`; skip Block/If epilogues when terminated; **`discard_defers_down_to`** drops branch-local compile-time defer entries so sibling arms do not inherit them (`if (c) { defer; return }` must not leave the inner defer on the false path).  
    - `cargo fmt --all` for Light checks.
 
 ## Test evidence (debug, executed — not skipped)
