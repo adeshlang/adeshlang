@@ -310,11 +310,11 @@ fn lower_statement(
             let value = ctx.borrow().get_value_for_local(*local);
             block.instructions.push(VirInstruction::Drop { value });
         }
-        MirStatement::DropField { local, .. } => {
-            // Field-level bookkeeping: residual aggregate drop still owns the
-            // handle; emit a Drop on the local VIR value for now.
-            let value = ctx.borrow().get_value_for_local(*local);
-            block.instructions.push(VirInstruction::Drop { value });
+        MirStatement::DropField { .. } => {
+            // Bookkeeping only: records that a field was moved out. Emitting a
+            // whole-local Drop here would double-free with the residual
+            // `MirStatement::Drop`. Residual field/aggregate cleanup is the
+            // following `Drop` / LIR typed residual path.
         }
         MirStatement::ArcClone(dest_local, src_local) => {
             // Explicit ARC clone - allocate fresh VIR value for dest
