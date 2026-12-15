@@ -6,9 +6,11 @@ name: CI
 # Tagged/release builds are covered by the separate release workflow.
 #
 # Caching: `.github/workflows/ci-cache.yml` (CI Cache Prime) is the durable
-# *writer* for `ubuntu-pr-gate`. Light/Workspace only *lookup* that cache so
-# cancel-in-progress on this workflow cannot burn a full rebuild + failed save
-# on every PR push.
+# *writer* for `ubuntu-pr-gate`. Light/Workspace restore that cache with
+# `save-if: false` so cancel-in-progress cannot burn a full rebuild + failed
+# save on every PR push. Do NOT use Swatinem `lookup-only: true` here —
+# that flag is forwarded to actions/cache as lookupOnly and *skips download*,
+# so gates would report a hit while still cold-compiling from scratch.
 on:
   workflow_dispatch:
   pull_request:
@@ -67,9 +69,9 @@ jobs:
           echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
-      # Reader-only: durable saves come from `.github/workflows/ci-cache.yml`
-      # (CI Cache Prime). lookup-only avoids slow post-job uploads that are
-      # usually lost when cancel-in-progress kills this workflow mid-push.
+      # Restore-only: durable saves come from `.github/workflows/ci-cache.yml`
+      # (CI Cache Prime). `save-if: false` still downloads/extracts the cache;
+      # `lookup-only: true` would skip download and cold-compile every run.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
         with:
@@ -77,7 +79,7 @@ jobs:
           shared-key: ubuntu-pr-gate
           cache-all-crates: "true"
           cache-targets: "true"
-          lookup-only: "true"
+          save-if: "false"
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -132,7 +134,7 @@ jobs:
           echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
-      # Reader-only — see Light checks / ci-cache.yml comments.
+      # Restore-only — see Light checks / ci-cache.yml comments.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
         with:
@@ -140,7 +142,7 @@ jobs:
           shared-key: ubuntu-pr-gate
           cache-all-crates: "true"
           cache-targets: "true"
-          lookup-only: "true"
+          save-if: "false"
 
       - name: Workspace compile
         run: cargo check --workspace

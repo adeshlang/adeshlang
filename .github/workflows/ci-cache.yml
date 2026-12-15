@@ -10,8 +10,9 @@ name: CI Cache Prime
 # - It restores the same prefix/shared-key as Light/Workspace.
 # - On a cache HIT it does almost nothing (seconds), then re-saves.
 # - On a cache MISS it compiles the deps/artifacts those gates need, then saves.
-# - CI Light/Workspace use `lookup-only: true` so they only *read* this cache
-#   and do not burn time fighting to save on every cancelled push.
+# - CI Light/Workspace use `save-if: false` so they *restore* this cache
+#   without writing. Do not use `lookup-only: true` — actions/cache treats
+#   that as "exists check only" and skips the download (cold compiles).
 #
 # Keep `shared-key` / `prefix-key` aligned with `.github/workflows/ci.yml`.
 
