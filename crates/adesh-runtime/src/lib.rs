@@ -3593,10 +3593,10 @@ pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
         }
         scrub(&mut payload, handle, &mut broken);
         let map = get_arc_map();
-        if let Some(block) = map.get(&handle) {
-            if block.strong.load(Ordering::SeqCst) > 0 {
-                *block.value.lock() = Some(payload);
-            }
+        if let Some(block) = map.get(&handle)
+            && block.strong.load(Ordering::SeqCst) > 0
+        {
+            *block.value.lock() = Some(payload);
         }
         broken
     })
