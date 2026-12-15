@@ -1,17 +1,3 @@
-// Array Method Syntax Demonstration
-// Shows the new method-style calls alongside traditional function-style calls
-// 
-// IMPORTANT: This example requires --vm mode for callback-based array operations
-// (filter/map/reduce with lambdas)
-//
-// Run with: adesh run examples/arrays/method_syntax_demo.adesh --vm
-//
-// NOTE: JIT mode (--jit) currently doesn't support callbacks in array operations.
-// See JIT_CALLBACK_LIMITATIONS.md for details and workarounds.
-
-print("=== Array Method Syntax Demo (v0.2.0) ===");
-print("⚠️  This demo requires --vm mode for callback operations");
-print("   Try: adesh run examples/arrays/method_syntax_demo.adesh --vm\n");
 
 // Create a sample array
 let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
