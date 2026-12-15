@@ -31,7 +31,18 @@ The focused slab tests and native lifetime tests also passed earlier in this tur
 
 ## Concurrent shared ownership
 
-`Shared<T>` is `Arc`-backed; clones and weak upgrades are atomic. Focused concurrent clone/upgrade tests pass (`tests/phase28_resource_lifecycle.rs`). Weak upgrades never resurrect a destroyed value. Strong cycles still leak and must be broken with `Weak`.
+`Shared<T>` is `Arc`-backed; clones and weak upgrades are atomic. Focused concurrent clone/upgrade tests pass (`tests/phase28_resource_lifecycle.rs`). Weak upgrades never resurrect a destroyed value.
+
+## Strong reference cycles (intended strategy)
+
+AdeshLang has **no GC**. Strong `Shared` cycles are intentional RC leaks unless broken:
+
+1. **Prefer Weak back-edges** at design time (`share` → `weak` for parent/child graphs).
+2. **Diagnostic:** `adesh_rt_arc_detect_cycle(handle)` DFS-walks Object/Array payloads for nested Shared-handle edges and returns 1 if `handle` can reach itself.
+3. **Explicit break:** `adesh_rt_arc_break_cycle(handle)` nulls nested Shared-handle fields that participate in a cycle involving `handle`. This is an opt-in edge scrub, not collection.
+4. After break, dropping the remaining strong refs destroys payloads normally.
+
+Language programs should use Weak for cycles; the ABI helpers exist for tools, tests, and recovery. Automatic cycle collection is **out of scope** for Phase 28.
 
 ## Remaining requirements
 

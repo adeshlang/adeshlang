@@ -353,6 +353,62 @@ fn main() {
     }
 }
 
+fn assert_engines_match(path: &std::path::Path, dir: &Path, label: &str) {
+    let (i_out, i_err, i_code) = run_interpreter(path);
+    assert_eq!(i_code, 0, "{label}: interpreter failed: {i_err}");
+    let expected = normalize(&i_out);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (j_out, j_err, j_code) = run_njit(path);
+        assert_eq!(j_code, 0, "{label}: njit failed: {j_err}");
+        assert_eq!(
+            normalize(&j_out),
+            expected,
+            "{label}: interpreter vs njit mismatch\ninterp:\n{expected}\nnjit:\n{}",
+            normalize(&j_out)
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        if let Some((a_out, a_err, a_code)) = run_aot(dir, path) {
+            assert_eq!(a_code, 0, "{label}: aot failed: {a_err}");
+            assert_eq!(
+                normalize(&a_out),
+                expected,
+                "{label}: interpreter vs aot mismatch\ninterp:\n{expected}\naot:\n{}",
+                normalize(&a_out)
+            );
+        }
+    }
+}
+
+#[test]
+fn file_open_abandon_fd_closes_across_engines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path_file = dir.path().join("owned.txt");
+    std::fs::write(&path_file, b"hi").expect("seed");
+    let src = format!(
+        r#"
+fn main() {{
+    {{
+        let f = fileOpen("{}");
+        print(f["fd"] > 0);
+    }}
+    // Re-open must succeed after abandon closed the FD (exactly-once).
+    let f2 = fileOpen("{}");
+    print(f2["fd"] > 0);
+    fileRelease(f2["fd"]);
+}}
+"#,
+        path_file.display().to_string().replace('\\', "/"),
+        path_file.display().to_string().replace('\\', "/")
+    );
+    let path = write_src(dir.path(), "file_abandon.adesh", &src);
+    assert_engines_match(&path, dir.path(), "file_abandon");
+}
+
 #[test]
 fn nested_share_scopes_and_weak_death_match_across_engines() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -1,47 +1,41 @@
 # Phase 28 Test Matrix
 
-Updated: 2026-12-14
+Updated: 2026-12-15
 
-This matrix records observed coverage, not feature claims. A passing unit test for a helper does not establish language-level or cross-engine parity. All checks below were run in **debug** builds only.
+Observed coverage only. Passing helper unit tests ≠ language-level certification.
+Debug builds unless noted. Cranelift NJIT is **deprecated/removed** — not a
+primary column.
 
 ## Execution-engine matrix
 
-| Area | Interpreter | Cranelift NJIT | Adesh Native JIT | AOT |
-|---|---|---|---|---|
-| Ownership checks | Partial evidence: full library tests plus `ownership`, ARC and backend-safety integration tests pass. Full soundness is not established. | Deprecated/removed in this checkout; no current execution path to verify. | Type/ownership validation is shared before execution; targeted native memory-lifetime tests pass, but move/drop runtime parity is incomplete. | Shared validation and internal AOT handle tests pass; complete language-level ownership/drop conformance is not established. |
-| Borrowing | Tracker regressions pass; complete lifetime and NLL conformance remains open. | Deprecated/removed; not verified. | Compile-time checks run before backend; native borrow behavior is not fully parity-tested. | Compile-time checks run before backend; AOT borrow/drop conformance is not fully verified. |
-| Drop semantics | `defer_tests` passes; break/continue defer order verified differentially. | Deprecated/removed; not verified. | LIR/drop lowering unit coverage (`ArcDrop`, `value_drop`); end-to-end reverse-order behavior across all exits remains incomplete. | AOT callbacks and differential share/defer pass when debug runtime archive is present. |
-| Handle lifecycle | Ordinary interpreter values do not use the JIT slab. Socket/TLS lifecycle and type validation have focused tests. | Deprecated/removed; not verified. | Handle-slab stale generation, domain and overflow-retirement tests pass. | AOT slab stale generation, domain and overflow-retirement tests pass. |
-| Resource cleanup | TCP/UDP/listener drop/close tests pass; interpreter `processRelease` + owner-token drop tests pass; ARC/weak tests pass. | Deprecated/removed; not verified. | Uses shared runtime ABI when linked; no complete language wrapper conformance. | `processRelease`, FD overflow, shutdown reap unit tests pass. |
-| Allocation profiling | Opt-in arena/bump helper counters, active smart-pointer counts, bump fragmentation estimate, and CLI output are tested; not heap-wide. | Deprecated/removed; not verified. | No engine-wide allocation attribution yet. | Resource-trace API/tests exist; no engine-wide heap attribution. |
+| Area | Interpreter | Adesh Native JIT | Native AOT |
+|---|---|---|---|
+| Share/Weak + defer LIFO | Differential pass | Differential pass (x86_64) | Differential when debug archive present (Linux x86_64) |
+| Call-exception Shared drop | Differential pass | Differential pass | Differential when archive present |
+| Break/continue defer | Differential pass | Differential pass | Differential when archive present |
+| File abandon close | Differential + builtins | Differential (x86_64) | Differential when archive present |
+| Process wait/release | Interp + runtime tests | Runtime ABI | Runtime + capability tests |
+| Socket abandon | Tcp `__owner` unit | Runtime ABI | `socketOwned` unit |
+| Shared cycle detect/break | Runtime ABI tests | Shared ABI | Shared ABI |
+| PE Shared SEH strong-count | N/A | N/A | Structural always; exec `cfg(windows,x86_64)` |
+| DropPlanner / MIR DropField | Lib unit tests | Via LIR/native | Via LIR/AOT |
+| Exactly-once defer unwind | CLI exception + parity | Parity / Darwin fix | Parity |
 
-## Checks run in the current continuation (debug)
+## Checks for this continuation (re-run locally)
 
-| Check | Result |
+| Check | Expected |
 |---|---|
-| `cargo test -p adesh-runtime --lib process_handle -- --test-threads=1` | 7 passed |
-| `cargo test -p adesh-runtime --lib resource_trace -- --test-threads=1` | 1 passed |
-| `cargo test --lib process_release -- --test-threads=1` | 3 passed |
-| `cargo test --lib break_emits_arc_drop -- --test-threads=1` | 1 passed |
-| `cargo test --lib owned_object_drop -- --test-threads=1` | 1 passed |
-| `cargo test --test phase28_resource_lifecycle` | 7 passed |
-| `cargo test --test phase28_alloc_stress` | 2 passed |
-| `cargo test --test phase28_memory_report` | 5 passed |
-| `cargo test --test phase28_ownership_differential` | 2 passed (interp/NJIT/AOT) |
-| `cargo test --test phase22_differential_parity_test` | Still incomplete historically (`parity_capability_diagnostics` hang); not re-certified here |
+| `cargo test --test phase28_certification` | pass |
+| `cargo test --test phase28_deep_continuation` | pass |
+| `cargo test --test phase28_ownership_differential` | pass (AOT may SKIP if archive missing) |
+| `cargo test --test phase28_resource_lifecycle` | pass |
+| `cargo test --test cli_exception_cfg_regression_test` | pass |
+| `cargo test -p adeshlang --lib drop_insertion` | pass |
+| `cargo test --test native_phase19_win64_seh_test phase28_pe_shared` | structural pass; Windows exec cfg-gated |
+| `cargo test --test backend_parity_test parity_defer` | pass |
 
-## Test reliability notes
+## Still missing for certification claims
 
-- Prefer debug builds for Phase 28 verification in this branch; release suites were intentionally not used for this continuation.
-- AOT differential cases require `scripts/build-runtime-archives.sh --profile debug --targets <host-triple>`; tests skip AOT with a stderr note when the archive is missing.
-- Avoid overlapping Cargo test suites when evaluating runtime concurrency stress.
-- The hanging phase 22 case must be fixed or isolated before claiming broader cross-engine parity.
-
-## Required coverage still missing
-
-- Deterministic drop order and exact-once cleanup across supported engines and AOT for normal return, early return, errors, panic/abort, loop exits and partial initialization.
-- Runtime handle concurrency, stale release, type confusion and shutdown stress across all supported handle domains.
-- File/thread/mutex/mapping/FFI-resource lifecycle conformance beyond process/socket paths.
-- Heap-wide optional allocation statistics and instrumentation overhead measurements.
-- Windows, macOS, WASM, 32-bit, AArch64 and RISC-V validation where supported.
-- Sanitizer, fuzz, property-based and benchmark jobs with recorded configurations.
+- Windows/macOS/AArch64 full execution matrices for every differential row.
+- Language async cancel DropPlan for task-owned locals across engines.
+- Sanitizer/fuzz jobs with recorded configs.

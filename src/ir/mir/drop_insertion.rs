@@ -6,7 +6,9 @@
 //!    in reverse initialization order (LIFO), excluding the returned value and
 //!    caller-owned parameters.
 //! 3. Partial field moves: track `MirProjection::Field` moves and emit
-//!    `DropField` for residual bookkeeping alongside residual whole-local drop.
+//!    `DropField` as **moved-out bookkeeping** (not a free). Residual
+//!    `Drop(local)` still releases the aggregate; VIR must not turn
+//!    `DropField` into a second whole-local Drop.
 
 use super::{
     LocalId, MirBlock, MirFunction, MirLocal, MirModule, MirOperand, MirPlace, MirProjection,
@@ -82,14 +84,19 @@ impl DropInsertion {
                             if local_info.ownership == OwnershipKind::Owned
                                 && local_info.ty.needs_drop()
                             {
+                                // Record which fields were already moved out
+                                // (bookkeeping). Do not free those fields here.
                                 if let Some(fields) = moved_fields.get(local) {
-                                    for field in fields.iter().copied() {
+                                    let mut ordered: Vec<_> = fields.iter().copied().collect();
+                                    ordered.sort_unstable();
+                                    for field in ordered {
                                         new_statements.push(MirStatement::DropField {
                                             local: *local,
                                             field,
                                         });
                                     }
                                 }
+                                // Residual aggregate drop (runtime drops remaining).
                                 new_statements.push(MirStatement::Drop(*local));
                                 moved_fields.remove(local);
                             }
@@ -106,7 +113,9 @@ impl DropInsertion {
                                 && local_info.ty.needs_drop()
                             {
                                 if let Some(fields) = moved_fields.get(local) {
-                                    for field in fields.iter().copied() {
+                                    let mut ordered: Vec<_> = fields.iter().copied().collect();
+                                    ordered.sort_unstable();
+                                    for field in ordered {
                                         new_statements.push(MirStatement::DropField {
                                             local: *local,
                                             field,
@@ -174,7 +183,7 @@ mod tests {
     use crate::ir::mir::{MirBlock, MirFunction, MirLocal, MirType, OwnershipGraph, OwnershipKind};
 
     #[test]
-    fn field_move_emits_drop_field_before_residual_drop() {
+    fn field_move_emits_moved_out_drop_field_then_residual_drop() {
         let mut func = MirFunction {
             name: "f".into(),
             params: vec![],
