@@ -1,0 +1,1 @@
+{"generated":"allocator_bench_smoke","env":{"os":"linux","arch":"x86_64"},"samples":[{"name":"bump_64B_mixed_reset","iters":5000,"secs":0.000307,"ops_per_sec":16296518},{"name":"pool_64B_alloc_free","iters":5000,"secs":0.000091,"ops_per_sec":55206528,"external_frag_bp":0,"reserved":32768,"live":0},{"name":"shared_clone_drop","iters":5000,"secs":0.000290,"ops_per_sec":17244055}]}

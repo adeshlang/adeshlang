@@ -100,6 +100,54 @@ impl PoolAllocator {
     pub fn available(&self) -> usize {
         self.free_list.len()
     }
+
+    /// Snapshot for fragmentation analysis.
+    /// Fixed-size pools have zero *external* fragmentation among free slots
+    /// (all free blocks are identical size). Internal waste is stride padding.
+    pub fn fragmentation_snapshot(&self) -> PoolFragmentation {
+        let free_slots = self.free_list.len();
+        let live_slots = self.capacity.saturating_sub(free_slots);
+        let reserved = self.chunk_size.saturating_mul(self.capacity);
+        let live_bytes = self.chunk_size.saturating_mul(live_slots);
+        let free_bytes = self.chunk_size.saturating_mul(free_slots);
+        // Every free slot is interchangeable for this size class, so external
+        // fragmentation for pool requests is zero by construction. Do not apply
+        // the general-heap formula 1-(largest/total_free) here — that would
+        // treat N equal free slots as "fragmented" simply because they are not
+        // one coalesced region.
+        PoolFragmentation {
+            chunk_size: self.chunk_size,
+            capacity_slots: self.capacity,
+            free_slots,
+            live_slots,
+            reserved_bytes: reserved,
+            live_bytes,
+            free_bytes,
+            largest_free_block: if free_slots == 0 {
+                0
+            } else {
+                self.chunk_size
+            },
+            external_fragmentation_bp: 0,
+            notes: "fixed-size pool: external_fragmentation_bp is always 0 (size-class free slots are interchangeable); internal waste is stride padding only",
+        }
+    }
+}
+
+/// Fragmentation metrics for [`PoolAllocator`].
+#[derive(Debug, Clone, Copy)]
+pub struct PoolFragmentation {
+    pub chunk_size: usize,
+    pub capacity_slots: usize,
+    pub free_slots: usize,
+    pub live_slots: usize,
+    pub reserved_bytes: usize,
+    pub live_bytes: usize,
+    pub free_bytes: usize,
+    pub largest_free_block: usize,
+    /// Basis points of `1 - largest_free/total_free` (0 when free_bytes==0).
+    pub external_fragmentation_bp: usize,
+    pub notes: &'static str,
 }
 
 impl Drop for PoolAllocator {

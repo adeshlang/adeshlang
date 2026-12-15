@@ -519,8 +519,16 @@ impl ParsedArgs {
                 | "--mem"
                 | "--memory-report"
                 | "--profile-allocations"
-                | "--heap-stats" => {
+                | "--heap-stats"
+                | "--memory-profile" => {
                     config.show_memory = true;
+                }
+                arg if arg.starts_with("--memory-profile=") => {
+                    config.show_memory = true;
+                    let mode = arg.trim_start_matches("--memory-profile=");
+                    if mode.eq_ignore_ascii_case("json") {
+                        config.memory_profile_json = true;
+                    }
                 }
                 "--trace-resources" => {
                     config.trace_resources = true;

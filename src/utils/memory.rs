@@ -1567,6 +1567,74 @@ impl MemoryReport {
         )
     }
 
+    /// Machine-readable JSON for `--memory-profile=json` / tooling.
+    /// Distinguishes live tracked bytes from bump reserved capacity.
+    pub fn to_json(&self) -> String {
+        let mut sources = String::from("{");
+        let mut first = true;
+        for (name, (count, bytes)) in &self.by_source {
+            if !first {
+                sources.push(',');
+            }
+            first = false;
+            sources.push_str(&format!(
+                "\"{}\":{{\"count\":{},\"bytes\":{}}}",
+                name.replace('"', "\\\""),
+                count,
+                bytes
+            ));
+        }
+        sources.push('}');
+        format!(
+            "{{\
+\"heap_allocations\":{},\
+\"heap_deallocations\":{},\
+\"heap_bytes\":{},\
+\"arena_allocations\":{},\
+\"arena_deallocations\":{},\
+\"arena_bytes\":{},\
+\"bump_allocations\":{},\
+\"bump_deallocations\":{},\
+\"bump_bytes\":{},\
+\"total_allocations\":{},\
+\"total_deallocations\":{},\
+\"current_live_bytes\":{},\
+\"peak_live_bytes\":{},\
+\"tracked_allocated_bytes\":{},\
+\"failed_allocations\":{},\
+\"bump_fragmentation_bp\":{},\
+\"bump_live_bytes\":{},\
+\"bump_reserved_bytes\":{},\
+\"active_shared\":{},\
+\"active_unique\":{},\
+\"active_weak\":{},\
+\"by_source\":{}\
+}}",
+            self.heap_allocations,
+            self.heap_deallocations,
+            self.heap_bytes,
+            self.arena_allocations,
+            self.arena_deallocations,
+            self.arena_bytes,
+            self.bump_allocations,
+            self.bump_deallocations,
+            self.bump_bytes,
+            self.total_allocations(),
+            self.total_deallocations(),
+            self.current_bytes,
+            self.peak_bytes,
+            self.total_bytes(),
+            self.failed_allocations,
+            self.bump_fragmentation_bp,
+            self.bump_live_bytes,
+            self.bump_reserved_bytes,
+            self.active_shared,
+            self.active_unique,
+            self.active_weak,
+            sources
+        )
+    }
+
     fn adjust_active(slot: &mut usize, delta: isize) {
         if delta >= 0 {
             *slot = slot.saturating_add(delta as usize);

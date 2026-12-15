@@ -287,6 +287,8 @@ pub struct RuntimeConfig {
     pub debug: bool,
     /// Show memory usage statistics after execution
     pub show_memory: bool,
+    /// When `show_memory` is set, emit JSON instead of the human table.
+    pub memory_profile_json: bool,
     /// Print opt-in process/FD lifecycle events after execution (`--trace-resources`)
     pub trace_resources: bool,
     /// Print native async runtime diagnostics after execution (`--async-stats`)
@@ -381,6 +383,7 @@ impl Default for RuntimeConfig {
                 || std::env::var("ADESHLANG_NO_WARNINGS").is_ok(),
             debug: false,
             show_memory: false,
+            memory_profile_json: false,
             trace_resources: false,
             async_stats: false,
             async_trace: false,
@@ -442,6 +445,7 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: true,
             show_memory: false,
+            memory_profile_json: false,
             trace_resources: false,
             async_stats: false,
             async_trace: false,
@@ -500,6 +504,7 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: false,
             show_memory: false,
+            memory_profile_json: false,
             trace_resources: false,
             async_stats: false,
             async_trace: false,
@@ -554,6 +559,7 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: false,
             show_memory: false,
+            memory_profile_json: false,
             trace_resources: false,
             async_stats: false,
             async_trace: false,

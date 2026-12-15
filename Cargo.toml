@@ -221,6 +221,11 @@ name = "native_pipeline"
 harness = false
 path = "benches/native_pipeline.rs"
 
+[[bench]]
+name = "allocator_bench"
+harness = false
+path = "benches/allocator_bench.rs"
+
 [profile.dev]
 opt-level = 0
 debug = 1

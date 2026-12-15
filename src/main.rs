@@ -594,10 +594,14 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 eprintln!("\n⏱  Execution time: {:?}", duration);
             }
 
-            // Print memory usage if --memory flag is enabled
+            // Print memory usage if --memory / --memory-profile flag is enabled
             if parsed.config.show_memory {
-                cli_impl::print_memory_stats(memory_stats);
-                cli_impl::print_runtime_memory_report();
+                if !parsed.config.memory_profile_json {
+                    cli_impl::print_memory_stats(memory_stats);
+                }
+                cli_impl::print_runtime_memory_report_with_format(
+                    parsed.config.memory_profile_json,
+                );
             }
 
             if parsed.config.trace_resources {
@@ -657,8 +661,12 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             match cli_impl::run_with_interpreter(&path, &src, &parsed) {
                 Ok(Some(stats)) => {
                     if parsed.config.show_memory {
-                        cli_impl::print_memory_stats(MemoryStats::Interpreter(stats));
-                        cli_impl::print_runtime_memory_report();
+                        if !parsed.config.memory_profile_json {
+                            cli_impl::print_memory_stats(MemoryStats::Interpreter(stats));
+                        }
+                        cli_impl::print_runtime_memory_report_with_format(
+                            parsed.config.memory_profile_json,
+                        );
                     }
                     if parsed.config.trace_resources {
                         cli_impl::print_resource_trace_report();
@@ -666,8 +674,12 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 }
                 Ok(None) => {
                     if parsed.config.show_memory {
-                        cli_impl::print_memory_stats(MemoryStats::None);
-                        cli_impl::print_runtime_memory_report();
+                        if !parsed.config.memory_profile_json {
+                            cli_impl::print_memory_stats(MemoryStats::None);
+                        }
+                        cli_impl::print_runtime_memory_report_with_format(
+                            parsed.config.memory_profile_json,
+                        );
                     }
                     if parsed.config.trace_resources {
                         cli_impl::print_resource_trace_report();

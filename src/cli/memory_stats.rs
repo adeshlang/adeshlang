@@ -140,7 +140,28 @@ pub fn print_memory_stats(program_stats: MemoryStats) {
 /// Print explicit allocation counters collected by instrumented arena/bump helpers.
 /// These counters do not represent all process allocations or other threads.
 pub fn print_runtime_memory_report() {
+    print_runtime_memory_report_with_format(false);
+}
+
+/// When `json` is true, emit a single JSON object on stderr (machine-readable).
+pub fn print_runtime_memory_report_with_format(json: bool) {
     let report = crate::utils::memory::get_memory_report();
+    if json {
+        let heap = crate::utils::memory::get_process_heap_profile();
+        eprintln!(
+            "{{\"instrumented\":{},\"process_heap\":{{\"enabled\":{},\"allocations\":{},\"deallocations\":{},\"live_bytes\":{},\"peak_bytes\":{},\"bytes_allocated\":{},\"bytes_deallocated\":{},\"failures\":{}}}}}",
+            report.to_json(),
+            heap.enabled,
+            heap.allocations,
+            heap.deallocations,
+            heap.live_bytes,
+            heap.peak_bytes,
+            heap.bytes_allocated,
+            heap.bytes_deallocated,
+            heap.failures
+        );
+        return;
+    }
     eprintln!("\nAdeshLang Runtime Memory Report (instrumented helpers)");
     eprintln!("  Instrumented allocations: {}", report.total_allocations());
     eprintln!(
