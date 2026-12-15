@@ -1644,6 +1644,11 @@ pub(crate) fn infer_expr_type(
                                         type_params,
                                     )?;
                                 }
+                                if key == "flat" {
+                                    if let Ty::Array(inner) = elem_ty {
+                                        return Ok(Ty::Array(inner));
+                                    }
+                                }
                                 return Ok(Ty::Array(Box::new(elem_ty)));
                             }
                         }
@@ -1693,6 +1698,8 @@ pub(crate) fn infer_expr_type(
                         )?;
                         return Ok(if matches!(receiver, Ty::Any | Ty::Unknown) {
                             Ty::Any
+                        } else if key == "insert" && matches!(receiver, Ty::Array(_)) {
+                            receiver
                         } else {
                             Ty::Void
                         });
@@ -1711,7 +1718,21 @@ pub(crate) fn infer_expr_type(
                                 type_params,
                             )?;
                         }
-                        return Ok(Ty::Bool);
+                        let receiver = infer_expr_type(
+                            obj,
+                            env,
+                            fns,
+                            fns_type_params,
+                            fns_ret_types,
+                            aliases,
+                            generic_aliases,
+                            type_params,
+                        )?;
+                        return Ok(if key == "remove" && matches!(receiver, Ty::Array(_)) {
+                            receiver
+                        } else {
+                            Ty::Bool
+                        });
                     }
 
                     if key == "size" || key == "length" || key == "len" || key == "count" {

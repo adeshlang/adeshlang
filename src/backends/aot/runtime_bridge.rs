@@ -327,7 +327,6 @@ fn is_receiver_replacing_method(method: &str) -> bool {
             | "reverse"
             | "shift"
             | "unshift"
-            | "set_index"
             | "add"
             | "delete"
     )
@@ -1227,6 +1226,16 @@ pub unsafe extern "C" fn aot_array_to_raw(arr_handle: u64, type_handle_or_ptr: u
     aot_store_value(res)
 }
 
+pub unsafe extern "C" fn aot_array_to_dynamic(arr_handle: u64, type_handle_or_ptr: u64) -> u64 {
+    let arr = unpack_aot_arg(arr_handle);
+    let type_str = get_string_val(type_handle_or_ptr).unwrap_or_else(|| "any".to_string());
+    let res = crate::backends::common::builtins::objects::runtime_array_to_dynamic(&[
+        arr,
+        RuntimeValue::String(type_str),
+    ]);
+    aot_store_value(res)
+}
+
 // Method calls and array operations
 pub unsafe extern "C" fn aot_call_method(
     obj_handle: u64,
@@ -1310,26 +1319,8 @@ pub unsafe extern "C" fn aot_call_method(
                 | RuntimeValue::Object(_)
                 | RuntimeValue::Tuple(_)
         )
-        && aot_update_value(obj_handle, res.clone())
     {
-        if method_name == "pop" {
-            let popped = match &method_args[0] {
-                RuntimeValue::Array(arr) | RuntimeValue::DynArray { data: arr, .. } => {
-                    if let Some(idx_val) = method_args.get(2).and_then(|v| v.as_int()) {
-                        if idx_val >= 0 && (idx_val as usize) < arr.len() {
-                            arr[idx_val as usize].clone()
-                        } else {
-                            RuntimeValue::Null
-                        }
-                    } else {
-                        arr.last().cloned().unwrap_or(RuntimeValue::Null)
-                    }
-                }
-                _ => RuntimeValue::Null,
-            };
-            return aot_store_value(popped);
-        }
-        return obj_handle;
+        aot_update_value(obj_handle, res.clone());
     }
     aot_store_value(res)
 }
@@ -1820,7 +1811,7 @@ pub unsafe extern "C" fn aot_set_index(
                         false
                     }
                 }
-                RuntimeValue::DynArray { data, .. } => {
+                RuntimeValue::DynArray { data, .. } | RuntimeValue::RawArray(_, data) => {
                     let i = idx as usize;
                     if i < data.len() {
                         data[i] = val.clone();
@@ -1992,7 +1983,7 @@ pub unsafe extern "C" fn aot_set_index_i64(
                     false
                 }
             }
-            RuntimeValue::DynArray { data, .. } => {
+            RuntimeValue::DynArray { data, .. } | RuntimeValue::RawArray(_, data) => {
                 let i = idx as usize;
                 if i < data.len() {
                     data[i] = val.clone();
@@ -2146,10 +2137,41 @@ pub extern "C" fn aot_push(arr_handle: u64, val_handle: u64) -> u64 {
     aot_store_value(res)
 }
 
-/// Free-function `pop(arr)` — returns the updated array as a new handle.
+/// Free-function `pop(arr)` — mutates `arr_handle` in place and returns the popped element.
 pub extern "C" fn aot_pop(arr_handle: u64) -> u64 {
     let arr = unpack_aot_arg(arr_handle);
+    let popped = match &arr {
+        RuntimeValue::Array(items) | RuntimeValue::DynArray { data: items, .. } => {
+            items.last().cloned().unwrap_or(RuntimeValue::Null)
+        }
+        _ => RuntimeValue::Null,
+    };
     let res = crate::backends::common::builtins::arrays::runtime_pop(&[arr]);
+    aot_update_value(arr_handle, res);
+    aot_store_value(popped)
+}
+
+/// Free-function `insert(arr, idx, val)` — returns a new array handle.
+pub extern "C" fn aot_insert(arr_handle: u64, idx_handle: u64, val_handle: u64) -> u64 {
+    let arr = unpack_aot_arg(arr_handle);
+    let idx = unpack_aot_arg(idx_handle);
+    let val = unpack_aot_arg(val_handle);
+    let res = crate::backends::common::builtins::arrays::runtime_insert(&[arr, idx, val]);
+    aot_store_value(res)
+}
+
+/// Free-function `remove(arr, idx)` — returns `(removed_element, new_array)` tuple handle.
+pub extern "C" fn aot_remove(arr_handle: u64, idx_handle: u64) -> u64 {
+    let arr = unpack_aot_arg(arr_handle);
+    let idx = unpack_aot_arg(idx_handle);
+    let res = crate::backends::common::builtins::arrays::runtime_remove(&[arr, idx]);
+    aot_store_value(res)
+}
+
+/// Free-function `reverse(val)` — returns reversed array or string handle.
+pub extern "C" fn aot_reverse(val_handle: u64) -> u64 {
+    let val = unpack_aot_arg(val_handle);
+    let res = crate::backends::common::builtins::arrays::runtime_reverse(&[val]);
     aot_store_value(res)
 }
 

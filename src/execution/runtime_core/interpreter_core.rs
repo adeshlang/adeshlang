@@ -404,6 +404,11 @@ impl BuiltinEnv for Interpreter {
                 self.release_scope(fn_env);
                 if let Some(e) = executor_error {
                     self.settle_promise_reject(id, Value::Str(e));
+                    // The throw that rejected this promise set `pending_throw` via
+                    // eval_expr's Throw handler. Clear it so it is not reported as
+                    // an uncaught top-level RuntimeError at shutdown — the error
+                    // has already been handled as a promise rejection.
+                    self.pending_throw = None;
                 }
             }
             _ => return Err(err("Promise executor must be a function")),
@@ -12534,34 +12539,6 @@ impl Interpreter {
                                         if is_mutating {
                                             self.write_back(env, loader, obj, res.clone())?;
                                         }
-                                        if is_array_or_collection && name == "pop" {
-                                            let popped = match &obj_val {
-                                                Value::Array(arr) => {
-                                                    if let Some(Value::Number(n)) = av.first() {
-                                                        let i = *n as usize;
-                                                        arr.get(i).cloned().unwrap_or(Value::Null)
-                                                    } else {
-                                                        arr.last().cloned().unwrap_or(Value::Null)
-                                                    }
-                                                }
-                                                Value::DynArray(da) => {
-                                                    if let Some(Value::Number(n)) = av.first() {
-                                                        let i = *n as usize;
-                                                        da.data
-                                                            .get(i)
-                                                            .cloned()
-                                                            .unwrap_or(Value::Null)
-                                                    } else {
-                                                        da.data
-                                                            .last()
-                                                            .cloned()
-                                                            .unwrap_or(Value::Null)
-                                                    }
-                                                }
-                                                _ => Value::Null,
-                                            };
-                                            return Ok(popped);
-                                        }
                                         return Ok(res);
                                     }
                                 }
@@ -12644,28 +12621,6 @@ impl Interpreter {
                             );
                         if is_mutating {
                             self.write_back(env, loader, obj, res.clone())?;
-                        }
-                        if is_array_or_collection && method_name == "pop" {
-                            let popped = match &obj_val {
-                                Value::Array(arr) => {
-                                    if let Some(Value::Number(n)) = av.first() {
-                                        let i = *n as usize;
-                                        arr.get(i).cloned().unwrap_or(Value::Null)
-                                    } else {
-                                        arr.last().cloned().unwrap_or(Value::Null)
-                                    }
-                                }
-                                Value::DynArray(da) => {
-                                    if let Some(Value::Number(n)) = av.first() {
-                                        let i = *n as usize;
-                                        da.data.get(i).cloned().unwrap_or(Value::Null)
-                                    } else {
-                                        da.data.last().cloned().unwrap_or(Value::Null)
-                                    }
-                                }
-                                _ => Value::Null,
-                            };
-                            return Ok(popped);
                         }
                         return Ok(res);
                     }
@@ -13674,8 +13629,8 @@ impl Interpreter {
                                         _ => return Err(err("pop index must be number")),
                                     }
                                 };
-                                let v = out.remove(idx);
-                                Ok(v)
+                                out.remove(idx);
+                                Ok(Value::Array(out))
                             }
                             ("remove", Value::Array(a)) => {
                                 if av.len() != 1 {
@@ -13705,7 +13660,7 @@ impl Interpreter {
                                         return Ok(Value::Number(i as f64));
                                     }
                                 }
-                                Err(err("value not found in array"))
+                                Ok(Value::Number(-1.0))
                             }
                             ("count", Value::Array(a)) => {
                                 if av.len() != 1 {
@@ -14022,8 +13977,15 @@ impl Interpreter {
                                 if new_data.is_empty() {
                                     return Err(err("pop from empty array"));
                                 }
-                                let v = new_data.pop().unwrap();
-                                Ok(v)
+                                new_data.pop();
+                                Ok(Value::DynArray(Box::new(
+                                    crate::parsing::ast::DynamicArray {
+                                        data: new_data,
+                                        element_type: da.element_type.clone(),
+                                        concrete_type: da.concrete_type.clone(),
+                                        tracked_capacity: da.tracked_capacity,
+                                    },
+                                )))
                             }
                             ("remove", Value::DynArray(da)) => {
                                 if av.len() != 1 {
@@ -14060,7 +14022,7 @@ impl Interpreter {
                                         return Ok(Value::Number(i as f64));
                                     }
                                 }
-                                Err(err("value not found in array"))
+                                Ok(Value::Number(-1.0))
                             }
                             ("count", Value::DynArray(da)) => {
                                 if av.len() != 1 {
@@ -21577,8 +21539,8 @@ impl ExecLegacy {
                                 if out.is_empty() {
                                     return Ok(Value::Null);
                                 }
-                                let v = out.pop().unwrap();
-                                Ok(v)
+                                out.pop();
+                                Ok(Value::Array(out))
                             }
                             ("index", Value::Array(a)) => {
                                 if av.len() != 1 {
@@ -23023,14 +22985,25 @@ impl BuiltinEnv for ExecLegacy {
                                 .values
                                 .insert(u.params[1].0.clone(), reject_fn.clone());
                         }
-                        // Execute executor body
+                        // Execute executor body. If the executor throws, reject the
+                        // promise with that error and clear `pending_throw` so it is
+                        // not reported as an uncaught top-level RuntimeError at
+                        // shutdown — the error is handled as a promise rejection.
+                        let mut executor_error: Option<String> = None;
                         for s in u.body.iter() {
-                            let _ = interp.exec_stmt(
+                            if let Err(e) = interp.exec_stmt(
                                 s,
                                 fn_env,
                                 &mut loader,
                                 "<promise_executor>".into(),
-                            );
+                            ) {
+                                executor_error = Some(e.to_string());
+                                break;
+                            }
+                        }
+                        if let Some(e) = executor_error {
+                            interp.schedule_reject(id, Value::Str(e.clone()));
+                            interp.pending_throw = None;
                         }
                     },
                 )));
@@ -23062,13 +23035,25 @@ impl BuiltinEnv for ExecLegacy {
                                 .values
                                 .insert(u.params[1].0.clone(), reject_fn.clone());
                         }
+                        // Execute executor body. If the executor throws, reject the
+                        // promise with that error and clear `pending_throw` so it is
+                        // not reported as an uncaught top-level RuntimeError at
+                        // shutdown — the error is handled as a promise rejection.
+                        let mut executor_error: Option<String> = None;
                         for s in u.body.iter() {
-                            let _ = interp.exec_stmt(
+                            if let Err(e) = interp.exec_stmt(
                                 s,
                                 fn_env,
                                 &mut loader,
                                 "<promise_executor>".into(),
-                            );
+                            ) {
+                                executor_error = Some(e.to_string());
+                                break;
+                            }
+                        }
+                        if let Some(e) = executor_error {
+                            interp.schedule_reject(id, Value::Str(e.clone()));
+                            interp.pending_throw = None;
                         }
                     },
                 )));

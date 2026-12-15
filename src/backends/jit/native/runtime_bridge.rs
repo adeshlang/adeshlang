@@ -3337,7 +3337,7 @@ pub extern "C" fn jit_str_concat_typed(a: u64, a_type: i64, b: u64, b_type: i64)
     // like the interpreter (`[] + [x]` → `[x]`), not stringify.
     let left = unpack_jit_arg(a);
     let right = unpack_jit_arg(b);
-    if is_arrayish_runtime_value(&left) || is_arrayish_runtime_value(&right) {
+    if is_arrayish_runtime_value(&left) && is_arrayish_runtime_value(&right) {
         return store_value(
             crate::backends::common::builtins::arrays::runtime_array_concat(&[left, right]),
         );
@@ -3601,10 +3601,28 @@ pub extern "C" fn jit_assert_eq(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
             ls == rs
         }
         (3, 3) => (l_val != 0) == (r_val != 0),
-        (0, 0) => (l_val as i64) == (r_val as i64),
+        (0, 0) => {
+            let lv = if l_val >= HANDLE_TAG {
+                get_value(l_val)
+                    .and_then(|v| v.as_int())
+                    .unwrap_or(l_val as i64)
+            } else {
+                l_val as i64
+            };
+            let rv = if r_val >= HANDLE_TAG {
+                get_value(r_val)
+                    .and_then(|v| v.as_int())
+                    .unwrap_or(r_val as i64)
+            } else {
+                r_val as i64
+            };
+            lv == rv
+        }
         (4, 0) => {
             if let Some(v) = get_value(l_val) {
                 v.as_int() == Some(r_val as i64)
+                    || v.as_float()
+                        .is_some_and(|f| (f - (r_val as i64 as f64)).abs() < f64::EPSILON)
             } else {
                 (l_val as i64) == (r_val as i64)
             }
@@ -3612,6 +3630,8 @@ pub extern "C" fn jit_assert_eq(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
         (0, 4) => {
             if let Some(v) = get_value(r_val) {
                 v.as_int() == Some(l_val as i64)
+                    || v.as_float()
+                        .is_some_and(|f| (f - (l_val as i64 as f64)).abs() < f64::EPSILON)
             } else {
                 (l_val as i64) == (r_val as i64)
             }
@@ -3727,10 +3747,28 @@ pub extern "C" fn jit_assert_ne(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
             ls == rs
         }
         (3, 3) => (l_val != 0) == (r_val != 0),
-        (0, 0) => (l_val as i64) == (r_val as i64),
+        (0, 0) => {
+            let lv = if l_val >= HANDLE_TAG {
+                get_value(l_val)
+                    .and_then(|v| v.as_int())
+                    .unwrap_or(l_val as i64)
+            } else {
+                l_val as i64
+            };
+            let rv = if r_val >= HANDLE_TAG {
+                get_value(r_val)
+                    .and_then(|v| v.as_int())
+                    .unwrap_or(r_val as i64)
+            } else {
+                r_val as i64
+            };
+            lv == rv
+        }
         (4, 0) => {
             if let Some(v) = get_value(l_val) {
                 v.as_int() == Some(r_val as i64)
+                    || v.as_float()
+                        .is_some_and(|f| (f - (r_val as i64 as f64)).abs() < f64::EPSILON)
             } else {
                 (l_val as i64) == (r_val as i64)
             }
@@ -3738,6 +3776,8 @@ pub extern "C" fn jit_assert_ne(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
         (0, 4) => {
             if let Some(v) = get_value(r_val) {
                 v.as_int() == Some(l_val as i64)
+                    || v.as_float()
+                        .is_some_and(|f| (f - (l_val as i64 as f64)).abs() < f64::EPSILON)
             } else {
                 (l_val as i64) == (r_val as i64)
             }
@@ -4787,30 +4827,14 @@ pub extern "C" fn jit_call_method(
             | "remove"
             | "clear"
             | "extend"
-            | "set_index"
+            | "sort"
+            | "reverse"
             | "array_to_dynamic"
             | "array_to_fixed"
             | "array_to_fixed_raw"
             | "array_to_raw"
     ) {
         update_value(obj_handle, res.clone());
-    }
-    if method_name == "pop" {
-        let popped = match &method_args[0] {
-            RuntimeValue::Array(arr) | RuntimeValue::DynArray { data: arr, .. } => {
-                if let Some(idx_val) = method_args.get(2).and_then(|v| v.as_int()) {
-                    if idx_val >= 0 && (idx_val as usize) < arr.len() {
-                        arr[idx_val as usize].clone()
-                    } else {
-                        RuntimeValue::Null
-                    }
-                } else {
-                    arr.last().cloned().unwrap_or(RuntimeValue::Null)
-                }
-            }
-            _ => RuntimeValue::Null,
-        };
-        return runtime_value_to_raw_or_handle(popped);
     }
     // `__call_method` results are tracked as handles by the LIR compiler.
     // Keep that ABI consistent for scalar and null results too, otherwise a

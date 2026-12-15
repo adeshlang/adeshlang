@@ -2195,31 +2195,10 @@ pub(super) fn lower_expr(
                 LirInst::CallBuiltin(result, "__call_method".to_string(), method_call_args),
             );
             insert_exception_check(lir, func, ctx)?;
-
-            // For mutating array methods, update the variable with the result.
-            // Non-mutating methods (`slice`, `map`, `filter`) return a new array
-            // and must not overwrite the receiver binding.
-            if let HirExpr::LoadVar(var_name) = obj.as_ref() {
-                match method.as_str() {
-                    // Methods that return the updated array (not the removed
-                    // element) rebind the receiver to the result. `pop` is
-                    // excluded because it returns the popped element, not the
-                    // array — the array itself is already updated in-place by
-                    // `update_value` in the JIT runtime bridge, so storing the
-                    // popped element back into the variable would clobber the
-                    // binding (e.g. `base.pop(2)` would receive the previous
-                    // pop's return value instead of the array).
-                    "push" | "append" | "shift" | "unshift" | "insert" | "remove" | "clear"
-                    | "extend" | "sort" | "reverse" => {
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::StoreVar(var_name.clone(), result),
-                        );
-                        func.set_var(var_name.clone(), result);
-                    }
-                    _ => {}
-                }
-            }
+            // `jit_call_method` / `aot_call_method` already update the receiver
+            // handle in place for mutating array methods while returning a
+            // fresh handle, so rebinding `var_name = result` would alias `a`
+            // and `b` in `let b = a.insert(...); b.remove(...)`.
             Ok(result)
         }
 

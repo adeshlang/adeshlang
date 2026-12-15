@@ -161,9 +161,18 @@ fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: 
         Some((base, field)) => (base, Some(field)),
         None => (var_path, None),
     };
-    let Some(base_val) = func.get_var(lookup_name) else {
+    if func.get_var(lookup_name).is_none() {
         return;
-    };
+    }
+    // Load through `LoadVar` rather than reusing the raw `ValueId` from
+    // `func.get_var`: the defining block (e.g. inside `try` or `if`) may
+    // not dominate the drop site (e.g. `after_try` or `merge`), which
+    // triggers a Cranelift dominance verifier error.
+    let base_val = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::LoadVar(base_val, lookup_name.to_string()),
+    );
     let val = if let Some(field_name) = field {
         let field_lit = func.alloc_value();
         func.push_to_block(
@@ -237,12 +246,17 @@ pub(super) fn emit_live_drops_until_depth(
     for scope_idx in (target_depth..end).rev() {
         let names = ctx.drop_scopes[scope_idx].clone();
         for name in names.into_iter().rev() {
-            if let Some(val) = func.get_var(&name) {
+            if func.get_var(&name).is_some() {
                 let kind = ctx
                     .drop_kinds
                     .get(&name)
                     .copied()
                     .unwrap_or(DropLoweringKind::Unknown);
+                if matches!(kind, DropLoweringKind::Unknown) {
+                    continue;
+                }
+                let val = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::LoadVar(val, name.clone()));
                 match kind {
                     DropLoweringKind::Shared => {
                         func.push_to_block(ctx.current_block, LirInst::ArcDrop(val));

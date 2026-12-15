@@ -264,6 +264,9 @@ impl StandardHostSymbolResolver {
             aot_last,
             aot_push,
             aot_pop,
+            aot_insert,
+            aot_remove,
+            aot_reverse,
             aot_extend,
             aot_call_method,
             aot_collections_new,
@@ -482,6 +485,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_array_to_raw".to_string(),
             crate::backends::aot::runtime_bridge::aot_array_to_raw as *const u8,
+        );
+        symbols.insert(
+            "aot_array_to_dynamic".to_string(),
+            crate::backends::aot::runtime_bridge::aot_array_to_dynamic as *const u8,
         );
         symbols.insert(
             "aot_string_concat".to_string(),

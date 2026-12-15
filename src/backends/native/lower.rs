@@ -2525,14 +2525,11 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
                 if matches!(fn_name.as_str(), "__alloc") {
                     // Raw memory: `alloc(n)` yields a pointer to n bytes of
                     // heap storage indexed in i64 slots (matching `Deref`'s
-                    // 8-byte memory access). This type drives raw-pointer
-                    // indexing below: without it, `buf[i]` would be lowered
-                    // through the runtime's handle-based array ops on a raw
-                    // pointer and corrupt the value store.
-                    return Some(HirType::Array(
-                        Box::new(HirType::I64),
-                        crate::ir::hir::ArrayKind::Raw,
-                    ));
+                    // 8-byte memory access). Use `*i64` (raw pointer type)
+                    // rather than `ArrayKind::Raw` so runtime-managed
+                    // `[T; raw]` arrays (`RuntimeValue::RawArray` handles)
+                    // still route through `aot_get_index` / `aot_set_index`.
+                    return Some(HirType::Class("*i64".to_string()));
                 }
                 if matches!(
                     fn_name.as_str(),
@@ -7173,9 +7170,15 @@ impl<'a> FunctionLoweringContext<'a> {
             {
                 Some(HirType::String)
             }
-            // Positional tuple fields `t.0` / `t.1` are raw ints after unbox;
-            // without this, `print(t.0)` treats 0 as a null handle.
-            HirExpr::MemberAccess(_, field) if field.parse::<i64>().is_ok() => Some(HirType::Int),
+            // Positional tuple fields `t.0` / `t.1` take the tuple element
+            // type when known; untyped tuple params fall back to `Int`.
+            HirExpr::MemberAccess(target, field) if field.parse::<usize>().is_ok() => {
+                let idx = field.parse::<usize>().unwrap();
+                match self.infer_expr_type(target) {
+                    Some(HirType::Tuple(elems)) => elems.get(idx).cloned(),
+                    _ => Some(HirType::Int),
+                }
+            }
             // POD / class field types: needed so `pair.a + pair.b` uses a
             // machine Add instead of `aot_wrap_ptr`/`aot_value_add` (i686
             // Profile A refuses those helpers).
@@ -7418,13 +7421,10 @@ impl<'a> FunctionLoweringContext<'a> {
     /// handle-based array operations.
     fn is_raw_pointer_expr(&self, expr: &HirExpr) -> bool {
         match self.infer_expr_type(expr) {
-            Some(HirType::Array(
-                _,
-                crate::ir::hir::ArrayKind::Raw | crate::ir::hir::ArrayKind::FixedRaw(_),
-            )) => true,
-            // `*u8` / `*i32` … lower as `HirType::Class("*u8")` (see hir_lower).
-            // Without this, `p[i]` went through `aot_get_index` on a raw
-            // pointer word and printed `null` instead of the stored byte.
+            // `*u8` / `*i32` / `*i64` (including `__alloc`) lower as
+            // `HirType::Class("*...")`. Runtime-managed `[T; raw]` arrays are
+            // boxed `RuntimeValue::RawArray` handles and must use
+            // `aot_get_index` / `aot_set_index`.
             Some(HirType::Class(name)) if name.starts_with('*') => true,
             _ => false,
         }
@@ -8808,7 +8808,26 @@ impl<'a> FunctionLoweringContext<'a> {
                                     });
                                     vreg = conv;
                                 }
-                                ArrayKind::Dynamic => {}
+                                ArrayKind::Dynamic => {
+                                    if type_str != "any" {
+                                        let type_reg = self
+                                            .lower_literal(&HirLiteral::String(type_str.to_string()));
+                                        self.emit_call_with_args(
+                                            "aot_array_to_dynamic",
+                                            &[vreg, type_reg],
+                                        );
+                                        let conv = self.func.alloc_vreg();
+                                        self.emit(MachineInstruction::Move {
+                                            dst: MachineOperand::Register(
+                                                MachineRegister::Virtual(conv),
+                                            ),
+                                            src: MachineOperand::Register(
+                                                MachineRegister::Physical(self.return_reg()),
+                                            ),
+                                        });
+                                        vreg = conv;
+                                    }
+                                }
                             }
                         }
                     }
@@ -8946,6 +8965,10 @@ impl<'a> FunctionLoweringContext<'a> {
                             self.declare_local(name, off, ty);
                         }
                     } else {
+                        let tuple_elem_tys = match self.infer_expr_type(expr) {
+                            Some(HirType::Tuple(tys)) => Some(tys),
+                            _ => None,
+                        };
                         let tup_handle = self.lower_to_handle(expr);
                         for (i, name) in names.iter().enumerate() {
                             let idx_val_reg = self.func.alloc_vreg();
@@ -8987,11 +9010,30 @@ impl<'a> FunctionLoweringContext<'a> {
                                 dst: MachineOperand::StackSlot(off),
                                 src: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                             });
-                            self.local_vars
-                                .insert(name.clone(), (off, Some(HirType::Any)));
-                            if let Some(top) = self.var_scopes.last_mut() {
-                                top.insert(name.clone(), (off, Some(HirType::Any)));
-                            }
+                            // `aot_unbox` only unboxes integer/char payloads and leaves
+                            // floats/bools/objects as boxed handles, so only propagate
+                            // integer/char element types to `local_vars`.
+                            let elem_ty = tuple_elem_tys
+                                .as_ref()
+                                .and_then(|tys| tys.get(i))
+                                .filter(|t| {
+                                    matches!(
+                                        t,
+                                        HirType::I8
+                                            | HirType::I16
+                                            | HirType::I32
+                                            | HirType::I64
+                                            | HirType::Int
+                                            | HirType::U8
+                                            | HirType::U16
+                                            | HirType::U32
+                                            | HirType::U64
+                                            | HirType::Char
+                                    )
+                                })
+                                .cloned()
+                                .unwrap_or(HirType::Any);
+                            self.declare_local(name, off, Some(elem_ty));
                         }
                     }
                 }
@@ -9150,11 +9192,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let is_raw = self.is_raw_pointer_expr(obj_expr)
                         || matches!(
                             borrowed_inner,
-                            Some(HirType::Array(
-                                _,
-                                crate::ir::hir::ArrayKind::Raw
-                                    | crate::ir::hir::ArrayKind::FixedRaw(_)
-                            ))
+                            Some(HirType::Class(ref name)) if name.starts_with('*')
                         );
                     let mut obj_reg = self.lower_expression(obj_expr);
                     if borrowed_inner.is_some() {
@@ -10996,10 +11034,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 let is_raw = self.is_raw_pointer_expr(target)
                     || matches!(
                         borrowed_inner,
-                        Some(HirType::Array(
-                            _,
-                            crate::ir::hir::ArrayKind::Raw | crate::ir::hir::ArrayKind::FixedRaw(_)
-                        ))
+                        Some(HirType::Class(ref name)) if name.starts_with('*')
                     );
                 let mut target_reg = self.lower_expression(target);
                 if borrowed_inner.is_some() {
@@ -13674,6 +13709,42 @@ impl<'a> FunctionLoweringContext<'a> {
                         let arr = self.lower_to_handle(&args[0]);
                         let other = self.lower_to_handle(&args[1]);
                         self.emit_call_with_args("aot_extend", &[arr, other]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    if fn_name == "insert" && args.len() == 3 {
+                        let arr = self.lower_to_handle(&args[0]);
+                        let idx = self.lower_to_handle(&args[1]);
+                        let val = self.lower_to_handle(&args[2]);
+                        self.emit_call_with_args("aot_insert", &[arr, idx, val]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    if fn_name == "remove" && args.len() == 2 {
+                        let arr = self.lower_to_handle(&args[0]);
+                        let idx = self.lower_to_handle(&args[1]);
+                        self.emit_call_with_args("aot_remove", &[arr, idx]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        return out_reg;
+                    }
+                    if fn_name == "reverse" && args.len() == 1 {
+                        let val = self.lower_to_handle(&args[0]);
+                        self.emit_call_with_args("aot_reverse", &[val]);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(

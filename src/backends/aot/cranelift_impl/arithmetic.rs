@@ -341,8 +341,9 @@ pub fn lower_arithmetic_instruction(
                 .get(src)
                 .copied()
                 .ok_or_else(|| format!("Value {} not found", src))?;
-            let one = builder.ins().iconst(types::I8, 1);
-            let v = builder.ins().bxor(vs, one);
+            let v = builder
+                .ins()
+                .icmp_imm(cranelift::codegen::ir::condcodes::IntCC::Equal, vs, 0);
             value_map.insert(*dst, v);
             value_types.insert(*dst, AotValueType::Bool);
             Ok(true)
