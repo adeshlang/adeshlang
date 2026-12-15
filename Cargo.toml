@@ -85,7 +85,7 @@ adesh-monitor-platform = { path = "crates/adesh-monitor-platform", optional = tr
 adesh-monitor-core = { path = "crates/adesh-monitor-core", optional = true }
 adesh-monitor-cli = { path = "crates/adesh-monitor-cli", optional = true }
 adesh-monitor-tui = { path = "crates/adesh-monitor-tui", optional = true }
-colored = "2.2"
+colored = "3.1"
 regex = "1.13"
 num-bigint = "0.5"
 num-traits = "0.2"
