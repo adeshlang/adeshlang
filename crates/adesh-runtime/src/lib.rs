@@ -3296,6 +3296,12 @@ fn is_arc_handle(handle: u64) -> bool {
     (handle & HANDLE_TAG_MASK) == 0x8000_0000_0000_0000
 }
 
+/// Public predicate for backends that release closure captures.
+#[inline]
+pub fn is_arc_handle_public(handle: u64) -> bool {
+    is_arc_handle(handle)
+}
+
 pub(crate) fn arc_get_runtime_value(handle: u64) -> Option<RuntimeValue> {
     if !is_arc_handle(handle) {
         return None;
@@ -3455,6 +3461,144 @@ pub extern "C" fn adesh_rt_arc_strong_count(handle: u64) -> i64 {
         map.get(&handle)
             .map(|block| block.strong.load(Ordering::SeqCst))
             .unwrap_or(0)
+    })
+}
+
+fn runtime_value_nested_arc_handles(value: &RuntimeValue, out: &mut Vec<u64>) {
+    match value {
+        RuntimeValue::Object(map) | RuntimeValue::BTreeMap(map) => {
+            for v in map.values() {
+                runtime_value_nested_arc_handles(v, out);
+            }
+        }
+        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) | RuntimeValue::Set(items) => {
+            for v in items {
+                runtime_value_nested_arc_handles(v, out);
+            }
+        }
+        RuntimeValue::VecDeque(items) => {
+            for v in items {
+                runtime_value_nested_arc_handles(v, out);
+            }
+        }
+        RuntimeValue::Ref(inner) => runtime_value_nested_arc_handles(inner, out),
+        RuntimeValue::Int(n) if *n > 0 && is_arc_handle(*n as u64) => out.push(*n as u64),
+        RuntimeValue::U64(n) if is_arc_handle(*n) => out.push(*n),
+        RuntimeValue::I64(n) if *n > 0 && is_arc_handle(*n as u64) => out.push(*n as u64),
+        _ => {}
+    }
+}
+
+fn arc_payload_snapshot(handle: u64) -> Option<RuntimeValue> {
+    let map = get_arc_map();
+    let block = map.get(&handle)?;
+    if block.strong.load(Ordering::SeqCst) <= 0 {
+        return None;
+    }
+    block.value.lock().clone()
+}
+
+fn arc_detect_cycle_inner(handle: u64) -> bool {
+    if !is_arc_handle(handle) {
+        return false;
+    }
+    let mut stack = vec![handle];
+    let mut visiting = std::collections::BTreeSet::new();
+    let mut visited = std::collections::BTreeSet::new();
+    while let Some(cur) = stack.pop() {
+        if !visiting.insert(cur) {
+            return true;
+        }
+        if !visited.insert(cur) {
+            visiting.remove(&cur);
+            continue;
+        }
+        let Some(payload) = arc_payload_snapshot(cur) else {
+            visiting.remove(&cur);
+            continue;
+        };
+        let mut nested = Vec::new();
+        runtime_value_nested_arc_handles(&payload, &mut nested);
+        for n in nested {
+            if n == handle || visiting.contains(&n) {
+                return true;
+            }
+            if !visited.contains(&n) {
+                stack.push(n);
+            }
+        }
+        visiting.remove(&cur);
+    }
+    false
+}
+
+/// Returns 1 if `handle` can reach itself through nested Shared handle edges
+/// stored inside Object/Array payloads (strong reference cycle).
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_arc_detect_cycle(handle: u64) -> i64 {
+    ffi_guard(0, || i64::from(arc_detect_cycle_inner(handle)))
+}
+
+/// Break strong cycle edges reachable from `handle` by nulling nested
+/// Shared-handle fields that point at `handle` (back-edges). Returns edges cleared.
+/// Does not invent a GC — only severs explicit handle edges in payloads.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
+    ffi_guard(0, || {
+        if !arc_detect_cycle_inner(handle) {
+            return 0;
+        }
+        let Some(mut payload) = arc_payload_snapshot(handle) else {
+            return 0;
+        };
+        let mut broken = 0i64;
+        fn edge_handle(v: &RuntimeValue) -> Option<u64> {
+            match v {
+                RuntimeValue::Int(n) if *n > 0 && is_arc_handle(*n as u64) => Some(*n as u64),
+                RuntimeValue::U64(n) if is_arc_handle(*n) => Some(*n),
+                RuntimeValue::I64(n) if *n > 0 && is_arc_handle(*n as u64) => Some(*n as u64),
+                _ => None,
+            }
+        }
+        fn scrub(value: &mut RuntimeValue, root: u64, broken: &mut i64) {
+            match value {
+                RuntimeValue::Object(map) | RuntimeValue::BTreeMap(map) => {
+                    for v in map.values_mut() {
+                        if let Some(h) = edge_handle(v) {
+                            // Sever edges that close a cycle back to `root`.
+                            if h == root || arc_detect_cycle_inner(h) {
+                                *v = RuntimeValue::Null;
+                                *broken += 1;
+                                continue;
+                            }
+                        }
+                        scrub(v, root, broken);
+                    }
+                }
+                RuntimeValue::Array(items)
+                | RuntimeValue::Tuple(items)
+                | RuntimeValue::Set(items) => {
+                    for v in items.iter_mut() {
+                        scrub(v, root, broken);
+                    }
+                }
+                RuntimeValue::VecDeque(items) => {
+                    for v in items.iter_mut() {
+                        scrub(v, root, broken);
+                    }
+                }
+                RuntimeValue::Ref(inner) => scrub(inner, root, broken),
+                _ => {}
+            }
+        }
+        scrub(&mut payload, handle, &mut broken);
+        let map = get_arc_map();
+        if let Some(block) = map.get(&handle) {
+            if block.strong.load(Ordering::SeqCst) > 0 {
+                *block.value.lock() = Some(payload);
+            }
+        }
+        broken
     })
 }
 
@@ -3802,6 +3946,26 @@ pub extern "C" fn adesh_rt_free_tracked(ptr: i64, _metadata_ptr: i64) -> i64 {
             let tracked = lock_tracked_allocations().remove(&(ptr as usize));
             if let Some(alloc) = tracked {
                 if alloc.kind == TrackedKind::Closure {
+                    // Closure layout: [fn_ptr, capture0, capture1, ...] — release
+                    // owned capture handles before freeing the environment block.
+                    let words = alloc.size / core::mem::size_of::<u64>();
+                    if words > 1 {
+                        let base = ptr as *mut u64;
+                        for i in 1..words {
+                            let cap = unsafe { *base.add(i) };
+                            if cap == 0 {
+                                continue;
+                            }
+                            if is_arc_handle(cap) {
+                                let _ = adesh_rt_arc_drop(cap);
+                            } else if is_handle_tagged(cap) {
+                                aot_free_handle(cap);
+                            }
+                            unsafe {
+                                *base.add(i) = 0;
+                            }
+                        }
+                    }
                     native_abi::unregister_native_closure(ptr as u64);
                 }
                 unsafe {

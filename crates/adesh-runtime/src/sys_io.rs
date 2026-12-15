@@ -35,7 +35,29 @@ pub enum IoDescriptor {
 }
 
 static NEXT_FD: AtomicI64 = AtomicI64::new(3);
+static NEXT_FD_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 static NEXT_PROCESS_HANDLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_PROCESS_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// Capability-authenticated process handle: high 32 bits = generation, low 32 = id.
+#[inline]
+fn pack_process_handle(id: u32, cap: u32) -> u64 {
+    ((cap as u64) << 32) | (id as u64)
+}
+
+/// Capability-authenticated FD: high 32 bits = generation, low 32 = id.
+#[inline]
+fn pack_fd_handle(id: i32, cap: u32) -> i64 {
+    ((cap as i64) << 32) | (i64::from(id) & 0xFFFF_FFFF)
+}
+
+#[inline]
+fn unpack_fd_handle(handle: i64) -> (i32, u32) {
+    (
+        (handle & 0xFFFF_FFFF) as i32,
+        ((handle as u64) >> 32) as u32,
+    )
+}
 
 fn allocate_fd_from(counter: &AtomicI64) -> Option<i64> {
     counter
@@ -52,7 +74,23 @@ fn allocate_fd_from(counter: &AtomicI64) -> Option<i64> {
 
 fn allocate_fd() -> Option<i64> {
     match allocate_fd_from(&NEXT_FD) {
-        Some(fd) => Some(fd),
+        Some(id) => {
+            // Capability tag prevents forged/stale FD reuse after close.
+            let cap = match NEXT_FD_CAP
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+            {
+                Ok(prev) => prev,
+                Err(_) => {
+                    trace_fd_overflow();
+                    return None;
+                }
+            };
+            if id > i64::from(i32::MAX) {
+                trace_fd_overflow();
+                return None;
+            }
+            Some(pack_fd_handle(id as i32, cap))
+        }
         None => {
             trace_fd_overflow();
             None
@@ -142,6 +180,11 @@ pub enum ObjectResourceOwner {
         handle: u64,
         released: std::sync::atomic::AtomicBool,
     },
+    /// Managed socket / FD owned by a language object handle.
+    Socket {
+        fd: i64,
+        released: std::sync::atomic::AtomicBool,
+    },
 }
 
 impl ObjectResourceOwner {
@@ -156,6 +199,13 @@ impl ObjectResourceOwner {
         }
     }
 
+    pub fn socket(fd: i64) -> Self {
+        Self::Socket {
+            fd,
+            released: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
     fn release_now(&self) {
         match self {
             Self::File(guard) => {
@@ -166,6 +216,12 @@ impl ObjectResourceOwner {
                     return;
                 }
                 let _ = processRelease(*handle);
+            }
+            Self::Socket { fd, released } => {
+                if released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let _ = sys_close(*fd);
             }
         }
     }
@@ -292,12 +348,42 @@ fn allocate_process_handle_from(counter: &std::sync::atomic::AtomicU64) -> Optio
 
 fn allocate_process_handle() -> Option<u64> {
     match allocate_process_handle_from(&NEXT_PROCESS_HANDLE) {
-        Some(handle) => Some(handle),
+        Some(id) => {
+            if id > u64::from(u32::MAX) {
+                trace_handle_overflow("process");
+                return None;
+            }
+            let cap = match NEXT_PROCESS_CAP
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+            {
+                Ok(prev) => prev,
+                Err(_) => {
+                    trace_handle_overflow("process");
+                    return None;
+                }
+            };
+            Some(pack_process_handle(id as u32, cap))
+        }
         None => {
             trace_handle_overflow("process");
             None
         }
     }
+}
+
+/// Reject forged process handles that only guess the id half.
+pub fn process_handle_is_authentic(handle: u64) -> bool {
+    if handle == 0 {
+        return false;
+    }
+    let live = {
+        let table = lock_rw_read(managed_process_table());
+        table.contains_key(&handle)
+    };
+    if live {
+        return true;
+    }
+    peek_exited_process(handle).is_some()
 }
 
 fn register_managed_process(mut child: Child) -> Option<(u64, u64)> {
@@ -651,6 +737,32 @@ pub extern "C" fn sys_seek(fd: i64, offset: i64, whence: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_socket(_domain: i32, _sock_type: i32, _protocol: i32) -> i64 {
     crate::ffi_guard(-1, || allocate_fd().unwrap_or(-1))
+}
+
+/// Wrap a managed socket FD in `{ fd }` with an `ObjectResourceOwner::Socket`
+/// so abandoning the object closes the FD exactly once (AOT/NJIT parity with
+/// interpreter TcpStream/TcpListener `__owner`).
+#[unsafe(no_mangle)]
+pub extern "C" fn socketOwned(fd: i64) -> u64 {
+    crate::ffi_guard(0, || {
+        if fd == 0 || fd == -1 {
+            return 0;
+        }
+        let (_id, cap) = unpack_fd_handle(fd);
+        // Managed FDs are capability-tagged; reject forged id-only values.
+        if fd >= 3 && cap == 0 {
+            return 0;
+        }
+        let obj = make_empty_object();
+        if obj == 0 {
+            let _ = sys_close(fd);
+            return 0;
+        }
+        aot_set_field_str(obj, c"fd".as_ptr() as *const _, fd as u64);
+        register_object_resource_owner(obj, ObjectResourceOwner::socket(fd));
+        crate::resource_trace::trace_socket_open(fd as u64, "socket-owned");
+        obj
+    })
 }
 
 /// `sys_bind(fd: i64, addr_ptr: u64, port: u16) -> i64`

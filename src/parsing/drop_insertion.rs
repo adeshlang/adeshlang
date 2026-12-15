@@ -64,8 +64,11 @@ pub struct ClosureDropPlan {
 pub struct ScopedDrops {
     pub drops_by_scope: Vec<Vec<String>>, // Stack of scope drop lists (LIFO within scope)
     /// Base local → fields that have already been moved out (partial moves).
-    /// Residual aggregate drop still runs for the base name at scope exit.
+    /// Residual aggregate drop still runs for the base name at scope exit
+    /// when no typed layout is available.
     pub moved_fields: std::collections::HashMap<String, HashSet<String>>,
+    /// Local → class/struct type name for typed residual field drops.
+    pub local_types: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -116,6 +119,8 @@ impl DropPlan {
 pub struct DropPlanner {
     builtin_names: HashSet<String>,
     module_fn_names: HashSet<String>,
+    /// Class/struct name → field names in declaration order (typed residual drops).
+    struct_layouts: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl DropPlanner {
@@ -129,6 +134,7 @@ impl DropPlanner {
         Self {
             builtin_names,
             module_fn_names: HashSet::new(),
+            struct_layouts: std::collections::HashMap::new(),
         }
     }
 
@@ -142,7 +148,51 @@ impl DropPlanner {
         Self {
             builtin_names,
             module_fn_names: fn_names,
+            struct_layouts: std::collections::HashMap::new(),
         }
+    }
+
+    /// Provide class/struct field layouts so partial moves can drop residual
+    /// fields by name instead of only the whole aggregate.
+    pub fn with_struct_layouts(
+        mut self,
+        layouts: std::collections::HashMap<String, Vec<String>>,
+    ) -> Self {
+        self.struct_layouts = layouts;
+        self
+    }
+
+    /// Record typed residual / whole-local drop events for `var`.
+    fn push_local_drop(
+        &self,
+        var: &str,
+        loc: &str,
+        reason: DropReason,
+        scopes: &ScopedDrops,
+        plan: &mut DropPlan,
+    ) {
+        if let Some(moved) = scopes.moved_fields.get(var) {
+            if let Some(type_name) = scopes.local_types.get(var) {
+                if let Some(fields) = self.struct_layouts.get(type_name) {
+                    for field in fields.iter().rev() {
+                        if moved.contains(field) {
+                            continue;
+                        }
+                        plan.events.push(DropEvent {
+                            var: format!("{var}.{field}"),
+                            location: loc.to_string(),
+                            reason,
+                        });
+                    }
+                    return;
+                }
+            }
+        }
+        plan.events.push(DropEvent {
+            var: var.to_string(),
+            location: loc.to_string(),
+            reason,
+        });
     }
 
     /// Compute a drop plan for a given HIR function.
@@ -155,6 +205,7 @@ impl DropPlanner {
         let mut scopes = ScopedDrops {
             drops_by_scope: vec![Vec::new()],
             moved_fields: std::collections::HashMap::new(),
+            local_types: std::collections::HashMap::new(),
         };
         let mut loop_frames = Vec::new();
 
@@ -168,11 +219,7 @@ impl DropPlanner {
 
         if let Some(fn_locals) = scopes.drops_by_scope.pop() {
             for var in fn_locals.into_iter().rev() {
-                plan.events.push(DropEvent {
-                    var,
-                    location: "fn.exit".to_string(),
-                    reason: DropReason::Return,
-                });
+                self.push_local_drop(&var, "fn.exit", DropReason::Return, &scopes, &mut plan);
             }
         }
 
@@ -213,11 +260,7 @@ impl DropPlanner {
         }
         for scope_idx in (frame..scopes.drops_by_scope.len()).rev() {
             for var in scopes.drops_by_scope[scope_idx].iter().rev() {
-                plan.events.push(DropEvent {
-                    var: var.clone(),
-                    location: loc.to_string(),
-                    reason,
-                });
+                self.push_local_drop(var, loc, reason, scopes, plan);
             }
         }
     }
@@ -233,6 +276,7 @@ impl DropPlanner {
         match stmt {
             HirStmt::Let {
                 name,
+                ty,
                 init,
                 is_borrowed,
                 ..
@@ -244,6 +288,15 @@ impl DropPlanner {
                 if needs_drop {
                     if let Some(top) = scopes.drops_by_scope.last_mut() {
                         top.push(name.clone());
+                    }
+                    if let Some(t) = ty {
+                        match t {
+                            crate::parsing::hir::HirType::Class(n)
+                            | crate::parsing::hir::HirType::Instance(n) => {
+                                scopes.local_types.insert(name.clone(), n.clone());
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 if let Some(expr) = init {
@@ -296,11 +349,7 @@ impl DropPlanner {
                 // Scope exit: drop locals from this scope (LIFO).
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals.into_iter().rev() {
-                        plan.events.push(DropEvent {
-                            var: v,
-                            location: loc.clone(),
-                            reason: DropReason::ScopeExit,
-                        });
+                        self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                     }
                 }
             }
@@ -320,11 +369,7 @@ impl DropPlanner {
                 );
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals.into_iter().rev() {
-                        plan.events.push(DropEvent {
-                            var: v,
-                            location: loc.clone(),
-                            reason: DropReason::ScopeExit,
-                        });
+                        self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                     }
                 }
                 if let Some(else_b) = else_branch {
@@ -332,11 +377,7 @@ impl DropPlanner {
                     self.plan_stmt(format!("{loc}.else"), else_b, scopes, loop_frames, plan);
                     if let Some(locals) = scopes.drops_by_scope.pop() {
                         for v in locals.into_iter().rev() {
-                            plan.events.push(DropEvent {
-                                var: v,
-                                location: loc.clone(),
-                                reason: DropReason::ScopeExit,
-                            });
+                            self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                         }
                     }
                 }
@@ -349,11 +390,7 @@ impl DropPlanner {
                 loop_frames.pop();
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals.into_iter().rev() {
-                        plan.events.push(DropEvent {
-                            var: v,
-                            location: loc.clone(),
-                            reason: DropReason::ScopeExit,
-                        });
+                        self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                     }
                 }
             }
@@ -371,11 +408,7 @@ impl DropPlanner {
                 loop_frames.pop();
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals.into_iter().rev() {
-                        plan.events.push(DropEvent {
-                            var: v,
-                            location: loc.clone(),
-                            reason: DropReason::ScopeExit,
-                        });
+                        self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                     }
                 }
             }
@@ -399,11 +432,7 @@ impl DropPlanner {
                 self.plan_stmt(format!("{loc}.try"), try_block, scopes, loop_frames, plan);
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals.into_iter().rev() {
-                        plan.events.push(DropEvent {
-                            var: v,
-                            location: loc.clone(),
-                            reason: DropReason::ScopeExit,
-                        });
+                        self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                     }
                 }
                 // Handle catch block
@@ -417,11 +446,7 @@ impl DropPlanner {
                 );
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals.into_iter().rev() {
-                        plan.events.push(DropEvent {
-                            var: v,
-                            location: loc.clone(),
-                            reason: DropReason::ScopeExit,
-                        });
+                        self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                     }
                 }
             }
@@ -430,11 +455,7 @@ impl DropPlanner {
                 self.plan_stmt(format!("{loc}.region"), body, scopes, loop_frames, plan);
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals.into_iter().rev() {
-                        plan.events.push(DropEvent {
-                            var: v,
-                            location: loc.clone(),
-                            reason: DropReason::RegionExit,
-                        });
+                        self.push_local_drop(&v, &loc, DropReason::RegionExit, scopes, plan);
                     }
                 }
             }
@@ -471,14 +492,12 @@ impl DropPlanner {
         scopes: &mut ScopedDrops,
         plan: &mut DropPlan,
     ) {
+        let mut drained: Vec<String> = Vec::new();
         for scope_locals in scopes.drops_by_scope.iter_mut().rev() {
-            for v in std::mem::take(scope_locals).into_iter().rev() {
-                plan.events.push(DropEvent {
-                    var: v,
-                    location: loc.to_string(),
-                    reason,
-                });
-            }
+            drained.extend(std::mem::take(scope_locals).into_iter().rev());
+        }
+        for v in drained {
+            self.push_local_drop(&v, loc, reason, scopes, plan);
         }
     }
 
@@ -521,6 +540,7 @@ impl DropPlanner {
                 let mut nested_scopes = ScopedDrops {
                     drops_by_scope: vec![Vec::new()],
                     moved_fields: std::collections::HashMap::new(),
+                    local_types: std::collections::HashMap::new(),
                 };
                 let mut nested_loops = Vec::new();
                 let mut body_plan = DropPlan::default();
@@ -536,11 +556,13 @@ impl DropPlanner {
                 }
                 if let Some(locals) = nested_scopes.drops_by_scope.pop() {
                     for var in locals.into_iter().rev() {
-                        body_plan.events.push(DropEvent {
-                            var,
-                            location: "closure.exit".into(),
-                            reason: DropReason::Return,
-                        });
+                        self.push_local_drop(
+                            &var,
+                            "closure.exit",
+                            DropReason::Return,
+                            &nested_scopes,
+                            &mut body_plan,
+                        );
                     }
                 }
                 body_plan.planned = body_plan.events.len();

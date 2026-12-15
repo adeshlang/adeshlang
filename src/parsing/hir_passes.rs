@@ -794,7 +794,16 @@ pub fn plan_function_drops(module: &HirModule) -> HashMap<String, DropPlan> {
     // Provide the drop planner with the set of module-level function names
     let mut fn_names: HashSet<String> = module.functions.iter().map(|f| f.name.clone()).collect();
     fn_names.insert("__top_level_wrapper".to_string());
-    let planner = DropPlanner::new_with_fn_names(fn_names);
+    let mut layouts = std::collections::HashMap::new();
+    for class in &module.classes {
+        let fields: Vec<String> = class.fields.iter().map(|(n, _)| n.clone()).collect();
+        layouts.insert(class.name.clone(), fields);
+    }
+    for st in &module.structs {
+        let fields: Vec<String> = st.fields.iter().map(|(n, _)| n.clone()).collect();
+        layouts.insert(st.name.clone(), fields);
+    }
+    let planner = DropPlanner::new_with_fn_names(fn_names).with_struct_layouts(layouts);
     for f in &module.functions {
         let plan = planner.plan(f);
         out.insert(f.name.clone(), plan);

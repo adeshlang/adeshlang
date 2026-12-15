@@ -4881,6 +4881,28 @@ pub extern "C" fn jit_make_closure(
     handle
 }
 
+/// Drop a JIT closure and release owned capture handles (Shared → arc_drop,
+/// other tagged handles → aot_free_handle). Idempotent for unknown handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_drop_closure(handle: u64) -> u64 {
+    let Some((_name, captures)) =
+        JIT_CLOSURES.with(|closures| closures.borrow_mut().remove(&handle))
+    else {
+        return 0;
+    };
+    for cap in captures {
+        if cap == 0 {
+            continue;
+        }
+        if adesh_runtime::is_arc_handle_public(cap) {
+            let _ = adesh_runtime::adesh_rt_arc_drop(cap);
+        } else if adesh_runtime::is_handle_tagged(cap) {
+            adesh_runtime::aot_free_handle(cap);
+        }
+    }
+    1
+}
+
 /// Invoke either a closure handle (prepending captured values) or a plain function name pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_call_closure(callee_val: u64, args_ptr: *const u64, arg_count: usize) -> u64 {
@@ -5252,6 +5274,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_date_now", jit_date_now as *const u8),
         ("jit_lookup_func", jit_lookup_func as *const u8),
         ("jit_make_closure", jit_make_closure as *const u8),
+        ("jit_drop_closure", jit_drop_closure as *const u8),
         ("jit_call_closure", jit_call_closure as *const u8),
         ("jit_typeof", jit_typeof as *const u8),
         ("jit_sizeof_handle", jit_sizeof_handle as *const u8),
