@@ -518,17 +518,13 @@ mod win64_seh {
             if disp.context_record.is_null() {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
-            let unwind_info_ptr = (disp.image_base
-                + u64::from(unsafe { (*disp.function_entry).unwind_data }))
-                as *const u8;
-            let frame_byte = unsafe { *unwind_info_ptr.add(3) };
-            let frame_reg = frame_byte & 0x0F;
-            let xmm_area = if frame_reg == 5 {
-                u64::from((frame_byte >> 4) & 0x0F) * 16
-            } else {
-                0
-            };
 
+            // `EstablisherFrame` for FrameReg=RBP is the frame pointer (RBP), not
+            // RSP-at-SET_FPREG. RtlUnwindEx has already restored a correct CONTEXT
+            // for this frame in `context_record`. Overwriting RBP/RSP with
+            // `establisher + xmm_area` / `establisher` smashed local slots under
+            // RBP once cleanup defers ran (Shared ARC drops then no-op'd → PE-gate
+            // exit 15). Trust the Rtl context; only redirect IP and exception regs.
             let caller_context = unsafe { *disp.context_record };
             RESUME_STATES.lock().insert(
                 thread_key(),
@@ -542,8 +538,6 @@ mod win64_seh {
             );
 
             let mut cleanup_ctx = caller_context;
-            cleanup_ctx.rbp = establisher_frame + xmm_area;
-            cleanup_ctx.rsp = establisher_frame;
             cleanup_ctx.rip = region_start + u64::from(entry.landing_pad_offset);
             cleanup_ctx.rax = exc_ptr;
             cleanup_ctx.rdx = 2;

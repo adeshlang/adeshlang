@@ -81,7 +81,7 @@ fn lower_super_call(
     let result = func.alloc_value();
     let symbol = format!("{parent}_{method_name}");
     func.push_to_block(ctx.current_block, LirInst::Call(result, symbol, call_args));
-    insert_exception_check(func, ctx);
+    insert_exception_check(lir, func, ctx)?;
     Ok(result)
 }
 
@@ -1040,7 +1040,7 @@ pub(super) fn lower_expr(
                         );
                     }
                     ctx.value_types.insert(result, LirType::Ptr);
-                    insert_exception_check(func, ctx);
+                    insert_exception_check(lir, func, ctx)?;
                     return Ok(result);
                 }
                 // `Array(...)` / `List(...)` constructors (optionally generic).
@@ -1062,7 +1062,7 @@ pub(super) fn lower_expr(
                         );
                     }
                     ctx.value_types.insert(result, LirType::Ptr);
-                    insert_exception_check(func, ctx);
+                    insert_exception_check(lir, func, ctx)?;
                     return Ok(result);
                 }
                 // `Dict()` / `dict()` / `Map()` → empty dict; one-arg copy/from.
@@ -1087,7 +1087,7 @@ pub(super) fn lower_expr(
                         );
                     }
                     ctx.value_types.insert(result, LirType::Ptr);
-                    insert_exception_check(func, ctx);
+                    insert_exception_check(lir, func, ctx)?;
                     return Ok(result);
                 }
                 // Special handling for Promise(executor)
@@ -1150,6 +1150,7 @@ pub(super) fn lower_expr(
                             drop_kinds: std::collections::HashMap::new(),
                             in_unsafe_context: false,
                             defer_scopes: vec![Vec::new()],
+                            drop_scopes: vec![Vec::new()],
                             loop_defer_depths: Vec::new(),
                             try_defer_depths: Vec::new(),
                             suppress_exception_checks: false,
@@ -1321,7 +1322,7 @@ pub(super) fn lower_expr(
                     // Track return types for known builtins
                     let return_type = builtin_return_type(name);
                     ctx.value_types.insert(result, return_type);
-                    insert_exception_check(func, ctx);
+                    insert_exception_check(lir, func, ctx)?;
                     return Ok(result);
                 }
 
@@ -1349,7 +1350,7 @@ pub(super) fn lower_expr(
                             call_indirect_args,
                         ),
                     );
-                    insert_exception_check(func, ctx);
+                    insert_exception_check(lir, func, ctx)?;
                 } else {
                     // If the callee's last parameter is a rest parameter
                     // ("...name"), pack the extra arguments into an array so
@@ -1401,7 +1402,7 @@ pub(super) fn lower_expr(
                     for cloned in arc_temp_args {
                         func.push_to_block(ctx.current_block, LirInst::ArcDrop(cloned));
                     }
-                    insert_exception_check(func, ctx);
+                    insert_exception_check(lir, func, ctx)?;
                 }
             } else if let HirExpr::MemberAccess(target, method) = callee.as_ref() {
                 // Stdlib namespace calls (`Encoding.base64Encode(...)`, `JSON.parse(...)`)
@@ -1416,7 +1417,7 @@ pub(super) fn lower_expr(
                         ctx.current_block,
                         LirInst::CallBuiltin(result, builtin_name, arg_vals),
                     );
-                    insert_exception_check(func, ctx);
+                    insert_exception_check(lir, func, ctx)?;
                     return Ok(result);
                 }
 
@@ -1477,7 +1478,7 @@ pub(super) fn lower_expr(
                                 ctx.current_block,
                                 LirInst::Call(result, method.clone(), arg_vals),
                             );
-                            insert_exception_check(func, ctx);
+                            insert_exception_check(lir, func, ctx)?;
                         } else {
                             let method_val = func.alloc_value();
                             func.push_to_block(
@@ -1494,7 +1495,7 @@ pub(super) fn lower_expr(
                                     call_method_args,
                                 ),
                             );
-                            insert_exception_check(func, ctx);
+                            insert_exception_check(lir, func, ctx)?;
                         }
                     }
                 }
@@ -1513,7 +1514,7 @@ pub(super) fn lower_expr(
                     ctx.current_block,
                     LirInst::CallBuiltin(result, "call_indirect".to_string(), call_indirect_args),
                 );
-                insert_exception_check(func, ctx);
+                insert_exception_check(lir, func, ctx)?;
             }
 
             Ok(result)
@@ -1949,6 +1950,7 @@ pub(super) fn lower_expr(
                 drop_kinds: std::collections::HashMap::new(),
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
+                drop_scopes: vec![Vec::new()],
                 loop_defer_depths: Vec::new(),
                 try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
@@ -2192,7 +2194,7 @@ pub(super) fn lower_expr(
                 ctx.current_block,
                 LirInst::CallBuiltin(result, "__call_method".to_string(), method_call_args),
             );
-            insert_exception_check(func, ctx);
+            insert_exception_check(lir, func, ctx)?;
 
             // For mutating array methods, update the variable with the result.
             // Non-mutating methods (`slice`, `map`, `filter`) return a new array
@@ -2207,8 +2209,8 @@ pub(super) fn lower_expr(
                     // popped element back into the variable would clobber the
                     // binding (e.g. `base.pop(2)` would receive the previous
                     // pop's return value instead of the array).
-                    "push" | "append" | "shift" | "unshift" | "insert" | "remove"
-                    | "clear" | "extend" | "sort" | "reverse" => {
+                    "push" | "append" | "shift" | "unshift" | "insert" | "remove" | "clear"
+                    | "extend" | "sort" | "reverse" => {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(var_name.clone(), result),
@@ -2400,7 +2402,7 @@ pub(super) fn lower_expr(
                     let mut ctor_args = vec![result];
                     ctor_args.extend(arg_vals);
                     func.push_to_block(ctx.current_block, LirInst::Call(ctor_ret, ctor, ctor_args));
-                    insert_exception_check(func, ctx);
+                    insert_exception_check(lir, func, ctx)?;
                 }
             }
             Ok(result)

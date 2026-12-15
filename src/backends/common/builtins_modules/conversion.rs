@@ -41,11 +41,20 @@ pub(crate) fn runtime_borrow_release(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
+/// Owned-value drop elaboration for interpreter / builtin-dispatch paths.
+/// Consuming argument clones releases nested Rust payloads. Native/NJIT LIR
+/// prefers `aot_release_handle` so the handle-table entry is removed as well
+/// (which also runs any registered file/process object owners).
+#[allow(dead_code)]
+pub(crate) fn runtime_value_drop(args: &[RuntimeValue]) -> RuntimeValue {
+    let _ = args;
+    RuntimeValue::Null
+}
+
 // ============================================================================
 // Type Conversion Functions
 // ============================================================================
 
-#[allow(dead_code)]
 #[allow(dead_code)]
 pub(crate) fn runtime_int(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {

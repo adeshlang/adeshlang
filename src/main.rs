@@ -9,6 +9,12 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// Process-wide heap profiling hooks System allocations when mimalloc is off.
+#[cfg(not(feature = "mimalloc"))]
+#[global_allocator]
+static GLOBAL: adeshlang::utils::memory::ProfilingAllocator =
+    adeshlang::utils::memory::ProfilingAllocator;
+
 use adeshlang::cli::{
     ExecutionBackend, MemoryStats, ParsedArgs, help_for_command, help_message, is_known_command,
     unknown_command_message, version_message,
@@ -248,9 +254,17 @@ fn main() {
 
 fn real_main(parsed: ParsedArgs, args: Vec<String>) {
     if parsed.config.show_memory {
-        // The lightweight runtime counters are opt-in and thread-local.
+        // Thread-local helper counters plus process-wide GlobalAlloc counters.
         adeshlang::utils::memory::reset_memory_report();
         adeshlang::utils::memory::set_memory_reporting_enabled(true);
+        adeshlang::utils::memory::set_heap_profiling_enabled(true);
+        adeshlang::utils::memory::set_allocation_site_profiling(
+            parsed.config.memory_profile_detailed,
+        );
+    }
+    if parsed.config.trace_resources {
+        adesh_runtime::resource_trace::reset_resource_trace();
+        adesh_runtime::resource_trace::set_resource_tracing_enabled(true);
     }
     // Configure global FFI registry based on CLI flags
     cli_impl::apply_ffi_cli_config(&parsed.config);
@@ -583,10 +597,18 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 eprintln!("\n⏱  Execution time: {:?}", duration);
             }
 
-            // Print memory usage if --memory flag is enabled
+            // Print memory usage if --memory / --memory-profile flag is enabled
             if parsed.config.show_memory {
-                cli_impl::print_memory_stats(memory_stats);
-                cli_impl::print_runtime_memory_report();
+                if !parsed.config.memory_profile_json {
+                    cli_impl::print_memory_stats(memory_stats);
+                }
+                cli_impl::print_runtime_memory_report_with_format(
+                    parsed.config.memory_profile_json,
+                );
+            }
+
+            if parsed.config.trace_resources {
+                cli_impl::print_resource_trace_report();
             }
 
             // Print Phase 20 native async runtime diagnostics if `--async-stats` is enabled.
@@ -642,14 +664,28 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             match cli_impl::run_with_interpreter(&path, &src, &parsed) {
                 Ok(Some(stats)) => {
                     if parsed.config.show_memory {
-                        cli_impl::print_memory_stats(MemoryStats::Interpreter(stats));
-                        cli_impl::print_runtime_memory_report();
+                        if !parsed.config.memory_profile_json {
+                            cli_impl::print_memory_stats(MemoryStats::Interpreter(stats));
+                        }
+                        cli_impl::print_runtime_memory_report_with_format(
+                            parsed.config.memory_profile_json,
+                        );
+                    }
+                    if parsed.config.trace_resources {
+                        cli_impl::print_resource_trace_report();
                     }
                 }
                 Ok(None) => {
                     if parsed.config.show_memory {
-                        cli_impl::print_memory_stats(MemoryStats::None);
-                        cli_impl::print_runtime_memory_report();
+                        if !parsed.config.memory_profile_json {
+                            cli_impl::print_memory_stats(MemoryStats::None);
+                        }
+                        cli_impl::print_runtime_memory_report_with_format(
+                            parsed.config.memory_profile_json,
+                        );
+                    }
+                    if parsed.config.trace_resources {
+                        cli_impl::print_resource_trace_report();
                     }
                 }
                 Err(e) => {

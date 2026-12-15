@@ -92,16 +92,38 @@ export class ProcessError {
 export class ProcessHandle {
     let _id;
     let _pid;
+    let _released;
+    let _owner;
 
     // `id` is an opaque runtime handle; `pid` is the OS process identifier.
-    ProcessHandle(id, pid) {
+    // `owner` is an optional runtime ownership token (`__owner`) that releases
+    // the managed process table entry when the last language reference drops.
+    ProcessHandle(id, pid, owner = null) {
         self._id = id;
         self._pid = pid;
+        self._released = false;
+        self._owner = owner;
     }
 
     fn id() { return self._id; }
     fn pid() { return self._pid; }
     fn toString() { return "ProcessHandle(id=" + str(self._id) + ", pid=" + str(self._pid) + ")"; }
+
+    // Explicitly abandon the managed process table entry. Best-effort kills and
+    // reaps a still-running child. Idempotent after wait/release.
+    fn release() {
+        if self._released {
+            return false;
+        }
+        self._released = true;
+        let ok = processRelease(self._id);
+        self._owner = null;
+        return ok;
+    }
+
+    fn close() {
+        return self.release();
+    }
 }
 
 export class ProcessInfo {
@@ -217,8 +239,8 @@ export class ChildProcess {
     let _stdoutStream;
     let _stderrStream;
 
-    ChildProcess(handleId, pid) {
-        self._handle = new ProcessHandle(handleId, pid);
+    ChildProcess(handleId, pid, owner = null) {
+        self._handle = new ProcessHandle(handleId, pid, owner);
         self._pid = pid;
         self._stdinStream = new ProcessStream(handleId, "stdin");
         self._stdoutStream = new ProcessStream(handleId, "stdout");
@@ -247,6 +269,17 @@ export class ChildProcess {
 
     fn waitAsync() {
         return self.wait();
+    }
+
+    // Abandon this wrapper: release the runtime process-table entry and
+    // best-effort terminate/reap the OS child if it is still running.
+    // Prefer wait() when the exit status is needed.
+    fn release() {
+        return self._handle.release();
+    }
+
+    fn close() {
+        return self.release();
     }
 
     fn terminate() {
@@ -535,7 +568,8 @@ export class ProcessBuilder {
             throw new ProcessError(res);
         }
 
-        return new ChildProcess(res.handle, res.pid);
+        // Retain `__owner` so abandoning the ChildProcess releases the table entry.
+        return new ChildProcess(res.handle, res.pid, res.__owner);
     }
 
     fn run() {

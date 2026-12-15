@@ -35,6 +35,7 @@ pub fn udp_bind(host_or_ip: &str, port: u16) -> Result<Value, Value> {
         ));
     };
     let socket_arc = Arc::new(Mutex::new(Some(socket)));
+    adesh_runtime::resource_trace::trace_socket_open(id, "udp");
 
     Ok(build_udp_socket_value(id, socket_arc))
 }
@@ -270,7 +271,10 @@ pub fn build_udp_socket_value(id: u64, socket_arc: Arc<Mutex<Option<StdUdpSocket
         "close".to_string(),
         Value::Function(crate::parsing::ast::NativeFn(Arc::new(move |_, _| {
             let mut guard = u7.lock().map_err(|_| "Mutex poison".to_string())?;
-            guard.take();
+            let was_open = guard.take().is_some();
+            if was_open {
+                adesh_runtime::resource_trace::trace_socket_close(id, "udp");
+            }
             Ok(Value::Bool(true))
         }))),
     );

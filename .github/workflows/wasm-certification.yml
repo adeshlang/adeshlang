@@ -169,7 +169,8 @@ jobs:
       - name: Phase 27 tests
         run: cargo test --test phase27_production_depth_test -- --nocapture
       - name: WASM backend unit tests
-        run: cargo test --lib backends::wasm:: -- --nocapture
+        # Quote: unquoted `backends::wasm::` is invalid YAML (`:` mapping).
+        run: "cargo test --lib backends::wasm:: -- --nocapture"
       - name: Display sccache stats
         if: always()
         run: sccache --show-stats

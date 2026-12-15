@@ -449,26 +449,6 @@ pub fn extract_tcp_stream(val: &Value) -> Result<std::net::TcpStream, String> {
     }
 }
 
-#[cfg(test)]
-mod resource_type_tests {
-    use super::*;
-
-    #[test]
-    fn tls_rejects_non_tcp_objects_even_when_they_have_numeric_ids() {
-        let mut map = FastMap::default();
-        map.insert("id".to_string(), Value::U64(1));
-        map.insert("type".to_string(), Value::Str("UdpSocket".to_string()));
-        assert!(extract_tcp_stream(&Value::Object(Arc::new(map))).is_err());
-    }
-
-    #[test]
-    fn tls_rejects_objects_without_a_resource_type() {
-        let mut map = FastMap::default();
-        map.insert("id".to_string(), Value::U64(1));
-        assert!(extract_tcp_stream(&Value::Object(Arc::new(map))).is_err());
-    }
-}
-
 fn builtin_bind_server(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     if args.len() < 3 {
         return Err("TLS.bindServer requires (tcpSocket, certPem, keyPem)".into());
@@ -881,4 +861,24 @@ fn build_connection_object(id: u64) -> Value {
         }))),
     );
     Value::Object(Arc::new(map))
+}
+
+#[cfg(test)]
+mod resource_type_tests {
+    use super::*;
+
+    #[test]
+    fn tls_rejects_non_tcp_objects_even_when_they_have_numeric_ids() {
+        let mut map = FastMap::default();
+        map.insert("id".to_string(), Value::U64(1));
+        map.insert("type".to_string(), Value::Str("UdpSocket".to_string()));
+        assert!(extract_tcp_stream(&Value::Object(Arc::new(map))).is_err());
+    }
+
+    #[test]
+    fn tls_rejects_objects_without_a_resource_type() {
+        let mut map = FastMap::default();
+        map.insert("id".to_string(), Value::U64(1));
+        assert!(extract_tcp_stream(&Value::Object(Arc::new(map))).is_err());
+    }
 }

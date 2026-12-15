@@ -561,17 +561,19 @@ pub extern "C" fn jit_typeof(handle_or_ptr: u64) -> *const c_char {
             // Not a valid handle — treat as raw i64 integer (e.g. from
             // `jit_get_index` fast path for typed array elements with negative
             // values, which appear as huge u64 but are actually negative i64).
-            let ty_val = crate::backends::common::builtins::conversion::runtime_type(&[
-                RuntimeValue::Int(handle_or_ptr as i64),
-            ]);
+            let ty_val =
+                crate::backends::common::builtins::conversion::runtime_type(&[RuntimeValue::Int(
+                    handle_or_ptr as i64,
+                )]);
             if let RuntimeValue::String(s) = ty_val {
                 return intern_cstr(&s);
             }
         }
     } else {
-        let ty_val = crate::backends::common::builtins::conversion::runtime_type(&[
-            RuntimeValue::Int(handle_or_ptr as i64),
-        ]);
+        let ty_val =
+            crate::backends::common::builtins::conversion::runtime_type(&[RuntimeValue::Int(
+                handle_or_ptr as i64,
+            )]);
         if let RuntimeValue::String(s) = ty_val {
             return intern_cstr(&s);
         }
@@ -4879,6 +4881,28 @@ pub extern "C" fn jit_make_closure(
     handle
 }
 
+/// Drop a JIT closure and release owned capture handles (Shared → arc_drop,
+/// other tagged handles → aot_free_handle). Idempotent for unknown handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_drop_closure(handle: u64) -> u64 {
+    let Some((_name, captures)) =
+        JIT_CLOSURES.with(|closures| closures.borrow_mut().remove(&handle))
+    else {
+        return 0;
+    };
+    for cap in captures {
+        if cap == 0 {
+            continue;
+        }
+        if adesh_runtime::is_arc_handle_public(cap) {
+            let _ = adesh_runtime::adesh_rt_arc_drop(cap);
+        } else if adesh_runtime::is_handle_tagged(cap) {
+            adesh_runtime::aot_free_handle(cap);
+        }
+    }
+    1
+}
+
 /// Invoke either a closure handle (prepending captured values) or a plain function name pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_call_closure(callee_val: u64, args_ptr: *const u64, arg_count: usize) -> u64 {
@@ -5250,6 +5274,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_date_now", jit_date_now as *const u8),
         ("jit_lookup_func", jit_lookup_func as *const u8),
         ("jit_make_closure", jit_make_closure as *const u8),
+        ("jit_drop_closure", jit_drop_closure as *const u8),
         ("jit_call_closure", jit_call_closure as *const u8),
         ("jit_typeof", jit_typeof as *const u8),
         ("jit_sizeof_handle", jit_sizeof_handle as *const u8),
@@ -5427,5 +5452,17 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_is_null", jit_is_null as *const u8),
         ("jit_call_builtin", jit_call_builtin as *const u8),
         ("jit_get_stdlib_module", jit_get_stdlib_module as *const u8),
+        // LIR owned-Object drops emit `aot_release_handle`; Cranelift NJIT
+        // resolves imports from this table (Adesh NJIT uses SymbolResolver).
+        // Point at the in-process AOT handle-table free so ObjectResourceOwner
+        // side-effects run with the same table as boxing helpers above.
+        (
+            "aot_release_handle",
+            crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
+        ),
+        (
+            "aot_free_handle",
+            crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
+        ),
     ]
 }

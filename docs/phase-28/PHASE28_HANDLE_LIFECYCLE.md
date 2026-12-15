@@ -43,10 +43,14 @@ Unit tests cover, separately for native JIT and AOT:
 
 The focused command `cargo test --lib handle_slab_tests` passed all six tests after the handle changes. `cargo test --test native_phase19_memory_lifetime_test` passed all five tests. A broader backend-selection test was attempted, but could not compile because concurrent working-tree changes in drop lowering currently have unrelated visibility/type errors; see the current turn summary and build output.
 
+## Process/FD handles (related)
+
+High-level process handles and FD numbers are separate from the JIT/AOT value slabs. They now fail closed on allocator overflow, support idempotent `processRelease`, and can emit lifecycle events through `--trace-resources`. See [PHASE28_RESOURCE_MANAGEMENT.md](PHASE28_RESOURCE_MANAGEMENT.md).
+
 ## Remaining work
 
 - Add explicit handle-kind/resource-type validation where operations can receive a handle of the wrong runtime value type.
-- Define a policy/error counter for invalid, stale and double release attempts instead of collapsing all failures to `None` at internal helper boundaries.
+- Surface slab stale/double-release attempts in the resource-trace counters (currently process/FD oriented).
 - Audit every AOT/JIT conversion path for domain preservation and `u64`-to-pointer/integer truncation, especially on 32-bit and WASM targets.
 - Test actual cross-engine misuse through exported bridge APIs, not only slab-level domain checks.
 - Decide whether duplicate slab algorithms should share a small internal implementation without increasing hot-path indirection or coupling backend lifetimes.

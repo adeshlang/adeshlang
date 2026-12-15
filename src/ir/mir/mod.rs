@@ -101,6 +101,9 @@ pub enum MirStatement {
     /// Explicit drop call (inserted by drop analysis)
     Drop(LocalId),
 
+    /// Field-level drop after a partial move (remaining aggregate fields).
+    DropField { local: LocalId, field: usize },
+
     /// ARC clone operation (inserted by ARC analysis)
     ArcClone(LocalId, LocalId),
 

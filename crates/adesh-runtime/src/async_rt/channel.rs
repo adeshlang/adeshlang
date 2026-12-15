@@ -15,9 +15,49 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 static NEXT_WAITER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CHANNEL_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Safety ceiling for `unbounded()` channels to prevent runaway memory exhaustion.
 pub const MAX_UNBOUNDED_CHANNEL_LEN: usize = 1_048_576;
+
+/// Tracks open/close resource-trace events exactly once per channel lifetime.
+struct ChannelLifecycle {
+    id: u64,
+    kind: &'static str,
+    closed: AtomicUsize, // 0 = open, 1 = closed (traced)
+}
+
+impl ChannelLifecycle {
+    fn open(kind: &'static str) -> Self {
+        let id = NEXT_CHANNEL_ID.fetch_add(1, Ordering::Relaxed);
+        crate::resource_trace::trace_channel_open(id, kind);
+        Self {
+            id,
+            kind,
+            closed: AtomicUsize::new(0),
+        }
+    }
+
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn close(&self) {
+        if self
+            .closed
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            crate::resource_trace::trace_channel_close(self.id, self.kind);
+        }
+    }
+}
+
+impl Drop for ChannelLifecycle {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
 
 /// Error returned by `try_send` on bounded/unbounded channels.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +90,7 @@ struct ChannelInner<T> {
 }
 
 struct SharedChannel<T> {
+    lifecycle: ChannelLifecycle,
     state: Mutex<ChannelInner<T>>,
     senders: AtomicUsize,
     receivers: AtomicUsize,
@@ -72,9 +113,14 @@ impl<T> SharedChannel<T> {
             out.extend(st.recv_waiters.drain(..).map(|(_, w)| w));
             out
         };
+        self.lifecycle.close();
         for w in wakers {
             w.wake();
         }
+    }
+
+    fn id(&self) -> u64 {
+        self.lifecycle.id()
     }
 }
 
@@ -129,6 +175,11 @@ impl<T> AsyncSender<T> {
 
     pub fn close(&self) {
         self.shared.close_all();
+    }
+
+    /// Stable resource-trace identifier for this channel.
+    pub fn channel_id(&self) -> u64 {
+        self.shared.id()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -271,6 +322,11 @@ impl<T> AsyncReceiver<T> {
     pub fn close(&self) {
         self.shared.close_all();
     }
+
+    /// Stable resource-trace identifier for this channel.
+    pub fn channel_id(&self) -> u64 {
+        self.shared.id()
+    }
 }
 
 /// Cancellation-safe future for receiving from an `AsyncReceiver<T>`.
@@ -339,8 +395,18 @@ impl<T> Drop for AsyncRecvFuture<'_, T> {
 
 /// Create a bounded async MPMC channel with strict backpressure (never discards messages).
 pub fn bounded<T>(capacity: usize) -> (AsyncSender<T>, AsyncReceiver<T>) {
+    channel_with_kind(capacity, "bounded")
+}
+
+/// Create a high-capacity MPMC channel capped at `MAX_UNBOUNDED_CHANNEL_LEN` to prevent OOM DoS.
+pub fn unbounded<T>() -> (AsyncSender<T>, AsyncReceiver<T>) {
+    channel_with_kind(MAX_UNBOUNDED_CHANNEL_LEN, "unbounded")
+}
+
+fn channel_with_kind<T>(capacity: usize, kind: &'static str) -> (AsyncSender<T>, AsyncReceiver<T>) {
     let cap = capacity.max(1);
     let shared = Arc::new(SharedChannel {
+        lifecycle: ChannelLifecycle::open(kind),
         state: Mutex::new(ChannelInner {
             queue: VecDeque::with_capacity(cap.min(1024)),
             capacity: cap,
@@ -359,11 +425,6 @@ pub fn bounded<T>(capacity: usize) -> (AsyncSender<T>, AsyncReceiver<T>) {
     )
 }
 
-/// Create a high-capacity MPMC channel capped at `MAX_UNBOUNDED_CHANNEL_LEN` to prevent OOM DoS.
-pub fn unbounded<T>() -> (AsyncSender<T>, AsyncReceiver<T>) {
-    bounded(MAX_UNBOUNDED_CHANNEL_LEN)
-}
-
 // ===========================================================================
 // Oneshot Async Channel
 // ===========================================================================
@@ -374,16 +435,21 @@ struct OneshotState<T> {
     waker: Option<Waker>,
 }
 
+struct OneshotShared<T> {
+    lifecycle: ChannelLifecycle,
+    state: Mutex<OneshotState<T>>,
+}
+
 /// Single-use async sender.
 pub struct OneshotSender<T> {
-    state: Arc<Mutex<OneshotState<T>>>,
+    shared: Arc<OneshotShared<T>>,
     sent: bool,
 }
 
 impl<T> OneshotSender<T> {
     pub fn send(mut self, value: T) -> Result<(), T> {
         let waker = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.closed {
                 return Err(value);
             }
@@ -397,13 +463,18 @@ impl<T> OneshotSender<T> {
         }
         Ok(())
     }
+
+    /// Stable resource-trace identifier for this oneshot channel.
+    pub fn channel_id(&self) -> u64 {
+        self.shared.lifecycle.id()
+    }
 }
 
 impl<T> Drop for OneshotSender<T> {
     fn drop(&mut self) {
         if !self.sent {
             let waker = {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.closed = true;
                 st.waker.take()
             };
@@ -420,12 +491,12 @@ pub struct OneshotRecvError;
 
 /// Single-use async receiver.
 pub struct OneshotReceiver<T> {
-    state: Arc<Mutex<OneshotState<T>>>,
+    shared: Arc<OneshotShared<T>>,
 }
 
 impl<T> OneshotReceiver<T> {
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(val) = st.value.take() {
             Ok(val)
         } else if st.closed {
@@ -434,13 +505,18 @@ impl<T> OneshotReceiver<T> {
             Err(TryRecvError::Empty)
         }
     }
+
+    /// Stable resource-trace identifier for this oneshot channel.
+    pub fn channel_id(&self) -> u64 {
+        self.shared.lifecycle.id()
+    }
 }
 
 impl<T> Future for OneshotReceiver<T> {
     type Output = Result<T, OneshotRecvError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(val) = st.value.take() {
             Poll::Ready(Ok(val))
         } else if st.closed {
@@ -454,7 +530,7 @@ impl<T> Future for OneshotReceiver<T> {
 
 impl<T> Drop for OneshotReceiver<T> {
     fn drop(&mut self) {
-        if let Ok(mut st) = self.state.lock() {
+        if let Ok(mut st) = self.shared.state.lock() {
             st.closed = true;
             st.waker = None;
         }
@@ -463,17 +539,20 @@ impl<T> Drop for OneshotReceiver<T> {
 
 /// Create a single-shot async channel.
 pub fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
-    let state = Arc::new(Mutex::new(OneshotState {
-        value: None,
-        closed: false,
-        waker: None,
-    }));
+    let shared = Arc::new(OneshotShared {
+        lifecycle: ChannelLifecycle::open("oneshot"),
+        state: Mutex::new(OneshotState {
+            value: None,
+            closed: false,
+            waker: None,
+        }),
+    });
     (
         OneshotSender {
-            state: state.clone(),
+            shared: shared.clone(),
             sent: false,
         },
-        OneshotReceiver { state },
+        OneshotReceiver { shared },
     )
 }
 
@@ -495,14 +574,19 @@ struct BroadcastInner<T> {
     waiters: Vec<Waker>,
 }
 
+struct BroadcastShared<T> {
+    lifecycle: ChannelLifecycle,
+    state: Mutex<BroadcastInner<T>>,
+}
+
 pub struct BroadcastSender<T: Clone> {
-    inner: Arc<Mutex<BroadcastInner<T>>>,
+    shared: Arc<BroadcastShared<T>>,
 }
 
 impl<T: Clone> BroadcastSender<T> {
     pub fn send(&self, value: T) -> Result<u64, SendError<T>> {
         let (seq, waiters) = {
-            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.closed {
                 return Err(SendError(value));
             }
@@ -521,33 +605,51 @@ impl<T: Clone> BroadcastSender<T> {
     }
 
     pub fn subscribe(&self) -> BroadcastReceiver<T> {
-        let next_seq = self.inner.lock().map(|s| s.next_seq).unwrap_or(0);
+        let next_seq = self.shared.state.lock().map(|s| s.next_seq).unwrap_or(0);
         BroadcastReceiver {
-            inner: self.inner.clone(),
+            shared: self.shared.clone(),
             next_seq,
         }
     }
 
     pub fn close(&self) {
         let waiters = {
-            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             st.closed = true;
             std::mem::take(&mut st.waiters)
         };
+        self.shared.lifecycle.close();
         for w in waiters {
             w.wake();
         }
     }
+
+    /// Stable resource-trace identifier for this broadcast channel.
+    pub fn channel_id(&self) -> u64 {
+        self.shared.lifecycle.id()
+    }
+}
+
+impl<T: Clone> Drop for BroadcastSender<T> {
+    fn drop(&mut self) {
+        // Abandoning the publisher closes the stream (idempotent with explicit close).
+        self.close();
+    }
 }
 
 pub struct BroadcastReceiver<T: Clone> {
-    inner: Arc<Mutex<BroadcastInner<T>>>,
+    shared: Arc<BroadcastShared<T>>,
     next_seq: u64,
 }
 
 impl<T: Clone> BroadcastReceiver<T> {
     pub fn recv(&mut self) -> BroadcastRecvFuture<'_, T> {
         BroadcastRecvFuture { receiver: self }
+    }
+
+    /// Stable resource-trace identifier for this broadcast channel.
+    pub fn channel_id(&self) -> u64 {
+        self.shared.lifecycle.id()
     }
 }
 
@@ -562,7 +664,8 @@ impl<T: Clone> Future for BroadcastRecvFuture<'_, T> {
         let this = &mut *self;
         let mut st = this
             .receiver
-            .inner
+            .shared
+            .state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if let Some((oldest_seq, _)) = st.ring.front()
@@ -594,14 +697,17 @@ impl<T: Clone> Future for BroadcastRecvFuture<'_, T> {
 /// Create a bounded broadcast channel.
 pub fn broadcast<T: Clone>(capacity: usize) -> (BroadcastSender<T>, BroadcastReceiver<T>) {
     let cap = capacity.max(1);
-    let inner = Arc::new(Mutex::new(BroadcastInner {
-        ring: VecDeque::with_capacity(cap.min(1024)),
-        capacity: cap,
-        next_seq: 0,
-        closed: false,
-        waiters: Vec::new(),
-    }));
-    let tx = BroadcastSender { inner };
+    let shared = Arc::new(BroadcastShared {
+        lifecycle: ChannelLifecycle::open("broadcast"),
+        state: Mutex::new(BroadcastInner {
+            ring: VecDeque::with_capacity(cap.min(1024)),
+            capacity: cap,
+            next_seq: 0,
+            closed: false,
+            waiters: Vec::new(),
+        }),
+    });
+    let tx = BroadcastSender { shared };
     let rx = tx.subscribe();
     (tx, rx)
 }

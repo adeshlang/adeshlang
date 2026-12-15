@@ -21,6 +21,7 @@ use crate::type_utils::{
     get_type_members_workspace, resolve_expression_chain_type, visit_exprs_in_stmts, ARRAY_METHODS,
     STRING_METHODS,
 };
+use crate::uri_compat::UriExt;
 use crate::workspace::WorkspaceIndex;
 use adeshlang::parsing::ast::{Expr, ExprKind, Function, Stmt, StmtKind, TokenKind};
 use adeshlang::parsing::lexer::extract_identifiers_from_template;
@@ -55,7 +56,6 @@ pub fn compute_diagnostics_semantic_with_config(
     let file_path = doc
         .uri
         .to_file_path()
-        .ok()
         .and_then(|p| p.to_str().map(|s| s.to_string()));
     if let Err(type_error) = check_module_in(&doc.content, file_path.as_deref()) {
         let mut diag = error_to_diagnostic_semantic(&type_error, doc);
@@ -1456,10 +1456,9 @@ pub enum BorrowErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lsp_types::Url;
 
     fn run_diags(src: &str, cfg: AlsConfig) -> Vec<Diagnostic> {
-        let uri = Url::parse("file:///diag_test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///diag_test.adesh").unwrap();
         let doc = Document::new(uri.clone(), src.to_string(), 1);
         let mut ws = WorkspaceIndex::new();
         ws.index_document(&uri, src);

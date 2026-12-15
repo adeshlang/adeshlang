@@ -13,10 +13,16 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
 
 struct MutexState {
+    id: u64,
     data: Mutex<Value>,
     held: Mutex<bool>,
     cvar: Condvar,
     poisoned: AtomicBool,
+}
+
+fn next_lock_id() -> u64 {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed) as u64
 }
 
 pub fn mutex_type() -> Value {
@@ -30,6 +36,7 @@ pub fn mutex_type() -> Value {
 
 fn make_mutex(initial: Value) -> Value {
     let state = Arc::new(MutexState {
+        id: next_lock_id(),
         data: Mutex::new(initial),
         held: Mutex::new(false),
         cvar: Condvar::new(),
@@ -48,6 +55,7 @@ fn make_mutex(initial: Value) -> Value {
             return Ok(err_obj("would_block", "mutex busy"));
         }
         *held = true;
+        adesh_runtime::resource_trace::trace_lock_acquire(s.id, "mutex");
         Ok(ok_obj(make_guard(s.clone())))
     });
     let s = state.clone();
@@ -69,6 +77,7 @@ fn make_mutex(initial: Value) -> Value {
             }
             *held = true;
         }
+        adesh_runtime::resource_trace::trace_lock_acquire(s.id, "mutex");
         let result = (|| {
             let mut g = s.data.lock().map_err(|_| "mutex poisoned".to_string())?;
             let out = call_fn(env, &func, vec![g.clone()])?;
@@ -79,6 +88,7 @@ fn make_mutex(initial: Value) -> Value {
             *held = false;
         }
         s.cvar.notify_all();
+        adesh_runtime::resource_trace::trace_lock_release(s.id, "mutex");
         result
     });
     with_kind(m, "Mutex")
@@ -116,6 +126,7 @@ fn lock_mutex(state: &Arc<MutexState>, timeout: Option<Duration>) -> Result<Valu
         }
     }
     *held = true;
+    adesh_runtime::resource_trace::trace_lock_acquire(state.id, "mutex");
     Ok(ok_obj(make_guard(state.clone())))
 }
 
@@ -131,6 +142,7 @@ impl Drop for UnlockOnDrop {
                 *h = false;
             }
             self.state.cvar.notify_all();
+            adesh_runtime::resource_trace::trace_lock_release(self.state.id, "mutex");
         }
     }
 }
@@ -173,6 +185,7 @@ fn make_guard(state: Arc<MutexState>) -> Value {
         if l.swap(false, Ordering::AcqRel) {
             *s.held.lock().map_err(|_| "mutex poisoned".to_string())? = false;
             s.cvar.notify_all();
+            adesh_runtime::resource_trace::trace_lock_release(s.id, "mutex");
         }
         Ok(Value::Null)
     });

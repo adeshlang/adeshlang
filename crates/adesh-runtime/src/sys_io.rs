@@ -1,13 +1,20 @@
 //! Native C ABI system calls, low-level file descriptor I/O, process management, and sockets.
 //!
 //! Provides production-ready implementations of:
-//! - File descriptors: `sys_open`, `sys_read`, `sys_write`, `sys_close`, `sys_seek`
+//! - File descriptors: `sys_open`, `sys_read`, `sys_write`, `sys_close`, `sys_seek`,
+//!   `fileOpen`, `fileRelease`, and `FileOwnerGuard` RAII
 //! - Networking sockets: `sys_socket`, `sys_bind`, `sys_connect`, `sys_send`, `sys_recv`
 //! - Process lifecycle: `sys_spawn`, `sys_wait`, `sys_exit`
 //! - Adesh high-level process ABI: `processSpawn`, `processWait`, `processWaitTimeout`,
-//!   `processKill`, `processTerminate`, `processReadStdout`, `processReadStderr`,
-//!   `processWriteStdin`, `processWriteLine`, `processReadLine`, `processReadBytes`, `processGetInfo`
+//!   `processKill`, `processTerminate`, `processRelease`, `processReadStdout`,
+//!   `processReadStderr`, `processWriteStdin`, `processWriteLine`, `processReadLine`,
+//!   `processReadBytes`, `processGetInfo`
 
+use crate::resource_trace::{
+    set_active_fd_count, set_active_process_count, trace_fd_close, trace_fd_open,
+    trace_fd_overflow, trace_handle_overflow, trace_process_kill, trace_process_release,
+    trace_process_spawn, trace_process_stale, trace_process_wait, trace_shutdown_cleanup,
+};
 use crate::stream_io::{arg_to_string, extract_bytes_from_arg, extract_usize_arg};
 use crate::{RuntimeValue, aot_get_value, aot_make_object, aot_set_field_str, aot_store_value};
 use std::collections::BTreeMap;
@@ -28,7 +35,68 @@ pub enum IoDescriptor {
 }
 
 static NEXT_FD: AtomicI64 = AtomicI64::new(3);
+static NEXT_FD_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 static NEXT_PROCESS_HANDLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_PROCESS_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// Capability-authenticated process handle: high 32 bits = generation, low 32 = id.
+#[inline]
+fn pack_process_handle(id: u32, cap: u32) -> u64 {
+    ((cap as u64) << 32) | (id as u64)
+}
+
+/// Capability-authenticated FD: high 32 bits = generation, low 32 = id.
+#[inline]
+fn pack_fd_handle(id: i32, cap: u32) -> i64 {
+    ((cap as i64) << 32) | (i64::from(id) & 0xFFFF_FFFF)
+}
+
+#[inline]
+fn unpack_fd_handle(handle: i64) -> (i32, u32) {
+    (
+        (handle & 0xFFFF_FFFF) as i32,
+        ((handle as u64) >> 32) as u32,
+    )
+}
+
+fn allocate_fd_from(counter: &AtomicI64) -> Option<i64> {
+    counter
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+            // Keep stdio (0/1/2) reserved and refuse wrap/negative revival.
+            if current < 3 || current == i64::MAX {
+                None
+            } else {
+                current.checked_add(1)
+            }
+        })
+        .ok()
+}
+
+fn allocate_fd() -> Option<i64> {
+    match allocate_fd_from(&NEXT_FD) {
+        Some(id) => {
+            // Capability tag prevents forged/stale FD reuse after close.
+            let cap = match NEXT_FD_CAP
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+            {
+                Ok(prev) => prev,
+                Err(_) => {
+                    trace_fd_overflow();
+                    return None;
+                }
+            };
+            if id > i64::from(i32::MAX) {
+                trace_fd_overflow();
+                return None;
+            }
+            Some(pack_fd_handle(id as i32, cap))
+        }
+        None => {
+            trace_fd_overflow();
+            None
+        }
+    }
+}
 
 const MAX_SINGLE_IO_READ: usize = 64 * 1024 * 1024;
 
@@ -56,6 +124,177 @@ fn try_alloc_zeroed(count: usize) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+/// RAII owner for a managed file descriptor. Dropping the last strong owner
+/// closes the FD via `sys_close` (idempotent with explicit `fileRelease`/`sys_close`).
+pub struct FileOwnerGuard {
+    fd: i64,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl FileOwnerGuard {
+    /// Wrap an already-registered managed FD.
+    pub fn new(fd: i64) -> Arc<Self> {
+        Arc::new(Self {
+            fd,
+            released: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Open `path` into the managed FD table and return a RAII owner.
+    pub fn open(path: &str, flags: i64, mode: i64) -> Option<Arc<Self>> {
+        let fd = open_path_into_table(path, flags, mode)?;
+        Some(Self::new(fd))
+    }
+
+    pub fn fd(&self) -> i64 {
+        self.fd
+    }
+
+    /// Explicitly close the FD once. Returns true if this call performed the close.
+    pub fn release_now(&self) -> bool {
+        if self
+            .released
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        sys_close(self.fd) == 0
+    }
+}
+
+impl Drop for FileOwnerGuard {
+    fn drop(&mut self) {
+        // Destructor panic policy: never unwind out of Drop across engines.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.release_now();
+        }));
+    }
+}
+
+/// RAII token registered against an AOT/NJIT object handle. When the handle is
+/// removed from the runtime table (`aot_release_handle` / `aot_free_handle`),
+/// the owner releases its managed resource exactly once.
+pub enum ObjectResourceOwner {
+    File(Arc<FileOwnerGuard>),
+    Process {
+        handle: u64,
+        released: std::sync::atomic::AtomicBool,
+    },
+    /// Managed socket / FD owned by a language object handle.
+    Socket {
+        fd: i64,
+        released: std::sync::atomic::AtomicBool,
+    },
+}
+
+impl ObjectResourceOwner {
+    pub fn file(guard: Arc<FileOwnerGuard>) -> Self {
+        Self::File(guard)
+    }
+
+    pub fn process(handle: u64) -> Self {
+        Self::Process {
+            handle,
+            released: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub fn socket(fd: i64) -> Self {
+        Self::Socket {
+            fd,
+            released: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn release_now(&self) {
+        match self {
+            Self::File(guard) => {
+                let _ = guard.release_now();
+            }
+            Self::Process { handle, released } => {
+                if released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let _ = processRelease(*handle);
+            }
+            Self::Socket { fd, released } => {
+                if released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let _ = sys_close(*fd);
+            }
+        }
+    }
+}
+
+impl Drop for ObjectResourceOwner {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.release_now();
+        }));
+    }
+}
+
+fn object_owners() -> &'static Mutex<BTreeMap<u64, ObjectResourceOwner>> {
+    static OWNERS: std::sync::OnceLock<Mutex<BTreeMap<u64, ObjectResourceOwner>>> =
+        std::sync::OnceLock::new();
+    OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Bind a resource owner to an AOT object handle so abandoning the value closes it.
+pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceOwner) {
+    if object_handle == 0 {
+        owner.release_now();
+        return;
+    }
+    let mut table = lock_mutex(object_owners());
+    if let Some(prev) = table.insert(object_handle, owner) {
+        prev.release_now();
+    }
+}
+
+/// Invoked when an AOT handle is removed; releases any bound resource owner.
+pub fn release_object_resource_owner(object_handle: u64) {
+    if object_handle == 0 {
+        return;
+    }
+    if let Some(owner) = lock_mutex(object_owners()).remove(&object_handle) {
+        owner.release_now();
+    }
+}
+
+fn open_path_into_table(path: &str, flags: i64, _mode: i64) -> Option<i64> {
+    if path.is_empty() {
+        return None;
+    }
+
+    let access = flags & 0x3;
+    let read = access == 0 || access == 2;
+    let write = access == 1 || access == 2;
+    let append = (flags & 0x400) != 0;
+    let trunc = (flags & 0x200) != 0;
+    let create = (flags & 0x40) != 0;
+
+    let mut opts = OpenOptions::new();
+    opts.read(read);
+    opts.write(write || append);
+    opts.append(append);
+    if trunc && !append {
+        opts.truncate(true);
+    }
+    if create {
+        opts.create(true);
+    }
+
+    let file = opts.open(path).ok()?;
+    let fd = allocate_fd()?;
+    let mut table = lock_rw_write(fd_table());
+    table.insert(fd, Arc::new(Mutex::new(IoDescriptor::File(file))));
+    set_active_fd_count(table.len() as u64);
+    trace_fd_open(fd);
+    Some(fd)
+}
+
 fn fd_table() -> &'static RwLock<BTreeMap<i64, Arc<Mutex<IoDescriptor>>>> {
     static TABLE: std::sync::OnceLock<RwLock<BTreeMap<i64, Arc<Mutex<IoDescriptor>>>>> =
         std::sync::OnceLock::new();
@@ -77,6 +316,28 @@ fn managed_process_table() -> &'static RwLock<BTreeMap<u64, Arc<Mutex<Child>>>> 
     TABLE.get_or_init(|| RwLock::new(BTreeMap::new()))
 }
 
+/// Exit codes retained after a successful wait until `processRelease`, matching
+/// interpreter process-table metadata retirement (live child gone, status kept).
+fn exited_process_table() -> &'static RwLock<BTreeMap<u64, i64>> {
+    static TABLE: std::sync::OnceLock<RwLock<BTreeMap<u64, i64>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+fn remember_exited_process(handle: u64, code: i64) {
+    let mut table = lock_rw_write(exited_process_table());
+    table.insert(handle, code);
+}
+
+fn take_exited_process(handle: u64) -> Option<i64> {
+    let mut table = lock_rw_write(exited_process_table());
+    table.remove(&handle)
+}
+
+fn peek_exited_process(handle: u64) -> Option<i64> {
+    let table = lock_rw_read(exited_process_table());
+    table.get(&handle).copied()
+}
+
 fn allocate_process_handle_from(counter: &std::sync::atomic::AtomicU64) -> Option<u64> {
     counter
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
@@ -86,7 +347,43 @@ fn allocate_process_handle_from(counter: &std::sync::atomic::AtomicU64) -> Optio
 }
 
 fn allocate_process_handle() -> Option<u64> {
-    allocate_process_handle_from(&NEXT_PROCESS_HANDLE)
+    match allocate_process_handle_from(&NEXT_PROCESS_HANDLE) {
+        Some(id) => {
+            if id > u64::from(u32::MAX) {
+                trace_handle_overflow("process");
+                return None;
+            }
+            let cap = match NEXT_PROCESS_CAP
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+            {
+                Ok(prev) => prev,
+                Err(_) => {
+                    trace_handle_overflow("process");
+                    return None;
+                }
+            };
+            Some(pack_process_handle(id as u32, cap))
+        }
+        None => {
+            trace_handle_overflow("process");
+            None
+        }
+    }
+}
+
+/// Reject forged process handles that only guess the id half.
+pub fn process_handle_is_authentic(handle: u64) -> bool {
+    if handle == 0 {
+        return false;
+    }
+    let live = {
+        let table = lock_rw_read(managed_process_table());
+        table.contains_key(&handle)
+    };
+    if live {
+        return true;
+    }
+    peek_exited_process(handle).is_some()
 }
 
 fn register_managed_process(mut child: Child) -> Option<(u64, u64)> {
@@ -100,6 +397,7 @@ fn register_managed_process(mut child: Child) -> Option<(u64, u64)> {
     let pid = u64::from(child.id());
     let mut table = lock_rw_write(managed_process_table());
     table.insert(handle, Arc::new(Mutex::new(child)));
+    set_active_process_count(table.len() as u64);
     Some((handle, pid))
 }
 
@@ -111,13 +409,68 @@ fn get_managed_process(handle: u64) -> Option<Arc<Mutex<Child>>> {
 fn terminate_managed_process(handle: u64) {
     let child_arc = {
         let mut table = lock_rw_write(managed_process_table());
-        table.remove(&handle)
+        let removed = table.remove(&handle);
+        set_active_process_count(table.len() as u64);
+        removed
     };
     if let Some(child_arc) = child_arc {
         let mut child = lock_mutex(&child_arc);
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+/// Release a high-level process handle: remove the table entry and best-effort
+/// kill/reap the child if it is still running. Idempotent for stale handles.
+fn release_managed_process(handle: u64) -> bool {
+    let child_arc = {
+        let mut table = lock_rw_write(managed_process_table());
+        let removed = table.remove(&handle);
+        set_active_process_count(table.len() as u64);
+        removed
+    };
+    let had_live = child_arc.is_some();
+    if let Some(child_arc) = child_arc {
+        let mut child = lock_mutex(&child_arc);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let had_exited = take_exited_process(handle).is_some();
+    let had_entry = had_live || had_exited;
+    trace_process_release(handle, had_entry);
+    if !had_entry {
+        trace_process_stale(handle, "release");
+    }
+    had_entry
+}
+
+/// Best-effort shutdown cleanup for remaining managed processes and FDs.
+/// Intended for tests and orderly runtime teardown; not a substitute for
+/// language-level deterministic destruction.
+pub fn shutdown_managed_io_resources() -> (u64, u64) {
+    let processes = {
+        let mut table = lock_rw_write(managed_process_table());
+        let handles: Vec<u64> = table.keys().copied().collect();
+        let count = handles.len() as u64;
+        for handle in handles {
+            if let Some(child_arc) = table.remove(&handle) {
+                let mut child = lock_mutex(&child_arc);
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        set_active_process_count(0);
+        count
+    };
+    let fds = {
+        let mut table = lock_rw_write(fd_table());
+        let count = table.len() as u64;
+        table.clear();
+        set_active_fd_count(0);
+        count
+    };
+    trace_shutdown_cleanup(processes, fds);
+    (processes, fds)
 }
 
 fn make_empty_object() -> u64 {
@@ -142,41 +495,46 @@ fn make_string_handle(s: String) -> u64 {
 /// - 0x200 (512): O_TRUNC
 /// - 0x400 (1024): O_APPEND
 #[unsafe(no_mangle)]
-pub extern "C" fn sys_open(path_raw: u64, flags: i64, _mode: i64) -> i64 {
+pub extern "C" fn sys_open(path_raw: u64, flags: i64, mode: i64) -> i64 {
     crate::ffi_guard(-1, || {
         let path_str = arg_to_string(path_raw);
-        if path_str.is_empty() {
-            return -1;
-        }
-
-        let access = flags & 0x3;
-        let read = access == 0 || access == 2;
-        let write = access == 1 || access == 2;
-        let append = (flags & 0x400) != 0;
-        let trunc = (flags & 0x200) != 0;
-        let create = (flags & 0x40) != 0;
-
-        let mut opts = OpenOptions::new();
-        opts.read(read);
-        opts.write(write || append);
-        opts.append(append);
-        if trunc && !append {
-            opts.truncate(true);
-        }
-        if create {
-            opts.create(true);
-        }
-
-        match opts.open(&path_str) {
-            Ok(file) => {
-                let fd = NEXT_FD.fetch_add(1, Ordering::SeqCst);
-                let mut table = lock_rw_write(fd_table());
-                table.insert(fd, Arc::new(Mutex::new(IoDescriptor::File(file))));
-                fd
-            }
-            Err(_) => -1,
-        }
+        open_path_into_table(&path_str, flags, mode).unwrap_or(-1)
     })
+}
+
+/// `fileOpen(path: u64, flags: i64, mode: i64) -> u64`
+///
+/// High-level open that returns `{ fd }` for AOT/native callers. Prefer pairing
+/// with `fileRelease(fd)` (or a language `__owner` token that closes on drop).
+#[unsafe(no_mangle)]
+pub extern "C" fn fileOpen(path_raw: u64, flags: i64, mode: i64) -> u64 {
+    crate::ffi_guard(0, || {
+        let path_str = arg_to_string(path_raw);
+        let Some(guard) = FileOwnerGuard::open(&path_str, flags, mode) else {
+            return 0;
+        };
+        let fd = guard.fd();
+        let obj = make_empty_object();
+        if obj == 0 {
+            let _ = guard.release_now();
+            return 0;
+        }
+        if aot_set_field_str(obj, c"fd".as_ptr() as *const _, fd as u64) == 0 {
+            crate::aot_free_handle(obj);
+            let _ = guard.release_now();
+            return 0;
+        }
+        register_object_resource_owner(obj, ObjectResourceOwner::file(guard));
+        obj
+    })
+}
+
+/// `fileRelease(fd: i64) -> i64`
+///
+/// Idempotent close of a managed FD (1 on success, 0 if already closed/unknown).
+#[unsafe(no_mangle)]
+pub extern "C" fn fileRelease(fd: i64) -> i64 {
+    crate::ffi_guard(0, || if sys_close(fd) == 0 { 1 } else { 0 })
 }
 
 /// `sys_read(fd: i64, buf_ptr: u64, count: usize) -> i64`
@@ -322,7 +680,10 @@ pub extern "C" fn sys_close(fd: i64) -> i64 {
             return -1;
         }
         let mut table = lock_rw_write(fd_table());
-        if table.remove(&fd).is_some() { 0 } else { -1 }
+        let existed = table.remove(&fd).is_some();
+        set_active_fd_count(table.len() as u64);
+        trace_fd_close(fd, existed);
+        if existed { 0 } else { -1 }
     })
 }
 
@@ -375,7 +736,33 @@ pub extern "C" fn sys_seek(fd: i64, offset: i64, whence: i64) -> i64 {
 /// `sys_socket(domain: i32, sock_type: i32, protocol: i32) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_socket(_domain: i32, _sock_type: i32, _protocol: i32) -> i64 {
-    crate::ffi_guard(-1, || NEXT_FD.fetch_add(1, Ordering::SeqCst))
+    crate::ffi_guard(-1, || allocate_fd().unwrap_or(-1))
+}
+
+/// Wrap a managed socket FD in `{ fd }` with an `ObjectResourceOwner::Socket`
+/// so abandoning the object closes the FD exactly once (AOT/NJIT parity with
+/// interpreter TcpStream/TcpListener `__owner`).
+#[unsafe(no_mangle)]
+pub extern "C" fn socketOwned(fd: i64) -> u64 {
+    crate::ffi_guard(0, || {
+        if fd == 0 || fd == -1 {
+            return 0;
+        }
+        let (_id, cap) = unpack_fd_handle(fd);
+        // Managed FDs are capability-tagged; reject forged id-only values.
+        if fd >= 3 && cap == 0 {
+            return 0;
+        }
+        let obj = make_empty_object();
+        if obj == 0 {
+            let _ = sys_close(fd);
+            return 0;
+        }
+        aot_set_field_str(obj, c"fd".as_ptr() as *const _, fd as u64);
+        register_object_resource_owner(obj, ObjectResourceOwner::socket(fd));
+        crate::resource_trace::trace_socket_open(fd as u64, "socket-owned");
+        obj
+    })
 }
 
 /// `sys_bind(fd: i64, addr_ptr: u64, port: u16) -> i64`
@@ -548,6 +935,7 @@ pub extern "C" fn processSpawn(
                 let Some((handle, pid)) = register_managed_process(child) else {
                     return 0;
                 };
+                trace_process_spawn(handle, pid);
 
                 let obj = make_empty_object();
                 if obj == 0 {
@@ -561,6 +949,10 @@ pub extern "C" fn processSpawn(
                     terminate_managed_process(handle);
                     return 0;
                 }
+                // Bind process release to the result object handle so abandoning
+                // the value (without wait/release) reaps the child — AOT parity
+                // with interpreter `__owner` / ProcessOwnerGuard.
+                register_object_resource_owner(obj, ObjectResourceOwner::process(handle));
                 obj
             }
             Err(_) => 0,
@@ -572,25 +964,47 @@ pub extern "C" fn processSpawn(
 #[unsafe(no_mangle)]
 pub extern "C" fn processWait(handle_id: u64) -> u64 {
     crate::ffi_guard(0, || {
+        // Interpreter parity: after a successful wait the live child is gone but
+        // exit metadata remains until `processRelease` / owner drop.
+        if let Some(code) = peek_exited_process(handle_id) {
+            let obj = make_empty_object();
+            aot_set_field_str(obj, c"code".as_ptr() as *const _, code as u64);
+            aot_set_field_str(
+                obj,
+                c"success".as_ptr() as *const _,
+                if code == 0 { 1 } else { 0 },
+            );
+            return obj;
+        }
+
         let child_arc = {
             let mut table = lock_rw_write(managed_process_table());
-            table.remove(&handle_id)
+            let removed = table.remove(&handle_id);
+            set_active_process_count(table.len() as u64);
+            removed
         };
         let code = if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
             let wait_result = child.wait();
             drop(child);
             match wait_result {
-                Ok(status) => status.code().unwrap_or(-1) as i64,
+                Ok(status) => {
+                    let code = status.code().unwrap_or(-1) as i64;
+                    remember_exited_process(handle_id, code);
+                    trace_process_wait(handle_id, code);
+                    code
+                }
                 Err(_) => {
                     // Preserve the only runtime handle if waiting failed so
                     // callers can retry rather than orphaning the child.
                     let mut table = lock_rw_write(managed_process_table());
                     table.entry(handle_id).or_insert(child_arc);
+                    set_active_process_count(table.len() as u64);
                     -1
                 }
             }
         } else {
+            trace_process_stale(handle_id, "wait");
             -1
         };
 
@@ -602,6 +1016,22 @@ pub extern "C" fn processWait(handle_id: u64) -> u64 {
             if code == 0 { 1 } else { 0 },
         );
         obj
+    })
+}
+
+/// `processRelease(handle_id: u64) -> u64`
+///
+/// Abandon a high-level process handle. Removes the managed-table entry and
+/// best-effort kills/reaps the child if it is still running. Safe and
+/// idempotent for already-waited or unknown handles (returns 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn processRelease(handle_id: u64) -> u64 {
+    crate::ffi_guard(0, || {
+        if release_managed_process(handle_id) {
+            1
+        } else {
+            0
+        }
     })
 }
 
@@ -620,8 +1050,13 @@ pub extern "C" fn processWaitTimeout(handle_id: u64, timeout_ms: u64) -> u64 {
                     match child.try_wait() {
                         Ok(Some(status)) => {
                             let code = status.code().unwrap_or(-1) as i64;
-                            let mut table = lock_rw_write(managed_process_table());
-                            table.remove(&handle_id);
+                            {
+                                let mut table = lock_rw_write(managed_process_table());
+                                table.remove(&handle_id);
+                                set_active_process_count(table.len() as u64);
+                            }
+                            remember_exited_process(handle_id, code);
+                            trace_process_wait(handle_id, code);
 
                             let obj = make_empty_object();
                             aot_set_field_str(obj, c"code".as_ptr() as *const _, code as u64);
@@ -665,8 +1100,12 @@ pub extern "C" fn processKill(handle_id: u64, _sig_code: u64) -> u64 {
 
         if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
-            if child.kill().is_ok() { 1 } else { 0 }
+            let ok = child.kill().is_ok();
+            trace_process_kill(handle_id, ok);
+            if ok { 1 } else { 0 }
         } else {
+            trace_process_kill(handle_id, false);
+            trace_process_stale(handle_id, "kill");
             0
         }
     })
@@ -842,11 +1281,40 @@ mod process_handle_tests {
 
         let result = processWait(handle);
         assert_ne!(result, 0);
+        // Live child is retired; exit metadata remains until release (interp parity).
         assert!(get_managed_process(handle).is_none());
+        assert!(peek_exited_process(handle).is_some());
         assert_eq!(processKill(handle, 9), 0);
 
         let next = allocate_process_handle().expect("next process handle");
         assert_ne!(handle, next, "a stale process handle must never be revived");
+        assert_eq!(processRelease(handle), 1);
+        assert!(peek_exited_process(handle).is_none());
+    }
+
+    #[test]
+    fn process_wait_retains_exit_status_until_release_and_rejects_stale() {
+        let (handle, _) = register_managed_process(completed_child()).expect("register");
+        let status1 = processWait(handle);
+        assert_ne!(status1, 0);
+        let status2 = processWait(handle);
+        assert_ne!(status2, 0, "second wait must return cached exit metadata");
+        crate::aot_free_handle(status1);
+        crate::aot_free_handle(status2);
+        assert_eq!(processRelease(handle), 1);
+        let stale = processWait(handle);
+        assert_ne!(stale, 0);
+        // Forged / released handle: success=false, code=-1
+        let code = match crate::aot_get_value(stale) {
+            Some(RuntimeValue::Object(o)) => match o.get("code") {
+                Some(RuntimeValue::Int(c)) => *c,
+                _ => panic!("expected code"),
+            },
+            _ => panic!("expected status object"),
+        };
+        assert_eq!(code, -1);
+        crate::aot_free_handle(stale);
+        assert_eq!(processRelease(999_999), 0, "forged handle must be stale");
     }
 
     #[test]
@@ -914,5 +1382,80 @@ mod process_handle_tests {
         assert!(get_managed_process(handle).is_some());
         terminate_managed_process(handle);
         assert!(get_managed_process(handle).is_none());
+    }
+
+    #[test]
+    fn process_release_removes_abandoned_handle_and_is_idempotent() {
+        let (handle, _) = register_managed_process(completed_child()).expect("register child");
+        assert!(get_managed_process(handle).is_some());
+
+        assert_eq!(processRelease(handle), 1);
+        assert!(get_managed_process(handle).is_none());
+        assert_eq!(processRelease(handle), 0);
+        assert_eq!(processKill(handle, 9), 0);
+
+        // Stale wait still returns a status object with a failure code; the
+        // handle must not reappear in the managed table.
+        let status = processWait(handle);
+        assert_ne!(status, 0);
+        assert!(get_managed_process(handle).is_none());
+        crate::aot_free_handle(status);
+    }
+
+    #[test]
+    fn fd_allocator_retires_at_overflow_without_wrapping() {
+        let counter = AtomicI64::new(i64::MAX);
+        assert_eq!(allocate_fd_from(&counter), None);
+        assert_eq!(counter.load(Ordering::SeqCst), i64::MAX);
+
+        let low = AtomicI64::new(2);
+        assert_eq!(allocate_fd_from(&low), None);
+        assert_eq!(low.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn shutdown_managed_io_resources_reaps_remaining_children() {
+        let (handle, _) = register_managed_process(completed_child()).expect("register child");
+        assert!(get_managed_process(handle).is_some());
+        let (processes, _fds) = shutdown_managed_io_resources();
+        assert!(processes >= 1);
+        assert!(get_managed_process(handle).is_none());
+    }
+
+    #[test]
+    fn file_owner_guard_closes_fd_on_drop_and_release_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!(
+            "adesh-file-owner-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("owned.txt");
+        std::fs::write(&path, b"hi").expect("seed file");
+
+        let fd = {
+            let guard =
+                FileOwnerGuard::open(path.to_str().expect("utf8 path"), 0, 0).expect("open");
+            let fd = guard.fd();
+            assert!(fd >= 3);
+            // Explicit release wins; Drop must not double-close unsafely.
+            assert!(guard.release_now());
+            assert!(!guard.release_now());
+            assert_eq!(fileRelease(fd), 0);
+            fd
+        };
+        assert_eq!(sys_close(fd), -1);
+
+        let auto_fd = {
+            let guard =
+                FileOwnerGuard::open(path.to_str().expect("utf8 path"), 0, 0).expect("reopen");
+            guard.fd()
+        };
+        // Guard dropped at end of block → FD closed.
+        assert_eq!(sys_close(auto_fd), -1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

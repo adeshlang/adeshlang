@@ -55,6 +55,9 @@ pub(super) struct LowerCtx {
     /// Stack of defer scopes. Each scope is a list of defer blocks registered in that scope.
     /// Defers execute in LIFO order at scope exit. This is compile-time inlining (zero runtime overhead).
     pub(super) defer_scopes: Vec<Vec<Box<HirStmt>>>,
+    /// Parallel to `defer_scopes`: droppable locals bound in each scope (Shared/Weak/Owned).
+    /// Used on call-exception edges where DropPlan location events are not available.
+    pub(super) drop_scopes: Vec<Vec<String>>,
     /// Records `defer_scopes.len()` at each loop body entry, so `break`/`continue`
     /// know how many scopes to unwind (emit defers) before jumping.
     pub(super) loop_defer_depths: Vec<usize>,
@@ -282,6 +285,9 @@ pub(super) enum DropLoweringKind {
     Shared,
     Weak,
     Borrow,
+    /// Heap-backed language values (arrays/objects/strings) that need a
+    /// runtime drop helper when the lowering plan ends their lifetime.
+    Owned,
     Unknown,
 }
 
@@ -445,6 +451,7 @@ fn lower_main(
         drop_kinds: std::collections::HashMap::new(),
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
+        drop_scopes: vec![Vec::new()],
         loop_defer_depths: Vec::new(),
         try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
@@ -554,13 +561,34 @@ pub(super) fn is_block_terminated(func: &LirFunction, block: BlockId) -> bool {
 #[inline]
 pub(super) fn push_defer_scope(ctx: &mut LowerCtx) {
     ctx.defer_scopes.push(Vec::new());
+    ctx.drop_scopes.push(Vec::new());
 }
 
 /// Pop the current defer scope, returning its defers for inlining.
 /// Called at normal block exit. The caller is responsible for emitting the defers.
 #[inline]
 pub(super) fn pop_defer_scope(ctx: &mut LowerCtx) -> Vec<Box<HirStmt>> {
+    let _ = ctx.drop_scopes.pop();
     ctx.defer_scopes.pop().unwrap_or_default()
+}
+
+/// Record a local that must be released on exceptional unwind from its scope.
+pub(super) fn track_drop_var(ctx: &mut LowerCtx, name: &str) {
+    if let Some(top) = ctx.drop_scopes.last_mut() {
+        if !top.iter().any(|n| n == name) {
+            top.push(name.to_string());
+        }
+    }
+}
+
+/// Remove a local from live drop tracking (e.g. after an explicit move).
+pub(super) fn untrack_drop_var(ctx: &mut LowerCtx, name: &str) {
+    for scope in ctx.drop_scopes.iter_mut().rev() {
+        if let Some(idx) = scope.iter().position(|n| n == name) {
+            scope.remove(idx);
+            return;
+        }
+    }
 }
 
 pub(super) fn is_builtin(name: &str) -> bool {

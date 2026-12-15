@@ -26,11 +26,12 @@ use crate::document::Document;
 use crate::type_utils::{
     find_block_end_line, format_ty, infer_function_return_type, is_concrete_ty, STDLIB_MODULES,
 };
+use crate::uri_compat::Url;
 use crate::workspace::WorkspaceIndex;
 use adeshlang::parsing::ast::StmtKind;
 use adeshlang::semantics::SemanticIndex;
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, Position, Range, TextEdit, Url,
+    CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, Position, Range, TextEdit,
     WorkspaceEdit,
 };
 use std::collections::HashMap;

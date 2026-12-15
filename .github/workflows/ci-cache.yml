@@ -1,17 +1,20 @@
 name: CI Cache Prime
 
-# Primes Swatinem/rust-cache + sccache for PR/main gates.
+# What this workflow is for
+# -------------------------
+# Main `CI` uses concurrency cancel-in-progress, so rapid PR pushes kill Light /
+# Workspace mid-job *before* Swatinem/rust-cache can save. Without a durable
+# save, every commit looks like a cold `cargo build`.
 #
-# Why a separate workflow:
-# - The main `CI` workflow uses concurrency cancel-in-progress, so mid-PR
-#   pushes often kill jobs before the rust-cache post step can save.
-# - This workflow never cancels itself, so the first successful prime on a
-#   PR branch (and on main) is durable for later CI restores.
-# - GitHub cache scope: same-branch restores freely; PRs can also restore
-#   caches created on the PR base (`main`). Saving on both keeps warm.
+# This workflow is the dedicated *writer* for the shared `ubuntu-pr-gate` cache:
+# - It restores the same prefix/shared-key as Light/Workspace.
+# - On a cache HIT it does almost nothing (seconds), then re-saves.
+# - On a cache MISS it compiles the deps/artifacts those gates need, then saves.
+# - CI Light/Workspace use `save-if: false` so they *restore* this cache
+#   without writing. Do not use `lookup-only: true` — actions/cache treats
+#   that as "exists check only" and skips the download (cold compiles).
 #
-# Keep `shared-key` / `prefix-key` aligned with `.github/workflows/ci.yml`
-# ubuntu-pr-gate jobs (Light checks / Workspace checks).
+# Keep `shared-key` / `prefix-key` aligned with `.github/workflows/ci.yml`.
 
 on:
   workflow_dispatch:
@@ -32,8 +35,9 @@ permissions:
 
 concurrency:
   group: ci-cache-${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  # Never cancel: finishing the save is the whole point.
-  cancel-in-progress: false
+  # Cancel superseded primes: a warm hit finishes in ~1–2m and still saves.
+  # Queuing every push with cancel=false was burning full rebuilds in series.
+  cancel-in-progress: true
 
 jobs:
   prime-ubuntu-pr-gate:
@@ -60,6 +64,7 @@ jobs:
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
       - name: Cache Cargo
+        id: rust-cache
         uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
         with:
           prefix-key: ${{ env.RUST_CACHE_PREFIX }}
@@ -67,10 +72,17 @@ jobs:
           cache-all-crates: "true"
           cache-on-failure: "true"
           cache-targets: "true"
-          # Always save on this workflow so PR re-runs and main→PR restores work.
+          # This workflow is the durable writer for PR/main ubuntu gates.
           save-if: "true"
 
-      - name: Compile runtime, CLI, and lib tests (no execution)
+      - name: Cache already warm — skip full compile
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        run: |
+          echo "ubuntu-pr-gate rust-cache HIT — skipping cold prime compile."
+          echo "Light/Workspace will restore this cache and rebuild only dirty crates."
+
+      - name: Compile runtime, CLI, and lib tests (cache miss only)
+        if: steps.rust-cache.outputs.cache-hit != 'true'
         run: |
           cargo build -p adesh-runtime
           cargo build --bin adesh

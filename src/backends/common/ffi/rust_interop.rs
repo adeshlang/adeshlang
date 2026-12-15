@@ -100,7 +100,9 @@ impl RustFfiFunction {
 
 /// Drop handler for FFI boundary
 ///
-/// Ensures proper cleanup when values cross FFI boundaries
+/// Ensures proper cleanup when values cross FFI boundaries. Prefer
+/// [`FfiOwnedPtr`] when a Rust scope should automatically free an owned
+/// transfer; use the raw helpers only at true C ABI edges.
 pub struct FfiDropHandler {
     /// Whether this handler owns the value
     owns_value: bool,
@@ -139,11 +141,101 @@ impl FfiDropHandler {
     pub unsafe fn borrow_from_rust<'a, T>(ptr: *const T) -> &'a T {
         unsafe { &*ptr }
     }
+
+    /// Drop an owned transfer without returning the value.
+    ///
+    /// # Safety
+    /// Same requirements as [`Self::take_from_rust`].
+    pub unsafe fn drop_owned<T>(ptr: *mut T) {
+        if ptr.is_null() {
+            return;
+        }
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
+
+    /// Wrap a value in an RAII owner that frees on Drop.
+    pub fn wrap_owned<T>(value: T) -> FfiOwnedPtr<T> {
+        FfiOwnedPtr {
+            ptr: Self::transfer_to_rust(value),
+        }
+    }
+}
+
+/// RAII owner for a value transferred across the FFI boundary into Rust.
+///
+/// Dropping the owner runs the value's destructor (via `Box::from_raw`).
+/// Use [`Self::into_raw`] / [`Self::from_raw`] only when handing the pointer
+/// to C code that will later return ownership.
+pub struct FfiOwnedPtr<T> {
+    ptr: *mut T,
+}
+
+unsafe impl<T: Send> Send for FfiOwnedPtr<T> {}
+unsafe impl<T: Sync> Sync for FfiOwnedPtr<T> {}
+
+impl<T> FfiOwnedPtr<T> {
+    /// Take ownership of a pointer previously produced by
+    /// [`FfiDropHandler::transfer_to_rust`] or [`Self::into_raw`].
+    ///
+    /// # Safety
+    /// - `ptr` must be null or a unique owned pointer from this API
+    pub unsafe fn from_raw(ptr: *mut T) -> Self {
+        Self { ptr }
+    }
+
+    /// Relinquish ownership without running the destructor.
+    pub fn into_raw(mut self) -> *mut T {
+        let ptr = self.ptr;
+        self.ptr = std::ptr::null_mut();
+        ptr
+    }
+
+    pub fn as_ptr(&self) -> *const T {
+        self.ptr
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.ptr
+    }
+
+    pub fn is_null(&self) -> bool {
+        self.ptr.is_null()
+    }
+}
+
+impl<T> std::ops::Deref for FfiOwnedPtr<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        assert!(!self.ptr.is_null(), "FfiOwnedPtr deref on null");
+        unsafe { &*self.ptr }
+    }
+}
+
+impl<T> std::ops::DerefMut for FfiOwnedPtr<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        assert!(!self.ptr.is_null(), "FfiOwnedPtr deref_mut on null");
+        unsafe { &mut *self.ptr }
+    }
+}
+
+impl<T> Drop for FfiOwnedPtr<T> {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                FfiDropHandler::drop_owned(self.ptr);
+            }
+            self.ptr = std::ptr::null_mut();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn test_rust_ffi_function() {
@@ -161,6 +253,44 @@ mod tests {
     #[test]
     fn test_ffi_drop_handler() {
         let handler = FfiDropHandler::new(true);
-        assert!(handler.owns_value);
+        assert!(handler.owns_value());
+    }
+
+    #[test]
+    fn ffi_owned_ptr_runs_destructor_on_drop() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        struct Bomb;
+        impl Drop for Bomb {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        DROPS.store(0, Ordering::SeqCst);
+        {
+            let owned = FfiDropHandler::wrap_owned(Bomb);
+            assert!(!owned.is_null());
+            assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn ffi_owned_ptr_into_raw_skips_drop_until_reclaimed() {
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        struct Bomb;
+        impl Drop for Bomb {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        DROPS.store(0, Ordering::SeqCst);
+        let raw = FfiDropHandler::wrap_owned(Bomb).into_raw();
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+        unsafe {
+            drop(FfiOwnedPtr::from_raw(raw));
+        }
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
     }
 }

@@ -131,8 +131,8 @@ fn run_backend(exe: &Path, backend_args: &[&str], src: &Path) -> (String, i32) {
     run_command_with_timeout(&mut cmd, Duration::from_secs(30))
 }
 
-/// Assert interpreter, --jit and --jit-native all exit 0 and print the
-/// expected lines identically.
+/// Assert interpreter and `--njit` both exit 0 and print the expected lines
+/// identically. Legacy `--jit` was removed; use `--njit` / `--adesh-jit`.
 fn assert_three_backend_parity(program: &str, test_name: &str, expected_lines: &[&str]) {
     let tag = unique_tag(test_name);
     let src = std::env::temp_dir().join(format!("{}.adesh", tag));
@@ -144,9 +144,6 @@ fn assert_three_backend_parity(program: &str, test_name: &str, expected_lines: &
     let (interp_out, interp_code) = run_backend(&exe, &["--quiet"], &src);
     assert_eq!(interp_code, 0, "Interpreter failed: {}", interp_out);
 
-    let (jit_out, jit_code) = run_backend(&exe, &["--quiet", "--jit"], &src);
-    assert_eq!(jit_code, 0, "JIT failed: {}", jit_out);
-
     let (njit_out, njit_code) = run_backend(&exe, &["--quiet", "--njit"], &src);
     assert_eq!(njit_code, 0, "Native JIT failed: {}", njit_out);
 
@@ -156,12 +153,6 @@ fn assert_three_backend_parity(program: &str, test_name: &str, expected_lines: &
             "Interpreter output missing '{}':\n{}",
             expected,
             interp_out
-        );
-        assert!(
-            jit_out.contains(expected),
-            "JIT output missing '{}':\n{}",
-            expected,
-            jit_out
         );
         assert!(
             njit_out.contains(expected),
@@ -322,12 +313,16 @@ fn test_jit_native_runtime_oob_store_is_loud() {
 
     let exe = resolve_adesh_exe();
 
-    let (jit_out, jit_code) = run_backend(&exe, &["--quiet", "--jit"], &src);
-    assert_ne!(jit_code, 0, "JIT must fail on OOB store, got: {}", jit_out);
+    let (interp_out, interp_code) = run_backend(&exe, &["--quiet"], &src);
+    assert_ne!(
+        interp_code, 0,
+        "Interpreter must fail on OOB store, got: {}",
+        interp_out
+    );
     assert!(
-        jit_out.to_lowercase().contains("out of bounds"),
-        "JIT OOB failure must be loud, got:\n{}",
-        jit_out
+        interp_out.to_lowercase().contains("out of bounds"),
+        "Interpreter OOB failure must be loud, got:\n{}",
+        interp_out
     );
 
     let (njit_out, njit_code) = run_backend(&exe, &["--quiet", "--njit"], &src);

@@ -4377,6 +4377,12 @@ impl Interpreter {
             }
         });
 
+        // Owned-value drop elaboration marker (scope/break/return plans).
+        self.define_builtin("value_drop", |_ctx, args| {
+            let _ = args;
+            Ok(Value::Null)
+        });
+
         // Optional: allow releasing borrows explicitly
         self.define_builtin("borrow_release", |_ctx, args| {
             if args.len() != 1 {

@@ -1,7 +1,7 @@
 use adeshlang::cli::ParsedArgs;
 use adeshlang::utils::memory::{
-    MemoryReport, arena_alloc, arena_reset, bump_alloc, bump_reset, get_memory_report,
-    reset_memory_report, set_memory_reporting_enabled,
+    MemoryReport, Shared, Unique, arena_alloc, arena_reset, bump_alloc, bump_reset,
+    get_memory_report, reset_memory_report, set_memory_reporting_enabled,
 };
 
 #[test]
@@ -67,6 +67,57 @@ fn optional_thread_local_hooks_track_arena_and_bump_lifetimes() {
     let _untracked = bump_alloc(10_u64);
     assert_eq!(get_memory_report().total_allocations(), 0);
     bump_reset();
+}
+
+#[test]
+fn active_smart_pointer_counts_and_bump_fragmentation_are_tracked() {
+    reset_memory_report();
+    set_memory_reporting_enabled(true);
+
+    let shared = Shared::new(1_u32);
+    let weak = shared.downgrade();
+    let unique = Unique::new(2_u32);
+    let _bump = bump_alloc([0_u8; 64]);
+
+    let report = get_memory_report();
+    assert!(report.active_shared >= 1);
+    assert!(report.active_weak >= 1);
+    assert!(report.active_unique >= 1);
+    assert!(report.bump_reserved_bytes >= report.bump_live_bytes);
+
+    drop(unique);
+    drop(weak);
+    drop(shared);
+    bump_reset();
+
+    let after = get_memory_report();
+    assert_eq!(after.active_shared, 0);
+    assert_eq!(after.active_weak, 0);
+    assert_eq!(after.active_unique, 0);
+
+    set_memory_reporting_enabled(false);
+    reset_memory_report();
+}
+
+#[test]
+fn process_heap_profile_counters_are_opt_in() {
+    use adeshlang::utils::memory::{
+        get_process_heap_profile, reset_process_heap_profile, set_heap_profiling_enabled,
+    };
+    set_heap_profiling_enabled(false);
+    reset_process_heap_profile();
+    let quiet = get_process_heap_profile();
+    assert!(!quiet.enabled);
+    assert_eq!(quiet.allocations, 0);
+
+    set_heap_profiling_enabled(true);
+    reset_process_heap_profile();
+    // Direct counter API is exercised even when GlobalAlloc is not installed in tests.
+    let _ = std::hint::black_box(Vec::<u8>::with_capacity(64));
+    let report = get_process_heap_profile();
+    assert!(report.enabled);
+    set_heap_profiling_enabled(false);
+    reset_process_heap_profile();
 }
 
 #[test]

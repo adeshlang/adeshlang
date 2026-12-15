@@ -16,12 +16,13 @@ use crate::type_utils::{
     find_builtin_fn, is_reserved_keyword, is_valid_identifier, resolve_expression_chain_type,
     resolve_type_str, symbol_resolved_type,
 };
+use crate::uri_compat::Url;
 use crate::workspace::WorkspaceIndex;
 use adeshlang::parsing::ast::TokenKind;
 use adeshlang::semantics::{SemanticIndex, SemanticSymbolKind, SymbolEntry};
 use lsp_types::{
     DocumentHighlight, DocumentHighlightKind, DocumentSymbol, Location, Position, Range,
-    SymbolKind, TextEdit, Url, WorkspaceEdit,
+    SymbolKind, TextEdit, WorkspaceEdit,
 };
 
 // ============================================================================

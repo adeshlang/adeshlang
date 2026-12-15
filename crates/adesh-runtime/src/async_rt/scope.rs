@@ -105,6 +105,49 @@ impl Default for AsyncCancellationToken {
     }
 }
 
+/// RAII guard that cancels and drops an ABI cancel-token handle on drop.
+/// Used so async cancellation owns its token across task abandon / scope exit.
+pub struct CancelTokenGuard {
+    handle: i64,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl CancelTokenGuard {
+    pub fn new(handle: i64) -> Self {
+        Self {
+            handle,
+            released: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub fn handle(&self) -> i64 {
+        self.handle
+    }
+
+    pub fn release_now(&self) -> bool {
+        if self
+            .released
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        if self.handle != 0 {
+            // Cancel before drop so waiters observe cancellation on abandon.
+            let _ = crate::async_rt::c_abi::adesh_async_cancel_token_cancel(self.handle);
+            crate::async_rt::c_abi::adesh_async_cancel_token_drop(self.handle);
+        }
+        true
+    }
+}
+
+impl Drop for CancelTokenGuard {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.release_now();
+        }));
+    }
+}
+
 /// Future resolving when its `AsyncCancellationToken` is cancelled.
 pub struct CancelledFuture {
     inner: Arc<CancelInner>,

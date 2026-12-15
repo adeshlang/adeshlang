@@ -3,6 +3,8 @@
 //! Provides native cross-platform process creation, stream piping, lifecycle
 //! tracking, process information, signal handling, and pipeline support.
 
+#[cfg(test)]
+use crate::parsing::ast::NoopEnv;
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
 use once_cell::sync::Lazy;
@@ -114,6 +116,80 @@ pub struct ProcessState {
 static PROCESS_TABLE: Lazy<Mutex<HashMap<i64, ProcessState>>> =
     Lazy::new(|| Mutex::new(HashMap::default()));
 
+/// RAII owner for a managed process handle. Dropping the last strong owner
+/// releases the process-table entry (best-effort kill/reap if still running).
+struct ProcessOwnerGuard {
+    handle: i64,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl ProcessOwnerGuard {
+    fn new(handle: i64) -> Arc<Self> {
+        Arc::new(Self {
+            handle,
+            released: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn release_now(&self) -> bool {
+        if self
+            .released
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        release_process_table_entry(self.handle)
+    }
+}
+
+impl Drop for ProcessOwnerGuard {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.release_now();
+        }));
+    }
+}
+
+fn make_owner_token(owner: Arc<ProcessOwnerGuard>) -> Value {
+    // A no-op native function that captures the owner Arc. When the language
+    // value graph drops this function, the process table entry is released.
+    Value::Function(NativeFn(Arc::new(move |_env, _args| {
+        let _keep_alive = &owner;
+        Ok(Value::Null)
+    })))
+}
+
+fn allocate_process_handle_id_from(counter: &AtomicI64) -> Option<i64> {
+    counter
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+            if current <= 0 || current == i64::MAX {
+                None
+            } else {
+                current.checked_add(1)
+            }
+        })
+        .ok()
+}
+
+fn allocate_process_handle_id() -> Result<i64, String> {
+    allocate_process_handle_id_from(&NEXT_HANDLE_ID).ok_or_else(|| {
+        adesh_runtime::resource_trace::trace_handle_overflow("interpreter-process");
+        "ProcessError: process handle space exhausted".to_string()
+    })
+}
+
+fn release_process_table_entry(handle_id: i64) -> bool {
+    let mut table = PROCESS_TABLE.lock().unwrap();
+    let Some(mut state) = table.remove(&handle_id) else {
+        return false;
+    };
+    if let Some(mut child) = state.child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    true
+}
+
 pub fn register(registry: &mut BuiltinRegistry) {
     registry.register(
         "Process",
@@ -162,6 +238,12 @@ pub fn register(registry: &mut BuiltinRegistry) {
         "system",
         "Wait with timeout",
         builtin_process_wait_timeout,
+    );
+    registry.register(
+        "processRelease",
+        "system",
+        "Release/abandon a process handle and reap the child",
+        builtin_process_release,
     );
     registry.register(
         "processKill",
@@ -496,7 +578,7 @@ pub fn builtin_process_spawn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Res
         }
     }
 
-    let child = match command.spawn() {
+    let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
             return Err(format!(
@@ -507,7 +589,14 @@ pub fn builtin_process_spawn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Res
     };
 
     let pid = child.id();
-    let handle_id = NEXT_HANDLE_ID.fetch_add(1, Ordering::SeqCst);
+    let handle_id = match allocate_process_handle_id() {
+        Ok(id) => id,
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    };
     let start_time_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -530,10 +619,15 @@ pub fn builtin_process_spawn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Res
 
     let mut table = PROCESS_TABLE.lock().unwrap();
     table.insert(handle_id, state);
+    adesh_runtime::resource_trace::set_active_process_count(table.len() as u64);
+    drop(table);
+    adesh_runtime::resource_trace::trace_process_spawn(handle_id as u64, pid as u64);
 
+    let owner = ProcessOwnerGuard::new(handle_id);
     Ok(make_dict(vec![
         ("handle", Value::Number(handle_id as f64)),
         ("pid", Value::Number(pid as f64)),
+        ("__owner", make_owner_token(owner)),
     ]))
 }
 
@@ -684,10 +778,40 @@ pub fn builtin_process_kill(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resu
             state.exited = true;
             state.exit_code = Some(-1);
             state.signal = Some(_sig_code as i32);
+            adesh_runtime::resource_trace::trace_process_kill(handle_id as u64, true);
             return Ok(Value::Bool(true));
         }
     }
+    adesh_runtime::resource_trace::trace_process_kill(handle_id as u64, false);
+    adesh_runtime::resource_trace::trace_process_stale(handle_id as u64, "kill");
     Ok(Value::Bool(false))
+}
+
+/// Release/abandon a process handle. Removes the table entry and best-effort
+/// kills/reaps any still-running child. Idempotent for stale handles.
+pub fn builtin_process_release(
+    _env: &mut dyn BuiltinEnv,
+    args: Vec<Value>,
+) -> Result<Value, String> {
+    if args.is_empty() {
+        return Err("processRelease requires handle ID".to_string());
+    }
+    let handle_id = extract_int(&args[0]).ok_or("handle must be integer")?;
+    let released = release_process_table_entry(handle_id);
+    {
+        let table = PROCESS_TABLE.lock().unwrap();
+        adesh_runtime::resource_trace::set_active_process_count(table.len() as u64);
+    }
+    adesh_runtime::resource_trace::trace_process_release(handle_id as u64, released);
+    if !released {
+        adesh_runtime::resource_trace::trace_process_stale(handle_id as u64, "release");
+    }
+    Ok(Value::Bool(released))
+}
+
+/// Returns true when a managed process handle is still registered.
+pub fn process_table_contains(handle_id: i64) -> bool {
+    PROCESS_TABLE.lock().unwrap().contains_key(&handle_id)
 }
 
 pub fn builtin_process_terminate(
@@ -1032,7 +1156,7 @@ pub fn builtin_process_create_group(
     _env: &mut dyn BuiltinEnv,
     _args: Vec<Value>,
 ) -> Result<Value, String> {
-    let group_id = NEXT_HANDLE_ID.fetch_add(1, Ordering::SeqCst);
+    let group_id = allocate_process_handle_id()?;
     Ok(Value::Number(group_id as f64))
 }
 
@@ -1155,4 +1279,85 @@ pub fn builtin_process_run_graph(
         map.insert(k, v);
     }
     Ok(Value::Object(std::sync::Arc::new(map)))
+}
+
+#[cfg(test)]
+mod process_release_tests {
+    use super::*;
+
+    fn spawn_completed_child() -> i64 {
+        let (cmd, args) = if cfg!(target_os = "windows") {
+            (
+                "cmd".to_string(),
+                vec!["/C".to_string(), "exit".to_string(), "0".to_string()],
+            )
+        } else {
+            (
+                "sh".to_string(),
+                vec!["-c".to_string(), "exit 0".to_string()],
+            )
+        };
+        let mut command = Command::new(&cmd);
+        command.args(&args);
+        command.stdin(Stdio::null());
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        let child = command.spawn().expect("spawn test child");
+        let pid = child.id();
+        let handle_id = allocate_process_handle_id().expect("allocate handle");
+        let state = ProcessState {
+            child: Some(child),
+            pid,
+            executable: cmd,
+            command_line: args.join(" "),
+            start_time_ms: 0,
+            stdout_captured: Vec::new(),
+            stderr_captured: Vec::new(),
+            exit_code: None,
+            signal: None,
+            exited: false,
+        };
+        PROCESS_TABLE.lock().unwrap().insert(handle_id, state);
+        handle_id
+    }
+
+    #[test]
+    fn process_release_removes_table_entry_and_is_idempotent() {
+        let handle = spawn_completed_child();
+        assert!(PROCESS_TABLE.lock().unwrap().contains_key(&handle));
+
+        let released = builtin_process_release(&mut NoopEnv, vec![Value::Number(handle as f64)])
+            .expect("release");
+        match released {
+            Value::Bool(true) => {}
+            other => panic!("expected Bool(true), got {other:?}"),
+        }
+        assert!(!PROCESS_TABLE.lock().unwrap().contains_key(&handle));
+
+        let again = builtin_process_release(&mut NoopEnv, vec![Value::Number(handle as f64)])
+            .expect("second release");
+        match again {
+            Value::Bool(false) => {}
+            other => panic!("expected Bool(false), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn process_handle_allocator_retires_at_overflow() {
+        let counter = AtomicI64::new(i64::MAX);
+        assert_eq!(allocate_process_handle_id_from(&counter), None);
+        assert_eq!(counter.load(Ordering::SeqCst), i64::MAX);
+    }
+
+    #[test]
+    fn owner_token_drop_releases_abandoned_process_handle() {
+        let handle = spawn_completed_child();
+        assert!(process_table_contains(handle));
+        let owner = ProcessOwnerGuard::new(handle);
+        drop(owner);
+        assert!(
+            !process_table_contains(handle),
+            "dropping the owner token must release the managed process entry"
+        );
+    }
 }

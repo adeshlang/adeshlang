@@ -254,32 +254,6 @@ fn resolve_module_path(import_path: &str, current_file: &str) -> Option<PathBuf>
     Some(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::resolve_module_path;
-
-    #[test]
-    fn builtin_stdlib_imports_are_not_resolved_as_files() {
-        for import in [
-            "Math",
-            "Parallel",
-            "Process",
-            "Encoding",
-            "Crypto",
-            "Random",
-            "JSON",
-            "std:Math",
-            "std::Parallel",
-            "std",
-        ] {
-            assert!(
-                resolve_module_path(import, "D:/workspace/main.adesh").is_none(),
-                "virtual import {import:?} must bypass filesystem search"
-            );
-        }
-    }
-}
-
 fn extract_imports(ast: &[Stmt], current_file: &str) -> Vec<ImportEdge> {
     let mut edges = Vec::new();
     for stmt in ast {
@@ -682,5 +656,31 @@ fn collect_refs_in_expr(expr: &Expr, refs: &mut RefSet) {
             }
         }
         ExprKind::Literal(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_module_path;
+
+    #[test]
+    fn builtin_stdlib_imports_are_not_resolved_as_files() {
+        for import in [
+            "Math",
+            "Parallel",
+            "Process",
+            "Encoding",
+            "Crypto",
+            "Random",
+            "JSON",
+            "std:Math",
+            "std::Parallel",
+            "std",
+        ] {
+            assert!(
+                resolve_module_path(import, "D:/workspace/main.adesh").is_none(),
+                "virtual import {import:?} must bypass filesystem search"
+            );
+        }
     }
 }

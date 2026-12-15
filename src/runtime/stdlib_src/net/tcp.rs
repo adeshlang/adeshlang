@@ -4,7 +4,7 @@
 //! with full support for timeouts, KeepAlive, TCP_NODELAY, partial/exact reads, and shutdown.
 
 use super::errors::{NetworkErrorKind, make_net_error};
-use crate::parsing::ast::Value;
+use crate::parsing::ast::{NativeFn, Value};
 use crate::utils::collections::FastMap;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
@@ -73,15 +73,68 @@ pub struct TcpStreamHandle {
 
 impl Drop for TcpStreamHandle {
     fn drop(&mut self) {
-        if let Ok(mut registry) = TCP_STREAMS.lock() {
-            registry.remove(&self.id);
-        }
-        if let Ok(mut guard) = self.stream.lock() {
-            if let Some(stream) = guard.take() {
-                let _ = stream.shutdown(Shutdown::Both);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Ok(mut registry) = TCP_STREAMS.lock() {
+                registry.remove(&self.id);
             }
+            if let Ok(mut guard) = self.stream.lock() {
+                if let Some(stream) = guard.take() {
+                    let _ = stream.shutdown(Shutdown::Both);
+                }
+            }
+            adesh_runtime::resource_trace::trace_socket_close(self.id, "tcp-stream");
+        }));
+    }
+}
+
+/// RAII owner for a TcpListener; dropping closes the bound socket exactly once
+/// when the language value graph releases `__owner`.
+pub struct TcpListenerHandle {
+    pub id: u64,
+    pub listener: Arc<Mutex<Option<StdTcpListener>>>,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl TcpListenerHandle {
+    fn release_now(&self) -> bool {
+        if self
+            .released
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        if let Ok(mut guard) = self.listener.lock() {
+            let was_open = guard.take().is_some();
+            if was_open {
+                adesh_runtime::resource_trace::trace_socket_close(self.id, "tcp-listener");
+            }
+            was_open
+        } else {
+            false
         }
     }
+}
+
+impl Drop for TcpListenerHandle {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.release_now();
+        }));
+    }
+}
+
+fn make_stream_owner_token(owner: Arc<TcpStreamHandle>) -> Value {
+    Value::Function(NativeFn(Arc::new(move |_env, _args| {
+        let _keep_alive = &owner;
+        Ok(Value::Null)
+    })))
+}
+
+fn make_listener_owner_token(owner: Arc<TcpListenerHandle>) -> Value {
+    Value::Function(NativeFn(Arc::new(move |_env, _args| {
+        let _keep_alive = &owner;
+        Ok(Value::Null)
+    })))
 }
 
 pub fn tcp_connect(host_or_ip: &str, port: u16) -> Result<Value, Value> {
@@ -141,6 +194,7 @@ pub fn tcp_connect(host_or_ip: &str, port: u16) -> Result<Value, Value> {
     let stream_arc = Arc::new(Mutex::new(Some(stream)));
 
     register_tcp_stream(id, &stream_arc);
+    adesh_runtime::resource_trace::trace_socket_open(id, "tcp-stream");
 
     Ok(build_tcp_stream_value(id, stream_arc))
 }
@@ -170,6 +224,7 @@ pub fn tcp_listen(host_or_ip: &str, port: u16) -> Result<Value, Value> {
         ));
     };
     let listener_arc = Arc::new(Mutex::new(Some(listener)));
+    adesh_runtime::resource_trace::trace_socket_open(id, "tcp-listener");
 
     Ok(build_tcp_listener_value(id, listener_arc))
 }
@@ -184,6 +239,13 @@ pub fn build_tcp_stream_value(id: u64, stream_arc: Arc<Mutex<Option<StdTcpStream
 
     map.insert("id".to_string(), Value::U64(id));
     map.insert("type".to_string(), Value::Str("TcpStream".to_string()));
+    map.insert(
+        "__owner".to_string(),
+        make_stream_owner_token(Arc::new(TcpStreamHandle {
+            id,
+            stream: stream_arc.clone(),
+        })),
+    );
 
     let s1 = stream_arc.clone();
     map.insert(
@@ -586,6 +648,14 @@ pub fn build_tcp_listener_value(
     let mut map = FastMap::default();
     map.insert("id".to_string(), Value::U64(id));
     map.insert("type".to_string(), Value::Str("TcpListener".to_string()));
+    map.insert(
+        "__owner".to_string(),
+        make_listener_owner_token(Arc::new(TcpListenerHandle {
+            id,
+            listener: listener_arc.clone(),
+            released: std::sync::atomic::AtomicBool::new(false),
+        })),
+    );
 
     let l1 = listener_arc.clone();
     map.insert(
@@ -603,6 +673,7 @@ pub fn build_tcp_listener_value(
                     };
                     let stream_arc = Arc::new(Mutex::new(Some(stream)));
                     register_tcp_stream(stream_id, &stream_arc);
+                    adesh_runtime::resource_trace::trace_socket_open(stream_id, "tcp-stream");
                     let stream_val = build_tcp_stream_value(stream_id, stream_arc);
                     Ok(stream_val)
                 }
@@ -631,7 +702,10 @@ pub fn build_tcp_listener_value(
         "close".to_string(),
         Value::Function(crate::parsing::ast::NativeFn(Arc::new(move |_, _| {
             let mut guard = l3.lock().map_err(|_| "Mutex poison".to_string())?;
-            guard.take();
+            let was_open = guard.take().is_some();
+            if was_open {
+                adesh_runtime::resource_trace::trace_socket_close(id, "tcp-listener");
+            }
             Ok(Value::Bool(true))
         }))),
     );

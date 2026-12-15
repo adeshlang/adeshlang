@@ -66,6 +66,13 @@ pub fn is_composite_handle_type(ty: Option<&HirType>) -> bool {
     )
 }
 
+/// Shared parameters receive a caller-side `adesh_rt_arc_clone` that transfers
+/// ownership into the callee. Those params must be released on every exit,
+/// including EH cleanup pads; other parameter kinds remain caller-owned.
+fn is_callee_owned_shared_param(ty: Option<&HirType>) -> bool {
+    matches!(ty, Some(HirType::Shared(_)))
+}
+
 /// Packed C-ABI POD layout for Phase 18 ≤16-byte aggregate returns
 /// (≤8 bytes in one INTEGER register; 9–16 bytes in an INTEGER:INTEGER pair).
 #[derive(Debug, Clone)]
@@ -297,6 +304,12 @@ pub struct FunctionLoweringContext<'a> {
     pub defer_stack: Vec<HirStmt>,
     pub defer_ids: Vec<u64>,
     pub next_defer_id: u64,
+    /// Depth of in-progress `emit_defers_since` / `run_defers_down_to`. While
+    /// non-zero, Block post-stmt cooperative exception checks are suppressed:
+    /// defer bodies often run after `aot_throw_exception` already set the
+    /// flag, and a nested check would re-emit the same pending defers
+    /// (Darwin / Adesh NJIT `NNT2T1CM` double-inner-defer).
+    pub emitting_defers: usize,
     pub in_catch_depth: usize,
     pub in_eh_landing_pad: bool,
     pub eh_landing_pad_jobs: Vec<EhLandingPadJob>,
@@ -2684,6 +2697,7 @@ impl<'a> FunctionLoweringContext<'a> {
             defer_stack: Vec::new(),
             defer_ids: Vec::new(),
             next_defer_id: 1,
+            emitting_defers: 0,
             in_catch_depth: 0,
             in_eh_landing_pad: false,
             eh_landing_pad_jobs: Vec::new(),
@@ -2765,6 +2779,7 @@ impl<'a> FunctionLoweringContext<'a> {
             defer_stack: Vec::new(),
             defer_ids: Vec::new(),
             next_defer_id: 1,
+            emitting_defers: 0,
             in_catch_depth: 0,
             in_eh_landing_pad: false,
             eh_landing_pad_jobs: Vec::new(),
@@ -3483,16 +3498,18 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Run (and drain) defers registered above `mark` (a previously captured
     /// `defer_stack.len()`), innermost first. Used at block/loop exits.
     pub fn run_defers_down_to(&mut self, mark: usize) {
+        self.emitting_defers += 1;
         while self.defer_stack.len() > mark {
             let stmt = self.defer_stack.pop().expect("defer mark invariant");
             let _ = self.defer_ids.pop();
             self.lower_statement(&stmt);
         }
+        self.emitting_defers = self.emitting_defers.saturating_sub(1);
     }
 
     /// Emit pending defers above `mark` without draining the compile-time
-    /// stack. Used on a conditional throw path so normal try fallthrough can
-    /// still emit its own cleanup path.
+    /// stack. Used on a conditional throw/return path so sibling CFG arms can
+    /// still see outer defers for their own epilogues.
     fn emit_defers_since(&mut self, mark: usize) {
         let pending: Vec<HirStmt> = self
             .defer_stack
@@ -3502,8 +3519,21 @@ impl<'a> FunctionLoweringContext<'a> {
             .rev()
             .cloned()
             .collect();
+        self.emitting_defers += 1;
         for stmt in pending {
             self.lower_statement(&stmt);
+        }
+        self.emitting_defers = self.emitting_defers.saturating_sub(1);
+    }
+
+    /// Drop compile-time defer entries above `mark` without emitting them.
+    /// Used after a terminating then/else/block arm that already ran cleanup
+    /// via `emit_defers_since` / `Return` / `Throw`, so branch-local defers
+    /// (e.g. `if (c) { defer { … }; return }`) do not leak onto sibling arms.
+    fn discard_defers_down_to(&mut self, mark: usize) {
+        while self.defer_stack.len() > mark {
+            let _ = self.defer_stack.pop();
+            let _ = self.defer_ids.pop();
         }
     }
 
@@ -4197,9 +4227,11 @@ impl<'a> FunctionLoweringContext<'a> {
         let popped = self.var_scopes.pop().unwrap_or_default();
         let order = self.var_scope_order.pop().unwrap_or_default();
         for name in order.iter().rev() {
-            if !self.param_names.contains(name)
-                && let Some((slot, ty)) = popped.get(name)
-            {
+            if let Some((slot, ty)) = popped.get(name) {
+                let is_param = self.param_names.contains(name);
+                if is_param && !is_callee_owned_shared_param(ty.as_ref()) {
+                    continue;
+                }
                 self.emit_release_local(ty.as_ref(), *slot);
             }
         }
@@ -4236,12 +4268,16 @@ impl<'a> FunctionLoweringContext<'a> {
                 if !seen.insert(name.clone()) {
                     continue;
                 }
-                if self.param_names.contains(name) || except_name == Some(name.as_str()) {
+                if except_name == Some(name.as_str()) {
                     continue;
                 }
                 if let Some((slot, ty)) = scope.get(name)
                     && self.is_owned_handle_type(ty.as_ref())
                 {
+                    if self.param_names.contains(name) && !is_callee_owned_shared_param(ty.as_ref())
+                    {
+                        continue;
+                    }
                     handles.push((*slot, ty.clone()));
                 }
             }
@@ -4432,12 +4468,13 @@ impl<'a> FunctionLoweringContext<'a> {
             .rev()
         {
             for name in order.iter().rev() {
-                if self.param_names.contains(name) {
-                    continue;
-                }
                 if let Some((slot, ty)) = scope.get(name)
                     && self.is_owned_handle_type(ty.as_ref())
                 {
+                    if self.param_names.contains(name) && !is_callee_owned_shared_param(ty.as_ref())
+                    {
+                        continue;
+                    }
                     let release_sym = match ty.as_ref() {
                         Some(HirType::Shared(_)) => "adesh_rt_arc_drop",
                         Some(HirType::Weak(_)) => "adesh_rt_weak_drop",
@@ -4616,20 +4653,26 @@ impl<'a> FunctionLoweringContext<'a> {
 
             if has_cleanup {
                 self.emit_call_with_args("adesh_rt_unwind_cleanup_enter", &[]);
-                for stmt in job.defers.iter().rev() {
-                    self.lower_statement(stmt);
-                }
+                // Snapshot owned handles into vregs *before* running defers so a
+                // smashed RSP/RBP during defer calls cannot prevent ARC drops.
+                let mut owned_regs: Vec<(VirtualRegister, &'static str, i32)> = Vec::new();
                 for owned in &job.owned_locals {
                     let vreg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(vreg)),
                         src: MachineOperand::StackSlot(owned.slot),
                     });
-                    self.emit_call_with_args(owned.release_sym, &[vreg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::StackSlot(owned.slot),
                         src: MachineOperand::Immediate(0),
                     });
+                    owned_regs.push((vreg, owned.release_sym, owned.slot));
+                }
+                for stmt in job.defers.iter().rev() {
+                    self.lower_statement(stmt);
+                }
+                for (vreg, release_sym, _slot) in &owned_regs {
+                    self.emit_call_with_args(release_sym, &[*vreg]);
                 }
                 let exit_sym = if self.target.architecture == Architecture::X86 {
                     "adesh_rt_scope_exit_i686"
@@ -4734,9 +4777,6 @@ impl<'a> FunctionLoweringContext<'a> {
             .map(|(scope, order)| {
                 let mut items: Vec<(i32, Option<HirType>)> = Vec::new();
                 for name in order.iter().rev() {
-                    if self.param_names.contains(name) {
-                        continue;
-                    }
                     if !skipped_except && except_var == Some(name.as_str()) {
                         skipped_except = true;
                         continue;
@@ -4744,6 +4784,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     if let Some((slot, ty)) = scope.get(name)
                         && self.is_owned_handle_type(ty.as_ref())
                     {
+                        if self.param_names.contains(name)
+                            && !is_callee_owned_shared_param(ty.as_ref())
+                        {
+                            continue;
+                        }
                         items.push((*slot, ty.clone()));
                     }
                 }
@@ -5741,6 +5786,70 @@ impl<'a> FunctionLoweringContext<'a> {
     /// symbol is exported there; `aot_stdlib_builtin_call` is JIT-only and does not
     /// exist in the freestanding/AOT runtime archive.
     fn emit_stdlib_builtin_call(&mut self, fn_name: &str, args: &[HirExpr]) -> VirtualRegister {
+        // Phase 28 / memory-engineering: `fileOpen` / `fileRelease` are exported
+        // from `libadesh_runtime` (`sys_io.rs`) and must not go through the
+        // JIT-only `aot_stdlib_builtin_call` trampoline.
+        if fn_name == "fileOpen" || fn_name == "File.open" {
+            let path = args
+                .first()
+                .map(|a| self.lower_to_handle(a))
+                .unwrap_or_else(|| {
+                    let z = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    z
+                });
+            let flags = if let Some(a) = args.get(1) {
+                self.lower_to_handle(a)
+            } else {
+                let z = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                    src: MachineOperand::Immediate(0),
+                });
+                z
+            };
+            let mode = if let Some(a) = args.get(2) {
+                self.lower_to_handle(a)
+            } else {
+                let z = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                    src: MachineOperand::Immediate(0o644),
+                });
+                z
+            };
+            self.emit_call_with_args("fileOpen", &[path, flags, mode]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            return out;
+        }
+        if fn_name == "fileRelease" || fn_name == "File.release" {
+            let fd = args
+                .first()
+                .map(|a| self.lower_to_handle(a))
+                .unwrap_or_else(|| {
+                    let z = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    z
+                });
+            self.emit_call_with_args("fileRelease", &[fd]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            return out;
+        }
+
         let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
         // Runtime-exported stream/path/env helpers share the function name.
         if matches!(
@@ -6142,6 +6251,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// that unwinds defers/tracked scopes and jumps straight to the active catch block
     /// so statements following a throwing call are not executed.
     fn emit_try_exception_check(&mut self) {
+        if self.emitting_defers > 0 {
+            return;
+        }
         let Some(try_ctx) = self.try_stack.last().cloned() else {
             return;
         };
@@ -8632,8 +8744,8 @@ impl<'a> FunctionLoweringContext<'a> {
                             };
                             match kind {
                                 ArrayKind::Fixed(n) => {
-                                    let type_reg =
-                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    let type_reg = self
+                                        .lower_literal(&HirLiteral::String(type_str.to_string()));
                                     let cap_reg = self.func.alloc_vreg();
                                     self.emit(MachineInstruction::Move {
                                         dst: MachineOperand::Register(MachineRegister::Virtual(
@@ -8657,8 +8769,8 @@ impl<'a> FunctionLoweringContext<'a> {
                                     vreg = conv;
                                 }
                                 ArrayKind::FixedRaw(n) => {
-                                    let type_reg =
-                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    let type_reg = self
+                                        .lower_literal(&HirLiteral::String(type_str.to_string()));
                                     let cap_reg = self.func.alloc_vreg();
                                     self.emit(MachineInstruction::Move {
                                         dst: MachineOperand::Register(MachineRegister::Virtual(
@@ -8682,12 +8794,9 @@ impl<'a> FunctionLoweringContext<'a> {
                                     vreg = conv;
                                 }
                                 ArrayKind::Raw => {
-                                    let type_reg =
-                                        self.lower_literal(&HirLiteral::String(type_str.to_string()));
-                                    self.emit_call_with_args(
-                                        "aot_array_to_raw",
-                                        &[vreg, type_reg],
-                                    );
+                                    let type_reg = self
+                                        .lower_literal(&HirLiteral::String(type_str.to_string()));
+                                    self.emit_call_with_args("aot_array_to_raw", &[vreg, type_reg]);
                                     let conv = self.func.alloc_vreg();
                                     self.emit(MachineInstruction::Move {
                                         dst: MachineOperand::Register(MachineRegister::Virtual(
@@ -9331,6 +9440,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 } else {
                     self.emit_call_with_args("aot_throw_exception", &[handle]);
                     if let Some(try_ctx) = self.try_stack.last().cloned() {
+                        // Emit try-scoped defers without draining the compile-time
+                        // stack: sibling CFG arms (e.g. `if flag { throw }` fallthrough)
+                        // still need those entries for normal-return epilogues.
+                        // Exactly-once comes from skipping Block/If defer epilogues
+                        // when `block_is_terminated()` after this Branch.
                         self.emit_defers_since(try_ctx.defer_mark);
                         self.abandon_tracked_scopes_down_to(try_ctx.tracked_mark);
                         self.emit(MachineInstruction::Branch {
@@ -9440,7 +9554,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 // Then branch (scope single-statement defer if not a Block)
                 let then_defer_mark = self.defer_stack.len();
                 self.lower_statement(then_branch);
-                self.run_defers_down_to(then_defer_mark);
+                if !self.block_is_terminated() {
+                    self.run_defers_down_to(then_defer_mark);
+                } else {
+                    // Return/throw already emitted cleanup; drop then-local
+                    // defers so the join / else arm does not inherit them.
+                    self.discard_defers_down_to(then_defer_mark);
+                }
 
                 if let Some(else_b) = else_branch {
                     // Skip if then already terminated (e.g. `return`); emitting
@@ -9457,7 +9577,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.current_block_id = else_id;
                     let else_defer_mark = self.defer_stack.len();
                     self.lower_statement(else_b);
-                    self.run_defers_down_to(else_defer_mark);
+                    if !self.block_is_terminated() {
+                        self.run_defers_down_to(else_defer_mark);
+                    } else {
+                        self.discard_defers_down_to(else_defer_mark);
+                    }
                     // Nested if/else as the last stmt in `else` leaves current
                     // on the nested `end_if`. Always jump to the outer join so
                     // `while` bodies continue after `if (c) { return } else { if … }`.
@@ -9701,15 +9825,16 @@ impl<'a> FunctionLoweringContext<'a> {
                 let defer_mark = self.defer_stack.len();
                 self.push_var_scope();
                 let in_try = !self.try_stack.is_empty();
-                let in_loop = !self.loop_stack.is_empty();
-                for (idx, s) in stmts.iter().enumerate() {
+                for s in stmts.iter() {
                     self.lower_statement(s);
-                    // Inside a `try` body, check the runtime exception flag after
-                    // every statement that precedes another statement (or at the end
-                    // of a loop body so throwing on the last statement unwinds
-                    // instead of looping back to the header).
+                    // Inside a `try` body, check after every statement — including
+                    // the last one — so a throwing callee as the final try stmt
+                    // still runs try-scoped defers before catch (NJIT parity).
+                    // Skip when the statement already terminated (throw/return):
+                    // a follow-up check would re-emit drained or still-pending defers.
                     if in_try
-                        && (idx + 1 < stmts.len() || in_loop)
+                        && self.emitting_defers == 0
+                        && !self.block_is_terminated()
                         && !matches!(
                             s,
                             HirStmt::Return(_)
@@ -9722,7 +9847,13 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit_try_exception_check();
                     }
                 }
-                self.run_defers_down_to(defer_mark);
+                if !self.block_is_terminated() {
+                    self.run_defers_down_to(defer_mark);
+                } else {
+                    // Terminating stmt already emitted block-scoped defers;
+                    // discard so enclosing scopes do not see them twice.
+                    self.discard_defers_down_to(defer_mark);
+                }
                 self.pop_var_scope();
             }
             HirStmt::TryCatch {
@@ -12957,12 +13088,12 @@ impl<'a> FunctionLoweringContext<'a> {
                                 );
                                 let elem_reg = self.func.alloc_vreg();
                                 self.emit(MachineInstruction::Move {
-                                    dst: MachineOperand::Register(
-                                        MachineRegister::Virtual(elem_reg),
-                                    ),
-                                    src: MachineOperand::Register(
-                                        MachineRegister::Physical(PhysicalRegister(0)),
-                                    ),
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(
+                                        elem_reg,
+                                    )),
+                                    src: MachineOperand::Register(MachineRegister::Physical(
+                                        PhysicalRegister(0),
+                                    )),
                                 });
                                 self.emit_call_with_args("aot_typeof", &[elem_reg]);
                             }
@@ -12972,9 +13103,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         }
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(
-                                MachineRegister::Physical(PhysicalRegister(0)),
-                            ),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
                         });
                     }
                 }
@@ -14455,9 +14586,12 @@ impl<'a> FunctionLoweringContext<'a> {
                     src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
                 });
 
-                for cloned_r in arc_temp_args {
-                    self.emit_call_with_args("adesh_rt_arc_drop", &[cloned_r]);
-                }
+                // Shared arg clones are transferred to the callee. The callee
+                // drops Shared parameters on normal return and in EH cleanup
+                // pads. Dropping them here after the call would race with that
+                // model and — worse — never run when the callee throws, which
+                // previously leaked strong refs across Win64 SEH unwind.
+                let _transferred_shared_args = arc_temp_args;
 
                 out_reg
             }

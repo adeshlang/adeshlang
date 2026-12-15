@@ -140,7 +140,28 @@ pub fn print_memory_stats(program_stats: MemoryStats) {
 /// Print explicit allocation counters collected by instrumented arena/bump helpers.
 /// These counters do not represent all process allocations or other threads.
 pub fn print_runtime_memory_report() {
+    print_runtime_memory_report_with_format(false);
+}
+
+/// When `json` is true, emit a single JSON object on stderr (machine-readable).
+pub fn print_runtime_memory_report_with_format(json: bool) {
     let report = crate::utils::memory::get_memory_report();
+    if json {
+        let heap = crate::utils::memory::get_process_heap_profile();
+        eprintln!(
+            "{{\"instrumented\":{},\"process_heap\":{{\"enabled\":{},\"allocations\":{},\"deallocations\":{},\"live_bytes\":{},\"peak_bytes\":{},\"bytes_allocated\":{},\"bytes_deallocated\":{},\"failures\":{}}}}}",
+            report.to_json(),
+            heap.enabled,
+            heap.allocations,
+            heap.deallocations,
+            heap.live_bytes,
+            heap.peak_bytes,
+            heap.bytes_allocated,
+            heap.bytes_deallocated,
+            heap.failures
+        );
+        return;
+    }
     eprintln!("\nAdeshLang Runtime Memory Report (instrumented helpers)");
     eprintln!("  Instrumented allocations: {}", report.total_allocations());
     eprintln!(
@@ -151,8 +172,42 @@ pub fn print_runtime_memory_report() {
     eprintln!("  Peak tracked bytes:       {}", report.peak_bytes);
     eprintln!("  Tracked allocated bytes:  {}", report.total_bytes());
     eprintln!("  Failed allocations:      {}", report.failed_allocations);
+    eprintln!(
+        "  Active smart pointers:   shared={}, unique={}, weak={}",
+        report.active_shared, report.active_unique, report.active_weak
+    );
+    eprintln!(
+        "  Bump fragmentation est.: {} bp (live {} / reserved {})",
+        report.bump_fragmentation_bp, report.bump_live_bytes, report.bump_reserved_bytes
+    );
     for (source, (count, bytes)) in &report.by_source {
         eprintln!("  {source} allocations: {count} ({bytes} bytes)");
     }
-    eprintln!("  Scope: this thread's instrumented arena/bump helpers only; not process-wide.\n");
+    if crate::utils::memory::allocation_site_profiling_enabled()
+        || !report.allocation_sites.is_empty()
+    {
+        eprint!("{}", report.format_allocation_sites(16));
+    }
+    let heap = crate::utils::memory::get_process_heap_profile();
+    if heap.enabled {
+        eprintln!(
+            "  Process heap (GlobalAlloc): allocs={}, deallocs={}, live={}, peak={}, failures={}",
+            heap.allocations, heap.deallocations, heap.live_bytes, heap.peak_bytes, heap.failures
+        );
+        eprintln!(
+            "  Process heap bytes: allocated={}, deallocated={}",
+            heap.bytes_allocated, heap.bytes_deallocated
+        );
+    }
+    eprintln!(
+        "  Scope: this thread's instrumented arena/bump helpers{}; process heap when profiling allocator is installed.\n",
+        if heap.enabled { "" } else { " only" }
+    );
+}
+
+/// Print opt-in process/FD lifecycle events collected by the runtime resource tracer.
+pub fn print_resource_trace_report() {
+    let report = adesh_runtime::resource_trace::get_resource_trace_report();
+    eprintln!("\n{}", report.format());
+    eprintln!("  Scope: opt-in process/FD lifecycle events only; not a full OS resource audit.\n");
 }

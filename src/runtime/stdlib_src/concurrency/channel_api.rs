@@ -8,16 +8,21 @@
 //! - Sender is cloneable (multi-producer); Receiver is cloneable (multi-consumer)
 //! - FIFO among messages that complete send
 //! - mutex unlock of the queue establishes happens-before for the payload
+//! - dropping the last sender or receiver endpoint closes the channel (RAII `__owner`)
 
 use super::helpers::*;
 use crate::parsing::ast::Value;
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+static NEXT_CHANNEL_ID: AtomicU64 = AtomicU64::new(1);
+
 struct ChanInner {
+    id: u64,
+    kind: &'static str,
     q: Mutex<VecDeque<CrossThread>>,
     cap: Option<usize>,
     closed: AtomicBool,
@@ -27,8 +32,85 @@ struct ChanInner {
     not_full: Condvar,
 }
 
+impl ChanInner {
+    fn mark_closed(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            self.not_empty.notify_all();
+            self.not_full.notify_all();
+            adesh_runtime::resource_trace::trace_channel_close(self.id, self.kind);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EndpointRole {
+    Sender,
+    Receiver,
+}
+
+/// RAII owner for one channel endpoint. Dropping the last strong owner of a
+/// role closes the channel (matching async MPMC last-sender/last-receiver).
+struct ChannelEndpointGuard {
+    inner: Arc<ChanInner>,
+    role: EndpointRole,
+    released: AtomicBool,
+}
+
+impl ChannelEndpointGuard {
+    fn new(inner: Arc<ChanInner>, role: EndpointRole) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            role,
+            released: AtomicBool::new(false),
+        })
+    }
+
+    fn release_now(&self) -> bool {
+        if self.released.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        match self.role {
+            EndpointRole::Sender => {
+                if self.inner.senders.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    self.inner.mark_closed();
+                }
+            }
+            EndpointRole::Receiver => {
+                if self.inner.receivers.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    self.inner.mark_closed();
+                }
+            }
+        }
+        true
+    }
+}
+
+impl Drop for ChannelEndpointGuard {
+    fn drop(&mut self) {
+        let _ = self.release_now();
+    }
+}
+
+fn make_owner_token(owner: Arc<ChannelEndpointGuard>) -> Value {
+    Value::Function(crate::parsing::ast::NativeFn(Arc::new(
+        move |_env, _args| {
+            let _keep_alive = &owner;
+            Ok(Value::Null)
+        },
+    )))
+}
+
 fn make_chan(cap: Option<usize>) -> (Value, Value) {
+    let kind = if cap.is_some() {
+        "interp.bounded"
+    } else {
+        "interp.unbounded"
+    };
+    let id = NEXT_CHANNEL_ID.fetch_add(1, Ordering::Relaxed);
+    adesh_runtime::resource_trace::trace_channel_open(id, kind);
     let inner = Arc::new(ChanInner {
+        id,
+        kind,
         q: Mutex::new(VecDeque::new()),
         cap,
         closed: AtomicBool::new(false),
@@ -41,6 +123,7 @@ fn make_chan(cap: Option<usize>) -> (Value, Value) {
 }
 
 fn make_sender(inner: Arc<ChanInner>) -> Value {
+    let owner = ChannelEndpointGuard::new(inner.clone(), EndpointRole::Sender);
     let mut m = HashMap::default();
     let i = inner.clone();
     insert_fn(&mut m, "send", move |_env, args| {
@@ -62,9 +145,7 @@ fn make_sender(inner: Arc<ChanInner>) -> Value {
     });
     let i = inner.clone();
     insert_fn(&mut m, "close", move |_env, _args| {
-        i.closed.store(true, Ordering::Release);
-        i.not_empty.notify_all();
-        i.not_full.notify_all();
+        i.mark_closed();
         Ok(Value::Null)
     });
     let i = inner.clone();
@@ -72,14 +153,20 @@ fn make_sender(inner: Arc<ChanInner>) -> Value {
         Ok(Value::Bool(i.closed.load(Ordering::Acquire)))
     });
     let i = inner.clone();
+    insert_fn(&mut m, "id", move |_env, _args| {
+        Ok(Value::Number(i.id as f64))
+    });
+    let i = inner.clone();
     insert_fn(&mut m, "clone", move |_env, _args| {
         i.senders.fetch_add(1, Ordering::Relaxed);
         Ok(make_sender(i.clone()))
     });
+    m.insert("__owner".into(), make_owner_token(owner));
     with_kind(m, "Sender")
 }
 
 fn make_receiver(inner: Arc<ChanInner>) -> Value {
+    let owner = ChannelEndpointGuard::new(inner.clone(), EndpointRole::Receiver);
     let mut m = HashMap::default();
     let i = inner.clone();
     insert_fn(&mut m, "recv", move |_env, _args| recv_inner(&i, None));
@@ -97,10 +184,15 @@ fn make_receiver(inner: Arc<ChanInner>) -> Value {
         Ok(Value::Bool(i.closed.load(Ordering::Acquire)))
     });
     let i = inner.clone();
+    insert_fn(&mut m, "id", move |_env, _args| {
+        Ok(Value::Number(i.id as f64))
+    });
+    let i = inner.clone();
     insert_fn(&mut m, "clone", move |_env, _args| {
         i.receivers.fetch_add(1, Ordering::Relaxed);
         Ok(make_receiver(i.clone()))
     });
+    m.insert("__owner".into(), make_owner_token(owner));
     with_kind(m, "Receiver")
 }
 

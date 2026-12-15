@@ -532,12 +532,11 @@ fn format_fn_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lsp_types::Url;
 
     #[test]
     fn test_signature_help_nested_user_function() {
         let src = "fn add(a: i32, b: i32): i32 { return a + b; }\nfn mul(x: i32, y: i32): i32 { return x * y; }\nlet r = add(mul(1, 2), );\n";
-        let uri = Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let doc = Document::new(uri.clone(), src.to_string(), 1);
         let mut ws = WorkspaceIndex::new();
         ws.index_document(&uri, src);
@@ -556,7 +555,7 @@ mod tests {
     #[test]
     fn test_signature_help_constructor_and_method() {
         let src = "class User {\n    id: i32;\n    name: string;\n    fn rename(new_name: string, notify: bool): void {}\n}\nlet u = User(1, );\nu.rename(\"a\", );\n";
-        let uri = Url::parse("file:///user.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///user.adesh").unwrap();
         let doc = Document::new(uri.clone(), src.to_string(), 1);
         let mut ws = WorkspaceIndex::new();
         ws.index_document(&uri, src);

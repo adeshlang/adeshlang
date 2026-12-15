@@ -103,6 +103,111 @@ mod tests {
     }
 
     #[test]
+    fn owned_object_drop_emits_value_drop_builtin() {
+        use std::sync::Arc;
+
+        let mut module = HirModule::new();
+        let body = Arc::new(vec![
+            HirStmt::Let {
+                name: "o".into(),
+                ty: Some(HirType::Object),
+                init: Some(HirExpr::Literal(HirLiteral::Null)),
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Return(None),
+        ]);
+        module.functions.push(HirFunction {
+            name: "f".into(),
+            params: vec![],
+            body,
+            ret_type: Some(HirType::I32),
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        });
+
+        let lir = hir_to_lir(&module).expect("hir_to_lir");
+        let f = lir
+            .functions
+            .iter()
+            .find(|f| f.name == "f")
+            .expect("function f");
+        let has_owned_release = f.blocks.iter().any(|b| {
+            b.instructions.iter().any(|inst| match inst {
+                LirInst::CallBuiltin(_, name, _) => {
+                    name == "aot_release_handle" || name == "value_drop"
+                }
+                _ => false,
+            })
+        });
+        assert!(
+            has_owned_release,
+            "owned Object locals must lower to aot_release_handle"
+        );
+    }
+
+    #[test]
+    fn break_emits_arc_drop_for_loop_shared_local() {
+        use std::sync::Arc;
+
+        let mut module = HirModule::new();
+        let loop_body = HirStmt::Block(vec![
+            HirStmt::Let {
+                name: "s".into(),
+                ty: Some(HirType::Shared(Box::new(HirType::I32))),
+                init: Some(HirExpr::Literal(HirLiteral::Int(1))),
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Break,
+        ]);
+        let body = Arc::new(vec![HirStmt::While {
+            cond: HirExpr::Literal(HirLiteral::Bool(true)),
+            body: Box::new(loop_body),
+        }]);
+        module.functions.push(HirFunction {
+            name: "f".into(),
+            params: vec![],
+            body,
+            ret_type: Some(HirType::I32),
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        });
+
+        let lir = hir_to_lir(&module).expect("hir_to_lir");
+        let f = lir
+            .functions
+            .iter()
+            .find(|f| f.name == "f")
+            .expect("function f");
+        let has_arc_drop = f.blocks.iter().any(|b| {
+            b.instructions
+                .iter()
+                .any(|inst| matches!(inst, LirInst::ArcDrop(_)))
+        });
+        assert!(
+            has_arc_drop,
+            "break must lower ArcDrop for shared loop locals"
+        );
+    }
+
+    #[test]
     fn test_function_lir() {
         let lir = parse_to_lir("fn add(a, b) { return a + b; }").unwrap();
         assert!(lir.functions.iter().any(|f| f.name == "add"));

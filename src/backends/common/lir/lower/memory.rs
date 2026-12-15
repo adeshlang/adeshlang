@@ -17,6 +17,14 @@ pub(super) fn drop_kind_from_hir_type(hir_type: &HirType) -> DropLoweringKind {
         HirType::BorrowImmut(_) | HirType::BorrowMut(_) | HirType::Borrow(_, _) => {
             DropLoweringKind::Borrow
         }
+        HirType::Array(_, _)
+        | HirType::Dict(_, _)
+        | HirType::Set(_)
+        | HirType::Tuple(_)
+        | HirType::String
+        | HirType::Object
+        | HirType::Class(_)
+        | HirType::Instance(_) => DropLoweringKind::Owned,
         _ => DropLoweringKind::Unknown,
     }
 }
@@ -53,6 +61,7 @@ pub(super) fn emit_scope_defers(
     drop_plan: Option<&DropPlan>,
 ) -> Result<(), String> {
     let defers = ctx.defer_scopes.pop().unwrap_or_default();
+    let _ = ctx.drop_scopes.pop();
     // LIFO: iterate in reverse (last registered executes first)
     with_suppressed_exception_checks(ctx, |ctx| {
         for defer_block in defers.iter().rev() {
@@ -131,31 +140,131 @@ pub(super) fn emit_drops_for_location_except(
 ) {
     if let Some(plan) = drop_plan {
         for event in plan.events.iter().filter(|e| e.location == loc) {
+            // Ownership-transfer / bookkeeping events are not frees.
+            if matches!(
+                event.reason,
+                crate::parsing::drop_insertion::DropReason::MovedOut
+                    | crate::parsing::drop_insertion::DropReason::ClosureCapture
+            ) {
+                continue;
+            }
             if skip_var == Some(event.var.as_str()) {
                 continue;
             }
-            if let Some(val) = func.get_var(&event.var) {
+            emit_drop_for_var_path(func, ctx, &event.var);
+        }
+    }
+}
+
+fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: &str) {
+    let (lookup_name, field) = match var_path.split_once('.') {
+        Some((base, field)) => (base, Some(field)),
+        None => (var_path, None),
+    };
+    let Some(base_val) = func.get_var(lookup_name) else {
+        return;
+    };
+    let val = if let Some(field_name) = field {
+        let field_lit = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::ConstString(field_lit, field_name.to_string()),
+        );
+        let field_val = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::CallBuiltin(
+                field_val,
+                "get_field".to_string(),
+                vec![base_val, field_lit],
+            ),
+        );
+        field_val
+    } else {
+        base_val
+    };
+
+    let kind = ctx
+        .drop_kinds
+        .get(lookup_name)
+        .copied()
+        .unwrap_or(DropLoweringKind::Unknown);
+    // Field residuals of owned aggregates are themselves owned handles.
+    let kind =
+        if field.is_some() && matches!(kind, DropLoweringKind::Owned | DropLoweringKind::Unknown) {
+            DropLoweringKind::Owned
+        } else {
+            kind
+        };
+    match kind {
+        DropLoweringKind::Shared => {
+            func.push_to_block(ctx.current_block, LirInst::ArcDrop(val));
+        }
+        DropLoweringKind::Weak => {
+            func.push_to_block(ctx.current_block, LirInst::WeakDrop(val));
+        }
+        DropLoweringKind::Borrow => {
+            let tmp = func.alloc_value();
+            func.push_to_block(
+                ctx.current_block,
+                LirInst::CallBuiltin(tmp, "borrow_release".to_string(), vec![val]),
+            );
+        }
+        DropLoweringKind::Owned => {
+            let tmp = func.alloc_value();
+            func.push_to_block(
+                ctx.current_block,
+                LirInst::CallBuiltin(tmp, "aot_release_handle".to_string(), vec![val]),
+            );
+        }
+        DropLoweringKind::Unknown => {}
+    }
+}
+
+/// Emit Arc/Weak/owned drops for locals bound in scopes at or above `target_depth`.
+/// Used on call-exception edges (DropPlan locations are statement-keyed and miss
+/// mid-block call sites). Does not mutate `drop_scopes` so the normal path can
+/// still plan ScopeExit drops.
+pub(super) fn emit_live_drops_until_depth(
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    target_depth: usize,
+) {
+    let end = ctx.drop_scopes.len();
+    if target_depth >= end {
+        return;
+    }
+    for scope_idx in (target_depth..end).rev() {
+        let names = ctx.drop_scopes[scope_idx].clone();
+        for name in names.into_iter().rev() {
+            if let Some(val) = func.get_var(&name) {
                 let kind = ctx
                     .drop_kinds
-                    .get(&event.var)
+                    .get(&name)
                     .copied()
                     .unwrap_or(DropLoweringKind::Unknown);
                 match kind {
                     DropLoweringKind::Shared => {
-                        func.push_to_block(ctx.current_block, LirInst::ArcDrop(val))
+                        func.push_to_block(ctx.current_block, LirInst::ArcDrop(val));
                     }
                     DropLoweringKind::Weak => {
-                        func.push_to_block(ctx.current_block, LirInst::WeakDrop(val))
+                        func.push_to_block(ctx.current_block, LirInst::WeakDrop(val));
+                    }
+                    DropLoweringKind::Owned => {
+                        let tmp = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(tmp, "aot_release_handle".to_string(), vec![val]),
+                        );
                     }
                     DropLoweringKind::Borrow => {
-                        // Auto-release borrows at scope/drop boundaries
                         let tmp = func.alloc_value();
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::CallBuiltin(tmp, "borrow_release".to_string(), vec![val]),
                         );
                     }
-                    _ => {}
+                    DropLoweringKind::Unknown => {}
                 }
             }
         }

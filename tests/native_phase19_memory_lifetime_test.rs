@@ -584,8 +584,10 @@ fn phase19_4_lifo_drop_and_defer_order_across_exits() {
                 defer {
                     let _ok2 = __validate_ptr(a);
                 }
+                // Callee-owned Shared params: caller clones into the param, then
+                // `t2 = trace` clones again → strong refs are outer + param + t2.
                 let t2: Shared<int> = trace;
-                if adesh_rt_arc_strong_count(t2) != 2 {
+                if adesh_rt_arc_strong_count(t2) != 3 {
                     return 91;
                 }
                 return 7;

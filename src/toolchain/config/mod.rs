@@ -287,6 +287,12 @@ pub struct RuntimeConfig {
     pub debug: bool,
     /// Show memory usage statistics after execution
     pub show_memory: bool,
+    /// When `show_memory` is set, emit JSON instead of the human table.
+    pub memory_profile_json: bool,
+    /// When `show_memory` is set, attribute instrumented allocations to sites.
+    pub memory_profile_detailed: bool,
+    /// Print opt-in process/FD lifecycle events after execution (`--trace-resources`)
+    pub trace_resources: bool,
     /// Print native async runtime diagnostics after execution (`--async-stats`)
     pub async_stats: bool,
     /// Enable live native async scheduler tracing (`--async-trace`)
@@ -379,6 +385,9 @@ impl Default for RuntimeConfig {
                 || std::env::var("ADESHLANG_NO_WARNINGS").is_ok(),
             debug: false,
             show_memory: false,
+            memory_profile_json: false,
+            memory_profile_detailed: false,
+            trace_resources: false,
             async_stats: false,
             async_trace: false,
             ffi_debug: false,
@@ -439,6 +448,9 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: true,
             show_memory: false,
+            memory_profile_json: false,
+            memory_profile_detailed: false,
+            trace_resources: false,
             async_stats: false,
             async_trace: false,
             check_ownership: true, // Extra checks in dev mode
@@ -496,6 +508,9 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: false,
             show_memory: false,
+            memory_profile_json: false,
+            memory_profile_detailed: false,
+            trace_resources: false,
             async_stats: false,
             async_trace: false,
             stack_size: 128 * 1024 * 1024, // 128MB for production (increased to prevent stack overflow in debug mode)
@@ -549,6 +564,9 @@ impl RuntimeConfig {
             disable_warnings: false,
             debug: false,
             show_memory: false,
+            memory_profile_json: false,
+            memory_profile_detailed: false,
+            trace_resources: false,
             async_stats: false,
             async_trace: false,
             stack_size: 16 * 1024 * 1024, // 16MB default

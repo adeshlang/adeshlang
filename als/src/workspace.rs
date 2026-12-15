@@ -8,11 +8,11 @@
 //! - Module path resolution & relative import path calculation for auto-imports
 //! - Workspace-wide symbol search with relevance ranking
 
+use crate::uri_compat::{UriExt, Url};
 use adeshlang::parsing::ast::StmtKind;
 use adeshlang::semantics::{
     index_source_in, SemanticIndex, SymbolEntry, TypeDefinition, TypeMember,
 };
-use lsp_types::Url;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -80,7 +80,7 @@ impl WorkspaceIndex {
             .keys()
             .filter(|uri| {
                 !self.open_docs.contains(*uri)
-                    && uri.to_file_path().is_ok_and(|path| {
+                    && uri.to_file_path().is_some_and(|path| {
                         path.starts_with(root) && !self.roots.iter().any(|r| path.starts_with(r))
                     })
             })
@@ -124,7 +124,7 @@ impl WorkspaceIndex {
                     }
                     stack.push(path);
                 } else if is_adesh_path(&path) {
-                    if let Ok(uri) = Url::from_file_path(&path) {
+                    if let Some(uri) = crate::uri_compat::from_file_path(&path) {
                         if self.open_docs.contains(&uri) {
                             continue;
                         }
@@ -152,7 +152,6 @@ impl WorkspaceIndex {
         }
         let file_path = uri
             .to_file_path()
-            .ok()
             .and_then(|p| p.to_str().map(|s| s.to_string()));
         let index = index_source_in(content, file_path.as_deref());
         self.indices.insert(uri.clone(), index);
@@ -164,7 +163,7 @@ impl WorkspaceIndex {
         if self.open_docs.contains(uri) {
             return true;
         }
-        if let Ok(path) = uri.to_file_path() {
+        if let Some(path) = uri.to_file_path() {
             if let Ok(content) = std::fs::read_to_string(&path) {
                 self.index_document(uri, &content);
                 return true;
@@ -177,7 +176,7 @@ impl WorkspaceIndex {
     /// otherwise remove it from the index.
     pub fn close_document(&mut self, uri: &Url) {
         self.open_docs.remove(uri);
-        if let Ok(path) = uri.to_file_path() {
+        if let Some(path) = uri.to_file_path() {
             if path.exists() && self.roots.iter().any(|r| path.starts_with(r)) {
                 if let Ok(content) = std::fs::read_to_string(&path) {
                     self.index_document(uri, &content);
@@ -466,10 +465,10 @@ impl WorkspaceIndex {
             return None;
         }
 
-        if let Ok(base_path) = base_uri.to_file_path() {
+        if let Some(base_path) = base_uri.to_file_path() {
             if let Some(parent) = base_path.parent() {
                 if let Some(found) = try_resolve_in_dir(parent, clean) {
-                    return Url::from_file_path(found).ok();
+                    return crate::uri_compat::from_file_path(&found);
                 }
             }
         }
@@ -477,13 +476,13 @@ impl WorkspaceIndex {
         // Try workspace roots and their `src/` / `lib/` subdirectories
         for root in &self.roots {
             if let Some(found) = try_resolve_in_dir(root, clean) {
-                return Url::from_file_path(found).ok();
+                return crate::uri_compat::from_file_path(&found);
             }
             for sub in ["src", "lib", "src/stdlib"] {
                 let dir = root.join(sub);
                 if dir.is_dir() {
                     if let Some(found) = try_resolve_in_dir(&dir, clean) {
-                        return Url::from_file_path(found).ok();
+                        return crate::uri_compat::from_file_path(&found);
                     }
                 }
             }
@@ -492,7 +491,7 @@ impl WorkspaceIndex {
         // Match against already-indexed workspace documents by stem
         let wanted = clean.trim_start_matches("./").trim_end_matches(".adesh");
         for uri in self.indices.keys() {
-            if let Ok(p) = uri.to_file_path() {
+            if let Some(p) = uri.to_file_path() {
                 if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                     if stem == wanted {
                         return Some(uri.clone());
@@ -506,8 +505,8 @@ impl WorkspaceIndex {
 
     /// Compute a clean relative import specifier from `from_uri` to `to_uri` (e.g., `"./models"`).
     pub fn relative_import_path(&self, from_uri: &Url, to_uri: &Url) -> Option<String> {
-        let from_path = from_uri.to_file_path().ok()?;
-        let to_path = to_uri.to_file_path().ok()?;
+        let from_path = from_uri.to_file_path()?;
+        let to_path = to_uri.to_file_path()?;
         let from_dir = from_path.parent()?;
 
         let rel = diff_paths(&to_path, from_dir)?;

@@ -1,0 +1,48 @@
+// Phase 28 production File wrapper — RAII via fileOpen `__owner`.
+// Prefer `File.open` / `FileHandle.release`; abandoning the handle closes the FD.
+
+export class FileHandle {
+    let _raw;
+
+    FileHandle(raw) {
+        self._raw = raw;
+    }
+
+    static fn open(path, flags = 0, mode = 420) {
+        let raw = fileOpen(path, flags, mode);
+        if (raw == null) {
+            return null;
+        }
+        return new FileHandle(raw);
+    }
+
+    fn fd() {
+        if (self._raw == null) {
+            return -1;
+        }
+        return self._raw["fd"];
+    }
+
+    fn release() {
+        if (self._raw == null) {
+            return false;
+        }
+        let f = self._raw["fd"];
+        self._raw = null;
+        return fileRelease(f);
+    }
+
+    fn isOpen() {
+        return self._raw != null;
+    }
+}
+
+export class File {
+    static fn open(path, flags = 0, mode = 420) {
+        return FileHandle.open(path, flags, mode);
+    }
+
+    static fn release(fd) {
+        return fileRelease(fd);
+    }
+}

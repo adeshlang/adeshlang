@@ -114,9 +114,18 @@ fn stage21_1_tcp_client_server_ipv4_and_options_and_cancellation() {
         server_task.await.unwrap();
 
         // Test connection refused on unused/closed listener port.
+        // macOS can briefly accept/race after drop; retry until refused or deadline.
         drop(server);
-        let refused = TcpConnection::connect_addr(addr, SocketConfig::default(), None).await;
-        assert!(refused.is_err());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut refused = TcpConnection::connect_addr(addr, SocketConfig::default(), None).await;
+        while refused.is_ok() && std::time::Instant::now() < deadline {
+            sleep(Duration::from_millis(20)).await;
+            refused = TcpConnection::connect_addr(addr, SocketConfig::default(), None).await;
+        }
+        assert!(
+            refused.is_err(),
+            "expected connection refused after listener drop, got Ok"
+        );
 
         // Test cancellation during accept.
         let srv2 = Arc::new(

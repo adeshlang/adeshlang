@@ -757,9 +757,11 @@ IO & OUTPUT:
     --debug                 Enable debug output
     --profile, --time       Print profiling/timing output
     --memory, --mem         Print memory usage statistics after execution
-    --memory-report         Print instrumented arena/bump counters
-    --profile-allocations    Alias for --memory-report
-    --heap-stats            Alias for --memory-report (not process-wide)
+    --memory-report         Print instrumented arena/bump + process-heap counters
+    --memory-profile[=MODE] Alias for --memory-report; MODE=summary|json|detailed|allocations
+    --profile-allocations    Alias for --memory-report (enables heap profiling)
+    --heap-stats            Alias for --memory-report
+    --trace-resources       Print process/FD lifecycle events (opt-in ring)
     --timeout <dur>         Kill the process if it has not finished (15s, 15000ms)
     --no-warnings, --disable-warnings, --allow-warnings
                             Disable compiler/runtime warnings

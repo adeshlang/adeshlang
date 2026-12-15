@@ -2,7 +2,7 @@
 //!
 //! Manages open documents, their content, and parsed state.
 
-use lsp_types::Url;
+use crate::uri_compat::Url;
 use std::collections::HashMap;
 
 /// Represents an open document in the editor
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn test_document_lines() {
-        let uri = Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let content = "let x = 1;\nlet y = 2;\nlet z = 3;".to_string();
         let doc = Document::new(uri, content, 1);
 
@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn test_position_conversion() {
-        let uri = Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let content = "hello\nworld".to_string();
         let doc = Document::new(uri, content, 1);
 
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn test_word_at_position() {
-        let uri = Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let content = "let myVar = 42;".to_string();
         let doc = Document::new(uri, content, 1);
 
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn test_word_at_position_non_ascii_and_multibyte_delimiter() {
-        let uri = Url::parse("file:///unicode.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///unicode.adesh").unwrap();
         // Emoji is 2 UTF-16 code units (4 UTF-8 bytes); em-dash is 1 UTF-16 unit (3 UTF-8 bytes).
         let content = "let x = \"😀\" — fooBar;".to_string();
         let doc = Document::new(uri, content, 1);

@@ -18,6 +18,7 @@ struct ThreadResult {
 struct JoinOnDrop {
     handle: Mutex<Option<JoinHandle<()>>>,
     detached: AtomicBool,
+    join_traced: AtomicBool,
     result: Arc<ThreadResult>,
     id: ThreadId,
     name: Option<String>,
@@ -26,6 +27,7 @@ struct JoinOnDrop {
 impl Drop for JoinOnDrop {
     fn drop(&mut self) {
         if self.detached.load(Ordering::Acquire) {
+            self.trace_join_once("detach");
             native::unregister(self.id);
             return;
         }
@@ -48,7 +50,16 @@ impl Drop for JoinOnDrop {
                 }
             }
         }
+        self.trace_join_once("drop");
         native::unregister(self.id);
+    }
+}
+
+impl JoinOnDrop {
+    fn trace_join_once(&self, kind: &str) {
+        if !self.join_traced.swap(true, Ordering::AcqRel) {
+            adesh_runtime::resource_trace::trace_task_join(self.id.as_u64(), kind);
+        }
     }
 }
 
@@ -133,14 +144,15 @@ fn join_inner(inner: &Arc<JoinOnDrop>, timeout: Option<Duration>) -> Result<Valu
 }
 
 fn take_result(
-    _inner: &Arc<JoinOnDrop>,
+    inner: &Arc<JoinOnDrop>,
     mut guard: std::sync::MutexGuard<'_, Option<Result<CrossThread, String>>>,
 ) -> Result<Value, String> {
+    inner.trace_join_once("join");
     match guard.take() {
         Some(Ok(CrossThread(v))) => Ok(v),
         Some(Err(e)) => Ok(err_obj("error", e)),
         None => {
-            if !_inner.result.done.load(Ordering::Acquire) {
+            if !inner.result.done.load(Ordering::Acquire) {
                 Ok(err_obj("error", "thread has no result"))
             } else {
                 Ok(Value::Null)
@@ -195,9 +207,15 @@ pub fn spawn_with(func: Value, opts: SpawnOpts) -> Result<Value, String> {
         })
         .map_err(|e| format!("thread creation failed: {e}"))?;
 
+    adesh_runtime::resource_trace::trace_task_spawn(
+        id.as_u64(),
+        name.as_deref().unwrap_or("thread"),
+    );
+
     let inner = Arc::new(JoinOnDrop {
         handle: Mutex::new(Some(handle)),
         detached: AtomicBool::new(false),
+        join_traced: AtomicBool::new(false),
         result,
         id,
         name,

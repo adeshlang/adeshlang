@@ -14,10 +14,10 @@
 //! NOTE: This is foundational infrastructure, not a full borrow checker.
 //! It provides internal safety mechanisms that can be extended in the future.
 
-use std::alloc::{Layout, alloc, dealloc};
+use std::alloc::{GlobalAlloc, Layout, System, alloc, dealloc};
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::memory::policy::memory_policy;
 
@@ -801,6 +801,13 @@ impl BumpAllocator {
         )
     }
 
+    /// Sum of reserved chunk capacities (not just live payload bytes).
+    pub fn reserved_capacity(&self) -> usize {
+        self.chunks
+            .iter()
+            .fold(0usize, |acc, (_, layout)| acc.saturating_add(layout.size()))
+    }
+
     fn run_drop_entries(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
         let mut first_panic = None;
         for entry in self.drop_entries.drain(..).rev() {
@@ -1102,6 +1109,7 @@ impl<T> Shared<T> {
     /// Create a new shared value
     pub fn new(value: T) -> Self {
         assert_arc_enabled();
+        note_active_delta("shared", 1);
         Shared {
             data: Arc::new(SharedInner {
                 value,
@@ -1116,6 +1124,7 @@ impl<T> Shared<T> {
     /// Create with allocation source tag
     pub fn with_source(value: T, source: AllocSource) -> Self {
         assert_arc_enabled();
+        note_active_delta("shared", 1);
         Shared {
             data: Arc::new(SharedInner {
                 value,
@@ -1131,6 +1140,7 @@ impl<T> Shared<T> {
     #[cfg(debug_assertions)]
     pub fn with_location(value: T, location: String) -> Self {
         assert_arc_enabled();
+        note_active_delta("shared", 1);
         Shared {
             data: Arc::new(SharedInner {
                 value,
@@ -1168,6 +1178,7 @@ impl<T> Shared<T> {
     /// Create a weak reference to this value
     pub fn downgrade(&self) -> Weak<T> {
         assert_weak_enabled();
+        note_active_delta("weak", 1);
         Weak {
             data: Arc::downgrade(&self.data),
         }
@@ -1206,9 +1217,16 @@ impl<T: Clone> Shared<T> {
 impl<T> Clone for Shared<T> {
     fn clone(&self) -> Self {
         assert_arc_enabled();
+        note_active_delta("shared", 1);
         Shared {
             data: Arc::clone(&self.data),
         }
+    }
+}
+
+impl<T> Drop for Shared<T> {
+    fn drop(&mut self) {
+        note_active_delta("shared", -1);
     }
 }
 
@@ -1229,6 +1247,7 @@ pub struct Weak<T> {
 impl<T> Weak<T> {
     /// Create a new dangling weak reference
     pub fn new() -> Self {
+        note_active_delta("weak", 1);
         Weak {
             data: std::sync::Weak::new(),
         }
@@ -1237,7 +1256,10 @@ impl<T> Weak<T> {
     /// Try to upgrade to a strong reference
     pub fn upgrade(&self) -> Option<Shared<T>> {
         assert_arc_enabled();
-        self.data.upgrade().map(|data| Shared { data })
+        self.data.upgrade().map(|data| {
+            note_active_delta("shared", 1);
+            Shared { data }
+        })
     }
 
     /// Check if the value is still alive
@@ -1253,6 +1275,7 @@ impl<T> Weak<T> {
 
 impl<T> Clone for Weak<T> {
     fn clone(&self) -> Self {
+        note_active_delta("weak", 1);
         Weak {
             data: self.data.clone(),
         }
@@ -1262,6 +1285,12 @@ impl<T> Clone for Weak<T> {
 impl<T> Default for Weak<T> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl<T> Drop for Weak<T> {
+    fn drop(&mut self) {
+        note_active_delta("weak", -1);
     }
 }
 
@@ -1277,6 +1306,7 @@ pub struct Unique<T> {
 impl<T> Unique<T> {
     /// Create a new unique value
     pub fn new(value: T) -> Self {
+        note_active_delta("unique", 1);
         Unique {
             value: Box::new(value),
             ownership: OwnershipTracker::new_unique(),
@@ -1286,6 +1316,7 @@ impl<T> Unique<T> {
 
     /// Create with allocation source
     pub fn with_source(value: T, source: AllocSource) -> Self {
+        note_active_delta("unique", 1);
         Unique {
             value: Box::new(value),
             ownership: OwnershipTracker::new_unique(),
@@ -1313,6 +1344,7 @@ impl<T> Unique<T> {
     pub fn into_inner(self) -> T {
         // Use ManuallyDrop to prevent Drop from running (which would poison the value)
         use std::mem::ManuallyDrop;
+        note_active_delta("unique", -1);
         let this = ManuallyDrop::new(self);
         // SAFETY: We're consuming self and only reading the value once.
         // ManuallyDrop ensures our Drop impl doesn't run.
@@ -1359,6 +1391,7 @@ impl<T> std::ops::DerefMut for Unique<T> {
 
 impl<T> Drop for Unique<T> {
     fn drop(&mut self) {
+        note_active_delta("unique", -1);
         // Poison in debug mode
         #[cfg(debug_assertions)]
         self.ownership.poison();
@@ -1368,6 +1401,37 @@ impl<T> Drop for Unique<T> {
 // ============================================
 // MEMORY REPORTING (--memory mode)
 // ============================================
+
+/// Optional source attribution for instrumented allocations (detailed profile only).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct AllocationSite {
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub function: Option<String>,
+    pub category: Option<String>,
+}
+
+impl AllocationSite {
+    pub fn label(&self) -> String {
+        let file = self.file.as_deref().unwrap_or("<unknown>");
+        let line = self
+            .line
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into());
+        let func = self.function.as_deref().unwrap_or("<fn>");
+        let cat = self.category.as_deref().unwrap_or("heap");
+        format!("{file}:{line} {func} [{cat}]")
+    }
+}
+
+/// Aggregated allocation-site counters (detailed profiling).
+#[derive(Debug, Clone, Default)]
+pub struct AllocationSiteStats {
+    pub site: AllocationSite,
+    pub count: usize,
+    pub bytes: usize,
+}
 
 /// Memory statistics for reporting
 #[derive(Debug, Clone, Default)]
@@ -1404,6 +1468,15 @@ pub struct MemoryReport {
     pub failed_allocations: usize,
     /// Allocation breakdown by source
     pub by_source: std::collections::HashMap<String, (usize, usize)>, // source -> (count, bytes)
+    /// Estimated bump-allocator internal fragmentation in basis points
+    /// (`unused_capacity * 10000 / reserved_capacity`). None/0 when unknown.
+    pub bump_fragmentation_bp: usize,
+    /// Reserved bump capacity observed while reporting is enabled
+    pub bump_reserved_bytes: usize,
+    /// Live bump payload bytes observed while reporting is enabled
+    pub bump_live_bytes: usize,
+    /// Top allocation sites when detailed profiling is enabled (by bytes desc).
+    pub allocation_sites: Vec<AllocationSiteStats>,
 }
 
 impl MemoryReport {
@@ -1469,6 +1542,46 @@ impl MemoryReport {
         entry.1 = entry.1.saturating_add(bytes);
     }
 
+    /// Record an attributed allocation site (no-op unless detailed profiling is on).
+    pub fn record_allocation_site(&mut self, mut site: AllocationSite, bytes: usize) {
+        if site.category.is_none() {
+            site.category = Some("heap".into());
+        }
+        if let Some(existing) = self.allocation_sites.iter_mut().find(|s| s.site == site) {
+            existing.count = existing.count.saturating_add(1);
+            existing.bytes = existing.bytes.saturating_add(bytes);
+        } else if self.allocation_sites.len() < 256 {
+            self.allocation_sites.push(AllocationSiteStats {
+                site,
+                count: 1,
+                bytes,
+            });
+        }
+        self.allocation_sites
+            .sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
+        if self.allocation_sites.len() > 64 {
+            self.allocation_sites.truncate(64);
+        }
+    }
+
+    /// Human-readable top allocation sites (empty when detailed profiling is off).
+    pub fn format_allocation_sites(&self, limit: usize) -> String {
+        if self.allocation_sites.is_empty() {
+            return "  (no allocation-site data; enable --memory-profile=detailed)\n".into();
+        }
+        let mut out = String::from("Top allocation sites:\n");
+        for (i, s) in self.allocation_sites.iter().take(limit).enumerate() {
+            out.push_str(&format!(
+                "  {}. {} — {} allocs, {} bytes\n",
+                i + 1,
+                s.site.label(),
+                s.count,
+                format_bytes(s.bytes)
+            ));
+        }
+        out
+    }
+
     /// Get total allocations
     pub fn total_allocations(&self) -> usize {
         self.heap_allocations
@@ -1502,6 +1615,7 @@ impl MemoryReport {
              ├─ Current: {} bytes\n\
              ├─ Deallocations: {} heap, {} arena resets, {} bump resets\n\
              ├─ Failed allocations: {}\n\
+             ├─ Bump fragmentation (estimate): {} bp (live {} / reserved {})\n\
              └─ Smart Pointers: {} shared, {} unique, {} weak",
             self.heap_allocations,
             format_bytes(self.heap_bytes),
@@ -1517,11 +1631,168 @@ impl MemoryReport {
             self.arena_deallocations,
             self.bump_deallocations,
             self.failed_allocations,
+            self.bump_fragmentation_bp,
+            format_bytes(self.bump_live_bytes),
+            format_bytes(self.bump_reserved_bytes),
             self.active_shared,
             self.active_unique,
             self.active_weak
         )
     }
+
+    /// Machine-readable JSON for `--memory-profile=json` / tooling.
+    /// Distinguishes live tracked bytes from bump reserved capacity.
+    pub fn to_json(&self) -> String {
+        let mut sources = String::from("{");
+        let mut first = true;
+        for (name, (count, bytes)) in &self.by_source {
+            if !first {
+                sources.push(',');
+            }
+            first = false;
+            sources.push_str(&format!(
+                "\"{}\":{{\"count\":{},\"bytes\":{}}}",
+                name.replace('"', "\\\""),
+                count,
+                bytes
+            ));
+        }
+        sources.push('}');
+        format!(
+            "{{\
+\"heap_allocations\":{},\
+\"heap_deallocations\":{},\
+\"heap_bytes\":{},\
+\"arena_allocations\":{},\
+\"arena_deallocations\":{},\
+\"arena_bytes\":{},\
+\"bump_allocations\":{},\
+\"bump_deallocations\":{},\
+\"bump_bytes\":{},\
+\"total_allocations\":{},\
+\"total_deallocations\":{},\
+\"current_live_bytes\":{},\
+\"peak_live_bytes\":{},\
+\"tracked_allocated_bytes\":{},\
+\"failed_allocations\":{},\
+\"bump_fragmentation_bp\":{},\
+\"bump_live_bytes\":{},\
+\"bump_reserved_bytes\":{},\
+\"active_shared\":{},\
+\"active_unique\":{},\
+\"active_weak\":{},\
+\"by_source\":{},\
+\"allocation_sites\":{}\
+}}",
+            self.heap_allocations,
+            self.heap_deallocations,
+            self.heap_bytes,
+            self.arena_allocations,
+            self.arena_deallocations,
+            self.arena_bytes,
+            self.bump_allocations,
+            self.bump_deallocations,
+            self.bump_bytes,
+            self.total_allocations(),
+            self.total_deallocations(),
+            self.current_bytes,
+            self.peak_bytes,
+            self.total_bytes(),
+            self.failed_allocations,
+            self.bump_fragmentation_bp,
+            self.bump_live_bytes,
+            self.bump_reserved_bytes,
+            self.active_shared,
+            self.active_unique,
+            self.active_weak,
+            sources,
+            self.allocation_sites_json()
+        )
+    }
+
+    fn allocation_sites_json(&self) -> String {
+        let mut out = String::from("[");
+        for (i, s) in self.allocation_sites.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"label\":{},\"count\":{},\"bytes\":{},\"file\":{},\"line\":{},\"function\":{},\"category\":{}}}",
+                json_str(&s.site.label()),
+                s.count,
+                s.bytes,
+                json_opt_str(s.site.file.as_deref()),
+                s.site
+                    .line
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "null".into()),
+                json_opt_str(s.site.function.as_deref()),
+                json_opt_str(s.site.category.as_deref()),
+            ));
+        }
+        out.push(']');
+        out
+    }
+}
+
+fn json_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn json_opt_str(s: Option<&str>) -> String {
+    match s {
+        Some(v) => json_str(v),
+        None => "null".into(),
+    }
+}
+
+impl MemoryReport {
+    fn adjust_active(slot: &mut usize, delta: isize) {
+        if delta >= 0 {
+            *slot = slot.saturating_add(delta as usize);
+        } else {
+            *slot = slot.saturating_sub((-delta) as usize);
+        }
+    }
+}
+
+fn note_active_delta(kind: &str, delta: isize) {
+    if !memory_reporting_enabled() {
+        return;
+    }
+    THREAD_MEMORY_REPORT.with(|report| {
+        let mut report = report.borrow_mut();
+        match kind {
+            "shared" => MemoryReport::adjust_active(&mut report.active_shared, delta),
+            "unique" => MemoryReport::adjust_active(&mut report.active_unique, delta),
+            "weak" => MemoryReport::adjust_active(&mut report.active_weak, delta),
+            _ => {}
+        }
+    });
+}
+
+/// Refresh bump fragmentation estimate from the thread-local bump allocator.
+pub fn refresh_bump_fragmentation_estimate() {
+    if !memory_reporting_enabled() {
+        return;
+    }
+    let (live, reserved) = THREAD_BUMP.with(|bump| {
+        let bump = bump.borrow();
+        let (live, _, _) = bump.stats();
+        let reserved = bump.reserved_capacity();
+        (live, reserved)
+    });
+    THREAD_MEMORY_REPORT.with(|report| {
+        let mut report = report.borrow_mut();
+        report.bump_live_bytes = live;
+        report.bump_reserved_bytes = reserved;
+        report.bump_fragmentation_bp = if reserved == 0 {
+            0
+        } else {
+            let unused = reserved.saturating_sub(live);
+            (unused.saturating_mul(10_000)) / reserved
+        };
+    });
 }
 
 /// Format bytes in human-readable form
@@ -1553,6 +1824,13 @@ thread_local! {
 
     /// Disabled by default; only a TLS flag check remains on the fast path.
     static MEMORY_REPORTING_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// Detailed allocation-site attribution (off by default; non-zero overhead).
+    static ALLOCATION_SITE_PROFILING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// Current allocation site tag for instrumented helpers (detailed mode).
+    static CURRENT_ALLOCATION_SITE: std::cell::RefCell<Option<AllocationSite>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Allocate in thread-local arena
@@ -1617,6 +1895,7 @@ pub fn bump_reset() {
 
 /// Get thread-local memory report
 pub fn get_memory_report() -> MemoryReport {
+    refresh_bump_fragmentation_estimate();
     THREAD_MEMORY_REPORT.with(|report| report.borrow().clone())
 }
 
@@ -1630,9 +1909,167 @@ fn memory_reporting_enabled() -> bool {
     MEMORY_REPORTING_ENABLED.with(std::cell::Cell::get)
 }
 
+/// Enable or disable allocation-site attribution (implies memory reporting).
+pub fn set_allocation_site_profiling(enabled: bool) {
+    ALLOCATION_SITE_PROFILING.with(|state| state.set(enabled));
+    if enabled {
+        set_memory_reporting_enabled(true);
+    }
+}
+
+pub fn allocation_site_profiling_enabled() -> bool {
+    ALLOCATION_SITE_PROFILING.with(std::cell::Cell::get)
+}
+
+/// Tag subsequent instrumented allocations on this thread with a source site.
+pub fn set_current_allocation_site(site: Option<AllocationSite>) {
+    CURRENT_ALLOCATION_SITE.with(|slot| *slot.borrow_mut() = site);
+}
+
+/// Run `f` with a temporary allocation-site tag.
+pub fn with_allocation_site<R>(site: AllocationSite, f: impl FnOnce() -> R) -> R {
+    let prev = CURRENT_ALLOCATION_SITE.with(|slot| slot.borrow().clone());
+    set_current_allocation_site(Some(site));
+    let result = f();
+    set_current_allocation_site(prev);
+    result
+}
+
 /// Clear this thread's accumulated memory report.
 pub fn reset_memory_report() {
     THREAD_MEMORY_REPORT.with(|report| *report.borrow_mut() = MemoryReport::new());
+    reset_process_heap_profile();
+}
+
+// ============================================
+// PROCESS-WIDE HEAP PROFILING (opt-in)
+// ============================================
+
+static HEAP_PROFILING_ENABLED: AtomicBool = AtomicBool::new(false);
+static HEAP_ALLOCS: AtomicU64 = AtomicU64::new(0);
+static HEAP_DEALLOCS: AtomicU64 = AtomicU64::new(0);
+static HEAP_BYTES_ALLOCATED: AtomicU64 = AtomicU64::new(0);
+static HEAP_BYTES_DEALLOCATED: AtomicU64 = AtomicU64::new(0);
+static HEAP_LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
+static HEAP_PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
+static HEAP_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Enable or disable process-wide GlobalAlloc interception counters.
+pub fn set_heap_profiling_enabled(enabled: bool) {
+    HEAP_PROFILING_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether the process-wide heap profiler is enabled.
+pub fn heap_profiling_enabled() -> bool {
+    HEAP_PROFILING_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Reset process-wide heap profiler counters.
+pub fn reset_process_heap_profile() {
+    HEAP_ALLOCS.store(0, Ordering::Relaxed);
+    HEAP_DEALLOCS.store(0, Ordering::Relaxed);
+    HEAP_BYTES_ALLOCATED.store(0, Ordering::Relaxed);
+    HEAP_BYTES_DEALLOCATED.store(0, Ordering::Relaxed);
+    HEAP_LIVE_BYTES.store(0, Ordering::Relaxed);
+    HEAP_PEAK_BYTES.store(0, Ordering::Relaxed);
+    HEAP_FAILURES.store(0, Ordering::Relaxed);
+}
+
+/// Snapshot of process-wide heap profiler counters.
+#[derive(Debug, Clone, Default)]
+pub struct ProcessHeapProfile {
+    pub enabled: bool,
+    pub allocations: u64,
+    pub deallocations: u64,
+    pub bytes_allocated: u64,
+    pub bytes_deallocated: u64,
+    pub live_bytes: u64,
+    pub peak_bytes: u64,
+    pub failures: u64,
+}
+
+/// Read process-wide heap profiler counters.
+pub fn get_process_heap_profile() -> ProcessHeapProfile {
+    ProcessHeapProfile {
+        enabled: heap_profiling_enabled(),
+        allocations: HEAP_ALLOCS.load(Ordering::Relaxed),
+        deallocations: HEAP_DEALLOCS.load(Ordering::Relaxed),
+        bytes_allocated: HEAP_BYTES_ALLOCATED.load(Ordering::Relaxed),
+        bytes_deallocated: HEAP_BYTES_DEALLOCATED.load(Ordering::Relaxed),
+        live_bytes: HEAP_LIVE_BYTES.load(Ordering::Relaxed),
+        peak_bytes: HEAP_PEAK_BYTES.load(Ordering::Relaxed),
+        failures: HEAP_FAILURES.load(Ordering::Relaxed),
+    }
+}
+
+fn note_global_alloc(bytes: usize) {
+    if !heap_profiling_enabled() {
+        return;
+    }
+    HEAP_ALLOCS.fetch_add(1, Ordering::Relaxed);
+    HEAP_BYTES_ALLOCATED.fetch_add(bytes as u64, Ordering::Relaxed);
+    let live = HEAP_LIVE_BYTES.fetch_add(bytes as u64, Ordering::Relaxed) + bytes as u64;
+    HEAP_PEAK_BYTES.fetch_max(live, Ordering::Relaxed);
+}
+
+fn note_global_dealloc(bytes: usize) {
+    if !heap_profiling_enabled() {
+        return;
+    }
+    HEAP_DEALLOCS.fetch_add(1, Ordering::Relaxed);
+    HEAP_BYTES_DEALLOCATED.fetch_add(bytes as u64, Ordering::Relaxed);
+    let _ = HEAP_LIVE_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(bytes as u64))
+    });
+}
+
+fn note_global_failure() {
+    if heap_profiling_enabled() {
+        HEAP_FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Opt-in `GlobalAlloc` wrapper around the system allocator that feeds
+/// [`get_process_heap_profile`]. Install from the `adesh` binary with
+/// `#[global_allocator]` when the `mimalloc` feature is not selected.
+pub struct ProfilingAllocator;
+
+unsafe impl GlobalAlloc for ProfilingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc(layout) };
+        if ptr.is_null() {
+            note_global_failure();
+        } else {
+            note_global_alloc(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if ptr.is_null() {
+            note_global_failure();
+        } else {
+            note_global_alloc(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        note_global_dealloc(layout.size());
+        unsafe { System.dealloc(ptr, layout) };
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+        if new_ptr.is_null() {
+            note_global_failure();
+        } else {
+            note_global_dealloc(layout.size());
+            note_global_alloc(new_size);
+        }
+        new_ptr
+    }
 }
 
 /// Record allocation in thread-local memory report
@@ -1647,6 +2084,25 @@ pub fn record_alloc(source: AllocSource, bytes: usize) {
             // since stack allocations don't go through the allocator and
             // unknown allocations represent legacy/untracked paths
             AllocSource::Stack | AllocSource::Unknown => {}
+        }
+        if allocation_site_profiling_enabled()
+            && !matches!(source, AllocSource::Stack | AllocSource::Unknown)
+        {
+            let mut site = CURRENT_ALLOCATION_SITE
+                .with(|slot| slot.borrow().clone())
+                .unwrap_or_default();
+            if site.category.is_none() {
+                site.category = Some(
+                    match source {
+                        AllocSource::Heap => "heap",
+                        AllocSource::Arena => "arena",
+                        AllocSource::Bump => "bump",
+                        AllocSource::Stack | AllocSource::Unknown => "unknown",
+                    }
+                    .into(),
+                );
+            }
+            report.record_allocation_site(site, bytes);
         }
     });
 }

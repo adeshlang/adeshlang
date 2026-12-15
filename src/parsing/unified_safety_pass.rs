@@ -318,7 +318,7 @@ impl UnifiedSafetyPass {
             Err(ownership_errors) => {
                 for err in ownership_errors {
                     errors.push(SafetyError::Ownership {
-                        code: "E0382".to_string(),
+                        code: "MEM-E001".to_string(),
                         message: err.message(),
                         location: "ownership analysis".to_string(),
                     });
@@ -332,7 +332,7 @@ impl UnifiedSafetyPass {
             Err(move_errors) => {
                 for err in move_errors {
                     errors.push(SafetyError::Ownership {
-                        code: "E0382".to_string(),
+                        code: "MEM-E001".to_string(),
                         message: err.message(),
                         location: "move semantics".to_string(),
                     });

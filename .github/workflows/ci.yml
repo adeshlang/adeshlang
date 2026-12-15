@@ -4,6 +4,13 @@ name: CI
 # ecosystem crate builds + cargo-audit. The full desktop / foreign / musl /
 # checks / archives matrix stays on-demand — it is too expensive for every PR.
 # Tagged/release builds are covered by the separate release workflow.
+#
+# Caching: `.github/workflows/ci-cache.yml` (CI Cache Prime) is the durable
+# *writer* for `ubuntu-pr-gate`. Light/Workspace restore that cache with
+# `save-if: false` so cancel-in-progress cannot burn a full rebuild + failed
+# save on every PR push. Do NOT use Swatinem `lookup-only: true` here —
+# that flag is forwarded to actions/cache as lookupOnly and *skips download*,
+# so gates would report a hit while still cold-compiling from scratch.
 on:
   workflow_dispatch:
   pull_request:
@@ -62,19 +69,17 @@ jobs:
           echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
-      # Shared with workspace-gate + ci-cache.yml prime so PR re-runs stay warm.
-      # Prefer completing `CI Cache Prime` on the PR branch before relying on a
-      # warm Light/Workspace run; cancel-in-progress on this workflow can skip
-      # the rust-cache save if a newer push lands mid-job.
+      # Restore-only: durable saves come from `.github/workflows/ci-cache.yml`
+      # (CI Cache Prime). `save-if: false` still downloads/extracts the cache;
+      # `lookup-only: true` would skip download and cold-compile every run.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
         with:
           prefix-key: ${{ env.RUST_CACHE_PREFIX }}
           shared-key: ubuntu-pr-gate
           cache-all-crates: "true"
-          cache-on-failure: "true"
           cache-targets: "true"
-          save-if: "true"
+          save-if: "false"
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -93,54 +98,8 @@ jobs:
       - name: Host smoke (Phase 7 conformance corpus)
         run: cargo test --test native_phase7_conformance_corpus_test -- --nocapture --test-threads=1
 
-      # Phase 18 slice 0: source `extern "C"` → libc puts on the Linux host.
-      - name: Host smoke (Phase 18 source extern C)
-        run: cargo test --test native_phase18_source_extern_c_test -- --nocapture --test-threads=1
-
-      # Phase 18 TLS / atomics Linux host smoke (Win/macOS cases SKIP here).
-      - name: Host smoke (Phase 18 source TLS + atomics)
-        run: |
-          cargo test --test native_phase18_source_tls_test -- --nocapture --test-threads=1
-          cargo test --test native_phase18_source_atomic_test -- --nocapture --test-threads=1
-
-      # Phase 19: ELF unwinding, lifetime safety, and Win64 SEH structural checks.
-      - name: Host smoke (Phase 19 unwind & lifetime)
-        run: |
-          cargo test --test native_phase19_memory_lifetime_test -- --nocapture --test-threads=1
-          cargo test --test native_phase19_win64_seh_test -- --nocapture --test-threads=1
-
-      # Phase 20: Native async runtime, coroutine lowering, NJIT/AOT/WASM parity & diagnostics, and CLI CFG E0502 regressions.
-      # Per-suite wall clocks prevent a hung test from burning the whole Light job (CANCELLED ≠ PASS).
-      - name: Host smoke (Phase 20 async E2E, parity & CLI exception CFG)
-        run: |
-          timeout 25m cargo test --test phase20_async_e2e_test -- --nocapture --test-threads=1
-          timeout 15m cargo test --test phase20_backend_parity_test -- --nocapture --test-threads=1
-          timeout 10m cargo test --test cli_exception_cfg_regression_test -- --nocapture --test-threads=1
-
-      # Phase 21: Production networking runtime, backend parity (Interpreter/NJIT/AOT/WASM), and verified examples.
-      - name: Host smoke (Phase 21 networking runtime & backend parity)
-        run: |
-          timeout 20m cargo test -p adesh-runtime --test phase21_foundation_tests --test phase21_web_protocols_tests --test phase21_benchmarks_test -- --nocapture --test-threads=1
-          timeout 15m cargo test --test phase21_backend_parity_test -- --nocapture --test-threads=1
-
-      # Phase 21.x: Browser host Fetch/WebSocket bridge + WASI/WASM diagnostics.
-      # CANCELLED/SKIPPED must never be treated as PASS in certification reports.
-      - name: Host smoke (Phase 21.x WASM/WASI host bridge)
-        run: |
-          timeout 5m cargo test -p adesh-runtime --lib target_caps -- --nocapture
-          timeout 10m cargo build --bin adesh
-          # Install JS deps before Rust host tests (host_selftest imports `ws`).
-          cd examples/phase-21x-wasm
-          npm ci
-          npx playwright install --with-deps chromium firefox webkit
-          cd ../..
-          timeout 15m cargo test --test phase21x_wasm_host_test -- --nocapture --test-threads=1
-          timeout 10m cargo test --test phase21x_component_test --test phase22_wit_canonical_abi_test --test phase22_differential_parity_test --test phase23_wasi_platform_test --test phase23_component_interop_test -- --nocapture --test-threads=1
-          cd examples/phase-21x-wasm
-          timeout 10m npm test
-          timeout 5m node host/failure_injection_test.mjs
-          timeout 10m node host/certify_examples.mjs
-          timeout 5m node browser/playwright_cross_browser.mjs
+      # Heavier Phase 18–23 host smokes live in Workspace checks to avoid
+      # compiling/running the same suites twice on every PR push.
 
       - name: Display sccache stats
         if: always()
@@ -175,16 +134,15 @@ jobs:
           echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
-      # Shared with light-gate + ci-cache.yml (same host / lockfile / crates).
+      # Restore-only — see Light checks / ci-cache.yml comments.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
         with:
           prefix-key: ${{ env.RUST_CACHE_PREFIX }}
           shared-key: ubuntu-pr-gate
           cache-all-crates: "true"
-          cache-on-failure: "true"
           cache-targets: "true"
-          save-if: "true"
+          save-if: "false"
 
       - name: Workspace compile
         run: cargo check --workspace
@@ -274,7 +232,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cargo/advisory-db
-          key: advisory-db-${{ runner.os }}-${{ github.run_id }}
+          key: advisory-db-${{ runner.os }}-v1
           restore-keys: |
             advisory-db-${{ runner.os }}-
 

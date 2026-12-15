@@ -72,11 +72,10 @@ pub fn format_range(doc: &Document, _range: Range) -> Vec<TextEdit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lsp_types::Url;
 
     #[test]
     fn test_format_document() {
-        let uri = Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let doc = Document::new(uri, "let x=1;".to_string(), 1);
 
         let edits = format_document(&doc);
@@ -86,7 +85,7 @@ mod tests {
 
     #[test]
     fn test_format_already_formatted() {
-        let uri = Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let doc = Document::new(uri, "let x = 1;\n".to_string(), 1);
 
         let edits = format_document(&doc);
@@ -95,7 +94,7 @@ mod tests {
 
     #[test]
     fn test_format_syntax_error() {
-        let uri = Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let doc = Document::new(uri, "let x = ".to_string(), 1);
 
         let edits = format_document(&doc);
@@ -104,7 +103,7 @@ mod tests {
 
     #[test]
     fn test_format_respects_indent_config() {
-        let uri = Url::parse("file:///test.adesh").unwrap();
+        let uri = crate::uri_compat::parse("file:///test.adesh").unwrap();
         let doc = Document::new(uri, "fn f() {\nlet x = 1;\n}\n".to_string(), 1);
         let mut cfg = AlsConfig::default();
         cfg.format.indent_size = 2;
