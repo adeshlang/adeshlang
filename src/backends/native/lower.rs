@@ -304,6 +304,12 @@ pub struct FunctionLoweringContext<'a> {
     pub defer_stack: Vec<HirStmt>,
     pub defer_ids: Vec<u64>,
     pub next_defer_id: u64,
+    /// Depth of in-progress `emit_defers_since` / `run_defers_down_to`. While
+    /// non-zero, Block post-stmt cooperative exception checks are suppressed:
+    /// defer bodies often run after `aot_throw_exception` already set the
+    /// flag, and a nested check would re-emit the same pending defers
+    /// (Darwin / Adesh NJIT `NNT2T1CM` double-inner-defer).
+    pub emitting_defers: usize,
     pub in_catch_depth: usize,
     pub in_eh_landing_pad: bool,
     pub eh_landing_pad_jobs: Vec<EhLandingPadJob>,
@@ -2691,6 +2697,7 @@ impl<'a> FunctionLoweringContext<'a> {
             defer_stack: Vec::new(),
             defer_ids: Vec::new(),
             next_defer_id: 1,
+            emitting_defers: 0,
             in_catch_depth: 0,
             in_eh_landing_pad: false,
             eh_landing_pad_jobs: Vec::new(),
@@ -2772,6 +2779,7 @@ impl<'a> FunctionLoweringContext<'a> {
             defer_stack: Vec::new(),
             defer_ids: Vec::new(),
             next_defer_id: 1,
+            emitting_defers: 0,
             in_catch_depth: 0,
             in_eh_landing_pad: false,
             eh_landing_pad_jobs: Vec::new(),
@@ -3490,11 +3498,13 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Run (and drain) defers registered above `mark` (a previously captured
     /// `defer_stack.len()`), innermost first. Used at block/loop exits.
     pub fn run_defers_down_to(&mut self, mark: usize) {
+        self.emitting_defers += 1;
         while self.defer_stack.len() > mark {
             let stmt = self.defer_stack.pop().expect("defer mark invariant");
             let _ = self.defer_ids.pop();
             self.lower_statement(&stmt);
         }
+        self.emitting_defers = self.emitting_defers.saturating_sub(1);
     }
 
     /// Emit pending defers above `mark` without draining the compile-time
@@ -3509,9 +3519,11 @@ impl<'a> FunctionLoweringContext<'a> {
             .rev()
             .cloned()
             .collect();
+        self.emitting_defers += 1;
         for stmt in pending {
             self.lower_statement(&stmt);
         }
+        self.emitting_defers = self.emitting_defers.saturating_sub(1);
     }
 
     /// Drop compile-time defer entries above `mark` without emitting them.
@@ -6175,6 +6187,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// that unwinds defers/tracked scopes and jumps straight to the active catch block
     /// so statements following a throwing call are not executed.
     fn emit_try_exception_check(&mut self) {
+        if self.emitting_defers > 0 {
+            return;
+        }
         let Some(try_ctx) = self.try_stack.last().cloned() else {
             return;
         };
@@ -9754,6 +9769,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     // Skip when the statement already terminated (throw/return):
                     // a follow-up check would re-emit drained or still-pending defers.
                     if in_try
+                        && self.emitting_defers == 0
                         && !self.block_is_terminated()
                         && !matches!(
                             s,
