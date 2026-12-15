@@ -532,7 +532,6 @@ fn format_fn_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uri_compat::Url;
 
     #[test]
     fn test_signature_help_nested_user_function() {

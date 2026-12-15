@@ -181,12 +181,12 @@ impl AdeshLanguageServer {
                     serde_json::from_value::<DidChangeWorkspaceFoldersParams>(notif.params)
                 {
                     for folder in params.event.removed {
-                        if let Ok(path) = folder.uri.to_file_path() {
+                        if let Some(path) = folder.uri.to_file_path() {
                             self.workspace.remove_workspace_root(&path);
                         }
                     }
                     for folder in params.event.added {
-                        if let Ok(path) = folder.uri.to_file_path() {
+                        if let Some(path) = folder.uri.to_file_path() {
                             self.workspace.add_workspace_root(path);
                         }
                     }
@@ -206,14 +206,14 @@ impl AdeshLanguageServer {
         }
         if let Some(folders) = &params.workspace_folders {
             for folder in folders {
-                if let Ok(path) = folder.uri.to_file_path() {
+                if let Some(path) = folder.uri.to_file_path() {
                     self.workspace.add_workspace_root(path);
                 }
             }
         } else {
             #[allow(deprecated)]
             if let Some(uri) = &params.root_uri {
-                if let Ok(path) = uri.to_file_path() {
+                if let Some(path) = uri.to_file_path() {
                     self.workspace.add_workspace_root(path);
                 }
             }

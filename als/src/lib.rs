@@ -1,6 +1,7 @@
 //! Adesh Language Server (ALS)
 //!
 //! A high-performance Language Server Protocol implementation for the Adesh programming language.
+#![allow(clippy::mutable_key_type)] // lsp-types 0.97 `Uri` is the document-key type in WorkspaceEdit/maps
 //! Uses the shared semantic engine from the compiler crate for type-aware IDE features.
 //!
 //! ## Features

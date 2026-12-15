@@ -72,7 +72,6 @@ pub fn format_range(doc: &Document, _range: Range) -> Vec<TextEdit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uri_compat::Url;
 
     #[test]
     fn test_format_document() {

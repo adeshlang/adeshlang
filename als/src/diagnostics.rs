@@ -56,7 +56,6 @@ pub fn compute_diagnostics_semantic_with_config(
     let file_path = doc
         .uri
         .to_file_path()
-        .ok()
         .and_then(|p| p.to_str().map(|s| s.to_string()));
     if let Err(type_error) = check_module_in(&doc.content, file_path.as_deref()) {
         let mut diag = error_to_diagnostic_semantic(&type_error, doc);
@@ -1457,7 +1456,6 @@ pub enum BorrowErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uri_compat::Url;
 
     fn run_diags(src: &str, cfg: AlsConfig) -> Vec<Diagnostic> {
         let uri = crate::uri_compat::parse("file:///diag_test.adesh").unwrap();

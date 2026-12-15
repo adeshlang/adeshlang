@@ -12,12 +12,12 @@ pub fn parse(s: &str) -> Result<Url, String> {
     Url::from_str(s).map_err(|e| e.to_string())
 }
 
-pub fn from_file_path(path: &Path) -> Result<Url, ()> {
-    path_to_url(path).ok_or(())
+pub fn from_file_path(path: &Path) -> Option<Url> {
+    path_to_url(path)
 }
 
-pub fn from_directory_path(path: &Path) -> Result<Url, ()> {
-    path_to_url(path).ok_or(())
+pub fn from_directory_path(path: &Path) -> Option<Url> {
+    path_to_url(path)
 }
 
 pub fn path_to_url(path: &Path) -> Option<Url> {
@@ -31,18 +31,17 @@ pub fn path_to_url(path: &Path) -> Option<Url> {
     Url::from_str(&s).ok()
 }
 
-pub fn to_file_path(uri: &Url) -> Result<PathBuf, ()> {
+pub fn to_file_path(uri: &Url) -> Option<PathBuf> {
     let s = uri.as_str();
-    let rest = s.strip_prefix("file://").ok_or(())?;
+    let rest = s.strip_prefix("file://")?;
     let path = if rest.starts_with('/') {
         rest
-    } else if let Some(idx) = rest.find('/') {
-        &rest[idx..]
     } else {
-        return Err(());
+        let idx = rest.find('/')?;
+        &rest[idx..]
     };
     // Percent-decoding is intentionally minimal; ALS workspace paths are local ASCII.
-    Ok(PathBuf::from(path))
+    Some(PathBuf::from(path))
 }
 
 pub fn path_str(uri: &Url) -> &str {
@@ -61,11 +60,11 @@ pub fn authority_str(uri: &Url) -> String {
 
 /// Extension methods mirroring the old `lsp_types::Url` helpers.
 pub trait UriExt {
-    fn to_file_path(&self) -> Result<PathBuf, ()>;
+    fn to_file_path(&self) -> Option<PathBuf>;
 }
 
 impl UriExt for lsp_types::Uri {
-    fn to_file_path(&self) -> Result<PathBuf, ()> {
+    fn to_file_path(&self) -> Option<PathBuf> {
         to_file_path(self)
     }
 }
