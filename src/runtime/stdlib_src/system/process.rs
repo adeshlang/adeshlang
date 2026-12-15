@@ -144,7 +144,9 @@ impl ProcessOwnerGuard {
 
 impl Drop for ProcessOwnerGuard {
     fn drop(&mut self) {
-        let _ = self.release_now();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.release_now();
+        }));
     }
 }
 

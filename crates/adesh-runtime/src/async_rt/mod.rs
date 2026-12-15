@@ -47,7 +47,9 @@ pub use io::{
     MAX_IO_BUFFER_LEN, RawIoHandle, global_io_reactor,
 };
 pub use net::{AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket};
-pub use scope::{AsyncCancellationToken, AsyncTaskScope, ScopeError, global_task_scope};
+pub use scope::{
+    AsyncCancellationToken, AsyncTaskScope, CancelTokenGuard, ScopeError, global_task_scope,
+};
 pub use sync::{
     AcquireError, AsyncBarrier, AsyncMutex, AsyncMutexGuard, AsyncNotify, AsyncOnceCell,
     AsyncRwLock, AsyncRwLockReadGuard, AsyncRwLockWriteGuard, AsyncSemaphore, SemaphorePermit,

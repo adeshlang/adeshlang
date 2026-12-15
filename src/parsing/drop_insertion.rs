@@ -20,6 +20,10 @@ pub enum DropReason {
     /// Unwinding via `throw`: drop every still-owned local in open scopes
     /// (including partially initialized prefixes of a scope).
     Throw,
+    /// Ownership transferred out of a local or field via an explicit move.
+    MovedOut,
+    /// Owned capture released when its enclosing closure value dies.
+    ClosureCapture,
 }
 
 impl DropReason {
@@ -31,27 +35,45 @@ impl DropReason {
             Self::Break => "break",
             Self::Continue => "continue",
             Self::Throw => "throw",
+            Self::MovedOut => "moved_out",
+            Self::ClosureCapture => "closure_capture",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropEvent {
+    /// Local name, or `base.field` for field-level events.
     pub var: String,
     pub location: String,
     pub reason: DropReason,
+}
+
+/// Nested drop plan for a lambda/closure body, including owned captures that
+/// must be released when the closure value itself is destroyed.
+#[derive(Debug, Clone, Default)]
+pub struct ClosureDropPlan {
+    pub location: String,
+    /// Outer locals whose ownership was moved into this closure.
+    pub owned_captures: Vec<String>,
+    pub body: DropPlan,
 }
 
 /// Drop order per scope level (LIFO within each scope)
 #[derive(Debug, Clone, Default)]
 pub struct ScopedDrops {
     pub drops_by_scope: Vec<Vec<String>>, // Stack of scope drop lists (LIFO within scope)
+    /// Base local → fields that have already been moved out (partial moves).
+    /// Residual aggregate drop still runs for the base name at scope exit.
+    pub moved_fields: std::collections::HashMap<String, HashSet<String>>,
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct DropPlan {
     pub planned: usize,
     pub events: Vec<DropEvent>,
+    /// Persisted nested plans for closures (no longer discarded).
+    pub nested_closures: Vec<ClosureDropPlan>,
 }
 
 impl DropPlan {
@@ -132,6 +154,7 @@ impl DropPlanner {
         let mut plan = DropPlan::default();
         let mut scopes = ScopedDrops {
             drops_by_scope: vec![Vec::new()],
+            moved_fields: std::collections::HashMap::new(),
         };
         let mut loop_frames = Vec::new();
 
@@ -224,7 +247,7 @@ impl DropPlanner {
                     }
                 }
                 if let Some(expr) = init {
-                    self.visit_expr_moves(expr, scopes);
+                    self.visit_expr_moves(&loc, expr, scopes, plan);
                 }
             }
             HirStmt::Assign {
@@ -232,15 +255,37 @@ impl DropPlanner {
                 value,
                 is_move,
             } => {
-                // If moving from a local variable, discount its ownership so it won't be dropped here
+                // If moving from a local or field, discount ownership so it is
+                // not double-dropped at scope exit.
                 if *is_move {
-                    if let HirExpr::LoadVar(src) = value {
-                        self.remove_from_scopes(src, scopes);
+                    match value {
+                        HirExpr::LoadVar(src) => {
+                            // Whole-local move: remove from drop set (destination owns it).
+                            self.remove_from_scopes(src, scopes);
+                            scopes.moved_fields.remove(src);
+                        }
+                        HirExpr::MemberAccess(base, field) => {
+                            if let HirExpr::LoadVar(base_name) = base.as_ref() {
+                                // Field move: record moved field; residual aggregate
+                                // still drops at scope exit for the base local.
+                                scopes
+                                    .moved_fields
+                                    .entry(base_name.clone())
+                                    .or_default()
+                                    .insert(field.clone());
+                                plan.events.push(DropEvent {
+                                    var: format!("{base_name}.{field}"),
+                                    location: loc.clone(),
+                                    reason: DropReason::MovedOut,
+                                });
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 // Visiting both sides for nested moves/borrows indicator
-                self.visit_expr_moves(target, scopes);
-                self.visit_expr_moves(value, scopes);
+                self.visit_expr_moves(&loc, target, scopes, plan);
+                self.visit_expr_moves(&loc, value, scopes, plan);
             }
             HirStmt::Block(stmts) => {
                 scopes.drops_by_scope.push(Vec::new());
@@ -264,7 +309,7 @@ impl DropPlanner {
                 then_branch,
                 else_branch,
             } => {
-                self.visit_expr_moves(cond, scopes);
+                self.visit_expr_moves(&loc, cond, scopes, plan);
                 scopes.drops_by_scope.push(Vec::new());
                 self.plan_stmt(
                     format!("{loc}.then"),
@@ -297,7 +342,7 @@ impl DropPlanner {
                 }
             }
             HirStmt::While { cond, body } => {
-                self.visit_expr_moves(cond, scopes);
+                self.visit_expr_moves(&loc, cond, scopes, plan);
                 scopes.drops_by_scope.push(Vec::new());
                 loop_frames.push(scopes.drops_by_scope.len() - 1);
                 self.plan_stmt(format!("{loc}.loop"), body, scopes, loop_frames, plan);
@@ -313,7 +358,7 @@ impl DropPlanner {
                 }
             }
             HirStmt::ForIn { var, iter, body } => {
-                self.visit_expr_moves(iter, scopes);
+                self.visit_expr_moves(&loc, iter, scopes, plan);
                 scopes.drops_by_scope.push(Vec::new());
                 // Loop binding is droppable for the body / break / continue paths.
                 if let Some(top) = scopes.drops_by_scope.last_mut() {
@@ -336,7 +381,7 @@ impl DropPlanner {
             }
             HirStmt::LetTuple { names, init, .. } => {
                 if let Some(expr) = init {
-                    self.visit_expr_moves(expr, scopes);
+                    self.visit_expr_moves(&loc, expr, scopes, plan);
                 }
                 if let Some(top) = scopes.drops_by_scope.last_mut() {
                     for name in names {
@@ -400,7 +445,7 @@ impl DropPlanner {
                 self.emit_all_scope_drops(&loc, DropReason::Return, scopes, plan);
             }
             HirStmt::Throw(expr) => {
-                self.visit_expr_moves(expr, scopes);
+                self.visit_expr_moves(&loc, expr, scopes, plan);
                 // Throw unwinds through open scopes; plan LIFO drops for every
                 // local that was successfully bound (partial-init prefix stays).
                 self.emit_all_scope_drops(&loc, DropReason::Throw, scopes, plan);
@@ -412,7 +457,7 @@ impl DropPlanner {
                 self.emit_loop_local_drops(&loc, DropReason::Continue, scopes, loop_frames, plan);
             }
             HirStmt::Expr(e) => {
-                self.visit_expr_moves(e, scopes);
+                self.visit_expr_moves(&loc, e, scopes, plan);
             }
             _ => {}
         }
@@ -438,7 +483,13 @@ impl DropPlanner {
     }
 
     /// Track moves and usage through expressions
-    fn visit_expr_moves(&self, expr: &HirExpr, scopes: &mut ScopedDrops) {
+    fn visit_expr_moves(
+        &self,
+        loc: &str,
+        expr: &HirExpr,
+        scopes: &mut ScopedDrops,
+        plan: &mut DropPlan,
+    ) {
         match expr {
             HirExpr::Call(func, args, _) => {
                 // If the function expression is a simple variable load (a function name),
@@ -446,38 +497,81 @@ impl DropPlanner {
                 if let HirExpr::LoadVar(_) = func.as_ref() {
                     // skip visiting the function identifier to avoid false-positive move warnings
                 } else {
-                    self.visit_expr_moves(func, scopes);
+                    self.visit_expr_moves(loc, func, scopes, plan);
                 }
                 // In AdeshLang, function arguments are borrowed by default.
                 // Local variables remain live in scope until explicit move or scope exit.
                 for arg in args {
-                    self.visit_expr_moves(arg, scopes);
+                    self.visit_expr_moves(loc, arg, scopes, plan);
                 }
             }
             HirExpr::MethodCall(obj, _, args) => {
-                self.visit_expr_moves(obj, scopes);
+                self.visit_expr_moves(loc, obj, scopes, plan);
                 for arg in args {
-                    self.visit_expr_moves(arg, scopes);
+                    self.visit_expr_moves(loc, arg, scopes, plan);
                 }
             }
             HirExpr::LoadVar(_name) => {
                 // Read of local variable - variables are auto-managed and borrowed as needed
             }
-            HirExpr::Lambda(_, body, _) => {
-                // Treat closures as capturing by reference (bodies don't drop captured vars here)
-                let mut nested = ScopedDrops {
+            HirExpr::Lambda(params, body, _) => {
+                // Persist a nested DropPlan for the closure body. Captures that
+                // are moved out of the outer scope become owned by the closure
+                // and are planned as ClosureCapture drops at closure death.
+                let mut nested_scopes = ScopedDrops {
                     drops_by_scope: vec![Vec::new()],
+                    moved_fields: std::collections::HashMap::new(),
                 };
                 let mut nested_loops = Vec::new();
-                for s in body.iter() {
+                let mut body_plan = DropPlan::default();
+                let param_names: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+                for (i, s) in body.iter().enumerate() {
                     self.plan_stmt(
-                        "closure".into(),
+                        format!("closure.{i}"),
                         s,
-                        &mut nested,
+                        &mut nested_scopes,
                         &mut nested_loops,
-                        &mut DropPlan::default(),
+                        &mut body_plan,
                     );
                 }
+                if let Some(locals) = nested_scopes.drops_by_scope.pop() {
+                    for var in locals.into_iter().rev() {
+                        body_plan.events.push(DropEvent {
+                            var,
+                            location: "closure.exit".into(),
+                            reason: DropReason::Return,
+                        });
+                    }
+                }
+                body_plan.planned = body_plan.events.len();
+
+                let mut owned_captures = Vec::new();
+                for ev in &body_plan.events {
+                    if matches!(ev.reason, DropReason::MovedOut)
+                        && !ev.var.contains('.')
+                        && !param_names.contains(&ev.var)
+                        && self.is_in_scopes(&ev.var, scopes)
+                    {
+                        owned_captures.push(ev.var.clone());
+                        self.remove_from_scopes(&ev.var, scopes);
+                    }
+                }
+                owned_captures.sort();
+                owned_captures.dedup();
+
+                // Closure death: owned captures drop with the closure value.
+                for cap in &owned_captures {
+                    plan.events.push(DropEvent {
+                        var: cap.clone(),
+                        location: format!("{loc}.closure_drop"),
+                        reason: DropReason::ClosureCapture,
+                    });
+                }
+                plan.nested_closures.push(ClosureDropPlan {
+                    location: loc.to_string(),
+                    owned_captures,
+                    body: body_plan,
+                });
             }
             _ => {
                 // Fall through to general expression visitation
@@ -696,6 +790,7 @@ mod tests {
                     reason: DropReason::Return,
                 },
             ],
+            nested_closures: Vec::new(),
         };
 
         assert_eq!(plan.planned, 2);
@@ -947,6 +1042,122 @@ mod tests {
                 .any(|e| e.var == "tmp" && matches!(e.reason, DropReason::Break)),
             "loop-local must drop on break; plan={:?}",
             plan.events
+        );
+    }
+
+    #[test]
+    fn field_move_records_moved_out_and_keeps_residual_base_drop() {
+        let body = vec![
+            HirStmt::Let {
+                name: "s".into(),
+                ty: Some(crate::parsing::hir::HirType::Object),
+                init: Some(HirExpr::Literal(HirLiteral::Null)),
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Let {
+                name: "x".into(),
+                ty: None,
+                init: Some(HirExpr::MemberAccess(
+                    Box::new(HirExpr::LoadVar("s".into())),
+                    "f".into(),
+                )),
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            // Simulate typed move of field via Assign { is_move: true }.
+            HirStmt::Assign {
+                target: HirExpr::LoadVar("x".into()),
+                value: HirExpr::MemberAccess(Box::new(HirExpr::LoadVar("s".into())), "f".into()),
+                is_move: true,
+            },
+            HirStmt::Return(None),
+        ];
+        let f = HirFunction {
+            name: "field_move".into(),
+            params: vec![],
+            body: std::sync::Arc::new(body),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+        let plan = DropPlanner::new().plan(&f);
+        assert!(
+            plan.events
+                .iter()
+                .any(|e| e.var == "s.f" && matches!(e.reason, DropReason::MovedOut)),
+            "field move must record moved_out; plan={:?}",
+            plan.events
+        );
+        assert!(
+            plan.events
+                .iter()
+                .any(|e| e.var == "s" && matches!(e.reason, DropReason::Return)),
+            "residual aggregate must still drop; plan={:?}",
+            plan.events
+        );
+    }
+
+    #[test]
+    fn nested_closure_drop_plan_is_persisted() {
+        let closure_body = vec![HirStmt::Let {
+            name: "inner".into(),
+            ty: None,
+            init: Some(HirExpr::Literal(HirLiteral::Int(1))),
+            is_const: false,
+            is_borrowed: None,
+            is_atomic: false,
+        }];
+        let body = vec![
+            HirStmt::Let {
+                name: "f".into(),
+                ty: None,
+                init: Some(HirExpr::Lambda(
+                    vec![],
+                    std::sync::Arc::new(closure_body),
+                    false,
+                )),
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Return(None),
+        ];
+        let f = HirFunction {
+            name: "closure_plan".into(),
+            params: vec![],
+            body: std::sync::Arc::new(body),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+        let plan = DropPlanner::new().plan(&f);
+        assert_eq!(
+            plan.nested_closures.len(),
+            1,
+            "closure body plan must be persisted; plan={:?}",
+            plan.nested_closures
+        );
+        assert!(
+            plan.nested_closures[0].body.has_drop("inner"),
+            "nested plan must track closure locals; {:?}",
+            plan.nested_closures[0].body.events
         );
     }
 

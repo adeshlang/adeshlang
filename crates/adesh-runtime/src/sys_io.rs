@@ -126,7 +126,10 @@ impl FileOwnerGuard {
 
 impl Drop for FileOwnerGuard {
     fn drop(&mut self) {
-        let _ = self.release_now();
+        // Destructor panic policy: never unwind out of Drop across engines.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.release_now();
+        }));
     }
 }
 
@@ -170,7 +173,9 @@ impl ObjectResourceOwner {
 
 impl Drop for ObjectResourceOwner {
     fn drop(&mut self) {
-        self.release_now();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.release_now();
+        }));
     }
 }
 
@@ -255,6 +260,28 @@ fn managed_process_table() -> &'static RwLock<BTreeMap<u64, Arc<Mutex<Child>>>> 
     TABLE.get_or_init(|| RwLock::new(BTreeMap::new()))
 }
 
+/// Exit codes retained after a successful wait until `processRelease`, matching
+/// interpreter process-table metadata retirement (live child gone, status kept).
+fn exited_process_table() -> &'static RwLock<BTreeMap<u64, i64>> {
+    static TABLE: std::sync::OnceLock<RwLock<BTreeMap<u64, i64>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+fn remember_exited_process(handle: u64, code: i64) {
+    let mut table = lock_rw_write(exited_process_table());
+    table.insert(handle, code);
+}
+
+fn take_exited_process(handle: u64) -> Option<i64> {
+    let mut table = lock_rw_write(exited_process_table());
+    table.remove(&handle)
+}
+
+fn peek_exited_process(handle: u64) -> Option<i64> {
+    let table = lock_rw_read(exited_process_table());
+    table.get(&handle).copied()
+}
+
 fn allocate_process_handle_from(counter: &std::sync::atomic::AtomicU64) -> Option<u64> {
     counter
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
@@ -316,12 +343,14 @@ fn release_managed_process(handle: u64) -> bool {
         set_active_process_count(table.len() as u64);
         removed
     };
-    let had_entry = child_arc.is_some();
+    let had_live = child_arc.is_some();
     if let Some(child_arc) = child_arc {
         let mut child = lock_mutex(&child_arc);
         let _ = child.kill();
         let _ = child.wait();
     }
+    let had_exited = take_exited_process(handle).is_some();
+    let had_entry = had_live || had_exited;
     trace_process_release(handle, had_entry);
     if !had_entry {
         trace_process_stale(handle, "release");
@@ -823,6 +852,19 @@ pub extern "C" fn processSpawn(
 #[unsafe(no_mangle)]
 pub extern "C" fn processWait(handle_id: u64) -> u64 {
     crate::ffi_guard(0, || {
+        // Interpreter parity: after a successful wait the live child is gone but
+        // exit metadata remains until `processRelease` / owner drop.
+        if let Some(code) = peek_exited_process(handle_id) {
+            let obj = make_empty_object();
+            aot_set_field_str(obj, c"code".as_ptr() as *const _, code as u64);
+            aot_set_field_str(
+                obj,
+                c"success".as_ptr() as *const _,
+                if code == 0 { 1 } else { 0 },
+            );
+            return obj;
+        }
+
         let child_arc = {
             let mut table = lock_rw_write(managed_process_table());
             let removed = table.remove(&handle_id);
@@ -836,6 +878,7 @@ pub extern "C" fn processWait(handle_id: u64) -> u64 {
             match wait_result {
                 Ok(status) => {
                     let code = status.code().unwrap_or(-1) as i64;
+                    remember_exited_process(handle_id, code);
                     trace_process_wait(handle_id, code);
                     code
                 }
@@ -900,6 +943,7 @@ pub extern "C" fn processWaitTimeout(handle_id: u64, timeout_ms: u64) -> u64 {
                                 table.remove(&handle_id);
                                 set_active_process_count(table.len() as u64);
                             }
+                            remember_exited_process(handle_id, code);
                             trace_process_wait(handle_id, code);
 
                             let obj = make_empty_object();
@@ -1125,11 +1169,40 @@ mod process_handle_tests {
 
         let result = processWait(handle);
         assert_ne!(result, 0);
+        // Live child is retired; exit metadata remains until release (interp parity).
         assert!(get_managed_process(handle).is_none());
+        assert!(peek_exited_process(handle).is_some());
         assert_eq!(processKill(handle, 9), 0);
 
         let next = allocate_process_handle().expect("next process handle");
         assert_ne!(handle, next, "a stale process handle must never be revived");
+        assert_eq!(processRelease(handle), 1);
+        assert!(peek_exited_process(handle).is_none());
+    }
+
+    #[test]
+    fn process_wait_retains_exit_status_until_release_and_rejects_stale() {
+        let (handle, _) = register_managed_process(completed_child()).expect("register");
+        let status1 = processWait(handle);
+        assert_ne!(status1, 0);
+        let status2 = processWait(handle);
+        assert_ne!(status2, 0, "second wait must return cached exit metadata");
+        crate::aot_free_handle(status1);
+        crate::aot_free_handle(status2);
+        assert_eq!(processRelease(handle), 1);
+        let stale = processWait(handle);
+        assert_ne!(stale, 0);
+        // Forged / released handle: success=false, code=-1
+        let code = match crate::aot_get_value(stale) {
+            Some(RuntimeValue::Object(o)) => match o.get("code") {
+                Some(RuntimeValue::Int(c)) => *c,
+                _ => panic!("expected code"),
+            },
+            _ => panic!("expected status object"),
+        };
+        assert_eq!(code, -1);
+        crate::aot_free_handle(stale);
+        assert_eq!(processRelease(999_999), 0, "forged handle must be stale");
     }
 
     #[test]

@@ -36,6 +36,40 @@ pub fn register(registry: &mut BuiltinRegistry) {
         "Release/close a managed file descriptor",
         builtin_file_release,
     );
+    // Language-facing File wrapper (Phase 28): File.open / File.release
+    registry.register(
+        "File",
+        "io",
+        "File namespace with RAII-managed open/release",
+        |_env, _args| Ok(build_file_module()),
+    );
+    registry.register(
+        "File.open",
+        "io",
+        "Open a managed file and return {fd,__owner}",
+        builtin_file_open,
+    );
+    registry.register(
+        "File.release",
+        "io",
+        "Release a managed file descriptor",
+        builtin_file_release,
+    );
+}
+
+fn build_file_module() -> Value {
+    let mut m = HashMap::default();
+    m.insert(
+        "open".into(),
+        Value::Function(NativeFn(Arc::new(|env, args| builtin_file_open(env, args)))),
+    );
+    m.insert(
+        "release".into(),
+        Value::Function(NativeFn(Arc::new(|env, args| {
+            builtin_file_release(env, args)
+        }))),
+    );
+    Value::Object(Arc::new(m))
 }
 
 fn builtin_read_file(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {

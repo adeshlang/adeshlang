@@ -310,6 +310,12 @@ fn lower_statement(
             let value = ctx.borrow().get_value_for_local(*local);
             block.instructions.push(VirInstruction::Drop { value });
         }
+        MirStatement::DropField { local, .. } => {
+            // Field-level bookkeeping: residual aggregate drop still owns the
+            // handle; emit a Drop on the local VIR value for now.
+            let value = ctx.borrow().get_value_for_local(*local);
+            block.instructions.push(VirInstruction::Drop { value });
+        }
         MirStatement::ArcClone(dest_local, src_local) => {
             // Explicit ARC clone - allocate fresh VIR value for dest
             let dest = ctx.borrow_mut().next_value();

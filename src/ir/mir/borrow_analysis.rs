@@ -66,6 +66,14 @@ impl BorrowAnalysis {
                     return Err(format!("Cannot drop local {} while it is borrowed", local));
                 }
             }
+            MirStatement::DropField { local, .. } => {
+                if borrows.iter().any(|(l, _)| l == local) {
+                    return Err(format!(
+                        "Cannot drop field of local {} while it is borrowed",
+                        local
+                    ));
+                }
+            }
             MirStatement::ArcClone(_, _) | MirStatement::ArcDrop(_) => {}
             MirStatement::Call { dest, args, .. } => {
                 // Check that moved args are not used after move
