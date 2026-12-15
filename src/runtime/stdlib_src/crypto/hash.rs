@@ -2,7 +2,8 @@
 
 use blake2::{Blake2b512, Blake2s256};
 use blake3;
-use sha1::Sha1;
+// sha1 0.11 uses digest 0.11; sha2 0.10 still uses digest 0.10 — do not share Digest.
+use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::{Digest, Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256};
 use sha3::{
     Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake128, Shake256, digest::ExtendableOutput,
@@ -63,7 +64,7 @@ impl HashAlgo {
 
 pub fn hash_bytes(algo: &HashAlgo, data: &[u8]) -> Vec<u8> {
     match algo {
-        HashAlgo::Sha1 => Sha1::digest(data).to_vec(),
+        HashAlgo::Sha1 => <Sha1 as Sha1Digest>::digest(data).to_vec(),
         HashAlgo::Sha256 => Sha256::digest(data).to_vec(),
         HashAlgo::Sha224 => Sha224::digest(data).to_vec(),
         HashAlgo::Sha384 => Sha384::digest(data).to_vec(),
