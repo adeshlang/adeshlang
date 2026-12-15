@@ -1402,6 +1402,37 @@ impl<T> Drop for Unique<T> {
 // MEMORY REPORTING (--memory mode)
 // ============================================
 
+/// Optional source attribution for instrumented allocations (detailed profile only).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct AllocationSite {
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub function: Option<String>,
+    pub category: Option<String>,
+}
+
+impl AllocationSite {
+    pub fn label(&self) -> String {
+        let file = self.file.as_deref().unwrap_or("<unknown>");
+        let line = self
+            .line
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into());
+        let func = self.function.as_deref().unwrap_or("<fn>");
+        let cat = self.category.as_deref().unwrap_or("heap");
+        format!("{file}:{line} {func} [{cat}]")
+    }
+}
+
+/// Aggregated allocation-site counters (detailed profiling).
+#[derive(Debug, Clone, Default)]
+pub struct AllocationSiteStats {
+    pub site: AllocationSite,
+    pub count: usize,
+    pub bytes: usize,
+}
+
 /// Memory statistics for reporting
 #[derive(Debug, Clone, Default)]
 pub struct MemoryReport {
@@ -1444,6 +1475,8 @@ pub struct MemoryReport {
     pub bump_reserved_bytes: usize,
     /// Live bump payload bytes observed while reporting is enabled
     pub bump_live_bytes: usize,
+    /// Top allocation sites when detailed profiling is enabled (by bytes desc).
+    pub allocation_sites: Vec<AllocationSiteStats>,
 }
 
 impl MemoryReport {
@@ -1507,6 +1540,50 @@ impl MemoryReport {
         let entry = self.by_source.entry(source.to_string()).or_default();
         entry.0 = entry.0.saturating_add(1);
         entry.1 = entry.1.saturating_add(bytes);
+    }
+
+    /// Record an attributed allocation site (no-op unless detailed profiling is on).
+    pub fn record_allocation_site(&mut self, mut site: AllocationSite, bytes: usize) {
+        if site.category.is_none() {
+            site.category = Some("heap".into());
+        }
+        if let Some(existing) = self
+            .allocation_sites
+            .iter_mut()
+            .find(|s| s.site == site)
+        {
+            existing.count = existing.count.saturating_add(1);
+            existing.bytes = existing.bytes.saturating_add(bytes);
+        } else if self.allocation_sites.len() < 256 {
+            self.allocation_sites.push(AllocationSiteStats {
+                site,
+                count: 1,
+                bytes,
+            });
+        }
+        self.allocation_sites
+            .sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
+        if self.allocation_sites.len() > 64 {
+            self.allocation_sites.truncate(64);
+        }
+    }
+
+    /// Human-readable top allocation sites (empty when detailed profiling is off).
+    pub fn format_allocation_sites(&self, limit: usize) -> String {
+        if self.allocation_sites.is_empty() {
+            return "  (no allocation-site data; enable --memory-profile=detailed)\n".into();
+        }
+        let mut out = String::from("Top allocation sites:\n");
+        for (i, s) in self.allocation_sites.iter().take(limit).enumerate() {
+            out.push_str(&format!(
+                "  {}. {} — {} allocs, {} bytes\n",
+                i + 1,
+                s.site.label(),
+                s.count,
+                format_bytes(s.bytes)
+            ));
+        }
+        out
     }
 
     /// Get total allocations
@@ -1608,7 +1685,8 @@ impl MemoryReport {
 \"active_shared\":{},\
 \"active_unique\":{},\
 \"active_weak\":{},\
-\"by_source\":{}\
+\"by_source\":{},\
+\"allocation_sites\":{}\
 }}",
             self.heap_allocations,
             self.heap_deallocations,
@@ -1631,10 +1709,48 @@ impl MemoryReport {
             self.active_shared,
             self.active_unique,
             self.active_weak,
-            sources
+            sources,
+            self.allocation_sites_json()
         )
     }
 
+    fn allocation_sites_json(&self) -> String {
+        let mut out = String::from("[");
+        for (i, s) in self.allocation_sites.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"label\":{},\"count\":{},\"bytes\":{},\"file\":{},\"line\":{},\"function\":{},\"category\":{}}}",
+                json_str(&s.site.label()),
+                s.count,
+                s.bytes,
+                json_opt_str(s.site.file.as_deref()),
+                s.site
+                    .line
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "null".into()),
+                json_opt_str(s.site.function.as_deref()),
+                json_opt_str(s.site.category.as_deref()),
+            ));
+        }
+        out.push(']');
+        out
+    }
+}
+
+fn json_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn json_opt_str(s: Option<&str>) -> String {
+    match s {
+        Some(v) => json_str(v),
+        None => "null".into(),
+    }
+}
+
+impl MemoryReport {
     fn adjust_active(slot: &mut usize, delta: isize) {
         if delta >= 0 {
             *slot = slot.saturating_add(delta as usize);
@@ -1712,6 +1828,13 @@ thread_local! {
 
     /// Disabled by default; only a TLS flag check remains on the fast path.
     static MEMORY_REPORTING_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// Detailed allocation-site attribution (off by default; non-zero overhead).
+    static ALLOCATION_SITE_PROFILING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// Current allocation site tag for instrumented helpers (detailed mode).
+    static CURRENT_ALLOCATION_SITE: std::cell::RefCell<Option<AllocationSite>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Allocate in thread-local arena
@@ -1788,6 +1911,32 @@ pub fn set_memory_reporting_enabled(enabled: bool) {
 
 fn memory_reporting_enabled() -> bool {
     MEMORY_REPORTING_ENABLED.with(std::cell::Cell::get)
+}
+
+/// Enable or disable allocation-site attribution (implies memory reporting).
+pub fn set_allocation_site_profiling(enabled: bool) {
+    ALLOCATION_SITE_PROFILING.with(|state| state.set(enabled));
+    if enabled {
+        set_memory_reporting_enabled(true);
+    }
+}
+
+pub fn allocation_site_profiling_enabled() -> bool {
+    ALLOCATION_SITE_PROFILING.with(std::cell::Cell::get)
+}
+
+/// Tag subsequent instrumented allocations on this thread with a source site.
+pub fn set_current_allocation_site(site: Option<AllocationSite>) {
+    CURRENT_ALLOCATION_SITE.with(|slot| *slot.borrow_mut() = site);
+}
+
+/// Run `f` with a temporary allocation-site tag.
+pub fn with_allocation_site<R>(site: AllocationSite, f: impl FnOnce() -> R) -> R {
+    let prev = CURRENT_ALLOCATION_SITE.with(|slot| slot.borrow().clone());
+    set_current_allocation_site(Some(site));
+    let result = f();
+    set_current_allocation_site(prev);
+    result
 }
 
 /// Clear this thread's accumulated memory report.
@@ -1939,6 +2088,23 @@ pub fn record_alloc(source: AllocSource, bytes: usize) {
             // since stack allocations don't go through the allocator and
             // unknown allocations represent legacy/untracked paths
             AllocSource::Stack | AllocSource::Unknown => {}
+        }
+        if allocation_site_profiling_enabled()
+            && !matches!(source, AllocSource::Stack | AllocSource::Unknown)
+        {
+            let mut site = CURRENT_ALLOCATION_SITE
+                .with(|slot| slot.borrow().clone())
+                .unwrap_or_default();
+            if site.category.is_none() {
+                site.category = Some(match source {
+                    AllocSource::Heap => "heap",
+                    AllocSource::Arena => "arena",
+                    AllocSource::Bump => "bump",
+                    AllocSource::Stack | AllocSource::Unknown => "unknown",
+                }
+                .into());
+            }
+            report.record_allocation_site(site, bytes);
         }
     });
 }

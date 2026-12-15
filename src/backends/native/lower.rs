@@ -5786,6 +5786,70 @@ impl<'a> FunctionLoweringContext<'a> {
     /// symbol is exported there; `aot_stdlib_builtin_call` is JIT-only and does not
     /// exist in the freestanding/AOT runtime archive.
     fn emit_stdlib_builtin_call(&mut self, fn_name: &str, args: &[HirExpr]) -> VirtualRegister {
+        // Phase 28 / memory-engineering: `fileOpen` / `fileRelease` are exported
+        // from `libadesh_runtime` (`sys_io.rs`) and must not go through the
+        // JIT-only `aot_stdlib_builtin_call` trampoline.
+        if fn_name == "fileOpen" || fn_name == "File.open" {
+            let path = args
+                .first()
+                .map(|a| self.lower_to_handle(a))
+                .unwrap_or_else(|| {
+                    let z = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    z
+                });
+            let flags = if let Some(a) = args.get(1) {
+                self.lower_to_handle(a)
+            } else {
+                let z = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                    src: MachineOperand::Immediate(0),
+                });
+                z
+            };
+            let mode = if let Some(a) = args.get(2) {
+                self.lower_to_handle(a)
+            } else {
+                let z = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                    src: MachineOperand::Immediate(0o644),
+                });
+                z
+            };
+            self.emit_call_with_args("fileOpen", &[path, flags, mode]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            return out;
+        }
+        if fn_name == "fileRelease" || fn_name == "File.release" {
+            let fd = args
+                .first()
+                .map(|a| self.lower_to_handle(a))
+                .unwrap_or_else(|| {
+                    let z = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(z)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    z
+                });
+            self.emit_call_with_args("fileRelease", &[fd]);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            return out;
+        }
+
         let handles: Vec<_> = args.iter().map(|a| self.lower_to_handle(a)).collect();
         // Runtime-exported stream/path/env helpers share the function name.
         if matches!(

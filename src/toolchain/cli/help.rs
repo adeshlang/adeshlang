@@ -758,7 +758,7 @@ IO & OUTPUT:
     --profile, --time       Print profiling/timing output
     --memory, --mem         Print memory usage statistics after execution
     --memory-report         Print instrumented arena/bump + process-heap counters
-    --memory-profile[=MODE] Alias for --memory-report; MODE=json for JSON object
+    --memory-profile[=MODE] Alias for --memory-report; MODE=summary|json|detailed|allocations
     --profile-allocations    Alias for --memory-report (enables heap profiling)
     --heap-stats            Alias for --memory-report
     --trace-resources       Print process/FD lifecycle events (opt-in ring)

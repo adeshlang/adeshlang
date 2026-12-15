@@ -4,8 +4,9 @@ use std::alloc::Layout;
 
 use adesh_runtime::allocator::{ArenaAllocator, PoolAllocator, SystemAllocator};
 use adeshlang::utils::memory::{
-    BumpAllocator, arena_alloc, arena_reset, bump_alloc, bump_reset, get_memory_report,
-    reset_memory_report, set_memory_reporting_enabled,
+    AllocationSite, BumpAllocator, arena_alloc, arena_reset, bump_alloc, bump_reset,
+    get_memory_report, reset_memory_report, set_allocation_site_profiling,
+    set_memory_reporting_enabled, with_allocation_site,
 };
 
 #[test]
@@ -88,4 +89,35 @@ fn mixed_size_bump_alignment() {
         assert!(!p.is_null());
         assert_eq!(p as usize % align, 0, "align={align}");
     }
+}
+
+#[test]
+fn allocation_site_profiling_records_top_sites() {
+    set_allocation_site_profiling(true);
+    reset_memory_report();
+    with_allocation_site(
+        AllocationSite {
+            file: Some("tests/memory/allocation.rs".into()),
+            line: Some(100),
+            column: Some(1),
+            function: Some("allocation_site_profiling_records_top_sites".into()),
+            category: Some("arena".into()),
+        },
+        || {
+            let _ = arena_alloc([0u8; 32]);
+            let _ = arena_alloc([0u8; 32]);
+        },
+    );
+    let report = get_memory_report();
+    assert!(
+        !report.allocation_sites.is_empty(),
+        "expected site stats when detailed profiling is on"
+    );
+    assert!(report.allocation_sites[0].count >= 2);
+    assert!(report.allocation_sites[0].bytes >= 64);
+    let json = report.to_json();
+    assert!(json.contains("allocation_sites"));
+    assert!(json.contains("allocation.rs"));
+    set_allocation_site_profiling(false);
+    set_memory_reporting_enabled(false);
 }

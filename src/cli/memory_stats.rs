@@ -183,6 +183,11 @@ pub fn print_runtime_memory_report_with_format(json: bool) {
     for (source, (count, bytes)) in &report.by_source {
         eprintln!("  {source} allocations: {count} ({bytes} bytes)");
     }
+    if crate::utils::memory::allocation_site_profiling_enabled()
+        || !report.allocation_sites.is_empty()
+    {
+        eprint!("{}", report.format_allocation_sites(16));
+    }
     let heap = crate::utils::memory::get_process_heap_profile();
     if heap.enabled {
         eprintln!(

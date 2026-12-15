@@ -6,10 +6,11 @@
 - Pool double-free / foreign free ignored
 - System zero-size reject
 - Shared/Weak death; Unique move
-- MemoryReport JSON shape
-- MEM-E registry explainable
+- MemoryReport JSON shape + allocation_sites
+- MEM-E registry + primary ownership emission (MEM-E001–005)
 - Cross-engine share/weak/defer differential (interpreter + adesh-jit; AOT when archive links)
-- Clippy/CI green on prior Phase 28 head before this pass (re-verify after push)
+- AOT `fileOpen`/`fileRelease` direct C ABI (no `aot_stdlib_builtin_call`)
+- Allocation-site profiling opt-in
 
 ## Platform notes
 
@@ -20,6 +21,7 @@
 ## Remaining risks
 
 - Default mimalloc bypasses ProfilingAllocator
-- AOT `fileOpen` still JIT-dispatched (`aot_stdlib_builtin_call`)
-- MEM-E not yet emitted on all ownership error paths
-- Cycle detect is structural best-effort
+- Non-exported AOT stdlib builtins may still need direct ABI exports
+- Cycle detect is structural best-effort (not automatic GC)
+- Concurrent cycle-break formal proof not claimed
+- Language-level arena region lifetime checker still partial

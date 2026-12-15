@@ -168,7 +168,7 @@ impl CompileTimeMemoryError {
                 used_at.column.max(1),
                 used_at.context.clone(),
             )
-            .with_code("E0382")
+            .with_code("MEM-E001")
             .with_related(RelatedLocation::new(
                 moved_at.file_opt(),
                 moved_at.line,
@@ -179,7 +179,8 @@ impl CompileTimeMemoryError {
             .with_help(sanitize_suggestion(suggestion, variable))
             .push_note(
                 "ownership is exclusive: after a move, the original name is no longer valid",
-            ),
+            )
+            .push_note("diagnostic alias: E0382 (Rust-compatible use-after-move)"),
 
             CompileTimeMemoryError::UseAfterFree {
                 variable,
@@ -193,7 +194,7 @@ impl CompileTimeMemoryError {
                 used_at.column.max(1),
                 used_at.context.clone(),
             )
-            .with_code("E0416")
+            .with_code("MEM-E004")
             .with_related(RelatedLocation::new(
                 freed_at.file_opt(),
                 freed_at.line,
@@ -204,7 +205,8 @@ impl CompileTimeMemoryError {
             .with_help(format!(
                 "do not use `{}` after it has been freed; keep it alive until the last use",
                 variable
-            )),
+            ))
+            .push_note("diagnostic alias: E0416"),
 
             CompileTimeMemoryError::DoubleFree {
                 variable,
@@ -218,7 +220,7 @@ impl CompileTimeMemoryError {
                 second_free.column.max(1),
                 second_free.context.clone(),
             )
-            .with_code("E0384")
+            .with_code("MEM-E004")
             .with_related(RelatedLocation::new(
                 first_free.file_opt(),
                 first_free.line,
@@ -226,7 +228,8 @@ impl CompileTimeMemoryError {
                 first_free.context.clone(),
                 format!("first free of `{}` here", variable),
             ))
-            .with_help("each value may only be freed once; remove the extra free"),
+            .with_help("each value may only be freed once; remove the extra free")
+            .push_note("diagnostic alias: E0384"),
 
             CompileTimeMemoryError::BorrowConflict {
                 variable,
@@ -312,7 +315,7 @@ impl CompileTimeMemoryError {
                 return_location.column.max(1),
                 return_location.context.clone(),
             )
-            .with_code("E0106")
+            .with_code("MEM-E003")
             .with_related(RelatedLocation::new(
                 owner_scope_ends.file_opt(),
                 owner_scope_ends.line,
@@ -323,7 +326,8 @@ impl CompileTimeMemoryError {
             .with_help(
                 "return an owned value, extend the owner's lifetime, or use `share`/`strong` \
                  for shared ownership instead of a short-lived borrow",
-            ),
+            )
+            .push_note("diagnostic alias: E0106"),
 
             CompileTimeMemoryError::PotentialDataRace {
                 variable,
@@ -374,9 +378,10 @@ impl CompileTimeMemoryError {
                 location.column.max(1),
                 location.context.clone(),
             )
-            .with_code("E0733")
+            .with_code("MEM-E005")
             .with_help(sanitize_suggestion(suggestion, ""))
-            .push_note(ownership_help::use_weak_for_cycle()),
+            .push_note(ownership_help::use_weak_for_cycle())
+            .push_note("diagnostic alias: E0733; also see MEM-E007 for retained-allocation warnings"),
 
             CompileTimeMemoryError::UninitializedVariable { variable, used_at } => {
                 LangError::located(
@@ -409,7 +414,7 @@ impl CompileTimeMemoryError {
                 loop_location.column.max(1),
                 loop_location.context.clone(),
             )
-            .with_code("E0382")
+            .with_code("MEM-E001")
             .with_related(RelatedLocation::new(
                 moved_at.file_opt(),
                 moved_at.line,
@@ -423,7 +428,8 @@ impl CompileTimeMemoryError {
                  (3) share ownership with `share {v} = <value>;` then `strong alias = {v};` \
                  so the loop body never consumes the last owner.",
                 v = variable
-            )),
+            ))
+            .push_note("diagnostic alias: E0382"),
 
             CompileTimeMemoryError::InvalidPointerArithmetic {
                 operation,

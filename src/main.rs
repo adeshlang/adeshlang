@@ -258,6 +258,9 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
         adeshlang::utils::memory::reset_memory_report();
         adeshlang::utils::memory::set_memory_reporting_enabled(true);
         adeshlang::utils::memory::set_heap_profiling_enabled(true);
+        adeshlang::utils::memory::set_allocation_site_profiling(
+            parsed.config.memory_profile_detailed,
+        );
     }
     if parsed.config.trace_resources {
         adesh_runtime::resource_trace::reset_resource_trace();

@@ -60,3 +60,24 @@ fn mem_e_diagnostics_registered() {
         assert!(!d.short_description.is_empty());
     }
 }
+
+#[test]
+fn mem_e001_emitted_on_use_after_move() {
+    use adeshlang::parsing::compile_time_memory_safety::{
+        CompileTimeMemoryError, SourceLocation,
+    };
+    let err = CompileTimeMemoryError::UseAfterMove {
+        variable: "buffer".into(),
+        moved_at: SourceLocation::new("t.adesh", 12, 12, "let other = buffer;"),
+        used_at: SourceLocation::new("t.adesh", 15, 10, "print(buffer);"),
+        suggestion: "use `other` or clone if sharing is intended".into(),
+    };
+    let lang = err.to_lang_error();
+    assert_eq!(lang.code.as_deref(), Some("MEM-E001"));
+    let formatted = format!("{lang}");
+    assert!(
+        formatted.contains("MEM-E001") || formatted.contains("moved"),
+        "formatted={formatted}"
+    );
+    assert!(!lang.related.is_empty(), "expected move-site related location");
+}

@@ -528,6 +528,17 @@ impl ParsedArgs {
                     let mode = arg.trim_start_matches("--memory-profile=");
                     if mode.eq_ignore_ascii_case("json") {
                         config.memory_profile_json = true;
+                    } else if mode.eq_ignore_ascii_case("detailed")
+                        || mode.eq_ignore_ascii_case("allocations")
+                        || mode.eq_ignore_ascii_case("sites")
+                    {
+                        config.memory_profile_detailed = true;
+                    } else if mode.eq_ignore_ascii_case("summary") {
+                        // default human summary; show_memory already set
+                    } else if !mode.is_empty() {
+                        eprintln!(
+                            "warning: unknown --memory-profile mode `{mode}` (expected summary|json|detailed|allocations)"
+                        );
                     }
                 }
                 "--trace-resources" => {

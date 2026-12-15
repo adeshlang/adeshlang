@@ -154,7 +154,7 @@ fn format_hir_safety_errors(
                     primary.1,
                     primary.2,
                 )
-                .with_code("E0382");
+                .with_code("MEM-E001");
                 le.end_col = primary.1 + variable.len();
 
                 if let Some(rel) = related {
@@ -170,6 +170,7 @@ fn format_hir_safety_errors(
                 }
 
                 le.push_note("ownership is exclusive: assigning a variable transfers ownership (move semantics)")
+                    .push_note("diagnostic alias: E0382 (Rust-compatible use-after-move)")
                     .with_help(format!(
                         "AdeshLang variables transfer ownership on assignment. To avoid moving `{}`, use shared reference (e.g. `share`), clone, or update variables together with tuple assignment (e.g. `prev, curr = curr, next`).",
                         variable
@@ -186,9 +187,10 @@ fn format_hir_safety_errors(
                     primary.1,
                     primary.2,
                 )
-                .with_code("E0505");
+                .with_code("MEM-E002");
                 le.end_col = primary.1 + variable.len();
                 le.push_note(format!("variable `{}` is currently borrowed", variable))
+                    .push_note("diagnostic alias: E0505")
                     .with_help(format!(
                         "ensure all borrows of `{}` are finished before moving it",
                         variable
@@ -205,9 +207,10 @@ fn format_hir_safety_errors(
                     primary.1,
                     primary.2,
                 )
-                .with_code("E0382");
+                .with_code("MEM-E001");
                 le.end_col = primary.1 + variable.len();
                 le.push_note(format!("value `{}` was moved here", variable))
+                    .push_note("diagnostic alias: E0382")
                     .with_help(format!("borrow `{}` before transferring its ownership, or use shared references (`share`)", variable))
             }
 
@@ -225,9 +228,10 @@ fn format_hir_safety_errors(
                     primary.1,
                     primary.2,
                 )
-                .with_code("E0502");
+                .with_code("MEM-E002");
                 le.end_col = primary.1 + variable.len();
                 le.push_note("mutable and immutable borrows cannot coexist simultaneously")
+                    .push_note("diagnostic alias: E0502")
                     .with_help("restructure your code so that borrows do not overlap")
             }
 
@@ -245,12 +249,13 @@ fn format_hir_safety_errors(
                     primary.1,
                     primary.2,
                 )
-                .with_code("E0499");
+                .with_code("MEM-E002");
                 le.end_col = primary.1 + variable.len();
                 le.push_note(format!(
                     "first mutable borrow of `{}` is still active",
                     variable
                 ))
+                .push_note("diagnostic alias: E0499")
                 .with_help("only one mutable borrow is permitted in any scope at a time")
             }
 

@@ -21,8 +21,8 @@ Legend: [x] done  [~] partial  [ ] not done
 ## Heap profiling
 - [x] Counters / live / peak
 - [x] Categories (heap/arena/bump/smart ptrs)
-- [~] Allocation-site profiling
-- [x] JSON report (`--memory-profile=json`)
+- [x] Allocation-site profiling (`--memory-profile=detailed|allocations`, TLS site tags)
+- [x] JSON report (`--memory-profile=json`, includes `allocation_sites`)
 - [~] Overhead measured (qualitative; not dedicated microbench)
 
 ## Fragmentation
@@ -38,8 +38,9 @@ Legend: [x] done  [~] partial  [ ] not done
 
 ## Ownership diagnostics
 - [x] MEM-E001–007 registered
-- [~] Full emission + related locations on every path
-- [x] Positive registry tests
+- [x] Primary emission on compile-time ownership / move / lifetime / cycle paths
+- [x] Related locations + E-code aliases in notes
+- [x] Positive registry + emission tests
 
 ## Cycles
 - [x] Shared/Weak audit + detect/break tests
@@ -51,5 +52,5 @@ Legend: [x] done  [~] partial  [ ] not done
 
 ## Backend parity
 - [x] Interpreter + Adesh JIT differentials
-- [~] AOT when runtime archive / symbols available
-- [x] Unsupported AOT stdlib dispatch documented
+- [x] AOT `fileOpen`/`fileRelease` direct C ABI (when runtime archive available)
+- [~] Full AOT stdlib surface still partial for non-exported builtins

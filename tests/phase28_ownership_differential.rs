@@ -356,9 +356,9 @@ fn main() {
 
 #[test]
 fn file_open_abandon_fd_closes_across_engines() {
-    // AOT: `fileOpen` still lowers via `aot_stdlib_builtin_call`, which is
-    // JIT-only (not in the freestanding runtime archive). Cover AOT File/FD
-    // ownership via `phase28_certification` / runtime unit tests instead.
+    // Native AOT now lowers `fileOpen`/`fileRelease` to the C ABI exports in
+    // `libadesh_runtime` (not `aot_stdlib_builtin_call`). Compare all three
+    // primary engines when the debug runtime archive is available.
     let dir = tempfile::tempdir().expect("tempdir");
     let path_file = dir.path().join("owned.txt");
     std::fs::write(&path_file, b"hi").expect("seed");
@@ -393,6 +393,19 @@ fn main() {{
             "file_abandon: interpreter vs adesh-jit mismatch\ninterp:\n{expected}\nnjit:\n{}",
             normalize(&j_out)
         );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        if let Some((a_out, a_err, a_code)) = run_aot(dir.path(), &path) {
+            assert_eq!(a_code, 0, "file_abandon: aot failed: {a_err}");
+            assert_eq!(
+                normalize(&a_out),
+                expected,
+                "file_abandon: interpreter vs aot mismatch\ninterp:\n{expected}\naot:\n{}",
+                normalize(&a_out)
+            );
+        }
     }
 }
 

@@ -13,7 +13,7 @@ primary column.
 | Share/Weak + defer LIFO | Differential pass | Differential pass (x86_64) | Differential when debug archive present (Linux x86_64) |
 | Call-exception Shared drop | Differential pass | Differential pass | Differential when archive present |
 | Break/continue defer | Differential pass | Differential pass | Differential when archive present |
-| File abandon close | Differential + builtins | Differential via `--adesh-jit` | Runtime/object-owner unit tests (`fileOpen` still JIT-dispatched; not in freestanding AOT archive) |
+| File abandon close | Differential + builtins | Differential via `--adesh-jit` | Differential when debug archive present (`fileOpen`/`fileRelease` direct C ABI) |
 | Process wait/release | Interp + runtime tests | Runtime ABI | Runtime + capability tests |
 | Socket abandon | Tcp `__owner` unit | Runtime ABI | `socketOwned` unit |
 | Shared cycle detect/break | Runtime ABI tests | Shared ABI | Shared ABI |
