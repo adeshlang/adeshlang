@@ -11,10 +11,10 @@ required for primary memory semantics.
 | [MEMORY_ARCHITECTURE.md](MEMORY_ARCHITECTURE.md) | Implemented (audit) |
 | [ALLOCATOR_BENCHMARKS.md](ALLOCATOR_BENCHMARKS.md) | Implemented |
 | [MEMORY_STRESS_TESTING.md](MEMORY_STRESS_TESTING.md) | Implemented |
-| [HEAP_PROFILER.md](HEAP_PROFILER.md) | Implemented (partial site tracking) |
+| [HEAP_PROFILER.md](HEAP_PROFILER.md) | Implemented (incl. `--memory-profile=detailed`) |
 | [FRAGMENTATION_ANALYSIS.md](FRAGMENTATION_ANALYSIS.md) | Implemented (bump + pool) |
 | [ARENA_LIFECYCLE.md](ARENA_LIFECYCLE.md) | Implemented |
-| [OWNERSHIP_DIAGNOSTICS.md](OWNERSHIP_DIAGNOSTICS.md) | Implemented (MEM-E registry) |
+| [OWNERSHIP_DIAGNOSTICS.md](OWNERSHIP_DIAGNOSTICS.md) | Implemented (MEM-E registry + emission) |
 | [REFERENCE_CYCLE_MANAGEMENT.md](REFERENCE_CYCLE_MANAGEMENT.md) | Implemented |
 | [MEMORY_COMPACTION_RESEARCH.md](MEMORY_COMPACTION_RESEARCH.md) | Research only |
 | [MEMORY_SAFETY_REPORT.md](MEMORY_SAFETY_REPORT.md) | Implemented |
@@ -31,6 +31,7 @@ cargo bench --bench allocator_bench
 
 ./target/debug/adesh run --memory-report program.adesh
 ./target/debug/adesh run --memory-profile=json program.adesh
+./target/debug/adesh run --memory-profile=detailed program.adesh
 ./target/debug/adesh --explain MEM-E001
 ```
 
