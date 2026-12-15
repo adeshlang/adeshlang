@@ -6,7 +6,7 @@
 use super::super::{LirFunction, LirInst, LirModule, LirType};
 use super::core::{LowerCtx, has_return, is_block_terminated};
 use super::expressions::lower_expr;
-use super::memory::{emit_all_defers, record_var_kind};
+use super::memory::{emit_all_defers, emit_defers_until_depth, record_var_kind};
 use super::statements::lower_stmt;
 use super::types::hir_type_to_lir;
 use crate::parsing::drop_insertion::DropPlan;
@@ -599,12 +599,21 @@ pub(super) fn collect_vars_from_expr(expr: &HirExpr, used: &mut HashSet<String>)
     }
 }
 
-/// Insert exception check after a call if inside try/catch
-pub(super) fn insert_exception_check(func: &mut LirFunction, ctx: &mut LowerCtx) {
+/// Insert exception check after a call if inside try/catch.
+///
+/// On the exception edge, try-scoped defers are inlined before jumping to
+/// catch — matching Interpreter / AOT EH order. Jumping straight to catch
+/// previously skipped `defer` bodies registered inside the `try` block
+/// (Cranelift NJIT try-defer gap).
+pub(super) fn insert_exception_check(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+) -> Result<(), String> {
     // Defer bodies inlined during throw/return unwind must run to completion
     // even though `__throw` already armed CURRENT_EXCEPTION.
     if ctx.suppress_exception_checks {
-        return;
+        return Ok(());
     }
 
     let has_exc = func.alloc_value();
@@ -615,10 +624,19 @@ pub(super) fn insert_exception_check(func: &mut LirFunction, ctx: &mut LowerCtx)
 
     if let Some(catch_target) = ctx.catch_block {
         let continue_block = func.create_block("call_continue".to_string());
+        let cleanup_block = func.create_block("call_exc_cleanup".to_string());
         func.push_to_block(
             ctx.current_block,
-            LirInst::JumpIf(has_exc, catch_target, continue_block),
+            LirInst::JumpIf(has_exc, cleanup_block, continue_block),
         );
+
+        ctx.current_block = cleanup_block;
+        let target_depth = ctx.try_defer_depths.last().copied().unwrap_or(0);
+        if !ctx.try_defer_depths.is_empty() {
+            emit_defers_until_depth(lir, func, ctx, target_depth, "call.exc", None)?;
+        }
+        func.push_to_block(ctx.current_block, LirInst::Jump(catch_target));
+
         ctx.current_block = continue_block;
     } else {
         let exit_block = func.create_block("unhandled_exception_exit".to_string());
@@ -628,9 +646,11 @@ pub(super) fn insert_exception_check(func: &mut LirFunction, ctx: &mut LowerCtx)
             LirInst::JumpIf(has_exc, exit_block, continue_block),
         );
         ctx.current_block = exit_block;
+        emit_all_defers(lir, func, ctx, "call.unhandled", None)?;
         func.push_to_block(ctx.current_block, LirInst::Return(None));
         ctx.current_block = continue_block;
     }
+    Ok(())
 }
 
 /// Apply decorators to a function

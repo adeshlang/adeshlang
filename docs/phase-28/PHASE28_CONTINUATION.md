@@ -21,6 +21,11 @@ See [PHASE28_TEST_MATRIX.md](PHASE28_TEST_MATRIX.md) and [PHASE28_IMPLEMENTATION
 
 ## Still open
 
-- Try-scoped defer-before-catch parity on some native EH paths (interpreter certified; NJIT may omit try defer).
-- Broader File/FFI destructor glue and multi-OS certification.
+- Multi-OS certification for File/FFI destructor glue beyond the current Linux/debug coverage.
 - Phase 28 end-to-end certification (do not claim complete).
+
+## Added in this continuation pass
+
+- Try-scoped defer-before-catch on LIR/NJIT exception checks (differential covers NJIT/AOT).
+- Channel open/close `--trace-resources` events; async + interpreter endpoint RAII Drop.
+- `FileOwnerGuard` / `fileOpen` / `fileRelease` + interpreter `__owner` token; `FfiOwnedPtr` RAII for FFI transfers.

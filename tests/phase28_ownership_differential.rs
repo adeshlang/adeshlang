@@ -245,7 +245,7 @@ fn main() {
         }
     }
 
-    // Interpreter try-scoped defer runs before catch.
+    // Try-scoped defer must run before catch on Interpreter and NJIT (callee throw).
     let try_src = r#"
 fn boom() {
     defer { print("B"); }
@@ -260,10 +260,34 @@ fn main() {
     }
 }
 "#;
-    let try_path = write_src(dir.path(), "try_defer_interp.adesh", try_src);
+    let try_path = write_src(dir.path(), "try_defer.adesh", try_src);
     let (t_out, t_err, t_code) = run_interpreter(&try_path);
     assert_eq!(t_code, 0, "interpreter try-defer failed: {t_err}");
-    assert_eq!(normalize(&t_out), "B\nT\n3");
+    let try_expected = normalize(&t_out);
+    assert_eq!(try_expected, "B\nT\n3");
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (j_out, j_err, j_code) = run_njit(&try_path);
+        assert_eq!(j_code, 0, "njit try-defer failed: {j_err}");
+        assert_eq!(
+            normalize(&j_out),
+            try_expected,
+            "interpreter vs njit try-scoped defer-before-catch mismatch"
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        if let Some((a_out, a_err, a_code)) = run_aot(dir.path(), &try_path) {
+            assert_eq!(a_code, 0, "aot try-defer failed: {a_err}");
+            assert_eq!(
+                normalize(&a_out),
+                try_expected,
+                "interpreter vs aot try-scoped defer-before-catch mismatch"
+            );
+        }
+    }
 }
 
 #[test]

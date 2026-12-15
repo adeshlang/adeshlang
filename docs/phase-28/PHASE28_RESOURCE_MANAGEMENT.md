@@ -32,7 +32,11 @@ High-level process creation also cleans up transactionally if the result object 
 
 Interpreter process-handle allocation now fails closed on overflow instead of wrapping. Native FD allocation (`sys_open` / `sys_socket`) likewise refuses wrap; exhaustion returns `-1`.
 
-The file descriptor table is a global owning table keyed by monotonically allocated integers. `sys_close` removes an entry, while an in-flight read/write can retain an `Arc` lease until that operation completes. This preserves memory safety under concurrent close. Descriptor overflow is fail-closed; process-wide shutdown cleanup is available via `shutdown_managed_io_resources()`.
+The file descriptor table is a global owning table keyed by monotonically allocated integers. `sys_close` / `fileRelease` remove an entry, while an in-flight read/write can retain an `Arc` lease until completion. `FileOwnerGuard` (and interpreter `fileOpen`’s `__owner` token) closes the FD when the last strong owner drops. Descriptor overflow is fail-closed; process-wide shutdown cleanup is available via `shutdown_managed_io_resources()`.
+
+### Channels
+
+Async MPMC/oneshot/broadcast channels emit `channel.open` / `channel.close` under `--trace-resources`. Close is traced exactly once (explicit close, last sender/receiver drop, or final shared-state drop for oneshot). Interpreter `channel` endpoints carry an `__owner` token that decrements the endpoint refcount and closes when the last sender or receiver is abandoned.
 
 ## Regression coverage
 

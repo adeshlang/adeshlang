@@ -9720,15 +9720,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 let defer_mark = self.defer_stack.len();
                 self.push_var_scope();
                 let in_try = !self.try_stack.is_empty();
-                let in_loop = !self.loop_stack.is_empty();
-                for (idx, s) in stmts.iter().enumerate() {
+                for s in stmts.iter() {
                     self.lower_statement(s);
-                    // Inside a `try` body, check the runtime exception flag after
-                    // every statement that precedes another statement (or at the end
-                    // of a loop body so throwing on the last statement unwinds
-                    // instead of looping back to the header).
+                    // Inside a `try` body, check after every statement — including
+                    // the last one — so a throwing callee as the final try stmt
+                    // still runs try-scoped defers before catch (NJIT parity).
                     if in_try
-                        && (idx + 1 < stmts.len() || in_loop)
                         && !matches!(
                             s,
                             HirStmt::Return(_)

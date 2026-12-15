@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use adesh_runtime::async_rt::channel::{bounded, oneshot};
 use adesh_runtime::resource_trace::{
     get_resource_trace_report, reset_resource_trace, set_active_process_count,
     set_resource_tracing_enabled, trace_process_release, trace_process_spawn,
@@ -146,6 +147,59 @@ fn resource_trace_records_release_events_when_enabled() {
             .any(|e| e.kind.as_str() == "process.release")
     );
     assert!(report.format().contains("process.release"));
+
+    set_resource_tracing_enabled(false);
+    reset_resource_trace();
+}
+
+#[test]
+fn async_channel_drop_emits_open_and_close_trace() {
+    reset_resource_trace();
+    set_resource_tracing_enabled(true);
+
+    let (tx, rx) = bounded::<i64>(2);
+    let id = tx.channel_id();
+    assert_eq!(id, rx.channel_id());
+    let mid = {
+        let report = get_resource_trace_report();
+        assert_eq!(report.channel_opens, 1);
+        assert_eq!(report.active_channels, 1);
+        assert!(
+            report
+                .events
+                .iter()
+                .any(|e| e.kind.as_str() == "channel.open" && e.id == id)
+        );
+        report.channel_opens
+    };
+    drop(tx);
+    // Last sender closes the channel while the receiver may still be alive.
+    {
+        let report = get_resource_trace_report();
+        assert_eq!(report.channel_opens, mid);
+        assert_eq!(report.channel_closes, 1);
+        assert_eq!(report.active_channels, 0);
+    }
+    drop(rx);
+    {
+        let report = get_resource_trace_report();
+        assert_eq!(report.channel_closes, 1);
+    }
+
+    let (otx, orx) = oneshot::<i64>();
+    let oid = otx.channel_id();
+    drop(otx);
+    drop(orx);
+    let report = get_resource_trace_report();
+    assert!(report.channel_opens >= 2);
+    assert!(report.channel_closes >= 2);
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|e| e.kind.as_str() == "channel.close" && e.id == oid)
+    );
+    assert!(report.format().contains("channel.close"));
 
     set_resource_tracing_enabled(false);
     reset_resource_trace();

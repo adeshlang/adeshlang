@@ -1,7 +1,8 @@
 //! Native C ABI system calls, low-level file descriptor I/O, process management, and sockets.
 //!
 //! Provides production-ready implementations of:
-//! - File descriptors: `sys_open`, `sys_read`, `sys_write`, `sys_close`, `sys_seek`
+//! - File descriptors: `sys_open`, `sys_read`, `sys_write`, `sys_close`, `sys_seek`,
+//!   `fileOpen`, `fileRelease`, and `FileOwnerGuard` RAII
 //! - Networking sockets: `sys_socket`, `sys_bind`, `sys_connect`, `sys_send`, `sys_recv`
 //! - Process lifecycle: `sys_spawn`, `sys_wait`, `sys_exit`
 //! - Adesh high-level process ABI: `processSpawn`, `processWait`, `processWaitTimeout`,
@@ -83,6 +84,82 @@ fn try_alloc_zeroed(count: usize) -> Option<Vec<u8>> {
     }
     buf.resize(count, 0);
     Some(buf)
+}
+
+/// RAII owner for a managed file descriptor. Dropping the last strong owner
+/// closes the FD via `sys_close` (idempotent with explicit `fileRelease`/`sys_close`).
+pub struct FileOwnerGuard {
+    fd: i64,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl FileOwnerGuard {
+    /// Wrap an already-registered managed FD.
+    pub fn new(fd: i64) -> Arc<Self> {
+        Arc::new(Self {
+            fd,
+            released: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Open `path` into the managed FD table and return a RAII owner.
+    pub fn open(path: &str, flags: i64, mode: i64) -> Option<Arc<Self>> {
+        let fd = open_path_into_table(path, flags, mode)?;
+        Some(Self::new(fd))
+    }
+
+    pub fn fd(&self) -> i64 {
+        self.fd
+    }
+
+    /// Explicitly close the FD once. Returns true if this call performed the close.
+    pub fn release_now(&self) -> bool {
+        if self
+            .released
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        sys_close(self.fd) == 0
+    }
+}
+
+impl Drop for FileOwnerGuard {
+    fn drop(&mut self) {
+        let _ = self.release_now();
+    }
+}
+
+fn open_path_into_table(path: &str, flags: i64, _mode: i64) -> Option<i64> {
+    if path.is_empty() {
+        return None;
+    }
+
+    let access = flags & 0x3;
+    let read = access == 0 || access == 2;
+    let write = access == 1 || access == 2;
+    let append = (flags & 0x400) != 0;
+    let trunc = (flags & 0x200) != 0;
+    let create = (flags & 0x40) != 0;
+
+    let mut opts = OpenOptions::new();
+    opts.read(read);
+    opts.write(write || append);
+    opts.append(append);
+    if trunc && !append {
+        opts.truncate(true);
+    }
+    if create {
+        opts.create(true);
+    }
+
+    let file = opts.open(path).ok()?;
+    let fd = allocate_fd()?;
+    let mut table = lock_rw_write(fd_table());
+    table.insert(fd, Arc::new(Mutex::new(IoDescriptor::File(file))));
+    set_active_fd_count(table.len() as u64);
+    trace_fd_open(fd);
+    Some(fd)
 }
 
 fn fd_table() -> &'static RwLock<BTreeMap<i64, Arc<Mutex<IoDescriptor>>>> {
@@ -231,45 +308,44 @@ fn make_string_handle(s: String) -> u64 {
 /// - 0x200 (512): O_TRUNC
 /// - 0x400 (1024): O_APPEND
 #[unsafe(no_mangle)]
-pub extern "C" fn sys_open(path_raw: u64, flags: i64, _mode: i64) -> i64 {
+pub extern "C" fn sys_open(path_raw: u64, flags: i64, mode: i64) -> i64 {
     crate::ffi_guard(-1, || {
         let path_str = arg_to_string(path_raw);
-        if path_str.is_empty() {
-            return -1;
-        }
-
-        let access = flags & 0x3;
-        let read = access == 0 || access == 2;
-        let write = access == 1 || access == 2;
-        let append = (flags & 0x400) != 0;
-        let trunc = (flags & 0x200) != 0;
-        let create = (flags & 0x40) != 0;
-
-        let mut opts = OpenOptions::new();
-        opts.read(read);
-        opts.write(write || append);
-        opts.append(append);
-        if trunc && !append {
-            opts.truncate(true);
-        }
-        if create {
-            opts.create(true);
-        }
-
-        match opts.open(&path_str) {
-            Ok(file) => {
-                let Some(fd) = allocate_fd() else {
-                    return -1;
-                };
-                let mut table = lock_rw_write(fd_table());
-                table.insert(fd, Arc::new(Mutex::new(IoDescriptor::File(file))));
-                set_active_fd_count(table.len() as u64);
-                trace_fd_open(fd);
-                fd
-            }
-            Err(_) => -1,
-        }
+        open_path_into_table(&path_str, flags, mode).unwrap_or(-1)
     })
+}
+
+/// `fileOpen(path: u64, flags: i64, mode: i64) -> u64`
+///
+/// High-level open that returns `{ fd }` for AOT/native callers. Prefer pairing
+/// with `fileRelease(fd)` (or a language `__owner` token that closes on drop).
+#[unsafe(no_mangle)]
+pub extern "C" fn fileOpen(path_raw: u64, flags: i64, mode: i64) -> u64 {
+    crate::ffi_guard(0, || {
+        let path_str = arg_to_string(path_raw);
+        let Some(fd) = open_path_into_table(&path_str, flags, mode) else {
+            return 0;
+        };
+        let obj = make_empty_object();
+        if obj == 0 {
+            let _ = sys_close(fd);
+            return 0;
+        }
+        if aot_set_field_str(obj, c"fd".as_ptr() as *const _, fd as u64) == 0 {
+            crate::aot_free_handle(obj);
+            let _ = sys_close(fd);
+            return 0;
+        }
+        obj
+    })
+}
+
+/// `fileRelease(fd: i64) -> i64`
+///
+/// Idempotent close of a managed FD (1 on success, 0 if already closed/unknown).
+#[unsafe(no_mangle)]
+pub extern "C" fn fileRelease(fd: i64) -> i64 {
+    crate::ffi_guard(0, || if sys_close(fd) == 0 { 1 } else { 0 })
 }
 
 /// `sys_read(fd: i64, buf_ptr: u64, count: usize) -> i64`
@@ -1081,5 +1157,42 @@ mod process_handle_tests {
         let (processes, _fds) = shutdown_managed_io_resources();
         assert!(processes >= 1);
         assert!(get_managed_process(handle).is_none());
+    }
+
+    #[test]
+    fn file_owner_guard_closes_fd_on_drop_and_release_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!(
+            "adesh-file-owner-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("owned.txt");
+        std::fs::write(&path, b"hi").expect("seed file");
+
+        let fd = {
+            let guard =
+                FileOwnerGuard::open(path.to_str().expect("utf8 path"), 0, 0).expect("open");
+            let fd = guard.fd();
+            assert!(fd >= 3);
+            // Explicit release wins; Drop must not double-close unsafely.
+            assert!(guard.release_now());
+            assert!(!guard.release_now());
+            assert_eq!(fileRelease(fd), 0);
+            fd
+        };
+        assert_eq!(sys_close(fd), -1);
+
+        let auto_fd = {
+            let guard =
+                FileOwnerGuard::open(path.to_str().expect("utf8 path"), 0, 0).expect("reopen");
+            guard.fd()
+        };
+        // Guard dropped at end of block → FD closed.
+        assert_eq!(sys_close(auto_fd), -1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

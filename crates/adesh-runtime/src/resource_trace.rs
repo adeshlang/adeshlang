@@ -30,6 +30,8 @@ pub enum ResourceEventKind {
     TaskJoin,
     LockAcquire,
     LockRelease,
+    ChannelOpen,
+    ChannelClose,
     HandleOverflow,
     ShutdownCleanup,
 }
@@ -52,6 +54,8 @@ impl ResourceEventKind {
             Self::TaskJoin => "task.join",
             Self::LockAcquire => "lock.acquire",
             Self::LockRelease => "lock.release",
+            Self::ChannelOpen => "channel.open",
+            Self::ChannelClose => "channel.close",
             Self::HandleOverflow => "handle.overflow",
             Self::ShutdownCleanup => "shutdown.cleanup",
         }
@@ -86,6 +90,8 @@ pub struct ResourceTraceReport {
     pub task_joins: u64,
     pub lock_acquires: u64,
     pub lock_releases: u64,
+    pub channel_opens: u64,
+    pub channel_closes: u64,
     pub handle_overflows: u64,
     pub shutdown_cleanups: u64,
     pub active_process_handles: u64,
@@ -93,6 +99,7 @@ pub struct ResourceTraceReport {
     pub active_sockets: u64,
     pub active_tasks: u64,
     pub active_locks: u64,
+    pub active_channels: u64,
     pub events: Vec<ResourceEvent>,
     pub dropped_events: u64,
 }
@@ -126,12 +133,17 @@ impl ResourceTraceReport {
             self.lock_acquires, self.lock_releases
         ));
         out.push_str(&format!(
-            "  active: processes={}, fds={}, sockets={}, tasks={}, locks={}\n",
+            "  channels: open={}, close={}\n",
+            self.channel_opens, self.channel_closes
+        ));
+        out.push_str(&format!(
+            "  active: processes={}, fds={}, sockets={}, tasks={}, locks={}, channels={}\n",
             self.active_process_handles,
             self.active_fds,
             self.active_sockets,
             self.active_tasks,
-            self.active_locks
+            self.active_locks,
+            self.active_channels
         ));
         out.push_str(&format!(
             "  handle overflows: {}, shutdown cleanups: {}, dropped events: {}\n",
@@ -215,6 +227,8 @@ static TASK_SPAWNS: AtomicU64 = AtomicU64::new(0);
 static TASK_JOINS: AtomicU64 = AtomicU64::new(0);
 static LOCK_ACQUIRES: AtomicU64 = AtomicU64::new(0);
 static LOCK_RELEASES: AtomicU64 = AtomicU64::new(0);
+static CHANNEL_OPENS: AtomicU64 = AtomicU64::new(0);
+static CHANNEL_CLOSES: AtomicU64 = AtomicU64::new(0);
 static HANDLE_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
 static SHUTDOWN_CLEANUPS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_PROCESSES: AtomicU64 = AtomicU64::new(0);
@@ -222,6 +236,7 @@ static ACTIVE_FDS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_SOCKETS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_TASKS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_LOCKS: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_CHANNELS: AtomicU64 = AtomicU64::new(0);
 
 fn ring() -> &'static Mutex<TraceState> {
     static RING: OnceLock<Mutex<TraceState>> = OnceLock::new();
@@ -262,6 +277,8 @@ pub fn reset_resource_trace() {
     TASK_JOINS.store(0, Ordering::Relaxed);
     LOCK_ACQUIRES.store(0, Ordering::Relaxed);
     LOCK_RELEASES.store(0, Ordering::Relaxed);
+    CHANNEL_OPENS.store(0, Ordering::Relaxed);
+    CHANNEL_CLOSES.store(0, Ordering::Relaxed);
     HANDLE_OVERFLOWS.store(0, Ordering::Relaxed);
     SHUTDOWN_CLEANUPS.store(0, Ordering::Relaxed);
     ACTIVE_PROCESSES.store(0, Ordering::Relaxed);
@@ -269,6 +286,7 @@ pub fn reset_resource_trace() {
     ACTIVE_SOCKETS.store(0, Ordering::Relaxed);
     ACTIVE_TASKS.store(0, Ordering::Relaxed);
     ACTIVE_LOCKS.store(0, Ordering::Relaxed);
+    ACTIVE_CHANNELS.store(0, Ordering::Relaxed);
     if let Ok(mut state) = ring().lock() {
         *state = TraceState::new();
     }
@@ -416,6 +434,22 @@ pub fn trace_lock_release(id: u64, kind: &str) {
     record(ResourceEventKind::LockRelease, id, kind);
 }
 
+/// Record channel / oneshot creation.
+pub fn trace_channel_open(id: u64, kind: &str) {
+    bump(&CHANNEL_OPENS);
+    ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
+    record(ResourceEventKind::ChannelOpen, id, kind);
+}
+
+/// Record channel close (explicit close, last endpoint drop, or handle drop).
+pub fn trace_channel_close(id: u64, kind: &str) {
+    bump(&CHANNEL_CLOSES);
+    let _ = ACTIVE_CHANNELS.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(1))
+    });
+    record(ResourceEventKind::ChannelClose, id, kind);
+}
+
 /// Record process/handle identifier exhaustion.
 pub fn trace_handle_overflow(kind: &str) {
     bump(&HANDLE_OVERFLOWS);
@@ -468,6 +502,8 @@ pub fn get_resource_trace_report() -> ResourceTraceReport {
         task_joins: TASK_JOINS.load(Ordering::Relaxed),
         lock_acquires: LOCK_ACQUIRES.load(Ordering::Relaxed),
         lock_releases: LOCK_RELEASES.load(Ordering::Relaxed),
+        channel_opens: CHANNEL_OPENS.load(Ordering::Relaxed),
+        channel_closes: CHANNEL_CLOSES.load(Ordering::Relaxed),
         handle_overflows: HANDLE_OVERFLOWS.load(Ordering::Relaxed),
         shutdown_cleanups: SHUTDOWN_CLEANUPS.load(Ordering::Relaxed),
         active_process_handles: ACTIVE_PROCESSES.load(Ordering::Relaxed),
@@ -475,6 +511,7 @@ pub fn get_resource_trace_report() -> ResourceTraceReport {
         active_sockets: ACTIVE_SOCKETS.load(Ordering::Relaxed),
         active_tasks: ACTIVE_TASKS.load(Ordering::Relaxed),
         active_locks: ACTIVE_LOCKS.load(Ordering::Relaxed),
+        active_channels: ACTIVE_CHANNELS.load(Ordering::Relaxed),
         events,
         dropped_events: dropped,
     }
@@ -499,10 +536,12 @@ mod tests {
         set_active_fd_count(1);
         trace_process_spawn(7, 42);
         trace_fd_open(4);
+        trace_channel_open(9, "bounded");
         set_active_process_count(0);
         set_active_fd_count(0);
         trace_process_release(7, true);
         trace_fd_close(4, true);
+        trace_channel_close(9, "bounded");
 
         let report = get_resource_trace_report();
         assert!(report.enabled);
@@ -510,11 +549,15 @@ mod tests {
         assert_eq!(report.process_releases, 1);
         assert_eq!(report.fd_opens, 1);
         assert_eq!(report.fd_closes, 1);
+        assert_eq!(report.channel_opens, 1);
+        assert_eq!(report.channel_closes, 1);
         assert_eq!(report.active_process_handles, 0);
         assert_eq!(report.active_fds, 0);
-        assert_eq!(report.events.len(), 4);
+        assert_eq!(report.active_channels, 0);
+        assert_eq!(report.events.len(), 6);
         assert_eq!(report.events[0].kind, ResourceEventKind::ProcessSpawn);
         assert!(report.format().contains("process.spawn"));
+        assert!(report.format().contains("channel.open"));
 
         set_resource_tracing_enabled(false);
         reset_resource_trace();

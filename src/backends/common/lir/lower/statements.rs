@@ -281,7 +281,7 @@ pub(super) fn lower_stmt(
                                 vec![obj_val, idx_val, val],
                             ),
                         );
-                        insert_exception_check(func, ctx);
+                        insert_exception_check(lir, func, ctx)?;
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(name.clone(), updated_obj),
@@ -300,7 +300,7 @@ pub(super) fn lower_stmt(
                                 vec![obj_val, idx_val, val],
                             ),
                         );
-                        insert_exception_check(func, ctx);
+                        insert_exception_check(lir, func, ctx)?;
                     }
                 }
                 HirExpr::MemberAccess(obj, field) => {

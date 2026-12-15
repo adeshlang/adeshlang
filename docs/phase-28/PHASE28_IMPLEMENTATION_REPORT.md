@@ -12,7 +12,7 @@ This report records verified Phase 28 progress. Features are marked complete onl
 | B Ownership design | Complete (spec) | [PHASE28_OWNERSHIP_MODEL.md](PHASE28_OWNERSHIP_MODEL.md); runtime tracker Shared/Moved/Poisoned preservation |
 | C Move-aware destruction | Improved | DropPlanner Break/Continue/Throw (LIFO + partial-init); LIR Shared→`ArcDrop`, owned→`value_drop`; native Shared params cleaned on EH |
 | D Shared/weak + handles | Improved | Concurrent Shared/Weak tests; Win64 SEH Shared strong-count leak fixed via callee-owned Shared params |
-| E Resource cleanup | Improved | process/FD/socket + task spawn/join + mutex acquire/release tracing; ProcessOwnerGuard auto-release |
+| E Resource cleanup | Improved | process/FD/socket/channel + task/lock tracing; ProcessOwnerGuard + FileOwnerGuard + channel endpoint `__owner` |
 | F Allocator/profiling | Improved | MemoryReport `active_*` + bump fragmentation; process-wide `ProfilingAllocator` heap counters |
 | G Cross-engine tests | Improved | share/weak, break/continue, early-return/throw defers, nested share scopes |
 | H Documentation | Updated | This report, resource/handle/diagnostics/test-matrix updates |
@@ -30,7 +30,9 @@ This report records verified Phase 28 progress. Features are marked complete onl
 | Drop order (bump/arena) | Verified helpers | Shared helpers | Shared helpers | Reverse allocation order; panic continuation |
 | Drop order (language all exits) | Partial | Partial | Partial | Defer + break/continue LIR drops verified; full matrix open |
 | `--memory-report` | Verified | Verified flag | Verified flag | Instrumented arena/bump + active smart pointers |
-| `--trace-resources` | Verified | Verified API | Verified API | Process/FD/socket lifecycle ring |
+| `--trace-resources` | Verified | Verified API | Verified API | Process/FD/socket/channel lifecycle ring |
+| Channel endpoint Drop | Verified | Shared async Drop | Shared async Drop | Last sender/receiver closes + traces; interpreter `__owner` |
+| File RAII close | Verified | Runtime ABI | Verified | `FileOwnerGuard` / `fileOpen` / `fileRelease` + `__owner` |
 | Cross-engine destruction parity | Improved | Improved | Improved | share/weak counts + defer LIFO match; not full destructor matrix |
 
 ## Destruction order (documented)
@@ -38,7 +40,8 @@ This report records verified Phase 28 progress. Features are marked complete onl
 1. **Bump/arena typed allocations:** reverse allocation order on reset/drop. A destructor panic is caught so remaining destructors still run; the first panic is resumed after cleanup when the thread is not already unwinding.
 2. **Interpreter scopes:** defers run on normal exit, return, break/continue and error paths before scope teardown.
 3. **Managed processes:** explicit `wait` reaps and retires the handle (AOT removes immediately; interpreter may retain exited metadata until `processRelease`). Dropping the last `__owner` token or calling `processRelease`/`close` removes the table entry and best-effort kills/reaps a still-running child.
-4. **File descriptors:** `sys_close` removes the owning table entry; in-flight operations may retain an `Arc` lease until completion.
+4. **File descriptors:** `sys_close` / `fileRelease` remove the owning table entry; `FileOwnerGuard` and interpreter `fileOpen` `__owner` close on last drop. In-flight operations may retain an `Arc` lease until completion.
+4b. **Channels:** open/close resource-trace events; last async or interpreter endpoint drop closes the channel exactly once.
 5. **Sockets:** TCP stream Drop and TCP/UDP/listener `close` emit resource-trace close events; opens are traced at connect/listen/bind/accept.
 6. **Shared/Weak:** last strong drop destroys the value; weak upgrades fail afterward and never resurrect the object.
 

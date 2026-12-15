@@ -381,6 +381,7 @@ pub extern "C" fn adesh_async_scope_drop(scope_handle: i64) {
 pub extern "C" fn adesh_async_channel_bounded(capacity: i64) -> i64 {
     let cap = capacity.clamp(1, 1_048_576) as usize;
     let pair = crate::async_rt::channel::bounded::<i64>(cap);
+    // Open is traced inside `bounded`; surface the handle id in detail via close/drop.
     channel_store().insert(pair)
 }
 
@@ -428,6 +429,7 @@ pub extern "C" fn adesh_async_channel_close(handle: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_channel_drop(handle: i64) {
+    // Removing the pair drops both endpoints; last-endpoint Drop closes + traces.
     let _ = channel_store().remove(handle);
 }
 
