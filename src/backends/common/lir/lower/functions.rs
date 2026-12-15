@@ -635,6 +635,9 @@ pub(super) fn insert_exception_check(
         if !ctx.try_defer_depths.is_empty() {
             emit_defers_until_depth(lir, func, ctx, target_depth, "call.exc", None)?;
         }
+        // Also release Shared/Weak/Owned locals bound inside the try (DropPlan
+        // only keys drops by statement location; call sites have no events).
+        super::memory::emit_live_drops_until_depth(func, ctx, target_depth);
         func.push_to_block(ctx.current_block, LirInst::Jump(catch_target));
 
         ctx.current_block = continue_block;
@@ -647,6 +650,7 @@ pub(super) fn insert_exception_check(
         );
         ctx.current_block = exit_block;
         emit_all_defers(lir, func, ctx, "call.unhandled", None)?;
+        super::memory::emit_live_drops_until_depth(func, ctx, 0);
         func.push_to_block(ctx.current_block, LirInst::Return(None));
         ctx.current_block = continue_block;
     }
@@ -882,6 +886,7 @@ pub(super) fn lower_hir_function(
         drop_kinds: std::collections::HashMap::new(),
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
+        drop_scopes: vec![Vec::new()],
         loop_defer_depths: Vec::new(),
         try_defer_depths: Vec::new(),
         suppress_exception_checks: false,

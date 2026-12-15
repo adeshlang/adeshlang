@@ -888,7 +888,13 @@ pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     if !is_handle_tagged(handle) {
         return None;
     }
-    lock_shard(handle).remove(&handle)
+    // Drop the shard lock before running resource owners: owners may call
+    // processRelease/sys_close which touch other runtime tables.
+    let removed = lock_shard(handle).remove(&handle);
+    if removed.is_some() {
+        sys_io::release_object_resource_owner(handle);
+    }
+    removed
 }
 
 /// Resolve a runtime string handle. Raw C strings must go through APIs that

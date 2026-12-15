@@ -2,14 +2,25 @@
 //! reference counting, and CLI resource-trace opt-in parsing.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 
-use adesh_runtime::async_rt::channel::{bounded, oneshot};
+/// Resource-trace counters are process-global; serialize tests that mutate them.
+fn resource_trace_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+use adesh_runtime::async_rt::channel::{bounded, broadcast, oneshot};
 use adesh_runtime::resource_trace::{
     get_resource_trace_report, reset_resource_trace, set_active_process_count,
     set_resource_tracing_enabled, trace_process_release, trace_process_spawn,
 };
+use adesh_runtime::sys_io::{
+    FileOwnerGuard, ObjectResourceOwner, fileRelease, register_object_resource_owner,
+    release_object_resource_owner, sys_close,
+};
+use adesh_runtime::{RuntimeValue, aot_store_value};
 use adeshlang::cli::ParsedArgs;
 use adeshlang::utils::memory::{OwnershipTracker, Shared, Unique};
 
@@ -129,6 +140,7 @@ fn resource_trace_flag_parses_and_is_opt_in() {
 
 #[test]
 fn resource_trace_records_release_events_when_enabled() {
+    let _guard = resource_trace_lock();
     reset_resource_trace();
     set_resource_tracing_enabled(true);
     set_active_process_count(1);
@@ -154,6 +166,7 @@ fn resource_trace_records_release_events_when_enabled() {
 
 #[test]
 fn async_channel_drop_emits_open_and_close_trace() {
+    let _guard = resource_trace_lock();
     reset_resource_trace();
     set_resource_tracing_enabled(true);
 
@@ -203,4 +216,82 @@ fn async_channel_drop_emits_open_and_close_trace() {
 
     set_resource_tracing_enabled(false);
     reset_resource_trace();
+}
+
+#[test]
+fn broadcast_sender_drop_closes_once() {
+    let _guard = resource_trace_lock();
+    reset_resource_trace();
+    set_resource_tracing_enabled(true);
+
+    let (tx, rx) = broadcast::<i64>(4);
+    let id = tx.channel_id();
+    assert_eq!(id, rx.channel_id());
+    drop(tx);
+    let report = get_resource_trace_report();
+    assert_eq!(report.channel_opens, 1);
+    assert_eq!(report.channel_closes, 1);
+    assert_eq!(report.active_channels, 0);
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|e| e.kind.as_str() == "channel.close" && e.id == id)
+    );
+    drop(rx);
+
+    set_resource_tracing_enabled(false);
+    reset_resource_trace();
+}
+
+#[test]
+fn object_resource_owner_releases_file_exactly_once_on_handle_drop() {
+    let _guard = resource_trace_lock();
+    reset_resource_trace();
+    set_resource_tracing_enabled(true);
+
+    let dir = std::env::temp_dir().join(format!(
+        "adesh-obj-owner-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("owned.txt");
+    std::fs::write(&path, b"hi").expect("seed");
+
+    let guard =
+        FileOwnerGuard::open(path.to_str().expect("utf8"), 0, 0).expect("open owned file");
+    let fd = guard.fd();
+    let obj = aot_store_value(RuntimeValue::Object(Default::default()));
+    register_object_resource_owner(obj, ObjectResourceOwner::file(guard));
+
+    assert_eq!(fileRelease(fd), 1);
+    assert_eq!(fileRelease(fd), 0);
+    adesh_runtime::aot_free_handle(obj);
+    assert_eq!(sys_close(fd), -1);
+
+    let report = get_resource_trace_report();
+    assert_eq!(report.fd_opens, 1);
+    assert_eq!(report.fd_closes, 1);
+
+    let guard2 =
+        FileOwnerGuard::open(path.to_str().expect("utf8"), 0, 0).expect("reopen");
+    let fd2 = guard2.fd();
+    let obj2 = aot_store_value(RuntimeValue::Object(Default::default()));
+    register_object_resource_owner(obj2, ObjectResourceOwner::file(guard2));
+    adesh_runtime::aot_free_handle(obj2);
+    assert_eq!(sys_close(fd2), -1);
+    release_object_resource_owner(obj2);
+
+    let report = get_resource_trace_report();
+    assert_eq!(report.fd_opens, 2);
+    assert_eq!(report.fd_closes, 2);
+    assert_eq!(report.active_fds, 0);
+
+    set_resource_tracing_enabled(false);
+    reset_resource_trace();
+    let _ = std::fs::remove_dir_all(&dir);
 }

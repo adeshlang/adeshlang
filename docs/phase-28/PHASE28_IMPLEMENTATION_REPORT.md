@@ -1,6 +1,6 @@
 # Phase 28 Implementation Report
 
-Updated: 2026-12-14
+Updated: 2026-12-15
 
 This report records verified Phase 28 progress. Features are marked complete only when execution evidence exists. Structural APIs alone are not treated as completion.
 
@@ -10,9 +10,9 @@ This report records verified Phase 28 progress. Features are marked complete onl
 |---|---|---|
 | A Audit | Complete | [PHASE28_AUDIT.md](PHASE28_AUDIT.md) plus source re-check of process/FD/handle/allocator paths |
 | B Ownership design | Complete (spec) | [PHASE28_OWNERSHIP_MODEL.md](PHASE28_OWNERSHIP_MODEL.md); runtime tracker Shared/Moved/Poisoned preservation |
-| C Move-aware destruction | Improved | DropPlanner Break/Continue/Throw (LIFO + partial-init); LIR Shared→`ArcDrop`, owned→`value_drop`; native Shared params cleaned on EH |
+| C Move-aware destruction | Improved | DropPlanner Break/Continue/Throw + ForIn/LetTuple; LIR Shared→`ArcDrop`, owned→`aot_release_handle`; call-exception live drops |
 | D Shared/weak + handles | Improved | Concurrent Shared/Weak tests; Win64 SEH Shared strong-count leak fixed via callee-owned Shared params |
-| E Resource cleanup | Improved | process/FD/socket/channel + task/lock tracing; ProcessOwnerGuard + FileOwnerGuard + channel endpoint `__owner` |
+| E Resource cleanup | Improved | process/FD/socket/channel + task/lock tracing; ProcessOwnerGuard + FileOwnerGuard + AOT `ObjectResourceOwner` + channel endpoint `__owner` |
 | F Allocator/profiling | Improved | MemoryReport `active_*` + bump fragmentation; process-wide `ProfilingAllocator` heap counters |
 | G Cross-engine tests | Improved | share/weak, break/continue, early-return/throw defers, nested share scopes |
 | H Documentation | Updated | This report, resource/handle/diagnostics/test-matrix updates |

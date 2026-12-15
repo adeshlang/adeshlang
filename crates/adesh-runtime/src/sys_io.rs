@@ -130,6 +130,78 @@ impl Drop for FileOwnerGuard {
     }
 }
 
+/// RAII token registered against an AOT/NJIT object handle. When the handle is
+/// removed from the runtime table (`aot_release_handle` / `aot_free_handle`),
+/// the owner releases its managed resource exactly once.
+pub enum ObjectResourceOwner {
+    File(Arc<FileOwnerGuard>),
+    Process {
+        handle: u64,
+        released: std::sync::atomic::AtomicBool,
+    },
+}
+
+impl ObjectResourceOwner {
+    pub fn file(guard: Arc<FileOwnerGuard>) -> Self {
+        Self::File(guard)
+    }
+
+    pub fn process(handle: u64) -> Self {
+        Self::Process {
+            handle,
+            released: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn release_now(&self) {
+        match self {
+            Self::File(guard) => {
+                let _ = guard.release_now();
+            }
+            Self::Process { handle, released } => {
+                if released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let _ = processRelease(*handle);
+            }
+        }
+    }
+}
+
+impl Drop for ObjectResourceOwner {
+    fn drop(&mut self) {
+        self.release_now();
+    }
+}
+
+fn object_owners() -> &'static Mutex<BTreeMap<u64, ObjectResourceOwner>> {
+    static OWNERS: std::sync::OnceLock<Mutex<BTreeMap<u64, ObjectResourceOwner>>> =
+        std::sync::OnceLock::new();
+    OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Bind a resource owner to an AOT object handle so abandoning the value closes it.
+pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceOwner) {
+    if object_handle == 0 {
+        owner.release_now();
+        return;
+    }
+    let mut table = lock_mutex(object_owners());
+    if let Some(prev) = table.insert(object_handle, owner) {
+        prev.release_now();
+    }
+}
+
+/// Invoked when an AOT handle is removed; releases any bound resource owner.
+pub fn release_object_resource_owner(object_handle: u64) {
+    if object_handle == 0 {
+        return;
+    }
+    if let Some(owner) = lock_mutex(object_owners()).remove(&object_handle) {
+        owner.release_now();
+    }
+}
+
 fn open_path_into_table(path: &str, flags: i64, _mode: i64) -> Option<i64> {
     if path.is_empty() {
         return None;
@@ -323,19 +395,21 @@ pub extern "C" fn sys_open(path_raw: u64, flags: i64, mode: i64) -> i64 {
 pub extern "C" fn fileOpen(path_raw: u64, flags: i64, mode: i64) -> u64 {
     crate::ffi_guard(0, || {
         let path_str = arg_to_string(path_raw);
-        let Some(fd) = open_path_into_table(&path_str, flags, mode) else {
+        let Some(guard) = FileOwnerGuard::open(&path_str, flags, mode) else {
             return 0;
         };
+        let fd = guard.fd();
         let obj = make_empty_object();
         if obj == 0 {
-            let _ = sys_close(fd);
+            let _ = guard.release_now();
             return 0;
         }
         if aot_set_field_str(obj, c"fd".as_ptr() as *const _, fd as u64) == 0 {
             crate::aot_free_handle(obj);
-            let _ = sys_close(fd);
+            let _ = guard.release_now();
             return 0;
         }
+        register_object_resource_owner(obj, ObjectResourceOwner::file(guard));
         obj
     })
 }
@@ -734,6 +808,10 @@ pub extern "C" fn processSpawn(
                     terminate_managed_process(handle);
                     return 0;
                 }
+                // Bind process release to the result object handle so abandoning
+                // the value (without wait/release) reaps the child — AOT parity
+                // with interpreter `__owner` / ProcessOwnerGuard.
+                register_object_resource_owner(obj, ObjectResourceOwner::process(handle));
                 obj
             }
             Err(_) => 0,

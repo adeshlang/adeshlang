@@ -291,6 +291,69 @@ fn main() {
 }
 
 #[test]
+fn call_exception_drops_try_scoped_share_across_engines() {
+    // Destruction log: defer D runs, then catch; outer share must survive.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = r#"
+fn boom() {
+    throw 7;
+}
+
+fn main() {
+    share outer = 1;
+    try {
+        share inner = 2;
+        defer { print("D"); }
+        print(inner.strong_count());
+        boom();
+        print("X");
+    } catch (e) {
+        print(e);
+    }
+    print(outer.strong_count());
+    print(outer.weak_count());
+}
+"#;
+    let path = write_src(dir.path(), "call_exc_share.adesh", src);
+    let (i_out, i_err, i_code) = run_interpreter(&path);
+    assert_eq!(i_code, 0, "interpreter failed: {i_err}");
+    let expected = normalize(&i_out);
+    // Expected destruction/event log:
+    // 1 = inner strong before throw
+    // D = try defer before catch
+    // 7 = catch value
+    // 1 = outer still alive after try-scoped inner drop
+    // 0 = no weak on outer
+    assert_eq!(
+        expected, "1\nD\n7\n1\n0",
+        "unexpected destruction/event log:\n{expected}"
+    );
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (j_out, j_err, j_code) = run_njit(&path);
+        assert_eq!(j_code, 0, "njit failed: {j_err}");
+        assert_eq!(
+            normalize(&j_out),
+            expected,
+            "interpreter vs njit call-exception share drop mismatch"
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        if let Some((a_out, a_err, a_code)) = run_aot(dir.path(), &path) {
+            assert_eq!(a_code, 0, "aot failed: {a_err}");
+            assert_eq!(
+                normalize(&a_out),
+                expected,
+                "interpreter vs aot call-exception share drop mismatch"
+            );
+        }
+    }
+}
+
+#[test]
 fn nested_share_scopes_and_weak_death_match_across_engines() {
     let dir = tempfile::tempdir().expect("tempdir");
     let src = r#"

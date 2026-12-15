@@ -140,15 +140,17 @@ mod tests {
             .iter()
             .find(|f| f.name == "f")
             .expect("function f");
-        let has_value_drop = f.blocks.iter().any(|b| {
+        let has_owned_release = f.blocks.iter().any(|b| {
             b.instructions.iter().any(|inst| match inst {
-                LirInst::CallBuiltin(_, name, _) => name == "value_drop",
+                LirInst::CallBuiltin(_, name, _) => {
+                    name == "aot_release_handle" || name == "value_drop"
+                }
                 _ => false,
             })
         });
         assert!(
-            has_value_drop,
-            "owned Object locals must lower to value_drop"
+            has_owned_release,
+            "owned Object locals must lower to aot_release_handle"
         );
     }
 

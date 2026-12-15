@@ -646,6 +646,13 @@ impl<T: Clone> BroadcastSender<T> {
     }
 }
 
+impl<T: Clone> Drop for BroadcastSender<T> {
+    fn drop(&mut self) {
+        // Abandoning the publisher closes the stream (idempotent with explicit close).
+        self.close();
+    }
+}
+
 pub struct BroadcastReceiver<T: Clone> {
     shared: Arc<BroadcastShared<T>>,
     next_seq: u64,

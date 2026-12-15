@@ -312,9 +312,13 @@ impl DropPlanner {
                     }
                 }
             }
-            HirStmt::ForIn { iter, body, .. } => {
+            HirStmt::ForIn { var, iter, body } => {
                 self.visit_expr_moves(iter, scopes);
                 scopes.drops_by_scope.push(Vec::new());
+                // Loop binding is droppable for the body / break / continue paths.
+                if let Some(top) = scopes.drops_by_scope.last_mut() {
+                    top.push(var.clone());
+                }
                 loop_frames.push(scopes.drops_by_scope.len() - 1);
                 // Use `.loop` so break/continue locs align with LIR lowering
                 // (same suffix as `While`).
@@ -327,6 +331,16 @@ impl DropPlanner {
                             location: loc.clone(),
                             reason: DropReason::ScopeExit,
                         });
+                    }
+                }
+            }
+            HirStmt::LetTuple { names, init, .. } => {
+                if let Some(expr) = init {
+                    self.visit_expr_moves(expr, scopes);
+                }
+                if let Some(top) = scopes.drops_by_scope.last_mut() {
+                    for name in names {
+                        top.push(name.clone());
                     }
                 }
             }
@@ -882,6 +896,98 @@ mod tests {
             throw_vars,
             vec!["b", "a"],
             "throw must drop initialized locals in LIFO order; plan={:?}",
+            plan.events
+        );
+    }
+
+    #[test]
+    fn for_in_binding_is_planned_for_break_and_scope_exit() {
+        let loop_body = HirStmt::Block(vec![
+            HirStmt::Let {
+                name: "tmp".into(),
+                ty: None,
+                init: None,
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            },
+            HirStmt::Break,
+        ]);
+        let body = vec![HirStmt::ForIn {
+            var: "item".into(),
+            iter: HirExpr::ArrayLiteral(vec![]),
+            body: Box::new(loop_body),
+        }];
+        let f = HirFunction {
+            name: "for_in_drops".into(),
+            params: vec![],
+            body: std::sync::Arc::new(body),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+        let plan = DropPlanner::new().plan(&f);
+        assert!(
+            plan.events
+                .iter()
+                .any(|e| e.var == "item" && matches!(e.reason, DropReason::Break)),
+            "for-in binding must drop on break; plan={:?}",
+            plan.events
+        );
+        assert!(
+            plan.events
+                .iter()
+                .any(|e| e.var == "tmp" && matches!(e.reason, DropReason::Break)),
+            "loop-local must drop on break; plan={:?}",
+            plan.events
+        );
+    }
+
+    #[test]
+    fn let_tuple_bindings_are_planned() {
+        let body = vec![
+            HirStmt::LetTuple {
+                names: vec!["x".into(), "y".into()],
+                init: Some(HirExpr::TupleLiteral(vec![
+                    HirExpr::Literal(HirLiteral::Int(1)),
+                    HirExpr::Literal(HirLiteral::Int(2)),
+                ])),
+                is_const: false,
+            },
+            HirStmt::Return(None),
+        ];
+        let f = HirFunction {
+            name: "tuple_drops".into(),
+            params: vec![],
+            body: std::sync::Arc::new(body),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+        let plan = DropPlanner::new().plan(&f);
+        let ret_vars: Vec<_> = plan
+            .events
+            .iter()
+            .filter(|e| matches!(e.reason, DropReason::Return))
+            .map(|e| e.var.as_str())
+            .collect();
+        assert!(
+            ret_vars.contains(&"x") && ret_vars.contains(&"y"),
+            "tuple bindings must drop on return; plan={:?}",
             plan.events
         );
     }

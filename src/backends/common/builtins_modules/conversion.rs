@@ -41,8 +41,10 @@ pub(crate) fn runtime_borrow_release(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
-/// Marker builtin for owned-value drop elaboration. Consuming the argument list
-/// drops temporary clones; backends also end the SSA lifetime of the source.
+/// Owned-value drop elaboration for interpreter / builtin-dispatch paths.
+/// Consuming argument clones releases nested Rust payloads. Native/NJIT LIR
+/// prefers `aot_release_handle` so the handle-table entry is removed as well
+/// (which also runs any registered file/process object owners).
 #[allow(dead_code)]
 pub(crate) fn runtime_value_drop(args: &[RuntimeValue]) -> RuntimeValue {
     let _ = args;

@@ -1,6 +1,6 @@
 # Phase 28 Continuation Checkpoint
 
-Updated: 2026-12-14
+Updated: 2026-12-15
 
 ## Current branch intent
 
@@ -9,23 +9,22 @@ Continue Phase 28 ownership/resource lifecycle work without treating Cranelift N
 ## Implemented in the latest continuation
 
 - `processRelease` + `ProcessOwnerGuard`/`__owner` auto-release for abandoned process wrappers.
-- FD overflow fail-closed; `shutdown_managed_io_resources()`; `--trace-resources` for process/FD/socket/**task**/**lock** events.
-- MemoryReport `active_*` + bump fragmentation; **process-wide heap profiling** via `ProfilingAllocator` (installed in the `adesh` binary when `mimalloc` is off) gated by `--memory-report` / `--profile-allocations`.
-- DropPlanner: break/continue + **throw** (LIFO, partial-init prefix); LIR `ArcDrop` / `value_drop`.
-- Native Shared argument ownership transferred to callee so EH/SEH cleanup drops Shared params (fixes Win64 strong-count leak after catch).
-- Cross-engine differential suite: share/weak, break/continue, early-return/throw defers, nested share scopes.
+- FD overflow fail-closed; `shutdown_managed_io_resources()`; `--trace-resources` for process/FD/socket/**task**/**lock**/**channel** events.
+- MemoryReport `active_*` + bump fragmentation; **process-wide heap profiling** via `ProfilingAllocator`.
+- DropPlanner: break/continue + **throw** (LIFO, partial-init prefix); ForIn/LetTuple bindings; LIR `ArcDrop` / `aot_release_handle`.
+- Native Shared argument ownership transferred to callee so EH/SEH cleanup drops Shared params.
+- Try-scoped defer-before-catch on LIR/NJIT; **call-exception Shared/Owned drops** via `drop_scopes`.
+- Channel open/close tracing; interpreter endpoint `__owner`; broadcast sender Drop.
+- `FileOwnerGuard` / `fileOpen` / `fileRelease`; AOT `ObjectResourceOwner` bound to object handles.
+- `FfiOwnedPtr` RAII for FFI transfers.
+- Cross-engine differentials including call-exception share destruction log.
 
 ## Verification (debug)
 
-See [PHASE28_TEST_MATRIX.md](PHASE28_TEST_MATRIX.md) and [PHASE28_IMPLEMENTATION_REPORT.md](PHASE28_IMPLEMENTATION_REPORT.md).
+See [PHASE28_TEST_MATRIX.md](PHASE28_TEST_MATRIX.md), [PHASE28_IMPLEMENTATION_REPORT.md](PHASE28_IMPLEMENTATION_REPORT.md), and [PHASE28_DEEP_REVIEW.md](PHASE28_DEEP_REVIEW.md).
 
 ## Still open
 
-- Multi-OS certification for File/FFI destructor glue beyond the current Linux/debug coverage.
+- Field-level / partial-move drop elaboration; nested closure DropPlans; Shared cycles.
+- Process wait retirement parity (interpreter vs AOT); File.adesh matrix; PE-hosted SEH differentials.
 - Phase 28 end-to-end certification (do not claim complete).
-
-## Added in this continuation pass
-
-- Try-scoped defer-before-catch on LIR/NJIT exception checks (differential covers NJIT/AOT).
-- Channel open/close `--trace-resources` events; async + interpreter endpoint RAII Drop.
-- `FileOwnerGuard` / `fileOpen` / `fileRelease` + interpreter `__owner` token; `FfiOwnedPtr` RAII for FFI transfers.

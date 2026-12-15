@@ -61,6 +61,7 @@ pub(super) fn emit_scope_defers(
     drop_plan: Option<&DropPlan>,
 ) -> Result<(), String> {
     let defers = ctx.defer_scopes.pop().unwrap_or_default();
+    let _ = ctx.drop_scopes.pop();
     // LIFO: iterate in reverse (last registered executes first)
     with_suppressed_exception_checks(ctx, |ctx| {
         for defer_block in defers.iter().rev() {
@@ -164,11 +165,70 @@ pub(super) fn emit_drops_for_location_except(
                         );
                     }
                     DropLoweringKind::Owned => {
-                        // Generic owned-value teardown for aggregates/strings.
+                        // Free the handle-table entry (nested RuntimeValue Drop
+                        // then releases Rust payloads / registered resource owners).
                         let tmp = func.alloc_value();
                         func.push_to_block(
                             ctx.current_block,
-                            LirInst::CallBuiltin(tmp, "value_drop".to_string(), vec![val]),
+                            LirInst::CallBuiltin(
+                                tmp,
+                                "aot_release_handle".to_string(),
+                                vec![val],
+                            ),
+                        );
+                    }
+                    DropLoweringKind::Unknown => {}
+                }
+            }
+        }
+    }
+}
+
+/// Emit Arc/Weak/owned drops for locals bound in scopes at or above `target_depth`.
+/// Used on call-exception edges (DropPlan locations are statement-keyed and miss
+/// mid-block call sites). Does not mutate `drop_scopes` so the normal path can
+/// still plan ScopeExit drops.
+pub(super) fn emit_live_drops_until_depth(
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    target_depth: usize,
+) {
+    let end = ctx.drop_scopes.len();
+    if target_depth >= end {
+        return;
+    }
+    for scope_idx in (target_depth..end).rev() {
+        let names = ctx.drop_scopes[scope_idx].clone();
+        for name in names.into_iter().rev() {
+            if let Some(val) = func.get_var(&name) {
+                let kind = ctx
+                    .drop_kinds
+                    .get(&name)
+                    .copied()
+                    .unwrap_or(DropLoweringKind::Unknown);
+                match kind {
+                    DropLoweringKind::Shared => {
+                        func.push_to_block(ctx.current_block, LirInst::ArcDrop(val));
+                    }
+                    DropLoweringKind::Weak => {
+                        func.push_to_block(ctx.current_block, LirInst::WeakDrop(val));
+                    }
+                    DropLoweringKind::Owned => {
+                        let tmp = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                tmp,
+                                "aot_release_handle".to_string(),
+                                vec![val],
+                            ),
+                        );
+                    }
+                    DropLoweringKind::Borrow => {
+                        let tmp = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(tmp, "borrow_release".to_string(), vec![val]),
                         );
                     }
                     DropLoweringKind::Unknown => {}

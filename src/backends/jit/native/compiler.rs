@@ -3896,6 +3896,23 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, AotValueType::Handle);
                         }
                     }
+                    "aot_release_handle" | "value_drop" => {
+                        // Owned aggregate / string handle teardown. `value_drop`
+                        // is kept as an alias for older LIR fixtures.
+                        let handle = args
+                            .first()
+                            .and_then(|id| value_map.get(id).copied())
+                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let _ = Self::call_runtime_fn_1(
+                            builder,
+                            module,
+                            "aot_release_handle",
+                            handle,
+                        )?;
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        value_map.insert(*dst, zero);
+                        value_types.insert(*dst, AotValueType::Int);
+                    }
                     _ => {
                         // Fallback to jit_call_builtin
                         let name_c_str = format!("{}\0", builtin_name);

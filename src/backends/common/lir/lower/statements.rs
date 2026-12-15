@@ -11,6 +11,7 @@ use super::expressions::lower_expr;
 use super::functions::{
     collect_free_vars, insert_exception_check, lower_class_def, lower_hir_function,
 };
+use super::core::{track_drop_var, untrack_drop_var};
 use super::memory::{
     emit_all_defers, emit_defers_until_depth, emit_drops_for_location,
     emit_drops_for_location_except, emit_scope_defers, record_var_kind,
@@ -39,6 +40,9 @@ pub(super) fn lower_stmt(
         } => {
             if let Some(hir_type) = ty {
                 record_var_kind(ctx, name, hir_type);
+                if ctx.drop_kinds.contains_key(name) {
+                    track_drop_var(ctx, name);
+                }
             }
             if let Some(init_expr) = init {
                 // Auto-detect and record ARC drop kinds when type annotations are missing
@@ -46,14 +50,17 @@ pub(super) fn lower_stmt(
                     HirExpr::Share(_) => {
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
+                        track_drop_var(ctx, name);
                     }
                     HirExpr::Downgrade(_) => {
                         ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Weak);
+                        track_drop_var(ctx, name);
                     }
                     // `handle.upgrade()` produces a new strong clone — must be dropped at scope exit
                     HirExpr::MethodCall(_, method, _) if method == "upgrade" => {
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
+                        track_drop_var(ctx, name);
                     }
                     HirExpr::ArrayLiteral(_)
                     | HirExpr::DictLiteral(_)
@@ -63,6 +70,7 @@ pub(super) fn lower_stmt(
                     | HirExpr::NewInstance { .. }
                     | HirExpr::TupleLiteral(_) => {
                         ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
+                        track_drop_var(ctx, name);
                     }
                     _ => {}
                 }
@@ -218,8 +226,13 @@ pub(super) fn lower_stmt(
         HirStmt::Assign {
             target,
             value,
-            is_move: _,
+            is_move,
         } => {
+            if *is_move {
+                if let HirExpr::LoadVar(src) = value {
+                    untrack_drop_var(ctx, src);
+                }
+            }
             match target {
                 HirExpr::LoadVar(name) => {
                     let val = lower_expr(lir, func, ctx, value)?;
@@ -1204,6 +1217,7 @@ pub(super) fn lower_stmt(
                 drop_kinds: std::collections::HashMap::new(),
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
+                drop_scopes: vec![Vec::new()],
                 loop_defer_depths: Vec::new(),
                 try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
