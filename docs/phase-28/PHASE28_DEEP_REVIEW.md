@@ -46,6 +46,12 @@ This report audits ownership/destruction paths on PR #82, records what was fixed
    - `call_exception_drops_try_scoped_share_across_engines` compares expected log `1 / D / 7 / 1 / 0` across Interpreter, NJIT, AOT.  
    - Resource tests for broadcast close-once and object-owner file exactly-once (serialized against global trace counters).
 
+7. **CI remediation after deep-review push (`6b465e3`)**  
+   - Cranelift NJIT: register `aot_release_handle` / `aot_free_handle` in `get_runtime_symbols` (fixes `can't resolve symbol aot_release_handle` on Workspace/Windows/Mach-O).  
+   - Cranelift AOT: declare + lower `aot_release_handle`/`value_drop` to `aot_free_handle` (was silent no-op via unknown-builtin).  
+   - Native AOT cooperative throw: drain try-scoped defers with `run_defers_down_to` and skip Block/If epilogues / post-stmt exception checks when the block already terminated (fixes Darwin `NNT2T1CM` double inner-defer).  
+   - `cargo fmt --all` for Light checks.
+
 ## Test evidence (debug, executed — not skipped)
 
 ```text
@@ -55,6 +61,12 @@ cargo test --test phase28_ownership_differential
 cargo test --test phase28_resource_lifecycle
   # 10 passed, including broadcast_sender_drop_closes_once,
   # object_resource_owner_releases_file_exactly_once_on_handle_drop
+
+cargo test --test cli_exception_cfg_regression_test
+  # 7 passed (incl. defer exactly-once + ownership around exceptions)
+
+cargo test --test phase19_differential_parity_test parity_native3_arrays
+cargo test --test phase19_differential_parity_test parity_native3_structs
 
 cargo test -p adeshlang --lib for_in_binding_is_planned
 cargo test -p adeshlang --lib let_tuple_bindings

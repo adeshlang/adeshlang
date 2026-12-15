@@ -6128,6 +6128,29 @@ pub(crate) fn handle_call_builtin(
                 ctx.runtime_handle_values.insert(*dst);
             }
         }
+        "aot_release_handle" | "aot_free_handle" | "value_drop" => {
+            // Phase 28: owned Object locals lower to `aot_release_handle`.
+            // Map all three names onto the linked `aot_free_handle` ABI so
+            // Cranelift AOT does not silently no-op drops (unknown-builtin → 0).
+            let mut sig = module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+            let func_id = module
+                .declare_function("aot_free_handle", Linkage::Import, &sig)
+                .map_err(|e| format!("Failed to declare aot_free_handle: {}", e))?;
+            let func_ref = module.declare_func_in_func(func_id, builder.func);
+            let handle = args
+                .first()
+                .and_then(|id| ctx.value_map.get(id).copied())
+                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+            let call = builder.ins().call(func_ref, &[handle]);
+            let result = builder.inst_results(call)[0];
+            ctx.value_map.insert(*dst, result);
+            ctx.value_types.insert(*dst, AotValueType::I64);
+            if let Some(id) = args.first() {
+                ctx.runtime_handle_values.remove(id);
+            }
+        }
         _ => {
             // Unknown builtin - return 0
             let v = builder.ins().iconst(types::I64, 0);

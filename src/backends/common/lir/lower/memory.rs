@@ -170,11 +170,7 @@ pub(super) fn emit_drops_for_location_except(
                         let tmp = func.alloc_value();
                         func.push_to_block(
                             ctx.current_block,
-                            LirInst::CallBuiltin(
-                                tmp,
-                                "aot_release_handle".to_string(),
-                                vec![val],
-                            ),
+                            LirInst::CallBuiltin(tmp, "aot_release_handle".to_string(), vec![val]),
                         );
                     }
                     DropLoweringKind::Unknown => {}
@@ -217,11 +213,7 @@ pub(super) fn emit_live_drops_until_depth(
                         let tmp = func.alloc_value();
                         func.push_to_block(
                             ctx.current_block,
-                            LirInst::CallBuiltin(
-                                tmp,
-                                "aot_release_handle".to_string(),
-                                vec![val],
-                            ),
+                            LirInst::CallBuiltin(tmp, "aot_release_handle".to_string(), vec![val]),
                         );
                     }
                     DropLoweringKind::Borrow => {

@@ -403,10 +403,7 @@ pub fn unbounded<T>() -> (AsyncSender<T>, AsyncReceiver<T>) {
     channel_with_kind(MAX_UNBOUNDED_CHANNEL_LEN, "unbounded")
 }
 
-fn channel_with_kind<T>(
-    capacity: usize,
-    kind: &'static str,
-) -> (AsyncSender<T>, AsyncReceiver<T>) {
+fn channel_with_kind<T>(capacity: usize, kind: &'static str) -> (AsyncSender<T>, AsyncReceiver<T>) {
     let cap = capacity.max(1);
     let shared = Arc::new(SharedChannel {
         lifecycle: ChannelLifecycle::open(kind),
@@ -589,11 +586,7 @@ pub struct BroadcastSender<T: Clone> {
 impl<T: Clone> BroadcastSender<T> {
     pub fn send(&self, value: T) -> Result<u64, SendError<T>> {
         let (seq, waiters) = {
-            let mut st = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.closed {
                 return Err(SendError(value));
             }
@@ -612,12 +605,7 @@ impl<T: Clone> BroadcastSender<T> {
     }
 
     pub fn subscribe(&self) -> BroadcastReceiver<T> {
-        let next_seq = self
-            .shared
-            .state
-            .lock()
-            .map(|s| s.next_seq)
-            .unwrap_or(0);
+        let next_seq = self.shared.state.lock().map(|s| s.next_seq).unwrap_or(0);
         BroadcastReceiver {
             shared: self.shared.clone(),
             next_seq,
@@ -626,11 +614,7 @@ impl<T: Clone> BroadcastSender<T> {
 
     pub fn close(&self) {
         let waiters = {
-            let mut st = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             st.closed = true;
             std::mem::take(&mut st.waiters)
         };

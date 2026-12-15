@@ -9350,13 +9350,17 @@ impl<'a> FunctionLoweringContext<'a> {
                 } else {
                     self.emit_call_with_args("aot_throw_exception", &[handle]);
                     if let Some(try_ctx) = self.try_stack.last().cloned() {
-                        self.emit_defers_since(try_ctx.defer_mark);
+                        // Drain try-scoped defers: this path jumps to catch and must
+                        // not leave the same defers for Block/If epilogues or a
+                        // follow-up cooperative exception check to emit again
+                        // (Darwin AOT previously printed inner defer twice).
+                        self.run_defers_down_to(try_ctx.defer_mark);
                         self.abandon_tracked_scopes_down_to(try_ctx.tracked_mark);
                         self.emit(MachineInstruction::Branch {
                             target: try_ctx.catch_coop_label,
                         });
                     } else {
-                        self.emit_defers_since(0);
+                        self.run_defers_down_to(0);
                         self.emit_exit_scopes_down_to_non_destructive(0, None);
                         self.emit(MachineInstruction::Return);
                     }
@@ -9459,7 +9463,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 // Then branch (scope single-statement defer if not a Block)
                 let then_defer_mark = self.defer_stack.len();
                 self.lower_statement(then_branch);
-                self.run_defers_down_to(then_defer_mark);
+                if !self.block_is_terminated() {
+                    self.run_defers_down_to(then_defer_mark);
+                }
 
                 if let Some(else_b) = else_branch {
                     // Skip if then already terminated (e.g. `return`); emitting
@@ -9476,7 +9482,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.current_block_id = else_id;
                     let else_defer_mark = self.defer_stack.len();
                     self.lower_statement(else_b);
-                    self.run_defers_down_to(else_defer_mark);
+                    if !self.block_is_terminated() {
+                        self.run_defers_down_to(else_defer_mark);
+                    }
                     // Nested if/else as the last stmt in `else` leaves current
                     // on the nested `end_if`. Always jump to the outer join so
                     // `while` bodies continue after `if (c) { return } else { if … }`.
@@ -9725,7 +9733,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     // Inside a `try` body, check after every statement — including
                     // the last one — so a throwing callee as the final try stmt
                     // still runs try-scoped defers before catch (NJIT parity).
+                    // Skip when the statement already terminated (throw/return):
+                    // a follow-up check would re-emit drained or still-pending defers.
                     if in_try
+                        && !self.block_is_terminated()
                         && !matches!(
                             s,
                             HirStmt::Return(_)
@@ -9738,7 +9749,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit_try_exception_check();
                     }
                 }
-                self.run_defers_down_to(defer_mark);
+                if !self.block_is_terminated() {
+                    self.run_defers_down_to(defer_mark);
+                }
                 self.pop_var_scope();
             }
             HirStmt::TryCatch {

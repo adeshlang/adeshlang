@@ -92,10 +92,12 @@ impl Drop for ChannelEndpointGuard {
 }
 
 fn make_owner_token(owner: Arc<ChannelEndpointGuard>) -> Value {
-    Value::Function(crate::parsing::ast::NativeFn(Arc::new(move |_env, _args| {
-        let _keep_alive = &owner;
-        Ok(Value::Null)
-    })))
+    Value::Function(crate::parsing::ast::NativeFn(Arc::new(
+        move |_env, _args| {
+            let _keep_alive = &owner;
+            Ok(Value::Null)
+        },
+    )))
 }
 
 fn make_chan(cap: Option<usize>) -> (Value, Value) {

@@ -253,11 +253,13 @@ pub(super) fn declare_runtime_functions(
     print_str_sig.returns.push(AbiParam::new(types::I64)); // dummy
     let _ = module.declare_function("aot_print_str", Linkage::Import, &print_str_sig);
 
-    // aot_free_handle - free runtime value
+    // aot_free_handle / aot_release_handle - free runtime value
+    // (LIR owned drops prefer the `release` name; both map to the same ABI.)
     let mut free_handle_sig = Signature::new(call_conv);
     free_handle_sig.params.push(AbiParam::new(types::I64)); // handle
     free_handle_sig.returns.push(AbiParam::new(types::I64)); // dummy
     let _ = module.declare_function("aot_free_handle", Linkage::Import, &free_handle_sig);
+    let _ = module.declare_function("aot_release_handle", Linkage::Import, &free_handle_sig);
 
     // aot_print_with_options - print values with options object
     let mut print_opts_sig = Signature::new(call_conv);

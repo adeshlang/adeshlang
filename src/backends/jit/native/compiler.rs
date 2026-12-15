@@ -3903,12 +3903,8 @@ impl NativeJitCompiler {
                             .first()
                             .and_then(|id| value_map.get(id).copied())
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                        let _ = Self::call_runtime_fn_1(
-                            builder,
-                            module,
-                            "aot_release_handle",
-                            handle,
-                        )?;
+                        let _ =
+                            Self::call_runtime_fn_1(builder, module, "aot_release_handle", handle)?;
                         let zero = builder.ins().iconst(types::I64, 0);
                         value_map.insert(*dst, zero);
                         value_types.insert(*dst, AotValueType::Int);

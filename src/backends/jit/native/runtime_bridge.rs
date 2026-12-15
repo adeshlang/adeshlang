@@ -5429,5 +5429,17 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_is_null", jit_is_null as *const u8),
         ("jit_call_builtin", jit_call_builtin as *const u8),
         ("jit_get_stdlib_module", jit_get_stdlib_module as *const u8),
+        // LIR owned-Object drops emit `aot_release_handle`; Cranelift NJIT
+        // resolves imports from this table (Adesh NJIT uses SymbolResolver).
+        // Point at the in-process AOT handle-table free so ObjectResourceOwner
+        // side-effects run with the same table as boxing helpers above.
+        (
+            "aot_release_handle",
+            crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
+        ),
+        (
+            "aot_free_handle",
+            crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
+        ),
     ]
 }

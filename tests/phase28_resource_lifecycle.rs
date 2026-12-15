@@ -262,8 +262,7 @@ fn object_resource_owner_releases_file_exactly_once_on_handle_drop() {
     let path = dir.join("owned.txt");
     std::fs::write(&path, b"hi").expect("seed");
 
-    let guard =
-        FileOwnerGuard::open(path.to_str().expect("utf8"), 0, 0).expect("open owned file");
+    let guard = FileOwnerGuard::open(path.to_str().expect("utf8"), 0, 0).expect("open owned file");
     let fd = guard.fd();
     let obj = aot_store_value(RuntimeValue::Object(Default::default()));
     register_object_resource_owner(obj, ObjectResourceOwner::file(guard));
@@ -277,8 +276,7 @@ fn object_resource_owner_releases_file_exactly_once_on_handle_drop() {
     assert_eq!(report.fd_opens, 1);
     assert_eq!(report.fd_closes, 1);
 
-    let guard2 =
-        FileOwnerGuard::open(path.to_str().expect("utf8"), 0, 0).expect("reopen");
+    let guard2 = FileOwnerGuard::open(path.to_str().expect("utf8"), 0, 0).expect("reopen");
     let fd2 = guard2.fd();
     let obj2 = aot_store_value(RuntimeValue::Object(Default::default()));
     register_object_resource_owner(obj2, ObjectResourceOwner::file(guard2));

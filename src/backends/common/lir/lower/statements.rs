@@ -7,11 +7,11 @@ use super::super::{LirFunction, LirInst, LirModule, LirType, ValueId};
 use super::core::{
     DropLoweringKind, LowerCtx, has_return, is_block_terminated, pop_defer_scope, push_defer_scope,
 };
+use super::core::{track_drop_var, untrack_drop_var};
 use super::expressions::lower_expr;
 use super::functions::{
     collect_free_vars, insert_exception_check, lower_class_def, lower_hir_function,
 };
-use super::core::{track_drop_var, untrack_drop_var};
 use super::memory::{
     emit_all_defers, emit_defers_until_depth, emit_drops_for_location,
     emit_drops_for_location_except, emit_scope_defers, record_var_kind,
