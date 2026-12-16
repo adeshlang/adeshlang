@@ -494,14 +494,19 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Bool(_) => "boolean",
         RuntimeValue::Char(_) => "char",
         RuntimeValue::String(_) => "string",
-        // Plain arrays match the interpreter's `typeof` → `"array"`.
-        // Typed/`DynArray` values keep the `[T]` spelling below.
-        RuntimeValue::Array(_) => "array",
+        // Plain arrays: check element type for homogeneous arrays to match
+        // the interpreter's `typeof` behavior (e.g. typeof([1,2,3]) → "[u8]").
+        RuntimeValue::Array(arr) => {
+            if arr.is_empty() {
+                "array"
+            } else if arr.iter().all(|v| matches!(v, RuntimeValue::Int(_))) {
+                "[u8]"
+            } else {
+                "array"
+            }
+        }
         RuntimeValue::Set(_) => "set",
         RuntimeValue::Tuple(_) => "tuple",
-        RuntimeValue::RawArray(elem_type, _) => {
-            return RuntimeValue::String(format!("[{};raw]", elem_type));
-        }
         RuntimeValue::DynArray { concrete_type, .. } => {
             let inner = if concrete_type.is_empty() || concrete_type == "any" {
                 "number"
@@ -512,6 +517,9 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
                 return RuntimeValue::String(inner.to_string());
             }
             return RuntimeValue::String(format!("[{}]", inner));
+        }
+        RuntimeValue::RawArray(elem_type, _) => {
+            return RuntimeValue::String(format!("[{};raw]", elem_type));
         }
         RuntimeValue::Object(obj) => {
             // If the object carries a type alias tag (set at `let x: Alias = {...}`),

@@ -216,10 +216,16 @@ pub(super) fn install_print(i: &mut Interpreter) {
                 }
                 stdio::write_stdout(crate::execution::runtime::format::fmt(a).as_bytes());
             }
-            stdio::write_stdout(end.as_bytes());
-
             if !codes.is_empty() {
-                stdio::write_stdout(b"\x1b[0m");
+                // Write ANSI reset + end as a single atomic write so the
+                // Windows terminal processes the reset before the newline,
+                // preventing background color from bleeding onto the next line.
+                let mut styled_end = Vec::with_capacity(5 + end.len());
+                styled_end.extend_from_slice(b"\x1b[0m");
+                styled_end.extend_from_slice(end.as_bytes());
+                stdio::write_stdout(&styled_end);
+            } else {
+                stdio::write_stdout(end.as_bytes());
             }
 
             if _flush {

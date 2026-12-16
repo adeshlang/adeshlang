@@ -2251,13 +2251,20 @@ pub unsafe extern "C" fn jit_print_values_with_options(
             print!("{}", style_prefix);
         }
         let _ = jit_print_value(*handle, mode);
-        if !style_reset.is_empty() {
-            print!("{}", style_reset);
-        }
     }
 
     if !end.is_empty() {
-        print!("{}", end);
+        if !style_reset.is_empty() {
+            // Write ANSI reset + end as a single atomic write so the
+            // Windows terminal processes the reset before the newline,
+            // preventing background color from bleeding onto the next line.
+            let mut styled_end = Vec::with_capacity(5 + end.len());
+            styled_end.extend_from_slice(style_reset.as_bytes());
+            styled_end.extend_from_slice(end.as_bytes());
+            print!("{}", String::from_utf8_lossy(&styled_end));
+        } else {
+            print!("{}", end);
+        }
     }
     let _ = std::io::stdout().flush();
     0

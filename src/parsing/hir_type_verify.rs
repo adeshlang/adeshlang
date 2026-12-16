@@ -1375,6 +1375,11 @@ pub fn types_compatible(expected: &HirType, actual: &HirType) -> bool {
     if expected == actual {
         return true;
     }
+    // A Null-typed variable is uninitialized: any value can be assigned to it
+    // (e.g. `let x = null; x ??= "default"` → x = "default" inside `if x == null`).
+    if matches!(expected, HirType::Null) {
+        return true;
+    }
     if matches!(expected, HirType::Any | HirType::Unknown | HirType::Object)
         || matches!(actual, HirType::Any | HirType::Unknown)
     {

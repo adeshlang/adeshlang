@@ -43,6 +43,7 @@ pub(crate) fn runtime_date_parse(args: &[RuntimeValue]) -> RuntimeValue {
 
 /// Helper to extract timestamp from Date object
 fn get_date_ts(args: &[RuntimeValue]) -> Option<i64> {
+    use num_traits::ToPrimitive;
     if args.is_empty() {
         return None;
     }
@@ -50,6 +51,7 @@ fn get_date_ts(args: &[RuntimeValue]) -> Option<i64> {
         RuntimeValue::Object(obj) => obj.get("__date_ts").and_then(|v| match v {
             RuntimeValue::Int(n) => Some(*n),
             RuntimeValue::Float(n) => Some(*n as i64),
+            RuntimeValue::BigInt(bi) => bi.to_i64(),
             _ => None,
         }),
         _ => None,

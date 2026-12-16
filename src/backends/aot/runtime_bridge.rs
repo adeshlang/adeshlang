@@ -1263,6 +1263,22 @@ pub unsafe extern "C" fn aot_call_method(
         return aot_store_value(RuntimeValue::Null);
     };
 
+    // Handle `__new_date` — Date() constructor: create a date object with
+    // `__date_ts` set to the current UTC milliseconds (matches the
+    // interpreter's `Date` builtin and Cranelift JIT's `__new_Date`).
+    if method_name == "__new_date" {
+        let ts_ms: i128 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i128)
+            .unwrap_or(0);
+        let mut m = FastMap::default();
+        m.insert(
+            "__date_ts".into(),
+            RuntimeValue::BigInt(num_bigint::BigInt::from(ts_ms)),
+        );
+        return aot_store_value(RuntimeValue::Object(m.into()));
+    }
+
     let raw_args = if args_ptr.is_null() || arg_count == 0 {
         &[][..]
     } else {

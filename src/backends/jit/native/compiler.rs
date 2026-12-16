@@ -2558,14 +2558,14 @@ impl NativeJitCompiler {
                                 }
                             } else {
                                 match value_types.get(&arg_id) {
-                                    Some(AotValueType::Array(elem_type, _)) => {
-                                        format!("[{}]", elem_type.element_type_name())
+                                    Some(AotValueType::Array(_, _)) => {
+                                        "array".to_string()
                                     }
-                                    Some(AotValueType::RawArray(elem_type, _)) => {
-                                        format!("[{};raw]", elem_type.element_type_name())
+                                    Some(AotValueType::RawArray(_, _)) => {
+                                        "raw_array".to_string()
                                     }
-                                    Some(AotValueType::Set(elem_type, _)) => {
-                                        format!("{{{}}}", elem_type.element_type_name())
+                                    Some(AotValueType::Set(_, _)) => {
+                                        "set".to_string()
                                     }
                                     Some(AotValueType::Tuple(_)) => "tuple".to_string(),
                                     Some(AotValueType::Int) | Some(AotValueType::Float) => {
