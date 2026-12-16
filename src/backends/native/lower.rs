@@ -9994,10 +9994,18 @@ impl<'a> FunctionLoweringContext<'a> {
             HirStmt::Import { path, .. }
             | HirStmt::ImportDefault { path, .. }
             | HirStmt::ImportNames { path, .. } => {
-                self.unsupported(format!(
-                    "import of \"{}\" (module file could not be resolved)",
-                    path
-                ));
+                // Resolve virtual native stdlib modules (e.g. `import Collections;`)
+                // so that subsequent `Collections.VecDeque()` calls can be lowered.
+                if let Ok(Some(stdlib_mod)) = classify_stdlib_module(path) {
+                    if let Some(scope) = Rc::get_mut(&mut self.scope) {
+                        scope.stdlib_aliases.insert(path.to_string(), stdlib_mod);
+                    }
+                } else {
+                    self.unsupported(format!(
+                        "import of \"{}\" (module file could not be resolved)",
+                        path
+                    ));
+                }
             }
         }
     }

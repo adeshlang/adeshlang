@@ -626,6 +626,10 @@ pub extern "C" fn jit_unbox_f64(handle_or_int: i64) -> f64 {
 pub extern "C" fn jit_sizeof_handle(handle: u64) -> i64 {
     if let Some(val) = get_value(handle) {
         runtime_bridge_sizeof_value(&val) as i64
+    } else if let Some(s) = adesh_runtime::try_cstr_abi_string(handle) {
+        // Raw string pointer (e.g. from a ConstString literal) — return the
+        // actual string length so sizeof("hello") returns 5, not 8.
+        s.len() as i64
     } else {
         // Non-handle raw value (e.g. from `jit_get_index` fast path for typed
         // array elements). Compute size based on value range so
@@ -2865,6 +2869,9 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
     };
 
     // Helper to look up in object or chain (`__class__` then `__parent__`).
+    // Struct instances carry `__struct: "Person"` (a string tag) instead of a
+    // `__class__` object, so resolve their extended methods via the same
+    // `{struct}_{method}` mangling `HirStmt::Extend` uses.
     fn find_method_name(val: &RuntimeValue, name: &str) -> Option<String> {
         if let RuntimeValue::Object(map) = val {
             if let Some(field) = map.get(name) {
@@ -2872,11 +2879,16 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
                     return Some(mangled.clone());
                 }
             }
-            // Instance → class object
+            // Instance → class object (class instances)
             if let Some(proto) = map.get("__class__") {
                 if let Some(m) = find_method_name(proto, name) {
                     return Some(m);
                 }
+            }
+            // Instance → struct tag (struct instances: `__struct: "Person"`)
+            if let Some(RuntimeValue::String(struct_name)) = map.get("__struct") {
+                let mangled = format!("{}_{}", struct_name, name);
+                return Some(mangled);
             }
             // Subclass → parent class object
             if let Some(parent) = map.get("__parent__") {
@@ -4702,6 +4714,13 @@ pub extern "C" fn jit_call_method(
                         return Some(found);
                     }
                 }
+                // Struct instances carry `__struct: "Person"` (a string tag)
+                // instead of a `__class__` object; resolve via the same
+                // `{struct}_{method}` mangling `HirStmt::Extend` uses.
+                if let Some(RuntimeValue::String(struct_name)) = m.get("__struct") {
+                    let mangled = format!("{}_{}", struct_name, name);
+                    return Some(mangled);
+                }
                 if let Some(parent) = m.get("__parent__") {
                     return find_method_name(parent, name);
                 }
@@ -4714,7 +4733,13 @@ pub extern "C" fn jit_call_method(
             if func_ptr != 0 {
                 let f: extern "C" fn(u64, u64, u64, u64, u64) -> u64 =
                     unsafe { std::mem::transmute(func_ptr) };
-                return f(obj_handle, a0, a1, a2, a3);
+                let raw_ret = f(obj_handle, a0, a1, a2, a3);
+                // Wrap the raw return value (which may be a string pointer,
+                // raw integer, or handle) into a proper RuntimeValue handle so
+                // that `typeof`, comparisons, and downstream operations work
+                // identically to NativeFn methods.
+                let rv = unpack_jit_arg(raw_ret);
+                return store_value(rv);
             }
         }
     }
@@ -5224,29 +5249,43 @@ pub extern "C" fn jit_call_builtin(
                         }
                     }
                 }
-                // Factory namespaces (Parallel.*, …) are not flat registry
+                // Factory namespaces (Collections.*, …) are not flat registry
                 // entries — route through the shared stdlib dispatcher.
+                // Use `store_prebound_value` (not `store_value`) so the
+                // original `ast::Value` (with `NativeFn` methods like
+                // `pushBack`) is retained in `JIT_NATIVE_MODULES` for later
+                // `jit_call_method` lookup.
                 if name.contains('.') {
-                    let res =
-                        crate::backends::common::builtins::stdlib_bridge::dispatch_stdlib_builtin(
-                            &name, &args,
-                        );
-                    if crate::backends::common::builtins::CURRENT_EXCEPTION
-                        .with(|exc| exc.borrow().is_some())
-                    {
-                        if let Some(msg) = crate::backends::common::builtins::CURRENT_EXCEPTION
-                            .with(|exc| {
-                                exc.borrow_mut().take().and_then(|v| match v {
-                                    RuntimeValue::String(s) => Some(s),
-                                    _ => None,
-                                })
-                            })
-                        {
-                            set_pending_exception(msg);
+                    let (ns, method) = name.split_once('.').unwrap_or((name.as_str(), ""));
+                    let mut env = crate::parsing::ast::NoopEnv;
+                    let factory = with_stdlib_registry(|reg| reg.get(ns));
+                    if let Some(init) = factory {
+                        match init(&mut env, vec![]) {
+                            Ok(crate::parsing::ast::Value::Object(map)) => {
+                                if let Some(
+                                    crate::parsing::ast::Value::Function(
+                                        crate::parsing::ast::NativeFn(native),
+                                    ),
+                                ) = map.get(method)
+                                {
+                                    let ast_args: Vec<crate::parsing::ast::Value> =
+                                        args.iter().map(runtime_value_to_ast_value).collect();
+                                    match native(&mut env, ast_args) {
+                                        Ok(ret_val) => return store_prebound_value(&ret_val),
+                                        Err(e) => {
+                                            set_pending_exception(e);
+                                            return store_value(RuntimeValue::Null);
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(_) | Err(_) => {}
                         }
-                        return store_value(RuntimeValue::Null);
                     }
-                    return store_value(res);
+                    set_pending_exception(format!(
+                        "unsupported stdlib builtin '{name}'"
+                    ));
+                    return store_value(RuntimeValue::Null);
                 }
                 set_pending_exception(format!(
                     "unsupported runtime builtin '{}' in Cranelift JIT",

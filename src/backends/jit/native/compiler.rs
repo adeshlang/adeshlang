@@ -2287,98 +2287,127 @@ impl NativeJitCompiler {
                                 value_map.insert(*dst, res);
                                 value_types.insert(*dst, AotValueType::Int);
                             } else {
-                                let size = match value_types.get(&arg_id) {
-                                    Some(&AotValueType::U8)
-                                    | Some(&AotValueType::I8)
-                                    | Some(&AotValueType::Bool) => 1,
-                                    Some(&AotValueType::U16) | Some(&AotValueType::I16) => 2,
-                                    Some(&AotValueType::U32)
-                                    | Some(&AotValueType::I32)
-                                    | Some(&AotValueType::Char)
-                                    | Some(&AotValueType::F32) => 4,
-                                    Some(&AotValueType::U64)
-                                    | Some(&AotValueType::I64)
-                                    | Some(&AotValueType::F64)
-                                    | Some(&AotValueType::Int)
-                                    | Some(&AotValueType::Float)
-                                    | Some(&AotValueType::Ptr)
-                                    | Some(&AotValueType::String) => 8,
-                                    Some(&AotValueType::Handle) => 8,
-                                    Some(&AotValueType::U128) | Some(&AotValueType::I128) => 16,
-                                    Some(AotValueType::Array(elem_type, len)) => {
-                                        let elem_size = match **elem_type {
-                                            AotValueType::U8
-                                            | AotValueType::I8
-                                            | AotValueType::Bool => 1,
-                                            AotValueType::U16 | AotValueType::I16 => 2,
-                                            AotValueType::U32
-                                            | AotValueType::I32
-                                            | AotValueType::F32 => 4,
-                                            AotValueType::U64
-                                            | AotValueType::I64
-                                            | AotValueType::F64
-                                            | AotValueType::Int
-                                            | AotValueType::Float
-                                            | AotValueType::Ptr
-                                            | AotValueType::String
-                                            | AotValueType::Handle => 8,
-                                            AotValueType::U128 | AotValueType::I128 => 16,
-                                            _ => 8,
-                                        };
-                                        (elem_size * (*len as i64)) + elem_type.metadata_size()
+                                // ConstString literal: pass the raw string
+                                // pointer to jit_sizeof_handle which resolves
+                                // it via try_cstr_abi_string at runtime. This
+                                // works across compilation units (imported
+                                // modules) where const_strings entries may
+                                // not be shared.
+                                if let Some(&AotValueType::String) =
+                                    value_types.get(&arg_id)
+                                {
+                                    if let Some(&ptr) = value_map.get(&arg_id) {
+                                        let res = Self::call_runtime_fn_1(
+                                            builder,
+                                            module,
+                                            "jit_sizeof_handle",
+                                            ptr,
+                                        )?;
+                                        value_map.insert(*dst, res);
+                                        value_types.insert(*dst, AotValueType::Int);
+                                    } else {
+                                        let v = builder.ins().iconst(types::I64, 0);
+                                        value_map.insert(*dst, v);
+                                        value_types.insert(*dst, AotValueType::Int);
                                     }
-                                    Some(AotValueType::RawArray(elem_type, len)) => {
-                                        let elem_size = match **elem_type {
-                                            AotValueType::U8
-                                            | AotValueType::I8
-                                            | AotValueType::Bool => 1,
-                                            AotValueType::U16 | AotValueType::I16 => 2,
-                                            AotValueType::U32
-                                            | AotValueType::I32
-                                            | AotValueType::F32 => 4,
-                                            AotValueType::U64
-                                            | AotValueType::I64
-                                            | AotValueType::F64
-                                            | AotValueType::Int
-                                            | AotValueType::Float
-                                            | AotValueType::Ptr
-                                            | AotValueType::String
-                                            | AotValueType::Handle => 8,
-                                            AotValueType::U128 | AotValueType::I128 => 16,
-                                            _ => 8,
-                                        };
-                                        elem_size * (*len as i64)
-                                    }
-                                    Some(AotValueType::Set(elem_type, len)) => {
-                                        let elem_size = match **elem_type {
-                                            AotValueType::U8
-                                            | AotValueType::I8
-                                            | AotValueType::Bool => 1,
-                                            AotValueType::U16 | AotValueType::I16 => 2,
-                                            AotValueType::U32
-                                            | AotValueType::I32
-                                            | AotValueType::F32 => 4,
-                                            AotValueType::U64
-                                            | AotValueType::I64
-                                            | AotValueType::F64
-                                            | AotValueType::Int
-                                            | AotValueType::Float
-                                            | AotValueType::Ptr
-                                            | AotValueType::String
-                                            | AotValueType::Handle => 8,
-                                            AotValueType::U128 | AotValueType::I128 => 16,
-                                            _ => 8,
-                                        };
-                                        (elem_size * (*len as i64)) + elem_type.metadata_size()
-                                    }
-                                    Some(AotValueType::Tuple(elem_types)) => {
-                                        8 * (elem_types.len() as i64)
-                                    }
-                                    Some(&AotValueType::Unknown) | None => 0,
-                                };
-                                let v = builder.ins().iconst(types::I64, size);
-                                value_map.insert(*dst, v);
-                                value_types.insert(*dst, AotValueType::Int);
+                                } else {
+                                    let size = match value_types.get(&arg_id) {
+                                        Some(&AotValueType::U8)
+                                        | Some(&AotValueType::I8)
+                                        | Some(&AotValueType::Bool) => 1,
+                                        Some(&AotValueType::U16)
+                                        | Some(&AotValueType::I16) => 2,
+                                        Some(&AotValueType::U32)
+                                        | Some(&AotValueType::I32)
+                                        | Some(&AotValueType::Char)
+                                        | Some(&AotValueType::F32) => 4,
+                                        Some(&AotValueType::U64)
+                                        | Some(&AotValueType::I64)
+                                        | Some(&AotValueType::F64)
+                                        | Some(&AotValueType::Int)
+                                        | Some(&AotValueType::Float)
+                                        | Some(&AotValueType::Ptr) => 8,
+                                        Some(&AotValueType::Handle) => 8,
+                                        Some(&AotValueType::U128)
+                                        | Some(&AotValueType::I128) => 16,
+                                        Some(AotValueType::Array(elem_type, len)) => {
+                                            let elem_size = match **elem_type {
+                                                AotValueType::U8
+                                                | AotValueType::I8
+                                                | AotValueType::Bool => 1,
+                                                AotValueType::U16 | AotValueType::I16 => 2,
+                                                AotValueType::U32
+                                                | AotValueType::I32
+                                                | AotValueType::F32 => 4,
+                                                AotValueType::U64
+                                                | AotValueType::I64
+                                                | AotValueType::F64
+                                                | AotValueType::Int
+                                                | AotValueType::Float
+                                                | AotValueType::Ptr
+                                                | AotValueType::String
+                                                | AotValueType::Handle => 8,
+                                                AotValueType::U128 | AotValueType::I128 => 16,
+                                                _ => 8,
+                                            };
+                                            (elem_size * (*len as i64))
+                                                + elem_type.metadata_size()
+                                        }
+                                        Some(AotValueType::RawArray(elem_type, len)) => {
+                                            let elem_size = match **elem_type {
+                                                AotValueType::U8
+                                                | AotValueType::I8
+                                                | AotValueType::Bool => 1,
+                                                AotValueType::U16 | AotValueType::I16 => 2,
+                                                AotValueType::U32
+                                                | AotValueType::I32
+                                                | AotValueType::F32 => 4,
+                                                AotValueType::U64
+                                                | AotValueType::I64
+                                                | AotValueType::F64
+                                                | AotValueType::Int
+                                                | AotValueType::Float
+                                                | AotValueType::Ptr
+                                                | AotValueType::String
+                                                | AotValueType::Handle => 8,
+                                                AotValueType::U128 | AotValueType::I128 => 16,
+                                                _ => 8,
+                                            };
+                                            elem_size * (*len as i64)
+                                        }
+                                        Some(AotValueType::Set(elem_type, len)) => {
+                                            let elem_size = match **elem_type {
+                                                AotValueType::U8
+                                                | AotValueType::I8
+                                                | AotValueType::Bool => 1,
+                                                AotValueType::U16 | AotValueType::I16 => 2,
+                                                AotValueType::U32
+                                                | AotValueType::I32
+                                                | AotValueType::F32 => 4,
+                                                AotValueType::U64
+                                                | AotValueType::I64
+                                                | AotValueType::F64
+                                                | AotValueType::Int
+                                                | AotValueType::Float
+                                                | AotValueType::Ptr
+                                                | AotValueType::String
+                                                | AotValueType::Handle => 8,
+                                                AotValueType::U128 | AotValueType::I128 => 16,
+                                                _ => 8,
+                                            };
+                                            (elem_size * (*len as i64))
+                                                + elem_type.metadata_size()
+                                        }
+                                        Some(AotValueType::Tuple(elem_types)) => {
+                                            8 * (elem_types.len() as i64)
+                                        }
+                                        Some(&AotValueType::Unknown) | None => 0,
+                                        Some(&AotValueType::String) => 0, // handled above
+                                    };
+                                    let v = builder.ins().iconst(types::I64, size);
+                                    value_map.insert(*dst, v);
+                                    value_types.insert(*dst, AotValueType::Int);
+                                }
                             }
                         } else {
                             let v = builder.ins().iconst(types::I64, 0);
