@@ -876,6 +876,8 @@ pub(super) fn lower_hir_function(
         current_block: entry_block,
         loop_exit: None,
         loop_cond: None,
+        loop_idx_var: None,
+        loop_cond_block: None,
         catch_block: None,
         decorated_fn_names: HashSet::new(),
         enum_variants: enum_map,

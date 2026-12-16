@@ -879,6 +879,10 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const std::ffi:
         Err(_) => return aot_store_value(RuntimeValue::Null),
     };
 
+    if let Some(value) = adesh_runtime::packed_enum_field(obj_handle, field_name) {
+        return value;
+    }
+
     // Delegate to the handle-based getter so string/array/tuple `.len`/`.length`
     // field access matches method-call semantics (previously only Object fields
     // were resolved here, so `"hi".length` returned null on Adesh Native JIT).
@@ -2061,6 +2065,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         RuntimeValue::RawArray(_, v) => v.len() as i64,
         RuntimeValue::DynArray { data, .. } => data.len() as i64,
         RuntimeValue::String(s) => s.len() as i64,
+        RuntimeValue::Object(obj) => obj.len() as i64,
         _ => 0,
     }) {
         return len;
@@ -2073,6 +2078,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         RuntimeValue::RawArray(_, v) => v.len() as i64,
         RuntimeValue::DynArray { data, .. } => data.len() as i64,
         RuntimeValue::String(s) => s.len() as i64,
+        RuntimeValue::Object(obj) => obj.len() as i64,
         _ => 0,
     }
 }

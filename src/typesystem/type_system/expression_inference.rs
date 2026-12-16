@@ -8,6 +8,60 @@ use crate::parsing::ast::*;
 use crate::typesystem::checker::{Ty, union_merge};
 use crate::utils::collections::FastMap;
 
+fn infer_generic_bindings(
+    expected: &Ty,
+    actual: &Ty,
+    names: &[String],
+    bindings: &mut FastMap<String, Ty>,
+) {
+    match (expected, actual) {
+        (Ty::GenericParam(name), _) if names.contains(name) => {
+            if !matches!(actual, Ty::Any | Ty::Unknown) && !bindings.contains_key(name) {
+                bindings.insert(name.clone(), actual.clone());
+            }
+        }
+        (
+            Ty::Record { required, optional },
+            Ty::Record {
+                required: actual_required,
+                optional: actual_optional,
+            },
+        ) => {
+            for (name, expected) in required.iter().chain(optional) {
+                if let Some((_, actual)) = actual_required
+                    .iter()
+                    .chain(actual_optional)
+                    .find(|(field, _)| field == name)
+                {
+                    infer_generic_bindings(expected, actual, names, bindings);
+                }
+            }
+        }
+        (Ty::Array(expected), Ty::Array(actual))
+        | (Ty::Nullable(expected), Ty::Nullable(actual))
+        | (Ty::OptionTy(expected), Ty::OptionTy(actual)) => {
+            infer_generic_bindings(expected, actual, names, bindings);
+        }
+        (Ty::Tuple(expected), Ty::Tuple(actual)) => {
+            for (expected, actual) in expected.iter().zip(actual) {
+                infer_generic_bindings(expected, actual, names, bindings);
+            }
+        }
+        (
+            Ty::GenericInstance { name, args },
+            Ty::GenericInstance {
+                name: actual_name,
+                args: actual_args,
+            },
+        ) if name == actual_name => {
+            for (expected, actual) in args.iter().zip(actual_args) {
+                infer_generic_bindings(expected, actual, names, bindings);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn bitwise_integer_type(ty: &Ty) -> bool {
     matches!(
         ty,
@@ -1045,16 +1099,22 @@ pub(crate) fn infer_expr_type(
         }
         ExprKind::Call(callee, args, call_type_args) => {
             // First check if the callee expression itself has a function type in the current context
-            if let Ok(Ty::Func { params, ret }) = infer_expr_type(
-                callee,
-                env,
-                fns,
-                fns_type_params,
-                fns_ret_types,
-                aliases,
-                generic_aliases,
-                type_params,
-            ) {
+            // Named generic calls need substitution before their structural signature is checked.
+            let named_generic = matches!(&callee.kind, ExprKind::Variable(name)
+                if lookup_var(env, name).is_none()
+                    && fns_type_params.get(name).is_some_and(|params| !params.is_empty()));
+            if !named_generic
+                && let Ok(Ty::Func { params, ret }) = infer_expr_type(
+                    callee,
+                    env,
+                    fns,
+                    fns_type_params,
+                    fns_ret_types,
+                    aliases,
+                    generic_aliases,
+                    type_params,
+                )
+            {
                 for (i, a) in args.iter().enumerate() {
                     let at = infer_expr_type(
                         a,
@@ -1420,7 +1480,7 @@ pub(crate) fn infer_expr_type(
                     }
 
                     if let Some(param_vec) = fns.get(name) {
-                        if param_vec.len() != args.len() {
+                        if !named_generic && param_vec.len() != args.len() {
                             return Err(format!(
                                 "arity mismatch: function '{}' expects {} args, found {}",
                                 name,
@@ -1444,6 +1504,44 @@ pub(crate) fn infer_expr_type(
                                             local_type_params.insert(pname.clone(), resolved);
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        if let Some(names) = fns_type_params.get(name) {
+                            let mut template_params = type_params.clone();
+                            for name in names {
+                                template_params
+                                    .insert(name.clone(), Ty::GenericParam(name.clone()));
+                                if call_type_args.is_empty() {
+                                    local_type_params.remove(name);
+                                }
+                            }
+                            for (arg, annotation) in args.iter().zip(param_vec) {
+                                if let Some(annotation) = annotation
+                                    && let Some(expected) = resolve_type_name(
+                                        annotation,
+                                        aliases,
+                                        generic_aliases,
+                                        &template_params,
+                                    )
+                                {
+                                    let actual = infer_expr_type(
+                                        arg,
+                                        env,
+                                        fns,
+                                        fns_type_params,
+                                        fns_ret_types,
+                                        aliases,
+                                        generic_aliases,
+                                        type_params,
+                                    )?;
+                                    infer_generic_bindings(
+                                        &expected,
+                                        &actual,
+                                        names,
+                                        &mut local_type_params,
+                                    );
                                 }
                             }
                         }

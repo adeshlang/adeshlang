@@ -24,6 +24,7 @@
 //! invariants maintained by the native JIT codegen and its lowering.
 
 use crate::backends::common::builtins::{CURRENT_EXCEPTION, RuntimeValue};
+use crate::parsing::hir_lower::clean_type_name;
 use crate::utils::collections::FastMap;
 use std::cell::RefCell;
 use std::ffi::CStr;
@@ -594,6 +595,16 @@ fn runtime_bridge_sizeof_value(value: &RuntimeValue) -> usize {
 /// Return compact integer type name (`u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`i64`) for `int`.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_int_typeof(val: i64) -> *const c_char {
+    // Untyped parameters share the integer ABI with tagged values and string pointers.
+    if let Some(value) = get_value(val as u64) {
+        let ty = crate::backends::common::builtins::conversion::runtime_type(&[value]);
+        if let RuntimeValue::String(s) = ty {
+            return intern_cstr(&s);
+        }
+    }
+    if get_string_val(val as u64).is_some() {
+        return intern_cstr("string");
+    }
     let ty_val =
         crate::backends::common::builtins::conversion::runtime_type(&[RuntimeValue::Int(val)]);
     if let RuntimeValue::String(s) = ty_val {
@@ -2887,8 +2898,20 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
             }
             // Instance → struct tag (struct instances: `__struct: "Person"`)
             if let Some(RuntimeValue::String(struct_name)) = map.get("__struct") {
+                // Try both the (possibly mangled) struct name and the clean
+                // name, since link_ast mangles imported struct names to
+                // __module_{id}_{name} but HirStmt::Extend may register
+                // methods under either name.
                 let mangled = format!("{}_{}", struct_name, name);
-                return Some(mangled);
+                let clean = format!(
+                    "{}_{}",
+                    clean_type_name(struct_name),
+                    name
+                );
+                if mangled != clean {
+                    return Some(mangled);
+                }
+                return Some(clean);
             }
             // Subclass → parent class object
             if let Some(parent) = map.get("__parent__") {
@@ -3656,7 +3679,7 @@ pub extern "C" fn jit_assert_eq(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
                 if let Some(lv) = get_value(l_val) {
                     value_to_simple_string(&lv) == s
                 } else {
-                    false
+                    get_string_val(l_val).is_some_and(|left| left == s)
                 }
             } else {
                 false
@@ -3670,7 +3693,7 @@ pub extern "C" fn jit_assert_eq(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
                 if let Some(rv) = get_value(r_val) {
                     value_to_simple_string(&rv) == s
                 } else {
-                    false
+                    get_string_val(r_val).is_some_and(|right| right == s)
                 }
             } else {
                 false

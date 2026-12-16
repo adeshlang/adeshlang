@@ -43,6 +43,8 @@ pub(super) struct LowerCtx {
     pub(super) current_block: BlockId,
     pub(super) loop_exit: Option<BlockId>,
     pub(super) loop_cond: Option<BlockId>, // Loop condition block for `continue`
+    pub(super) loop_idx_var: Option<String>, // Loop index variable for `jump N` in for-in array loops
+    pub(super) loop_cond_block: Option<BlockId>, // Condition block for `jump N` in for-in array loops
     pub(super) catch_block: Option<BlockId>, // For try/catch exception handling
     pub(super) decorated_fn_names: HashSet<String>, // Names of decorated functions (use call_indirect)
     pub(super) enum_variants: std::collections::HashMap<String, (String, String)>,
@@ -441,6 +443,8 @@ fn lower_main(
         current_block: entry_block,
         loop_exit: None,
         loop_cond: None,
+        loop_idx_var: None,
+        loop_cond_block: None,
         catch_block: None,
         decorated_fn_names,
         enum_variants: enum_map,

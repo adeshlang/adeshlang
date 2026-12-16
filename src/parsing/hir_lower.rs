@@ -881,6 +881,29 @@ fn lower_function(func: &Function) -> Result<HirFunction, String> {
     lower_function_with_export(func, false)
 }
 
+fn function_type_from_annotation(func: &Function, annotation: &str) -> HirType {
+    if func.type_params.is_empty() {
+        return type_from_annotation(annotation);
+    }
+    // Unspecialized generic functions use the dynamic ABI, not concrete class types.
+    let mut erased = String::with_capacity(annotation.len());
+    let mut token = String::new();
+    for ch in annotation.chars().chain(std::iter::once(' ')) {
+        if ch.is_alphanumeric() || ch == '_' {
+            token.push(ch);
+        } else {
+            if func.type_params.contains(&token) {
+                erased.push_str("any");
+            } else {
+                erased.push_str(&token);
+            }
+            token.clear();
+            erased.push(ch);
+        }
+    }
+    type_from_annotation(erased.trim())
+}
+
 fn lower_function_with_export(func: &Function, is_exported: bool) -> Result<HirFunction, String> {
     // For function bodies, always include all code (not top-level)
     let include_tests = true;
@@ -895,7 +918,7 @@ fn lower_function_with_export(func: &Function, is_exported: bool) -> Result<HirF
             let hir_default = default.as_ref().map(|d| lower_expr(d)).transpose()?;
             Ok((
                 name.clone(),
-                ty.as_ref().map(|t| type_from_annotation(t)),
+                ty.as_ref().map(|t| function_type_from_annotation(func, t)),
                 hir_default,
             ))
         })
@@ -942,7 +965,10 @@ fn lower_function_with_export(func: &Function, is_exported: bool) -> Result<HirF
         name: func.name.clone(),
         params,
         body: Arc::new(body_stmts),
-        ret_type: func.ret_type.as_ref().map(|t| type_from_annotation(t)),
+        ret_type: func
+            .ret_type
+            .as_ref()
+            .map(|t| function_type_from_annotation(func, t)),
         is_async: func.is_async,
         decorators: decorators?,
         is_exported,

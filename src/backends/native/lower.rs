@@ -8,6 +8,7 @@
 use crate::parsing::hir::{
     BinOp, HirExpr, HirFunction, HirLiteral, HirModule, HirPattern, HirStmt, HirType, UnaryOp,
 };
+use crate::parsing::hir_lower::clean_type_name;
 use adesh_codegen::abi::AbiType;
 use adesh_codegen::calling_convention::{
     Aapcs64CallingConvention, ArgumentLocation, AvrCallingConvention, CallingConvention,
@@ -5624,6 +5625,18 @@ impl<'a> FunctionLoweringContext<'a> {
                 size: 8,
             });
         }
+        if self.target.arch_descriptor().runtime_capabilities.allocation {
+            let (enum_name, variant_name) = Self::split_variant_key(key);
+            let enum_reg = self.lower_literal(&HirLiteral::String(enum_name));
+            let variant_reg = self.lower_literal(&HirLiteral::String(variant_name));
+            self.emit_call_with_args("adesh_rt_register_enum", &[ptr_reg, enum_reg, variant_reg]);
+            let result = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(result)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            return result;
+        }
         ptr_reg
     }
 
@@ -10670,10 +10683,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::StructLiteral(name, fields) => {
+                // Use the clean struct name (stripping __module_{id}_ prefix
+                // added by link_ast for imported modules) so __struct and
+                // sizeof match the interpreter across all engines.
+                let clean_name = clean_type_name(&name);
                 let mut all_fields = fields.clone();
                 all_fields.push((
                     "__struct".to_string(),
-                    HirExpr::Literal(HirLiteral::String(name.clone())),
+                    HirExpr::Literal(HirLiteral::String(clean_name.to_string())),
                 ));
                 self.lower_expression(&HirExpr::ObjectLiteral(all_fields))
             }
@@ -17178,8 +17195,11 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
 /// An `extend on Target` method lowers like a class method: `Target_name`
 /// with an explicit leading `this`.
 fn extend_method_function(target: &str, m: &HirFunction) -> HirFunction {
+    // Use the clean struct name (stripping __module_{id}_ prefix added by
+    // link_ast for imported modules) so method names match the __struct tag.
+    let clean_target = clean_type_name(target);
     let mut func = m.clone();
-    func.name = format!("{}_{}", target, m.name);
+    func.name = format!("{}_{}", clean_target, m.name);
     if func.params.first().is_none_or(|(n, _, _)| n != "this") {
         func.params.insert(
             0,
@@ -17215,11 +17235,14 @@ fn collect_class_info(
                 }
             }
             HirStmt::Extend { target, methods } => {
+                // Use clean struct name for owner tracking to match method
+                // mangling.
+                let clean_target = clean_type_name(target);
                 for m in methods {
                     owners
                         .entry(m.name.clone())
                         .or_default()
-                        .push(target.clone());
+                        .push(clean_target.to_string());
                 }
             }
             HirStmt::Block(inner) => collect_class_info(inner, parents, owners, fields),

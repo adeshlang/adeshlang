@@ -9,6 +9,7 @@ use super::functions::{collect_free_vars, insert_exception_check};
 use super::statements::lower_stmt;
 use super::types::elem_size_from_hir_type;
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirPattern, HirStmt, HirType, UnaryOp};
+use crate::parsing::hir_lower::clean_type_name;
 use std::collections::HashSet;
 
 pub(super) fn unwrap_hir_expr(expr: &HirExpr) -> &HirExpr {
@@ -492,7 +493,7 @@ pub(super) fn lower_expr(
                 }
                 HirLiteral::BigInt(bi) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstBigInt(val, bi.clone()));
-                    ctx.value_types.insert(val, LirType::Ptr);
+                    ctx.value_types.insert(val, LirType::I64);
                 }
                 HirLiteral::Null => {
                     func.push_to_block(ctx.current_block, LirInst::ConstNull(val));
@@ -1140,6 +1141,8 @@ pub(super) fn lower_expr(
                             current_block: entry_block,
                             loop_exit: None,
                             loop_cond: None,
+                            loop_idx_var: None,
+                            loop_cond_block: None,
                             catch_block: None,
                             decorated_fn_names: HashSet::new(),
                             enum_variants: ctx.enum_variants.clone(),
@@ -1638,6 +1641,12 @@ pub(super) fn lower_expr(
             // `HirStmt::Extend` uses when it compiles `Struct_method`).
             let mut current_obj = result;
             if !name.is_empty() {
+                // Use the clean (unmangled) struct name for __struct so that
+                // sizeof and printing are identical regardless of whether the
+                // struct is defined in the main module or an imported module.
+                // link_ast mangles imported struct names to __module_{id}_{name},
+                // but __struct should carry the original name.
+                let clean_name = clean_type_name(&name);
                 let struct_key = func.alloc_value();
                 func.push_to_block(
                     ctx.current_block,
@@ -1646,7 +1655,7 @@ pub(super) fn lower_expr(
                 let struct_val = func.alloc_value();
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::ConstString(struct_val, name.clone()),
+                    LirInst::ConstString(struct_val, clean_name.to_string()),
                 );
                 let tagged = func.alloc_value();
                 func.push_to_block(
@@ -1923,6 +1932,8 @@ pub(super) fn lower_expr(
                 current_block: entry_block,
                 loop_exit: None,
                 loop_cond: None,
+                loop_idx_var: None,
+                loop_cond_block: None,
                 catch_block: None,
                 decorated_fn_names: HashSet::new(),
                 enum_variants: ctx.enum_variants.clone(),

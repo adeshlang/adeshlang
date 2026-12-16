@@ -1564,10 +1564,14 @@ impl NativeJitCompiler {
                                             |cell| {
                                                 let aliases = cell.borrow();
                                                 for (fields, _) in aliases.values() {
-                                                    if let Some((_, _, ty_str)) = fields
+                                                    if let Some((_, optional, ty_str)) = fields
                                                         .iter()
                                                         .find(|(name, _, _)| name == field_name)
                                                     {
+                                                        // Optional fields can hold Null even with a scalar annotation.
+                                                        if *optional {
+                                                            break;
+                                                        }
                                                         let ty_lower = ty_str.to_ascii_lowercase();
                                                         field_ty = match ty_lower.as_str() {
                                                             "f64" | "float" => AotValueType::F64,
@@ -1622,6 +1626,13 @@ impl NativeJitCompiler {
                                             },
                                         );
                                     }
+                                }
+                                if field_ty == AotValueType::Bool {
+                                    // The field getter retains Boolean values as tagged handles.
+                                    let boolean = Self::call_runtime_fn_1(
+                                        builder, module, "jit_is_truthy", value_handle,
+                                    )?;
+                                    value_map.insert(*dst, boolean);
                                 }
                                 if field_ty == AotValueType::F64 || field_ty == AotValueType::F32 {
                                     let slot = builder.create_sized_stack_slot(

@@ -3742,6 +3742,7 @@ struct TrackedAllocation {
     /// OS thread key from `thread_key()` — never `std::thread::ThreadId`
     /// (that path needs Rust TLS, which freestanding Mach-O lacks).
     thread_id: u64,
+    enum_names: Option<(u64, u64)>,
 }
 
 static TRACKED_ALLOCATIONS: RuntimeMutex<BTreeMap<usize, TrackedAllocation>> =
@@ -3836,6 +3837,7 @@ pub extern "C" fn adesh_rt_alloc_tracked(size: i64, _metadata_ptr: i64) -> i64 {
                 size,
                 kind: TrackedKind::Scope,
                 thread_id: thread_key(),
+                enum_names: None,
             },
         );
         ptr as i64
@@ -3866,6 +3868,7 @@ pub extern "C" fn adesh_rt_alloc_closure(size: i64) -> *mut core::ffi::c_void {
                 size,
                 kind: TrackedKind::Closure,
                 thread_id: thread_key(),
+                enum_names: None,
             },
         );
         native_abi::aot_register_closure(ptr as u64);
@@ -3898,6 +3901,7 @@ pub extern "C" fn adesh_rt_alloc_scoped_closure(size: i64) -> *mut core::ffi::c_
                 size,
                 kind: TrackedKind::Closure,
                 thread_id: thread_key(),
+                enum_names: None,
             },
         );
         native_abi::aot_register_closure(ptr as u64);
@@ -3927,10 +3931,38 @@ pub extern "C" fn adesh_rt_alloc_enum(size: i64) -> *mut core::ffi::c_void {
                 size,
                 kind: TrackedKind::Enum,
                 thread_id: thread_key(),
+                enum_names: None,
             },
         );
         ptr
     })
+}
+
+/// Attach generated string pointers without changing the packed tag/payload ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_register_enum(ptr: u64, enum_name: u64, variant_name: u64) -> u64 {
+    if let Some(allocation) = lock_tracked_allocations().get_mut(&(ptr as usize)) {
+        if allocation.size >= 16 && allocation.thread_id == thread_key() {
+            allocation.enum_names = Some((enum_name, variant_name));
+        }
+    }
+    ptr
+}
+
+pub fn packed_enum_field(ptr: u64, field: &str) -> Option<u64> {
+    let allocations = lock_tracked_allocations();
+    let allocation = allocations.get(&(ptr as usize))?;
+    let (enum_name, variant_name) = allocation.enum_names?;
+    if allocation.thread_id != thread_key() {
+        return None;
+    }
+    match field {
+        "tag" | "__tag" => Some(variant_name),
+        "__enum" => Some(enum_name),
+        // Keep the allocation lock while reading so cleanup cannot free the cell.
+        "value" => Some(unsafe { (ptr as *const u64).add(1).read_unaligned() }),
+        _ => None,
+    }
 }
 
 /// Number of currently live tracked allocations (scope-tracked, closure, enum).

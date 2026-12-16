@@ -619,6 +619,10 @@ impl StandardHostSymbolResolver {
             adesh_runtime::adesh_rt_alloc_enum as *const u8,
         );
         symbols.insert(
+            "adesh_rt_register_enum".to_string(),
+            adesh_runtime::adesh_rt_register_enum as *const u8,
+        );
+        symbols.insert(
             "adesh_rt_tracked_count".to_string(),
             adesh_runtime::adesh_rt_tracked_count as *const u8,
         );

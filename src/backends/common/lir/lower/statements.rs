@@ -19,6 +19,7 @@ use super::memory::{
 use super::types::{apply_type_conversion, hir_type_to_lir};
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirStmt, HirType};
+use crate::parsing::hir_lower::clean_type_name;
 use std::collections::HashSet;
 
 pub(super) fn lower_stmt(
@@ -974,8 +975,12 @@ pub(super) fn lower_stmt(
                 ctx.current_block = body_block;
                 let saved_loop = ctx.loop_exit;
                 let saved_loop_cond = ctx.loop_cond;
+                let saved_loop_idx_var = ctx.loop_idx_var.clone();
+                let saved_loop_cond_block = ctx.loop_cond_block;
                 ctx.loop_exit = Some(exit_block);
                 ctx.loop_cond = Some(increment_block);
+                ctx.loop_idx_var = Some(var.clone());
+                ctx.loop_cond_block = Some(cond_block);
                 let saved_loop_defer_depth = ctx.defer_scopes.len();
                 ctx.loop_defer_depths.push(saved_loop_defer_depth);
                 let body_loc = format!("{loc}.loop");
@@ -986,6 +991,8 @@ pub(super) fn lower_stmt(
                 }
                 ctx.loop_exit = saved_loop;
                 ctx.loop_cond = saved_loop_cond;
+                ctx.loop_idx_var = saved_loop_idx_var;
+                ctx.loop_cond_block = saved_loop_cond_block;
                 ctx.loop_defer_depths.pop();
 
                 // Increment block: var = var + 1, then jump to cond_block
@@ -1076,8 +1083,12 @@ pub(super) fn lower_stmt(
 
                 let saved_loop = ctx.loop_exit;
                 let saved_loop_cond = ctx.loop_cond;
+                let saved_loop_idx_var = ctx.loop_idx_var.clone();
+                let saved_loop_cond_block = ctx.loop_cond_block;
                 ctx.loop_exit = Some(exit_block);
                 ctx.loop_cond = Some(increment_block);
+                ctx.loop_idx_var = Some(idx_var.clone());
+                ctx.loop_cond_block = Some(cond_block);
                 let saved_loop_defer_depth = ctx.defer_scopes.len();
                 ctx.loop_defer_depths.push(saved_loop_defer_depth);
                 let body_loc = format!("{loc}.loop");
@@ -1088,6 +1099,8 @@ pub(super) fn lower_stmt(
                 }
                 ctx.loop_exit = saved_loop;
                 ctx.loop_cond = saved_loop_cond;
+                ctx.loop_idx_var = saved_loop_idx_var;
+                ctx.loop_cond_block = saved_loop_cond_block;
                 ctx.loop_defer_depths.pop();
 
                 // Increment block: index = index + 1, then jump to cond_block
@@ -1207,6 +1220,8 @@ pub(super) fn lower_stmt(
                 current_block: entry_block,
                 loop_exit: None,
                 loop_cond: None,
+                loop_idx_var: None,
+                loop_cond_block: None,
                 catch_block: None,
                 decorated_fn_names: HashSet::new(),
                 enum_variants: ctx.enum_variants.clone(),
@@ -1442,7 +1457,11 @@ pub(super) fn lower_stmt(
                 // Lower like a class method: mangled `Target_name` with a leading
                 // `this`, registered on the class object so instance method
                 // lookup (which walks `__class__`) can find it.
-                let mangled_name = format!("{}_{}", target, method.name);
+                // Use the clean struct name (stripping __module_{id}_ prefix added
+                // by link_ast for imported modules) so method names match the
+                // __struct tag set in StructLiteral lowering.
+                let clean_target = clean_type_name(&target);
+                let mangled_name = format!("{}_{}", clean_target, method.name);
                 let mut method_fn = method.clone();
                 method_fn.name = mangled_name.clone();
                 if method_fn.params.first().map(|p| p.0.as_str()) != Some("this") {
@@ -1601,7 +1620,32 @@ pub(super) fn lower_stmt(
             res
         }
 
-        HirStmt::Jump(_) => Ok(()),
+        HirStmt::Jump(target) => {
+            // Emit defers from all scopes up to the loop body scope (compile-time inlining)
+            let target_depth = ctx.loop_defer_depths.last().copied().unwrap_or(0);
+            emit_defers_until_depth(lir, func, ctx, target_depth, loc, drop_plan)?;
+            emit_drops_for_location(func, ctx, drop_plan, loc);
+
+            // Evaluate the jump target expression
+            let target_val = lower_expr(lir, func, ctx, target)?;
+
+            // If inside a for-in loop over an array/range, set the loop index
+            // variable to the jump target and jump to the condition block to
+            // re-evaluate (mirrors interpreter: i = n; then check i < len).
+            if let (Some(idx_var), Some(cond_block)) =
+                (&ctx.loop_idx_var, ctx.loop_cond_block)
+            {
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::StoreVar(idx_var.clone(), target_val),
+                );
+                func.set_var(idx_var.clone(), target_val);
+                func.push_to_block(ctx.current_block, LirInst::Jump(cond_block));
+            }
+            // Jump outside a for-in loop has no sensible target; treated as no-op
+            // to match interpreter behavior.
+            Ok(())
+        }
     }
 }
 

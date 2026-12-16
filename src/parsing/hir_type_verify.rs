@@ -1330,6 +1330,46 @@ fn is_numeric_like(ty: &HirType) -> bool {
     ) || is_bigint_type(ty)
 }
 
+fn nominal_types_compatible(expected: &str, actual: &str) -> bool {
+    fn parts(name: &str) -> Option<(&str, Vec<&str>)> {
+        let (base, args) = name.split_once('<')?;
+        let args = args.strip_suffix('>')?;
+        let mut depth = 0;
+        let mut start = 0;
+        let mut result = Vec::new();
+        for (index, ch) in args.char_indices() {
+            match ch {
+                '<' | '(' | '[' => depth += 1,
+                '>' | ')' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    result.push(args[start..index].trim());
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        result.push(args[start..].trim());
+        Some((base.trim(), result))
+    }
+    let expected = expected.trim();
+    let actual = actual.trim();
+    if expected == actual || expected == "any" || actual == "any" {
+        return true;
+    }
+    match (parts(expected), parts(actual)) {
+        (Some((expected_base, expected_args)), Some((actual_base, actual_args)))
+            if expected_base == actual_base && expected_args.len() == actual_args.len() =>
+        {
+            // HIR erases declared function generics to Any, including nested alias arguments.
+            expected_args
+                .iter()
+                .zip(actual_args)
+                .all(|(expected, actual)| nominal_types_compatible(expected, actual))
+        }
+        _ => false,
+    }
+}
+
 /// Check whether a value of `actual` type is assignable to `expected` type in HIR.
 pub fn types_compatible(expected: &HirType, actual: &HirType) -> bool {
     if expected == actual {
@@ -1362,7 +1402,7 @@ pub fn types_compatible(expected: &HirType, actual: &HirType) -> bool {
             (HirType::Class(a), HirType::Instance(b))
             | (HirType::Instance(a), HirType::Class(b))
             | (HirType::Class(a), HirType::Class(b))
-            | (HirType::Instance(a), HirType::Instance(b)) => a == b,
+            | (HirType::Instance(a), HirType::Instance(b)) => nominal_types_compatible(a, b),
             (HirType::Array(e1, _), HirType::Array(e2, _)) => types_compatible(e1, e2),
             (HirType::Shared(a), HirType::Shared(b)) => types_compatible(a, b),
             (HirType::Weak(a), HirType::Weak(b)) => types_compatible(a, b),

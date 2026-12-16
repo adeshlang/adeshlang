@@ -3,6 +3,11 @@
 2. advanced_types
 3. arc
 4. arrays
+5. basics
+6. loops
+7. types
+8. unicode
+9. type_keyword
 
 
  

@@ -129,3 +129,6 @@ examples/phase-21x-wasm/node_modules/
 examples/phase-21x-wasm/host/node_modules/
 
 .adesh_cache/
+
+# Illustrative kernel skeleton (not part of the toolchain, not committed)
+/kernel/
