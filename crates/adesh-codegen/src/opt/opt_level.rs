@@ -24,6 +24,24 @@ pub enum OptLevel {
 }
 
 impl OptLevel {
+    /// Resolve the native JIT default, including the compatibility override.
+    pub fn jit_default() -> Self {
+        match std::env::var("ADESH_JIT_OPT_LEVEL")
+            .ok()
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("o0") | Some("0") => Self::O0,
+            Some("o1") | Some("1") => Self::O1,
+            Some("o2") | Some("2") => Self::O2,
+            Some("o3") | Some("3") => Self::O3,
+            Some("os") => Self::Os,
+            Some("oz") => Self::Oz,
+            _ => Self::O2,
+        }
+    }
+
     /// True if any optimizations should be applied.
     pub fn is_optimized(&self) -> bool {
         !matches!(self, Self::O0)

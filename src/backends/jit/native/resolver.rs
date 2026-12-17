@@ -232,6 +232,10 @@ impl StandardHostSymbolResolver {
             "aot_unbox_int".to_string(),
             crate::backends::aot::runtime_bridge::aot_unbox_int as *const u8,
         );
+        symbols.insert(
+            "aot_unbox_f64_bits".to_string(),
+            crate::backends::aot::runtime_bridge::aot_unbox_f64_bits as *const u8,
+        );
 
         // Scalar values, containers, object access, and the generic runtime
         // operations used by the direct HIR -> Machine IR lowering path.
@@ -367,6 +371,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_make_object".to_string(),
             crate::backends::aot::runtime_bridge::aot_make_object as *const u8,
+        );
+        symbols.insert(
+            "aot_object_spread".to_string(),
+            crate::backends::aot::runtime_bridge::aot_object_spread as *const u8,
         );
         symbols.insert(
             "aot_make_enum".to_string(),

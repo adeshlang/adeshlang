@@ -66,37 +66,53 @@ impl Env {
     /// while reclaiming pathological high-watermark memory allocations.
     #[inline]
     pub fn reset(&mut self, enclosing: Option<usize>) {
+        self.values.clear();
         if self.values.capacity() > 1024 {
             self.values.shrink_to(64);
-        } else {
-            self.values.clear();
         }
         self.enclosing = enclosing;
+        self.exports.clear();
         if self.exports.capacity() > 256 {
             self.exports.shrink_to_fit();
-        } else {
-            self.exports.clear();
         }
+        self.consts.clear();
         if self.consts.capacity() > 256 {
             self.consts.shrink_to_fit();
-        } else {
-            self.consts.clear();
         }
+        self.type_ann.clear();
         if self.type_ann.capacity() > 256 {
             self.type_ann.shrink_to_fit();
-        } else {
-            self.type_ann.clear();
         }
+        self.ownership.clear();
         if self.ownership.capacity() > 256 {
             self.ownership.shrink_to_fit();
-        } else {
-            self.ownership.clear();
         }
+        self.defers.clear();
         if self.defers.capacity() > 64 {
             self.defers.shrink_to_fit();
-        } else {
-            self.defers.clear();
         }
         self.is_captured = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_clears_large_scopes() {
+        let mut scope = Env::new(Some(1));
+        for i in 0..1100 {
+            let name = i.to_string();
+            scope.values.insert(name.clone(), Value::Bool(true));
+            scope.exports.insert(name.clone(), Value::Bool(true));
+            scope.consts.insert(name.clone(), true);
+            scope.type_ann.insert(name.clone(), Some("bool".into()));
+            scope.ownership.insert(name, Arc::new(OwnershipTracker::new_unique()));
+        }
+        scope.reset(None);
+        assert!(scope.values.is_empty() && scope.exports.is_empty());
+        assert!(scope.consts.is_empty() && scope.type_ann.is_empty());
+        assert!(scope.ownership.is_empty() && scope.enclosing.is_none());
     }
 }

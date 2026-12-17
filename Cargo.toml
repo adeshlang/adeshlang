@@ -226,6 +226,11 @@ name = "allocator_bench"
 harness = false
 path = "benches/allocator_bench.rs"
 
+[[bench]]
+name = "three_backends"
+harness = false
+path = "benches/three_backends.rs"
+
 [profile.dev]
 opt-level = 0
 debug = 1

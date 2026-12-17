@@ -160,6 +160,35 @@ pub fn get_fast(envs: &mut Vec<Env>, env: usize, name: &str) -> Option<Value> {
     None
 }
 
+/// Resolve the value and ownership state in one traversal. Ownership lookup
+/// intentionally follows the same scope chain independently of value lookup.
+#[inline]
+pub fn get_checked(envs: &[Env], env: usize, name: &str) -> Result<Option<Value>, ()> {
+    let mut current = Some(env);
+    let mut value = None;
+    let mut tracker_found = false;
+    for _ in 0..=100 {
+        let Some(id) = current else { break };
+        let scope = &envs[id];
+        if !tracker_found {
+            if let Some(tracker) = scope.ownership.get(name) {
+                if !tracker.is_valid() {
+                    return Err(());
+                }
+                tracker_found = true;
+            }
+        }
+        if value.is_none() {
+            value = scope.values.get(name);
+        }
+        if value.is_some() && tracker_found {
+            break;
+        }
+        current = scope.enclosing;
+    }
+    Ok(value.cloned())
+}
+
 /// Optimized variable lookup with depth limit for safety
 ///
 /// Searches from the given environment up through enclosing scopes:

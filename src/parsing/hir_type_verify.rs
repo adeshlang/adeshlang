@@ -173,8 +173,16 @@ impl<'a> HirTypeVerifier<'a> {
 
         let mut functions = HashMap::new();
         for f in &module.functions {
-            let min_params = f
+            let has_rest = f
                 .params
+                .last()
+                .is_some_and(|(name, _, _)| name.starts_with("..."));
+            let non_rest_len = if has_rest {
+                f.params.len() - 1
+            } else {
+                f.params.len()
+            };
+            let min_params = f.params[..non_rest_len]
                 .iter()
                 .take_while(|(_, _, default)| default.is_none())
                 .count();
@@ -183,9 +191,12 @@ impl<'a> HirTypeVerifier<'a> {
                 FnSig {
                     min_params,
                     max_params: f.params.len(),
-                    is_variadic: false,
+                    is_variadic: has_rest,
                     is_extern: false,
-                    param_types: f.params.iter().map(|(_, ty, _)| ty.clone()).collect(),
+                    param_types: f.params[..non_rest_len]
+                        .iter()
+                        .map(|(_, ty, _)| ty.clone())
+                        .collect(),
                     ret_type: f.ret_type.clone(),
                 },
             );
@@ -849,8 +860,18 @@ impl<'a> HirTypeVerifier<'a> {
                     let is_variadic = sig.is_variadic;
                     let is_extern = sig.is_extern;
                     let param_types = sig.param_types.clone();
-                    let too_few = args.len() < min_params;
-                    let too_many = !is_variadic && args.len() > max_params;
+                    let has_spread = args.iter().any(|a| matches!(a, HirExpr::Spread(_)));
+                    let non_spread_count = args
+                        .iter()
+                        .filter(|a| !matches!(a, HirExpr::Spread(_)))
+                        .count();
+                    let too_few = !has_spread && args.len() < min_params;
+                    let too_many = !is_variadic
+                        && if has_spread {
+                            non_spread_count > max_params
+                        } else {
+                            args.len() > max_params
+                        };
                     if too_few || too_many {
                         self.push_err(
                             "HIR-T016",
@@ -868,7 +889,11 @@ impl<'a> HirTypeVerifier<'a> {
                             ),
                         );
                     }
-                    let check_count = args.len().min(param_types.len());
+                    let first_spread = args
+                        .iter()
+                        .position(|a| matches!(a, HirExpr::Spread(_)))
+                        .unwrap_or(args.len());
+                    let check_count = first_spread.min(param_types.len());
                     for i in 0..check_count {
                         if let (Some(expected), Some(actual)) =
                             (param_types[i].as_ref(), self.infer_expr_type(&args[i], env))

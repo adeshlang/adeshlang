@@ -8,6 +8,8 @@
 7. types
 8. unicode
 9. type_keyword
+10. syntax
+11. structures
 
 
  

@@ -13,19 +13,19 @@ fn fib_dp(n: i64): int {
     
     // Bottom-up DP with space optimization
     // Only keep track of previous two values
-    let prev2 = 0;  // fib(i-2)
-    let prev1 = 1;  // fib(i-1)
-    let current:int = 0;
+    let prev2: i64 = 0;  // fib(i-2)
+    let prev1: i64 = 1;  // fib(i-1)
+    let current: i64 = 0;
     
     let i = 2;
     while i <= n {
         current = prev1 + prev2;
-        prev2 = prev1;
+        prev2 = prev1 + 0;
         prev1 = current;
         i = i + 1;
     }
     
-    return current;
+    return prev1;
 }
 
 // Alternative: DP with explicit loop using for range (if supported)
@@ -37,14 +37,14 @@ fn fib_dp_verbose(n: i64): int {
         return 1;
     }
     
-    let a = 0;
-    let b = 1;
-    let temp = 0;
+    let a: i64 = 0;
+    let b: i64 = 1;
+    let temp: i64 = 0;
     let count = 2;
     
     while count <= n {
         temp = a + b;
-        a = b;
+        a = b + 0;
         b = temp;
         count = count + 1;
     }

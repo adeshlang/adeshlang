@@ -2291,6 +2291,8 @@ pub struct ModuleScope {
     pub stdlib_named_fns: HashMap<String, (NativeStdlibModule, String)>,
     /// Named OOP imports from unified net/URL modules (`import { SecurityPolicy } from TLS;`).
     pub oop_named_members: HashMap<String, (NativeStdlibModule, String)>,
+    /// Struct name -> field name -> declared HirType.
+    pub struct_fields: HashMap<String, HashMap<String, HirType>>,
     /// Phase 20: names of `async fn` definitions in this module.
     pub async_functions: HashSet<String>,
 }
@@ -7196,20 +7198,25 @@ impl<'a> FunctionLoweringContext<'a> {
             // machine Add instead of `aot_wrap_ptr`/`aot_value_add` (i686
             // Profile A refuses those helpers).
             HirExpr::MemberAccess(target, field) => {
-                if let HirExpr::LoadVar(name) = target.as_ref() {
-                    if let Some(HirType::Class(struct_name)) = self.var_type(name) {
-                        if let Some(layout) = self.pod_layouts.get(&struct_name) {
-                            if let Some((_, _, bit_width)) =
-                                layout.fields.iter().find(|(f, _, _)| f == field)
-                            {
-                                return Some(match *bit_width {
-                                    8 => HirType::U8,
-                                    16 => HirType::U16,
-                                    32 => HirType::I32,
-                                    64 => HirType::I64,
-                                    _ => HirType::Int,
-                                });
-                            }
+                if let Some(HirType::Class(struct_name) | HirType::Instance(struct_name)) =
+                    self.infer_expr_type(target)
+                {
+                    if let Some(layout) = self.pod_layouts.get(&struct_name) {
+                        if let Some((_, _, bit_width)) =
+                            layout.fields.iter().find(|(f, _, _)| f == field)
+                        {
+                            return Some(match *bit_width {
+                                8 => HirType::U8,
+                                16 => HirType::U16,
+                                32 => HirType::I32,
+                                64 => HirType::I64,
+                                _ => HirType::Int,
+                            });
+                        }
+                    }
+                    if let Some(fields) = self.scope.struct_fields.get(&struct_name) {
+                        if let Some(ty) = fields.get(field) {
+                            return Some(ty.clone());
                         }
                     }
                 }
@@ -11047,6 +11054,17 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
+                if is_float_type(self.infer_expr_type(expr).as_ref()) {
+                    self.emit_call_with_args("aot_unbox_f64_bits", &[out_reg]);
+                    let bits_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(bits_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    return self.bitcast_gpr_bits_to_fp(bits_reg);
+                }
                 out_reg
             }
             HirExpr::Index(target, index_expr) => {
@@ -18749,6 +18767,14 @@ fn lower_hir_module_internal(
             extern_struct_names.insert(sname.as_str());
         }
     }
+    let mut struct_fields: HashMap<String, HashMap<String, HirType>> = HashMap::new();
+    for st in &hir.structs {
+        let mut fmap = HashMap::new();
+        for (fname, fty) in &st.fields {
+            fmap.insert(fname.clone(), fty.clone());
+        }
+        struct_fields.insert(st.name.clone(), fmap);
+    }
     let mut pod_layouts: HashMap<String, PodLayout> = HashMap::new();
     for st in &hir.structs {
         if !extern_struct_names.contains(st.name.as_str()) {
@@ -19032,6 +19058,7 @@ fn lower_hir_module_internal(
         async_stdlib_aliases,
         stdlib_named_fns,
         oop_named_members,
+        struct_fields,
         async_functions,
     });
 

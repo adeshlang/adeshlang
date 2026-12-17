@@ -41,7 +41,7 @@ fn main() {
     // benchmark(45);
     // benchmark(50);
     // benchmark(60);
-    benchmark(70);
+    // benchmark(70);
     
     print("Benchmark complete!");
 }

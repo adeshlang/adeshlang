@@ -1,7 +1,7 @@
 // Tower of Hanoi - Classic recursive puzzle demonstration
 // Run with --tco flag for tail call optimization
 
-fn hanoi(n, source, dest, aux) {
+fn hanoi(n: int, source: string, dest: string, aux: string): int {
     if (n == 1) {
         print("Move disk from", source, "to", dest);
         return 1;
@@ -14,7 +14,7 @@ fn hanoi(n, source, dest, aux) {
 }
 
 // Tail-recursive version (benefits from --tco flag)
-fn hanoi_tco_helper(n, source, dest, aux, moves, callback) {
+fn hanoi_tco_helper(n: int, source: string, dest: string, aux: string, moves: int, callback: bool): int {
     if (n == 0) {
         return moves;
     }
@@ -34,7 +34,7 @@ fn hanoi_tco_helper(n, source, dest, aux, moves, callback) {
     return moves1 + 1 + moves2 + moves;
 }
 
-fn hanoi_tco(n, source, dest, aux) {
+fn hanoi_tco(n: int, source: string, dest: string, aux: string): int {
     return hanoi_tco_helper(n, source, dest, aux, 0, true);
 }
 
@@ -57,7 +57,7 @@ print("--- Standard Recursion ---");
 let result1 = hanoi(n, source, dest, aux);
 print("\nTotal moves:", result1);
 let expected = 1;
-for (i in 0..n) {
+for (_i in 0..n) {
     expected = expected * 2;
 }
 expected = expected - 1;

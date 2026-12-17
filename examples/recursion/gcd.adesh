@@ -17,8 +17,8 @@ fn extended_gcd(a, b) {
     // Using tuple destructuring!
     let (g, x1, y1) = extended_gcd(b, a % b);
     
+    let y = x1 - (a / b) * (y1 + 0);
     let x = y1;
-    let y = x1 - (a / b) * y1;
     return (g, x, y);
 }
 
@@ -50,7 +50,7 @@ fn main() {
     print("Performance Test:");
     let start = clock();
     let iterations = 10000;
-    for i in range(0, iterations) {
+    for _i in range(0, iterations) {
         gcd(1000000007, 998244353);
     }
     let elapsed = clock() - start;

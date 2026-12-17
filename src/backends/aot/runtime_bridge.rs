@@ -789,6 +789,40 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
     aot_store_value(RuntimeValue::Object(obj))
 }
 
+/// Merge all properties from `source_handle` into `target_handle` (overwriting
+/// existing keys on collision) and return the resulting object handle.
+pub extern "C" fn aot_object_spread(target_handle: u64, source_handle: u64) -> u64 {
+    use crate::utils::collections::FastMap;
+
+    if adesh_runtime::is_adesh_runtime_handle(target_handle) {
+        return unsafe { adesh_runtime::aot_object_spread(target_handle, source_handle) };
+    }
+
+    let source_map = match aot_get_value(source_handle) {
+        Some(RuntimeValue::Object(obj)) => obj,
+        _ => FastMap::default(),
+    };
+
+    let mut updated_in_place = false;
+    AOT_RUNTIME_VALUES.with(|values| {
+        let mut map = values.borrow_mut();
+        if let Some(RuntimeValue::Object(target_obj)) = map.get_mut(target_handle) {
+            target_obj.extend(source_map.clone());
+            updated_in_place = true;
+        }
+    });
+    if updated_in_place {
+        return target_handle;
+    }
+
+    let mut target_map = match aot_get_value(target_handle) {
+        Some(RuntimeValue::Object(obj)) => obj,
+        _ => FastMap::default(),
+    };
+    target_map.extend(source_map);
+    aot_store_value(RuntimeValue::Object(target_map))
+}
+
 /// Set an object field and return a new object handle.
 pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
     match val {
@@ -3787,6 +3821,31 @@ pub extern "C" fn aot_unbox(handle: u64) -> u64 {
         }
     } else if adesh_runtime::is_handle_tagged(handle) {
         0
+    } else {
+        handle
+    }
+}
+
+/// Unbox a float runtime handle to raw IEEE 754 bits in a GPR (`f64::to_bits`,
+/// or `f32::to_bits` zero-extended for `F32`). Integer payloads are widened to
+/// `f64` bits; non-numeric handles yield `0.0f64.to_bits()`.
+pub extern "C" fn aot_unbox_f64_bits(handle: u64) -> u64 {
+    if let Some(val) = aot_get_value(handle) {
+        match val {
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
+            RuntimeValue::F32(f) => (f.to_bits()) as u64,
+            RuntimeValue::Int(n) | RuntimeValue::I64(n) => (n as f64).to_bits(),
+            RuntimeValue::U64(n) => (n as f64).to_bits(),
+            RuntimeValue::U32(n) => (n as f64).to_bits(),
+            RuntimeValue::U16(n) => (n as f64).to_bits(),
+            RuntimeValue::U8(n) => (n as f64).to_bits(),
+            RuntimeValue::I32(n) => (n as f64).to_bits(),
+            RuntimeValue::I16(n) => (n as f64).to_bits(),
+            RuntimeValue::I8(n) => (n as f64).to_bits(),
+            _ => 0.0f64.to_bits(),
+        }
+    } else if adesh_runtime::is_handle_tagged(handle) {
+        0.0f64.to_bits()
     } else {
         handle
     }

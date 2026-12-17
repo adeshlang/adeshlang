@@ -1616,7 +1616,7 @@ pub(crate) fn type_from_annotation(ann: &str) -> HirType {
         "u8" => HirType::U8,
         "u16" => HirType::U16,
         "u32" => HirType::U32,
-        "u64" => HirType::U64,
+        "u64" | "uint" => HirType::U64,
         "u128" => HirType::U128,
         "i8" => HirType::I8,
         "i16" => HirType::I16,

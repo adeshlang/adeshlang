@@ -4474,6 +4474,30 @@ pub extern "C" fn jit_unwrap_i64(handle: u64) -> i64 {
     }
 }
 
+/// Unwrap a managed handle to raw `i64` bits ONLY if it holds an integer
+/// `RuntimeValue`; otherwise return `handle` unchanged (preserving String,
+/// Object, Array, Float, Bool, etc. handles).
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_unwrap_if_int(handle: u64) -> u64 {
+    if !adesh_runtime::is_handle_tagged(handle) {
+        return handle;
+    }
+    if let Some(val) = get_value(handle) {
+        match val {
+            RuntimeValue::Int(n) | RuntimeValue::I64(n) => return n as u64,
+            RuntimeValue::U64(n) => return n,
+            RuntimeValue::I32(n) => return (n as i64) as u64,
+            RuntimeValue::I16(n) => return (n as i64) as u64,
+            RuntimeValue::I8(n) => return (n as i64) as u64,
+            RuntimeValue::U32(n) => return n as u64,
+            RuntimeValue::U16(n) => return n as u64,
+            RuntimeValue::U8(n) => return n as u64,
+            _ => {}
+        }
+    }
+    handle
+}
+
 /// Unwrap a managed handle into a raw f64 for float lowering.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_unwrap_f64(handle: u64) -> f64 {
@@ -5531,6 +5555,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_ptr_get_index", jit_ptr_get_index as *const u8),
         ("jit_ptr_set_index", jit_ptr_set_index as *const u8),
         ("jit_unwrap_i64", jit_unwrap_i64 as *const u8),
+        ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
         ("jit_unwrap_f64", jit_unwrap_f64 as *const u8),
         ("jit_first", jit_first as *const u8),
         ("jit_last", jit_last as *const u8),

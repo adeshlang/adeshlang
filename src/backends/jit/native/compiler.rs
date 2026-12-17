@@ -79,8 +79,8 @@ impl NativeJitCompiler {
             .set("is_pic", "false")
             .map_err(|e| format!("Failed to set is_pic: {}", e))?;
 
-        // Enable colocated libcalls for direct relative branches
-        let _ = flag_builder.set("use_colocated_libcalls", "true");
+        // Runtime symbols may be outside the range of a direct branch.
+        let _ = flag_builder.set("use_colocated_libcalls", "false");
 
         // Enable SIMD / vector instructions when supported
         let _ = flag_builder.enable("enable_simd");
@@ -94,13 +94,12 @@ impl NativeJitCompiler {
         // Build ISA with optimizations
         let isa_builder = cranelift_native::builder()
             .map_err(|e| format!("Failed to create ISA builder: {}", e))?;
-        let _isa = isa_builder
+        let isa = isa_builder
             .finish(settings::Flags::new(flag_builder))
             .map_err(|e| format!("Failed to create ISA: {}", e))?;
 
         // Create JIT builder with symbol resolution
-        let mut builder = JITBuilder::new(cranelift_module::default_libcall_names())
-            .map_err(|e| format!("Failed to create JIT builder: {}", e))?;
+        let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
 
         // Register external symbols (C runtime functions)
         builder.symbol("printf", libc::printf as *const u8);
@@ -1006,7 +1005,12 @@ impl NativeJitCompiler {
                     } else if expected_ty == types::F64 {
                         Self::to_f64(builder, ret_val)
                     } else if expected_ty == types::I8 {
-                        let i64_val = Self::to_i64_signed(builder, ret_val);
+                        let i64_val = if matches!(value_types.get(value_id), Some(AotValueType::Handle))
+                        {
+                            Self::call_runtime_fn_1(builder, module, "jit_is_truthy", ret_val)?
+                        } else {
+                            Self::to_i64_signed(builder, ret_val)
+                        };
                         builder.ins().ireduce(types::I8, i64_val)
                     } else {
                         ret_val
@@ -1117,49 +1121,55 @@ impl NativeJitCompiler {
                     };
 
                     // Coerce argument values to match callee ABI parameter types
-                    let arg_vals: Vec<Value> = args
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(idx, a)| {
-                            value_map.get(a).copied().map(|v| {
-                                let expected =
-                                    expected_params.get(idx).copied().unwrap_or(types::I64);
-                                if expected == types::F64 {
-                                    Self::to_f64(builder, v)
-                                } else if expected == types::F32 {
-                                    let f64_v = Self::to_f64(builder, v);
-                                    builder.ins().fdemote(types::F32, f64_v)
-                                } else {
-                                    match value_types
-                                        .get(a)
-                                        .cloned()
-                                        .unwrap_or(AotValueType::Unknown)
-                                    {
-                                        AotValueType::Bool
-                                        | AotValueType::U8
-                                        | AotValueType::U16
-                                        | AotValueType::U32 => Self::to_i64_unsigned(builder, v),
-                                        AotValueType::I8
-                                        | AotValueType::I16
-                                        | AotValueType::I32 => Self::to_i64_signed(builder, v),
-                                        _ => {
-                                            let ty = builder.func.dfg.value_type(v);
-                                            if ty == types::F64 {
-                                                builder.ins().fcvt_to_sint(types::I64, v)
-                                            } else if ty == types::F32 {
-                                                let f64_v = builder.ins().fpromote(types::F64, v);
-                                                builder.ins().fcvt_to_sint(types::I64, f64_v)
-                                            } else if ty.is_int() && ty != types::I64 {
-                                                Self::to_i64_unsigned(builder, v)
-                                            } else {
-                                                v
-                                            }
-                                        }
+                    let mut arg_vals: Vec<Value> = Vec::with_capacity(args.len());
+                    for (idx, a) in args.iter().enumerate() {
+                        let Some(&v) = value_map.get(a) else {
+                            continue;
+                        };
+                        let expected = expected_params.get(idx).copied().unwrap_or(types::I64);
+                        let coerced = if expected == types::F64 {
+                            Self::to_f64(builder, v)
+                        } else if expected == types::F32 {
+                            let f64_v = Self::to_f64(builder, v);
+                            builder.ins().fdemote(types::F32, f64_v)
+                        } else {
+                            match value_types
+                                .get(a)
+                                .cloned()
+                                .unwrap_or(AotValueType::Unknown)
+                            {
+                                AotValueType::Bool
+                                | AotValueType::U8
+                                | AotValueType::U16
+                                | AotValueType::U32 => Self::to_i64_unsigned(builder, v),
+                                AotValueType::I8 | AotValueType::I16 | AotValueType::I32 => {
+                                    Self::to_i64_signed(builder, v)
+                                }
+                                AotValueType::Handle if expected == types::I64 => {
+                                    Self::call_runtime_fn_1(
+                                        builder,
+                                        module,
+                                        "jit_unwrap_if_int",
+                                        v,
+                                    )?
+                                }
+                                _ => {
+                                    let ty = builder.func.dfg.value_type(v);
+                                    if ty == types::F64 {
+                                        builder.ins().fcvt_to_sint(types::I64, v)
+                                    } else if ty == types::F32 {
+                                        let f64_v = builder.ins().fpromote(types::F64, v);
+                                        builder.ins().fcvt_to_sint(types::I64, f64_v)
+                                    } else if ty.is_int() && ty != types::I64 {
+                                        Self::to_i64_unsigned(builder, v)
+                                    } else {
+                                        v
                                     }
                                 }
-                            })
-                        })
-                        .collect();
+                            }
+                        };
+                        arg_vals.push(coerced);
+                    }
 
                     // Call the function
                     let call_inst = builder.ins().call(func_ref, &arg_vals);
@@ -1635,16 +1645,18 @@ impl NativeJitCompiler {
                                     value_map.insert(*dst, boolean);
                                 }
                                 if field_ty == AotValueType::F64 || field_ty == AotValueType::F32 {
-                                    let slot = builder.create_sized_stack_slot(
-                                        cranelift_codegen::ir::StackSlotData::new(
-                                            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                                            8,
-                                            8,
-                                        ),
-                                    );
-                                    builder.ins().stack_store(value_handle, slot, 0);
-                                    let f64_val = builder.ins().stack_load(types::F64, slot, 0);
-                                    value_map.insert(*dst, f64_val);
+                                    let f64_val = Self::call_runtime_fn_1_f64(
+                                        builder,
+                                        module,
+                                        "jit_unbox_f64",
+                                        value_handle,
+                                    )?;
+                                    let final_float = if field_ty == AotValueType::F32 {
+                                        builder.ins().fdemote(types::F32, f64_val)
+                                    } else {
+                                        f64_val
+                                    };
+                                    value_map.insert(*dst, final_float);
                                 }
                                 value_types.insert(*dst, field_ty);
                             } else {

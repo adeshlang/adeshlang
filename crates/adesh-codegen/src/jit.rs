@@ -1264,28 +1264,9 @@ impl<'a> JitLoader<'a> {
     ) -> Result<CompiledJitImage, JitLoaderError> {
         let mut backend = create_backend(self.target.clone())?;
 
-        // A JIT pays its compilation cost on every process invocation.  O2 is
-        // the right default for ahead-of-time builds, but its four iterative
-        // whole-function pass cycles are disproportionately expensive for
-        // short-lived JIT programs and do not make I/O-bound programs faster.
-        // O1 still performs constant folding, copy propagation, DCE and
-        // post-allocation peepholes, while cutting the pre-allocation pass
-        // budget in half.  Keep an explicit override for compute benchmarks.
-        let jit_opt_level = self.opt_level.unwrap_or_else(|| {
-            match std::env::var("ADESH_JIT_OPT_LEVEL")
-                .ok()
-                .as_deref()
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("o0") | Some("0") => OptLevel::O0,
-                Some("o2") | Some("2") => OptLevel::O2,
-                Some("o3") | Some("3") => OptLevel::O3,
-                Some("os") => OptLevel::Os,
-                Some("oz") => OptLevel::Oz,
-                _ => OptLevel::O1,
-            }
-        });
+        // Prefer execution speed for native JIT code. O1 remains available
+        // for workloads dominated by compilation latency.
+        let jit_opt_level = self.opt_level.unwrap_or_else(OptLevel::jit_default);
         backend.set_opt_level(jit_opt_level);
 
         let mut compiled_functions: Vec<(String, Vec<u8>, Vec<AdobRelocation>)>;

@@ -5177,7 +5177,8 @@ impl Interpreter {
                 } else {
                     v = infer_numeric_type(v);
                 }
-                self.envs[id].values.insert(name.into(), v);
+                // Update the existing binding in place without allocating a key.
+                *self.envs[id].values.get_mut(name).expect("binding exists") = v;
                 return true;
             }
             c = self.envs[id].enclosing;
@@ -11276,16 +11277,8 @@ impl Interpreter {
                 }
             }
             ExprKind::Variable(name) => {
-                // Disallow use-after-move
-                if let Some(tr) = self.get_tracker(env, name) {
-                    if !tr.is_valid() {
-                        return Err(err_with_span(
-                            format!("use of moved value '{}'", name),
-                            &e.span,
-                        ));
-                    }
-                }
-                self.get_fast(env, name)
+                statement_helpers::get_checked(&self.envs, env, name)
+                    .map_err(|()| err_with_span(format!("use of moved value '{}'", name), &e.span))?
                     .ok_or_else(|| err_with_span(format!("Undefined '{}'", name), &e.span))
             }
             ExprKind::Assign(name, rhs) => match &rhs.kind {

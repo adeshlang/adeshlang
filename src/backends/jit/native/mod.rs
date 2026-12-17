@@ -57,7 +57,7 @@ fn hash_source(source: &str) -> u64 {
 #[inline]
 fn opt_level_key(opt_level: Option<adesh_codegen::opt::OptLevel>) -> u8 {
     match opt_level {
-        None => 255,
+        None => opt_level_key(Some(adesh_codegen::opt::OptLevel::jit_default())),
         Some(adesh_codegen::opt::OptLevel::O0) => 0,
         Some(adesh_codegen::opt::OptLevel::O1) => 1,
         Some(adesh_codegen::opt::OptLevel::O2) => 2,
@@ -355,7 +355,7 @@ pub fn native_jit_run_with_stats(
 /// Run the native JIT with an explicit in-house codegen optimization level.
 ///
 /// The setting applies only to `--jit-backend=adesh`; Cranelift retains its
-/// own optimization configuration. `None` uses the JIT default (O1), or the
+/// own optimization configuration. `None` uses the JIT default (O2), or the
 /// `ADESH_JIT_OPT_LEVEL` compatibility override when it is set.
 pub fn native_jit_run_with_stats_with_opt_level(
     source: &str,
