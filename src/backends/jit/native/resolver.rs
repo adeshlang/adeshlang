@@ -60,6 +60,15 @@ impl StandardHostSymbolResolver {
             };
         }
 
+        // Versioned ABI exports share the runtime implementation with AOT.
+        macro_rules! register_v2 {
+            ($($symbol:ident),+ $(,)?) => {
+                $(symbols.insert(stringify!($symbol).to_string(),
+                    adesh_runtime::abi_v2::$symbol as *const u8);)+
+            };
+        }
+        register_v2!(adesh_v2_negotiate, adesh_v2_validate, adesh_v2_release,
+            adesh_v2_transfer, adesh_v2_index, adesh_v2_append, adesh_v2_string_new, adesh_v2_array_new);
         // 1. Standard C library functions
         symbols.insert("printf".to_string(), libc::printf as *const u8);
         symbols.insert("malloc".to_string(), libc::malloc as *const u8);

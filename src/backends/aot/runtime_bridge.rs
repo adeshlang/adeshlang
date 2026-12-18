@@ -4225,3 +4225,51 @@ pub unsafe extern "C" fn aot_promise_from_executor(cb_ptr: u64) -> u64 {
     };
     adesh_runtime::adesh_async_future_ready(bits) as u64
 }
+
+/// Convert a supported native bridge value into an owned v2 wire value.
+/// Unsupported values are rejected before the legacy conversion can erase them.
+pub fn encode_v2(value: &RuntimeValue) -> Result<adesh_runtime::abi_v2::Value, adesh_runtime::abi_v2::Status> {
+    use adesh_runtime::abi_v2::Status;
+    fn check(value: &RuntimeValue, depth: usize) -> Result<(), Status> {
+        if depth > 128 { return Err(Status::Unsupported); }
+        match value {
+            RuntimeValue::Null | RuntimeValue::Bool(_) | RuntimeValue::Int(_) |
+            RuntimeValue::Float(_) | RuntimeValue::String(_) => Ok(()),
+            RuntimeValue::Array(v) | RuntimeValue::Tuple(v) => {
+                for item in v { check(item, depth + 1)?; }
+                Ok(())
+            }
+            RuntimeValue::Object(v) => {
+                for item in v.values() { check(item, depth + 1)?; }
+                Ok(())
+            }
+            _ => Err(Status::Unsupported),
+        }
+    }
+    check(value, 0)?;
+    adesh_runtime::abi_v2::encode(bridge_rv_to_adesh_rv(value))
+}
+
+/// Borrow a v2 wire value and copy it into the native bridge representation.
+pub fn decode_v2(value: adesh_runtime::abi_v2::Value) -> Result<RuntimeValue, adesh_runtime::abi_v2::Status> {
+    use adesh_runtime::abi_v2::Status;
+    use adesh_runtime::RuntimeValue as R;
+    fn check(value: &R, depth: usize) -> Result<(), Status> {
+        if depth > 128 { return Err(Status::Unsupported); }
+        match value {
+            R::Null | R::Bool(_) | R::Int(_) | R::I64(_) | R::Float(_) | R::F64(_) | R::String(_) => Ok(()),
+            R::Array(v) | R::Tuple(v) => {
+                for item in v { check(item, depth + 1)?; }
+                Ok(())
+            }
+            R::Object(v) => {
+                for item in v.values() { check(item, depth + 1)?; }
+                Ok(())
+            }
+            _ => Err(Status::Unsupported),
+        }
+    }
+    let value = adesh_runtime::abi_v2::decode(value)?;
+    check(&value, 0)?;
+    Ok(adesh_rv_to_bridge_rv(&value))
+}

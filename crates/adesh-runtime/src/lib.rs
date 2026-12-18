@@ -13,6 +13,7 @@
 
 pub mod abi;
 pub mod abi_v1;
+pub mod abi_v2;
 pub mod allocator;
 pub mod allocator_v2;
 pub mod async_rt;
@@ -1216,7 +1217,10 @@ fn valid_aot_arg_count(count: usize) -> bool {
 fn ffi_guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(value) => value,
-        Err(_panic_payload) => fallback,
+        Err(panic_payload) => {
+            std::mem::forget(panic_payload);
+            fallback
+        }
     }
 }
 

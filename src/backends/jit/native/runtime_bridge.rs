@@ -5584,3 +5584,6 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ),
     ]
 }
+
+/// Native JIT and AOT share the same v2 value adapters.
+pub use crate::backends::aot::runtime_bridge::{decode_v2, encode_v2};
