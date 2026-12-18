@@ -75,7 +75,7 @@ pub fn define_at(envs: &mut Vec<Env>, env: usize, name: String, v: Value, ann: O
     let is_copy = is_copy_value(&v);
 
     // OPTIMIZATION: Move v instead of clone
-    envs[env].values.insert(name.clone(), v);
+    envs[env].insert_value(name.clone(), v);
 
     // Remove from consts (implied mutable), avoids allocation for 'false'
     envs[env].consts.remove(&name);
@@ -114,7 +114,7 @@ pub fn define_at_const(
 ) {
     let is_copy = is_copy_value(&v);
 
-    envs[env].values.insert(name.clone(), v);
+    envs[env].insert_value(name.clone(), v);
 
     if is_const {
         envs[env].consts.insert(name.clone(), true);

@@ -255,18 +255,58 @@ impl SharedObject {
 
 #[derive(Debug)]
 pub struct StrongRef {
-    pub ptr: *mut SharedObject,
+    ptr: *mut SharedObject,
+}
+
+impl StrongRef {
+    pub fn new(value: Value) -> Self {
+        Self {
+            ptr: Box::into_raw(Box::new(SharedObject::new(value))),
+        }
+    }
+
+    pub fn downgrade(&self) -> WeakRef {
+        let weak = unsafe { &*std::ptr::addr_of!((*self.ptr).weak_count) };
+        increment_optimized_weak(weak);
+        WeakRef { ptr: self.ptr }
+    }
+
+    pub fn get(&self) -> &Value {
+        unsafe { &*std::ptr::addr_of!((*self.ptr).value) }
+    }
+}
+
+fn increment_optimized_weak(weak: &AtomicU64) {
+    weak.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        ((count & !OPT_IMPLICIT_WEAK_BIT) < OPT_MAX_REFCOUNT).then(|| count + 1)
+    })
+    .expect("WeakRef reference count overflow");
 }
 
 impl Clone for StrongRef {
     fn clone(&self) -> Self {
+        let strong = unsafe { &*std::ptr::addr_of!((*self.ptr).strong_count) };
+        strong
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count > 0 && count < OPT_MAX_REFCOUNT).then(|| count + 1)
+            })
+            .expect("StrongRef reference count overflow or clone after destruction");
+        Self { ptr: self.ptr }
+    }
+}
+
+struct OptimizedImplicitWeak(*mut SharedObject);
+
+impl Drop for OptimizedImplicitWeak {
+    fn drop(&mut self) {
         unsafe {
-            let old = (*self.ptr).strong_count.fetch_add(1, Ordering::Relaxed);
-            if old >= OPT_MAX_REFCOUNT {
-                panic!("StrongRef reference count overflow");
+            let previous = (*std::ptr::addr_of!((*self.0).weak_count))
+                .fetch_and(!OPT_IMPLICIT_WEAK_BIT, Ordering::Release);
+            if previous == OPT_IMPLICIT_WEAK_BIT {
+                std::sync::atomic::fence(Ordering::Acquire);
+                drop(Box::from_raw(self.0));
             }
         }
-        Self { ptr: self.ptr }
     }
 }
 
@@ -277,19 +317,10 @@ impl Drop for StrongRef {
                 (*std::ptr::addr_of!((*self.ptr).strong_count)).fetch_sub(1, Ordering::Release);
             if old_strong == 1 {
                 std::sync::atomic::fence(Ordering::Acquire);
+                let _implicit_weak = OptimizedImplicitWeak(self.ptr);
                 // Destroy contained value using a raw field pointer (no overlapping `&SharedObject`).
                 let value_ptr = std::ptr::addr_of_mut!((*self.ptr).value);
                 let _old_val = std::ptr::replace(value_ptr, Value::Null);
-
-                // Atomically release the implicit weak reference held by strong refs.
-                // Only deallocate if zero external weak references remain (or if
-                // a legacy caller constructed `weak_count` without `OPT_IMPLICIT_WEAK_BIT`).
-                let prev_weak = (*std::ptr::addr_of!((*self.ptr).weak_count))
-                    .fetch_and(!OPT_IMPLICIT_WEAK_BIT, Ordering::Release);
-                if (prev_weak & !OPT_IMPLICIT_WEAK_BIT) == 0 {
-                    std::sync::atomic::fence(Ordering::Acquire);
-                    let _ = Box::from_raw(self.ptr);
-                }
             }
         }
     }
@@ -297,17 +328,25 @@ impl Drop for StrongRef {
 
 #[derive(Debug)]
 pub struct WeakRef {
-    pub ptr: *mut SharedObject,
+    ptr: *mut SharedObject,
+}
+
+impl WeakRef {
+    pub fn upgrade(&self) -> Option<StrongRef> {
+        let strong = unsafe { &*std::ptr::addr_of!((*self.ptr).strong_count) };
+        strong
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |count| {
+                (count > 0 && count < OPT_MAX_REFCOUNT).then(|| count + 1)
+            })
+            .ok()?;
+        Some(StrongRef { ptr: self.ptr })
+    }
 }
 
 impl Clone for WeakRef {
     fn clone(&self) -> Self {
-        unsafe {
-            let old = (*self.ptr).weak_count.fetch_add(1, Ordering::Relaxed);
-            if (old & !OPT_IMPLICIT_WEAK_BIT) >= OPT_MAX_REFCOUNT {
-                panic!("WeakRef reference count overflow");
-            }
-        }
+        let weak = unsafe { &*std::ptr::addr_of!((*self.ptr).weak_count) };
+        increment_optimized_weak(weak);
         Self { ptr: self.ptr }
     }
 }
@@ -562,8 +601,11 @@ impl std::fmt::Debug for Value {
             Value::Promise(id) => write!(f, "<promise {}>", id),
             Value::Share(sr) => {
                 let strong = unsafe { (*sr.ptr).strong_count.load(Ordering::Acquire) };
-                let weak = unsafe { (*sr.ptr).external_weak_count() };
-                let val = unsafe { &(*sr.ptr).value };
+                let weak = unsafe {
+                    (*std::ptr::addr_of!((*sr.ptr).weak_count)).load(Ordering::Acquire)
+                        & !OPT_IMPLICIT_WEAK_BIT
+                };
+                let val = sr.get();
                 write!(
                     f,
                     "<strong ref count={}, weak_count={}, value={:?}>",
@@ -572,7 +614,10 @@ impl std::fmt::Debug for Value {
             }
             Value::Weak(wr) => {
                 let strong = unsafe { (*wr.ptr).strong_count.load(Ordering::Acquire) };
-                let weak = unsafe { (*wr.ptr).external_weak_count() };
+                let weak = unsafe {
+                    (*std::ptr::addr_of!((*wr.ptr).weak_count)).load(Ordering::Acquire)
+                        & !OPT_IMPLICIT_WEAK_BIT
+                };
                 write!(f, "<weak ref count={}, weak_count={}>", strong, weak)
             }
         }
@@ -586,6 +631,21 @@ impl std::fmt::Debug for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optimized_weak_observer_cannot_resurrect_payload() {
+        let owner = StrongRef::new(Value::Number(42.0));
+        let weak = owner.downgrade();
+        let upgraded = weak.upgrade().unwrap();
+        assert!(matches!(upgraded.get(), Value::Number(n) if *n == 42.0));
+        drop(owner);
+        assert!(weak.upgrade().is_some());
+        drop(upgraded);
+        assert!(weak.upgrade().is_none());
+        let other = weak.clone();
+        drop(weak);
+        assert!(other.upgrade().is_none());
+    }
 
     #[test]
     fn test_value_size() {

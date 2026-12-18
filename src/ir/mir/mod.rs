@@ -127,6 +127,72 @@ pub enum MirStatement {
     Nop,
 }
 
+/// Runtime drop state for an aggregate under construction.
+///
+/// A flag is set only after the corresponding field has been initialized and
+/// is cleared on a move or successful destruction.  Backends may lower this
+/// compact representation to a bitset or to individual guards; keeping it in
+/// MIR makes constructor-failure and partial-initialization paths explicit.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DropFlags {
+    initialized: Vec<bool>,
+}
+
+impl DropFlags {
+    pub fn new(field_count: usize) -> Self {
+        Self { initialized: vec![false; field_count] }
+    }
+
+    pub fn len(&self) -> usize { self.initialized.len() }
+    pub fn is_empty(&self) -> bool { self.initialized.is_empty() }
+    pub fn is_initialized(&self, field: usize) -> bool {
+        self.initialized.get(field).copied().unwrap_or(false)
+    }
+    pub fn initialize(&mut self, field: usize) {
+        if let Some(flag) = self.initialized.get_mut(field) { *flag = true; }
+    }
+    pub fn move_out(&mut self, field: usize) -> bool {
+        self.initialized.get_mut(field).map(|flag| { let was = *flag; *flag = false; was }).unwrap_or(false)
+    }
+    pub fn destroy(&mut self, field: usize) -> bool { self.move_out(field) }
+    pub fn clear(&mut self) { self.initialized.fill(false); }
+    pub fn initialized_fields(&self) -> impl Iterator<Item = usize> + '_ {
+        self.initialized.iter().enumerate().filter_map(|(i, set)| set.then_some(i))
+    }
+
+    /// Consume initialized fields in reverse declaration order. Constructors
+    /// and abandoned scopes use this primitive to unwind only the prefix that
+    /// was successfully initialized.
+    pub fn take_initialized_lifo(&mut self) -> Vec<usize> {
+        let fields: Vec<_> = self.initialized_fields().collect();
+        for field in &fields {
+            self.initialized[*field] = false;
+        }
+        fields.into_iter().rev().collect()
+    }
+}
+
+#[cfg(test)]
+mod drop_flag_tests {
+    use super::DropFlags;
+
+    #[test]
+    fn partial_initialization_and_move_are_idempotent() {
+        let mut flags = DropFlags::new(3);
+        flags.initialize(0);
+        flags.initialize(2);
+        assert_eq!(flags.initialized_fields().collect::<Vec<_>>(), vec![0, 2]);
+        assert!(flags.move_out(0));
+        assert!(!flags.move_out(0));
+        assert!(flags.destroy(2));
+        assert_eq!(flags.initialized_fields().count(), 0);
+        flags.initialize(1);
+        flags.initialize(2);
+        assert_eq!(flags.take_initialized_lifo(), vec![2, 1]);
+        assert_eq!(flags.initialized_fields().count(), 0);
+    }
+}
+
 /// MIR Right-value (computed value)
 #[derive(Debug, Clone)]
 pub enum MirRvalue {

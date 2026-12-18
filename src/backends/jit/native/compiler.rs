@@ -771,6 +771,12 @@ impl NativeJitCompiler {
         // lowering operates on raw numbers and would otherwise consume raw
         // handle bits (silent wrong-code). Non-numeric handles raise a
         // pending exception that the next `__has_exception` check traps.
+        // Dispatch arbitrary-precision BigInt arithmetic/comparison before
+        // handle unwrapping so BigInt handles are never truncated to i64.
+        if Self::try_lower_bigint_instruction(builder, module, value_map, value_types, inst)? {
+            return Ok(());
+        }
+
         Self::unwrap_handle_operands(builder, module, value_map, value_types, inst)?;
 
         // Try arithmetic instructions
@@ -2350,7 +2356,7 @@ impl NativeJitCompiler {
                                         | Some(&AotValueType::Int)
                                         | Some(&AotValueType::Float)
                                         | Some(&AotValueType::Ptr) => 8,
-                                        Some(&AotValueType::Handle) => 8,
+                                        Some(&AotValueType::Handle | &AotValueType::BigInt) => 8,
                                         Some(&AotValueType::U128)
                                         | Some(&AotValueType::I128) => 16,
                                         Some(AotValueType::Array(elem_type, len)) => {
@@ -2588,6 +2594,7 @@ impl NativeJitCompiler {
                                     Some(AotValueType::String) => "string".to_string(),
                                     Some(AotValueType::Ptr) => "pointer".to_string(),
                                     Some(AotValueType::Handle) => "object".to_string(),
+                                    Some(AotValueType::BigInt) => "bigint".to_string(),
                                     Some(AotValueType::U8) => "u8".to_string(),
                                     Some(AotValueType::U16) => "u16".to_string(),
                                     Some(AotValueType::U32) => "u32".to_string(),
@@ -3423,9 +3430,33 @@ impl NativeJitCompiler {
                             if let (Some(&left), Some(&right)) =
                                 (value_map.get(&args[0]), value_map.get(&args[1]))
                             {
-                                // Convert both operands to f64
-                                let left_f64 = Self::to_f64(builder, left);
-                                let right_f64 = Self::to_f64(builder, right);
+                                // Convert both operands to f64 (unboxing runtime handles first)
+                                let left_f64 = if matches!(
+                                    value_types.get(&args[0]),
+                                    Some(AotValueType::Handle)
+                                ) {
+                                    Self::call_runtime_fn_1_ret_f64(
+                                        builder,
+                                        module,
+                                        "jit_unwrap_f64",
+                                        left,
+                                    )?
+                                } else {
+                                    Self::to_f64(builder, left)
+                                };
+                                let right_f64 = if matches!(
+                                    value_types.get(&args[1]),
+                                    Some(AotValueType::Handle)
+                                ) {
+                                    Self::call_runtime_fn_1_ret_f64(
+                                        builder,
+                                        module,
+                                        "jit_unwrap_f64",
+                                        right,
+                                    )?
+                                } else {
+                                    Self::to_f64(builder, right)
+                                };
                                 // Perform float division
                                 let result = builder.ins().fdiv(left_f64, right_f64);
                                 value_map.insert(*dst, result);
@@ -4491,21 +4522,20 @@ impl NativeJitCompiler {
             }
             // Additional constant types
             LirInst::ConstBigInt(dst, bigint) => {
-                use num_traits::ToPrimitive;
-                let v = if let Some(u) = bigint.to_u64() {
-                    let c = builder.ins().iconst(types::I64, u as i64);
-                    value_types.insert(*dst, AotValueType::U64);
-                    c
-                } else if let Some(i) = bigint.to_i64() {
-                    let c = builder.ins().iconst(types::I64, i);
-                    value_types.insert(*dst, AotValueType::I64);
-                    c
-                } else {
-                    let c = builder.ins().iconst(types::I64, 0);
-                    value_types.insert(*dst, AotValueType::I64);
-                    c
-                };
-                value_map.insert(*dst, v);
+                let text_raw = bigint.to_string();
+                let sym = format!("__jit_bigint_{}", text_raw.replace('-', "neg"));
+                let text = format!("{}\0", text_raw);
+                let data_id = module
+                    .declare_data(&sym, cranelift_module::Linkage::Local, false, false)
+                    .map_err(|e| format!("Failed to declare bigint data: {}", e))?;
+                let mut data_desc = DataDescription::new();
+                data_desc.define(text.into_bytes().into_boxed_slice());
+                let _ = module.define_data(data_id, &data_desc);
+                let global = module.declare_data_in_func(data_id, builder.func);
+                let ptr = builder.ins().global_value(types::I64, global);
+                let handle = Self::call_runtime_fn_1(builder, module, "jit_bigint_from_str", ptr)?;
+                value_map.insert(*dst, handle);
+                value_types.insert(*dst, AotValueType::BigInt);
                 Ok(())
             }
             LirInst::ConstU128(dst, val) => {
@@ -5374,6 +5404,91 @@ impl NativeJitCompiler {
     /// same ValueId sees the raw value; non-numeric handles raise a loud
     /// pending exception inside the bridge instead of silently producing
     /// garbage.
+    fn try_lower_bigint_instruction(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        value_map: &mut HashMap<ValueId, Value>,
+        value_types: &mut HashMap<ValueId, AotValueType>,
+        inst: &LirInst,
+    ) -> Result<bool, String> {
+        let is_bigint = |id: &ValueId| matches!(value_types.get(id), Some(AotValueType::BigInt));
+        let as_handle = |builder: &mut FunctionBuilder,
+                         module: &mut JITModule,
+                         value_map: &HashMap<ValueId, Value>,
+                         value_types: &HashMap<ValueId, AotValueType>,
+                         id: &ValueId|
+         -> Result<Value, String> {
+            let v = value_map
+                .get(id)
+                .copied()
+                .ok_or_else(|| format!("Value {} not found", id))?;
+            match value_types.get(id) {
+                Some(AotValueType::BigInt | AotValueType::Handle) => Ok(v),
+                _ => Self::call_runtime_fn_1(builder, module, "jit_wrap_i64", v),
+            }
+        };
+
+        match inst {
+            LirInst::AddI64(dst, a, b)
+            | LirInst::SubI64(dst, a, b)
+            | LirInst::MulI64(dst, a, b)
+            | LirInst::DivI64(dst, a, b)
+            | LirInst::ModI64(dst, a, b)
+                if is_bigint(a) || is_bigint(b) =>
+            {
+                let op_fn = match inst {
+                    LirInst::AddI64(..) => "jit_bigint_add",
+                    LirInst::SubI64(..) => "jit_bigint_sub",
+                    LirInst::MulI64(..) => "jit_bigint_mul",
+                    LirInst::DivI64(..) => "jit_bigint_div",
+                    LirInst::ModI64(..) => "jit_bigint_mod",
+                    _ => unreachable!(),
+                };
+                let lhs = as_handle(builder, module, value_map, value_types, a)?;
+                let rhs = as_handle(builder, module, value_map, value_types, b)?;
+                let res = Self::call_runtime_fn_2(builder, module, op_fn, lhs, rhs)?;
+                value_map.insert(*dst, res);
+                value_types.insert(*dst, AotValueType::BigInt);
+                Ok(true)
+            }
+            LirInst::NegI64(dst, a) if is_bigint(a) => {
+                let lhs = as_handle(builder, module, value_map, value_types, a)?;
+                let res = Self::call_runtime_fn_1(builder, module, "jit_bigint_neg", lhs)?;
+                value_map.insert(*dst, res);
+                value_types.insert(*dst, AotValueType::BigInt);
+                Ok(true)
+            }
+            LirInst::CmpEqI64(dst, a, b)
+            | LirInst::CmpNeI64(dst, a, b)
+            | LirInst::CmpLtI64(dst, a, b)
+            | LirInst::CmpLeI64(dst, a, b)
+            | LirInst::CmpGtI64(dst, a, b)
+            | LirInst::CmpGeI64(dst, a, b)
+                if is_bigint(a) || is_bigint(b) =>
+            {
+                let lhs = as_handle(builder, module, value_map, value_types, a)?;
+                let rhs = as_handle(builder, module, value_map, value_types, b)?;
+                let ord = Self::call_runtime_fn_2(builder, module, "jit_bigint_cmp", lhs, rhs)?;
+                let zero = builder.ins().iconst(types::I64, 0);
+                let cc = match inst {
+                    LirInst::CmpEqI64(..) => IntCC::Equal,
+                    LirInst::CmpNeI64(..) => IntCC::NotEqual,
+                    LirInst::CmpLtI64(..) => IntCC::SignedLessThan,
+                    LirInst::CmpLeI64(..) => IntCC::SignedLessThanOrEqual,
+                    LirInst::CmpGtI64(..) => IntCC::SignedGreaterThan,
+                    LirInst::CmpGeI64(..) => IntCC::SignedGreaterThanOrEqual,
+                    _ => unreachable!(),
+                };
+                let cmp_i1 = builder.ins().icmp(cc, ord, zero);
+                let res = builder.ins().uextend(types::I64, cmp_i1);
+                value_map.insert(*dst, res);
+                value_types.insert(*dst, AotValueType::Bool);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn unwrap_handle_operands(
         builder: &mut FunctionBuilder,
         module: &mut JITModule,

@@ -41,9 +41,6 @@ pub(super) fn lower_stmt(
         } => {
             if let Some(hir_type) = ty {
                 record_var_kind(ctx, name, hir_type);
-                if ctx.drop_kinds.contains_key(name) {
-                    track_drop_var(ctx, name);
-                }
             }
             if let Some(init_expr) = init {
                 // Auto-detect and record ARC drop kinds when type annotations are missing
@@ -51,17 +48,14 @@ pub(super) fn lower_stmt(
                     HirExpr::Share(_) => {
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
-                        track_drop_var(ctx, name);
                     }
                     HirExpr::Downgrade(_) => {
                         ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Weak);
-                        track_drop_var(ctx, name);
                     }
                     // `handle.upgrade()` produces a new strong clone — must be dropped at scope exit
                     HirExpr::MethodCall(_, method, _) if method == "upgrade" => {
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
-                        track_drop_var(ctx, name);
                     }
                     HirExpr::ArrayLiteral(_)
                     | HirExpr::DictLiteral(_)
@@ -71,7 +65,6 @@ pub(super) fn lower_stmt(
                     | HirExpr::NewInstance { .. }
                     | HirExpr::TupleLiteral(_) => {
                         ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
-                        track_drop_var(ctx, name);
                     }
                     _ => {}
                 }
@@ -128,6 +121,9 @@ pub(super) fn lower_stmt(
                     LirInst::StoreVar(name.clone(), stored_val),
                 );
                 func.set_var(name.clone(), stored_val);
+                if ctx.drop_kinds.contains_key(name) {
+                    track_drop_var(ctx, name);
+                }
 
                 // Track the variable's type for proper operation selection (e.g., SubF64 vs SubI64)
                 // For boxed cells, remember the payload type (not the cell array).
@@ -185,6 +181,9 @@ pub(super) fn lower_stmt(
                         LirInst::StoreVar(name.clone(), converted_val),
                     );
                     func.set_var(name.clone(), converted_val);
+                    if ctx.drop_kinds.contains_key(name) {
+                        track_drop_var(ctx, name);
+                    }
                     if let Some(value_type) = ctx.value_types.get(&converted_val) {
                         ctx.var_types.insert(name.clone(), *value_type);
                     }
@@ -367,10 +366,6 @@ pub(super) fn lower_stmt(
         }
 
         HirStmt::Return(expr) => {
-            // Emit ALL defers from ALL active scopes in LIFO order before returning.
-            // This unwinds every enclosing scope's defers (compile-time inlining, zero runtime overhead).
-            emit_all_defers(lir, func, ctx, loc, drop_plan)?;
-
             let skip_var = match expr.as_ref() {
                 Some(HirExpr::LoadVar(name)) => Some(name.as_str()),
                 _ => None,
@@ -379,6 +374,8 @@ pub(super) fn lower_stmt(
                 .as_ref()
                 .map(|e| lower_expr(lir, func, ctx, e))
                 .transpose()?;
+            // Evaluate the return expression while its inputs are still live.
+            emit_all_defers(lir, func, ctx, loc, drop_plan)?;
             emit_drops_for_location_except(func, ctx, drop_plan, loc, skip_var);
             func.push_to_block(ctx.current_block, LirInst::Return(ret_val));
             Ok(())
@@ -407,7 +404,7 @@ pub(super) fn lower_stmt(
             lower_stmt(lir, func, ctx, then_branch, &then_loc, drop_plan)?;
             if !is_block_terminated(func, ctx.current_block) {
                 emit_scope_defers(lir, func, ctx, &then_loc, drop_plan)?;
-                emit_drops_for_location(func, ctx, drop_plan, loc);
+                emit_drops_for_location(func, ctx, drop_plan, &format!("{then_loc}.exit"));
                 func.push_to_block(ctx.current_block, LirInst::Jump(merge_block));
             } else {
                 // Block terminated (e.g. by break/return) — pop the scope to keep stack balanced
@@ -422,7 +419,7 @@ pub(super) fn lower_stmt(
                 lower_stmt(lir, func, ctx, else_stmt, &else_loc, drop_plan)?;
                 if !is_block_terminated(func, ctx.current_block) {
                     emit_scope_defers(lir, func, ctx, &else_loc, drop_plan)?;
-                    emit_drops_for_location(func, ctx, drop_plan, loc);
+                    emit_drops_for_location(func, ctx, drop_plan, &format!("{else_loc}.exit"));
                 } else {
                     pop_defer_scope(ctx);
                 }
@@ -1342,7 +1339,9 @@ pub(super) fn lower_stmt(
             ctx.catch_block = prev_catch;
 
             // After try block (if no throw), jump to after block
-            func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
+            if !is_block_terminated(func, ctx.current_block) {
+                func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
+            }
 
             // Catch block
             ctx.current_block = catch_block_id;
@@ -1366,7 +1365,9 @@ pub(super) fn lower_stmt(
 
             let catch_loc = format!("{loc}.catch");
             lower_stmt(lir, func, ctx, catch_block, &catch_loc, drop_plan)?;
-            func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
+            if !is_block_terminated(func, ctx.current_block) {
+                func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
+            }
 
             // Continue after try-catch
             ctx.current_block = after_block;
@@ -1632,9 +1633,7 @@ pub(super) fn lower_stmt(
             // If inside a for-in loop over an array/range, set the loop index
             // variable to the jump target and jump to the condition block to
             // re-evaluate (mirrors interpreter: i = n; then check i < len).
-            if let (Some(idx_var), Some(cond_block)) =
-                (&ctx.loop_idx_var, ctx.loop_cond_block)
-            {
+            if let (Some(idx_var), Some(cond_block)) = (&ctx.loop_idx_var, ctx.loop_cond_block) {
                 func.push_to_block(
                     ctx.current_block,
                     LirInst::StoreVar(idx_var.clone(), target_val),

@@ -27,6 +27,7 @@ pub struct Env {
     pub ownership: HashMap<String, Arc<OwnershipTracker>>,
     pub defers: Vec<Box<Stmt>>, // Defer stack for LIFO execution
     pub is_captured: bool,
+    binding_order: Vec<String>,
 }
 
 impl Env {
@@ -42,6 +43,7 @@ impl Env {
             ownership: HashMap::default(),
             defers: Vec::new(),
             is_captured: false,
+            binding_order: Vec::new(),
         }
     }
 
@@ -57,7 +59,17 @@ impl Env {
             ownership: HashMap::default(),
             defers: Vec::new(),
             is_captured: false,
+            binding_order: Vec::with_capacity(cap),
         }
+    }
+
+    /// Store a binding, recording its declaration order for scope teardown.
+    /// Overwriting a live binding does not change its position.
+    pub fn insert_value(&mut self, name: String, value: Value) -> Option<Value> {
+        if !self.values.contains_key(&name) {
+            self.binding_order.push(name.clone());
+        }
+        self.values.insert(name, value)
     }
 
     /// Reset the environment for reuse (scope recycling).
@@ -66,6 +78,20 @@ impl Env {
     /// while reclaiming pathological high-watermark memory allocations.
     #[inline]
     pub fn reset(&mut self, enclosing: Option<usize>) {
+        // Release declared bindings in reverse order. Some legacy snapshot
+        // paths populate the map directly and are cleared afterwards.
+        let already_unwinding = std::thread::panicking();
+        let mut first_panic = None;
+        for name in self.binding_order.drain(..).rev() {
+            let value = self.values.remove(&name);
+            if let Err(payload) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(value)))
+            {
+                if first_panic.is_none() {
+                    first_panic = Some(payload);
+                }
+            }
+        }
         self.values.clear();
         if self.values.capacity() > 1024 {
             self.values.shrink_to(64);
@@ -92,12 +118,43 @@ impl Env {
             self.defers.shrink_to_fit();
         }
         self.is_captured = false;
+        if let Some(payload) = first_panic {
+            if !already_unwinding {
+                std::panic::resume_unwind(payload);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_releases_bindings_in_reverse_declaration_order() {
+        use crate::parsing::ast::NativeFn;
+        use std::sync::Mutex;
+        struct Record(usize, Arc<Mutex<Vec<usize>>>);
+        impl Drop for Record {
+            fn drop(&mut self) {
+                self.1.lock().unwrap().push(self.0);
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut scope = Env::new(None);
+        for index in 0..8 {
+            let record = Record(index, Arc::clone(&log));
+            scope.insert_value(
+                format!("binding{index}"),
+                Value::Function(NativeFn(Arc::new(move |_, _| {
+                    let _ = &record;
+                    Ok(Value::Null)
+                }))),
+            );
+        }
+        scope.reset(None);
+        assert_eq!(*log.lock().unwrap(), (0..8).rev().collect::<Vec<_>>());
+    }
 
     #[test]
     fn reset_clears_large_scopes() {
@@ -108,7 +165,9 @@ mod tests {
             scope.exports.insert(name.clone(), Value::Bool(true));
             scope.consts.insert(name.clone(), true);
             scope.type_ann.insert(name.clone(), Some("bool".into()));
-            scope.ownership.insert(name, Arc::new(OwnershipTracker::new_unique()));
+            scope
+                .ownership
+                .insert(name, Arc::new(OwnershipTracker::new_unique()));
         }
         scope.reset(None);
         assert!(scope.values.is_empty() && scope.exports.is_empty());

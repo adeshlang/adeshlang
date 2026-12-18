@@ -1899,6 +1899,7 @@ pub(crate) fn handle_call_builtin(
                     Some(AotValueType::F32) => "f32".to_string(),
                     Some(AotValueType::F64) => "f64".to_string(),
                     Some(AotValueType::Handle) => "object".to_string(),
+                    Some(AotValueType::BigInt) => "bigint".to_string(),
                 };
 
                 // Add the type string to data if not present
@@ -2072,7 +2073,7 @@ pub(crate) fn handle_call_builtin(
                             // Tuple size: 8 bytes per element (stored as i64)
                             8 * (elem_types.len() as i64)
                         }
-                        Some(AotValueType::Handle) => 8, // handle is a u64
+                        Some(AotValueType::Handle | AotValueType::BigInt) => 8, // handle is a u64
                         Some(AotValueType::Unknown) | None => 0,
                     }
                 };

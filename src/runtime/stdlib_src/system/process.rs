@@ -343,18 +343,16 @@ pub fn register(registry: &mut BuiltinRegistry) {
     );
 }
 
-fn unwrap_value(mut v: &Value) -> &Value {
-    loop {
-        match v {
-            Value::Ref(inner, _) => v = inner.as_ref(),
-            Value::Share(sr) => v = unsafe { &(*sr.ptr).value },
-            _ => return v,
-        }
+fn unwrap_value(v: &Value) -> std::borrow::Cow<'_, Value> {
+    match v {
+        Value::Ref(inner, _) => unwrap_value(inner),
+        Value::Share(sr) => std::borrow::Cow::Owned(unwrap_value(&sr.snapshot()).into_owned()),
+        _ => std::borrow::Cow::Borrowed(v),
     }
 }
 
 fn extract_string(v: &Value) -> Option<String> {
-    match unwrap_value(v) {
+    match unwrap_value(v).as_ref() {
         Value::Str(s) => Some(s.clone()),
         Value::Char(c) => Some(c.to_string()),
         Value::Null => None,
@@ -371,7 +369,7 @@ fn extract_string(v: &Value) -> Option<String> {
 }
 
 fn extract_int(v: &Value) -> Option<i64> {
-    match unwrap_value(v) {
+    match unwrap_value(v).as_ref() {
         Value::I64(n) => Some(*n),
         Value::I32(n) => Some(*n as i64),
         Value::Number(n) => Some(*n as i64),
@@ -385,7 +383,8 @@ fn extract_string_array(v: &Value) -> Vec<String> {
     let mut res = Vec::new();
     // String array literals may be `Array`, `DynArray`, or `RawArray` depending on
     // type inference; only matching `Value::Array` silently dropped Process.run args.
-    let items: &[Value] = match unwrap_value(v) {
+    let unwrapped = unwrap_value(v);
+    let items: &[Value] = match unwrapped.as_ref() {
         Value::Array(arr) => arr.as_slice(),
         Value::DynArray(da) => da.data.as_slice(),
         Value::RawArray(_, elems) => elems.as_slice(),

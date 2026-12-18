@@ -21,6 +21,7 @@
 //! - The control block survives while weak references remain.
 
 use crate::parsing::ast::Value;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Maximum strong/weak count before overflow rejection.
@@ -41,7 +42,7 @@ pub struct SharedObject {
     pub weak_count: AtomicU64,
     control_block_alive: AtomicBool,
     payload_destroyed: AtomicBool,
-    pub value: Value,
+    value: Mutex<Value>,
     /// Per-object deallocation counter for tests. Lives outside the control
     /// block so it can be read after the block is freed; counting per object
     /// keeps parallel tests from corrupting each other's expectations.
@@ -52,13 +53,13 @@ pub struct SharedObject {
 /// Strong owning reference into a [`SharedObject`].
 #[derive(Debug)]
 pub struct StrongRef {
-    pub ptr: *mut SharedObject,
+    ptr: *mut SharedObject,
 }
 
 /// Non-owning weak reference into a [`SharedObject`].
 #[derive(Debug)]
 pub struct WeakRef {
-    pub ptr: *mut SharedObject,
+    ptr: *mut SharedObject,
 }
 
 // SAFETY: `SharedObject` coordinates all reference counts, liveness flags,
@@ -78,7 +79,7 @@ impl SharedObject {
             weak_count: AtomicU64::new(IMPLICIT_WEAK_BIT),
             control_block_alive: AtomicBool::new(true),
             payload_destroyed: AtomicBool::new(false),
-            value,
+            value: Mutex::new(value),
             #[cfg(test)]
             test_tombstone: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -176,21 +177,33 @@ fn release_strong(ptr: *mut SharedObject) {
     // Last strong reference: synchronize with all prior accesses and concurrent upgrades.
     std::sync::atomic::fence(Ordering::Acquire);
 
+    // Keep the implicit weak reference until payload destruction completes,
+    // including when a payload destructor panics.
+    struct ReleaseImplicitWeak(*mut SharedObject);
+    impl Drop for ReleaseImplicitWeak {
+        fn drop(&mut self) {
+            let ptr = self.0;
+            let prev = unsafe {
+                (*std::ptr::addr_of!((*ptr).weak_count))
+                    .fetch_and(!IMPLICIT_WEAK_BIT, Ordering::Release)
+            };
+            if prev == IMPLICIT_WEAK_BIT {
+                std::sync::atomic::fence(Ordering::Acquire);
+                deallocate_control_block(ptr);
+            }
+        }
+    }
+    let _implicit_weak = ReleaseImplicitWeak(ptr);
+
     // Destroy payload exactly once.
     unsafe {
         (*std::ptr::addr_of!((*ptr).payload_destroyed)).store(true, Ordering::Release);
-        let value_ptr = std::ptr::addr_of_mut!((*ptr).value);
-        let _old = std::ptr::replace(value_ptr, Value::Null);
-    }
-
-    // Release the implicit weak reference. Only the thread whose atomic operation
-    // transitions `weak_count` all the way to 0 frees the control block.
-    let prev_weak = unsafe {
-        (*std::ptr::addr_of!((*ptr).weak_count)).fetch_and(!IMPLICIT_WEAK_BIT, Ordering::Release)
-    };
-    if prev_weak == IMPLICIT_WEAK_BIT {
-        std::sync::atomic::fence(Ordering::Acquire);
-        deallocate_control_block(ptr);
+        let payload = &*std::ptr::addr_of!((*ptr).value);
+        let old = {
+            let mut guard = payload.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *guard, Value::Null)
+        };
+        drop(old);
     }
 }
 
@@ -213,8 +226,10 @@ pub unsafe fn try_upgrade_weak(ptr: *mut SharedObject) -> Option<StrongRef> {
     ensure_control_block(ptr);
     // SAFETY: WeakRef ownership guarantees the control block is alive; CAS on
     // strong_count cannot resurrect once it reaches zero (no 0 → 1 transition).
-    let obj = unsafe { &*ptr };
-    let mut count = obj.strong_count.load(Ordering::Acquire);
+    // A weak upgrade can race with destruction of the payload. Borrow only
+    // the atomic field, never the entire control block.
+    let strong = unsafe { &*std::ptr::addr_of!((*ptr).strong_count) };
+    let mut count = strong.load(Ordering::Acquire);
     loop {
         if count == 0 {
             return None;
@@ -222,12 +237,7 @@ pub unsafe fn try_upgrade_weak(ptr: *mut SharedObject) -> Option<StrongRef> {
         if count >= MAX_REFCOUNT {
             panic!("StrongRef reference count overflow");
         }
-        match obj.strong_count.compare_exchange_weak(
-            count,
-            count + 1,
-            Ordering::Acquire,
-            Ordering::Relaxed,
-        ) {
+        match strong.compare_exchange_weak(count, count + 1, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => return Some(StrongRef { ptr }),
             Err(actual) => count = actual,
         }
@@ -289,6 +299,26 @@ impl Drop for WeakRef {
 }
 
 impl StrongRef {
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        self.ptr == other.ptr
+    }
+
+    /// Obtain a consistent snapshot without exposing an aliased reference.
+    pub fn snapshot(&self) -> Value {
+        let payload = unsafe { &*std::ptr::addr_of!((*self.ptr).value) };
+        payload.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Replace the payload atomically. Drop the previous value outside the lock.
+    pub fn replace(&self, value: Value) {
+        let payload = unsafe { &*std::ptr::addr_of!((*self.ptr).value) };
+        let old = {
+            let mut guard = payload.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *guard, value)
+        };
+        drop(old);
+    }
+
     pub fn strong_count(&self) -> u64 {
         unsafe { strong_count(self.ptr) }
     }
@@ -315,6 +345,10 @@ impl StrongRef {
 }
 
 impl WeakRef {
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        self.ptr == other.ptr
+    }
+
     pub fn strong_count(&self) -> u64 {
         unsafe { strong_count(self.ptr) }
     }
@@ -445,6 +479,47 @@ mod tests {
         drop(wr);
         // ... and is freed exactly once by the final weak release.
         assert_eq!(tomb.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn panic_during_payload_drop_releases_implicit_weak() {
+        use crate::parsing::ast::NativeFn;
+        struct PanicOnDrop;
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("injected payload destructor panic");
+            }
+        }
+        let panic = PanicOnDrop;
+        let strong = allocate_share(Value::Function(NativeFn(std::sync::Arc::new(
+            move |_, _| {
+                let _ = &panic;
+                Ok(Value::Null)
+            },
+        ))));
+        let tomb = tombstone_of(strong.ptr);
+        let weak = create_weak_from_strong(&strong);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(strong))).is_err());
+        assert!(weak.upgrade().is_none());
+        assert_eq!(tomb.load(Ordering::Acquire), 0);
+        drop(weak);
+        assert_eq!(tomb.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn shared_payload_snapshots_and_replacement_are_thread_safe() {
+        let owner = allocate_share(Value::Str("initial".into()));
+        let writer = owner.clone();
+        let thread = std::thread::spawn(move || {
+            for i in 0..1000 {
+                writer.replace(Value::Str(format!("value-{i}")));
+            }
+        });
+        for _ in 0..1000 {
+            assert!(matches!(owner.snapshot(), Value::Str(_)));
+        }
+        thread.join().unwrap();
+        assert!(matches!(owner.snapshot(), Value::Str(s) if s == "value-999"));
     }
 
     #[test]

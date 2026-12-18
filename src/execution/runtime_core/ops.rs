@@ -378,8 +378,8 @@ pub fn equals(a: &Value, b: &Value) -> bool {
                 .all(|(k, v)| y.get(k).map_or(false, |yv| equals(v, yv)))
         }
         (Complex(ar, ai), Complex(br, bi)) => (ar - br).abs() < 1e-12 && (ai - bi).abs() < 1e-12,
-        (Share(x), Share(y)) => x.ptr == y.ptr,
-        (Weak(x), Weak(y)) => x.ptr == y.ptr,
+        (Share(x), Share(y)) => x.ptr_eq(y),
+        (Weak(x), Weak(y)) => x.ptr_eq(y),
         _ => false,
     }
 }
@@ -404,8 +404,8 @@ pub fn strict_equals(a: &Value, b: &Value) -> bool {
         (Function(_), Function(_)) => false,
         (UserFunction(_), UserFunction(_)) => false,
         (BoundMethod(_, _), BoundMethod(_, _)) => false,
-        (Share(x), Share(y)) => x.ptr == y.ptr,
-        (Weak(x), Weak(y)) => x.ptr == y.ptr,
+        (Share(x), Share(y)) => x.ptr_eq(y),
+        (Weak(x), Weak(y)) => x.ptr_eq(y),
         _ => false,
     }
 }

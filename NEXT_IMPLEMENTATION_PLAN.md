@@ -1,3 +1,7 @@
+## Phase 29 continuation
+
+Local and cloud builds use debug profiles. The current ownership continuation and outstanding conditional-drop, aggregate, closure, cancellation and certification work are recorded in [Phase 29 architecture](docs/phase-29/PHASE29_ARCHITECTURE.md) and [test matrix](docs/phase-29/PHASE29_TEST_MATRIX.md).
+
 # Adesh Native Toolchain — Next Implementation Plan (Phases 11–23+)
 
 **Created:** 2026-10-24

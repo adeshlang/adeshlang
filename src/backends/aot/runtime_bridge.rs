@@ -56,7 +56,7 @@ struct AotHandleSlab {
 impl AotHandleSlab {
     fn new() -> Self {
         Self {
-            slots: Vec::with_capacity(256),
+            slots: Vec::new(),
             free_list: Vec::new(),
         }
     }
@@ -91,7 +91,12 @@ impl AotHandleSlab {
             slot.value = Some(value);
             Self::encode(idx, slot.generation)
         } else {
-            let idx = self.slots.len() as u32;
+            let Ok(idx) = u32::try_from(self.slots.len()) else {
+                return 0;
+            };
+            if self.slots.try_reserve(1).is_err() {
+                return 0;
+            }
             let generation = 1u32;
             self.slots.push(AotHandleSlot {
                 generation,
@@ -132,7 +137,7 @@ impl AotHandleSlab {
             if val.is_some() {
                 // Retire the slot at generation exhaustion instead of
                 // wrapping and potentially making a stale handle valid again.
-                if slot.generation < AOT_GEN_MASK as u32 {
+                if slot.generation < AOT_GEN_MASK as u32 && self.free_list.try_reserve(1).is_ok() {
                     slot.generation += 1;
                     self.free_list.push(idx as u32);
                 }
@@ -1473,6 +1478,10 @@ fn aot_stdlib_ns_module(name: &str) -> u64 {
 
 pub extern "C" fn adesh_std_math_module() -> u64 {
     aot_stdlib_ns_module("Math")
+}
+
+pub extern "C" fn adesh_std_simd_module() -> u64 {
+    aot_stdlib_ns_module("Simd")
 }
 
 pub extern "C" fn adesh_std_cmath_module() -> u64 {
@@ -3510,6 +3519,103 @@ pub extern "C" fn aot_input_method(
         }
     };
     aot_store_value(res)
+}
+
+fn aot_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
+    use num_bigint::BigInt;
+    match val {
+        RuntimeValue::BigInt(bi) => bi,
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => BigInt::from(n),
+        RuntimeValue::I8(n) => BigInt::from(n),
+        RuntimeValue::I16(n) => BigInt::from(n),
+        RuntimeValue::I32(n) => BigInt::from(n),
+        RuntimeValue::I128(n) => BigInt::from(n),
+        RuntimeValue::U8(n) => BigInt::from(n),
+        RuntimeValue::U16(n) => BigInt::from(n),
+        RuntimeValue::U32(n) => BigInt::from(n),
+        RuntimeValue::U64(n) => BigInt::from(n),
+        RuntimeValue::U128(n) => BigInt::from(n),
+        RuntimeValue::Bool(b) => BigInt::from(if b { 1i64 } else { 0i64 }),
+        _ => BigInt::from(0i64),
+    }
+}
+
+/// Construct an arbitrary-precision `RuntimeValue::BigInt` handle from a
+/// NUL-terminated decimal string pointer.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_from_str(ptr: *const c_char) -> u64 {
+    let bi = if ptr.is_null() {
+        num_bigint::BigInt::from(0i64)
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<num_bigint::BigInt>().ok())
+            .unwrap_or_else(|| num_bigint::BigInt::from(0i64))
+    };
+    aot_store_value(RuntimeValue::BigInt(bi))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_add(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a + b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_sub(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a - b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_mul(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a * b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_div(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt division by zero");
+        std::process::exit(1);
+    }
+    aot_store_value(RuntimeValue::BigInt(a / b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_mod(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt modulo by zero");
+        std::process::exit(1);
+    }
+    aot_store_value(RuntimeValue::BigInt(a % b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_neg(val: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(val));
+    aot_store_value(RuntimeValue::BigInt(-a))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_cmp(lhs: u64, rhs: u64) -> i64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    match a.cmp(&b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
 }
 
 /// Dynamic `+`: numeric add or string concat (matches interpreter `runtime_add`).

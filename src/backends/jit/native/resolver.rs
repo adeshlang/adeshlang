@@ -406,6 +406,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::adesh_std_math_module as *const u8,
         );
         symbols.insert(
+            "adesh_std_simd_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_simd_module as *const u8,
+        );
+        symbols.insert(
             "adesh_std_cmath_module".to_string(),
             crate::backends::aot::runtime_bridge::adesh_std_cmath_module as *const u8,
         );
@@ -514,6 +518,38 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_value_add".to_string(),
             crate::backends::aot::runtime_bridge::aot_value_add as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_from_str".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_from_str as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_add".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_add as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_sub".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_sub as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_mul".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_mul as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_div".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_div as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_mod".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_mod as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_neg".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_neg as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_cmp".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_cmp as *const u8,
         );
         symbols.insert(
             "aot_set_field".to_string(),

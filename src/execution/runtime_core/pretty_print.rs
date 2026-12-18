@@ -484,8 +484,7 @@ fn pretty_print_inner(
             }
             pretty_print_inner(inner, options, output, depth, current_indent);
         }
-        Value::Share(strong_ref) => unsafe {
-            let obj = &*strong_ref.ptr;
+        Value::Share(strong_ref) => {
             let _ = write!(
                 output,
                 "{}⟨share (strong: {}, weak: {})⟩{}",
@@ -494,8 +493,14 @@ fn pretty_print_inner(
                 strong_ref.weak_count(),
                 options.colors.reset
             );
-            pretty_print_inner(&obj.value, options, output, depth + 1, current_indent);
-        },
+            pretty_print_inner(
+                &strong_ref.snapshot(),
+                options,
+                output,
+                depth + 1,
+                current_indent,
+            );
+        }
         Value::Weak(weak_ref) => {
             let is_alive = weak_ref.is_alive();
             let _ = write!(

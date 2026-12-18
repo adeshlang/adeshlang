@@ -293,6 +293,8 @@ pub struct FunctionLoweringContext<'a> {
     pub target: &'a TargetDescriptor,
     pub call_conv: Box<dyn CallingConvention>,
     pub local_vars: HashMap<String, (i32, Option<HirType>)>, // (stack_offset, type)
+    /// Local variables holding heap-backed arbitrary-precision `BigInt` handles.
+    pub bigint_vars: std::collections::HashSet<String>,
     /// Block-scope stack for shadowing: declarations are recorded in the
     /// innermost scope and the outer binding is restored when the block exits.
     pub var_scopes: Vec<HashMap<String, (i32, Option<HirType>)>>,
@@ -429,6 +431,7 @@ pub enum NativeStdlibModule {
     Crypto,
     System,
     Parallel,
+    Simd,
 }
 
 fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
@@ -459,6 +462,24 @@ fn stdlib_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
         NativeStdlibModule::Process => Some("adesh_std_process_module"),
         NativeStdlibModule::Time => Some("adesh_std_time_module"),
         NativeStdlibModule::Parallel => Some("adesh_std_parallel_module"),
+        NativeStdlibModule::Simd => Some("adesh_std_simd_module"),
+        _ => None,
+    }
+}
+
+/// Module initializers that are emitted by the standalone native runtime
+/// stdlib ABI.  The remaining initializers are compiler/JIT-side NativeFn
+/// bridges and must never be selected by AOT lowering as a fallback for an
+/// unsupported method.
+fn aot_runtime_module_init_symbol(m: NativeStdlibModule) -> Option<&'static str> {
+    match m {
+        NativeStdlibModule::Net => Some("adesh_std_net_module"),
+        NativeStdlibModule::NetDns => Some("adesh_std_dns_module"),
+        NativeStdlibModule::CryptoTls => Some("adesh_std_tls_module"),
+        NativeStdlibModule::Http => Some("adesh_std_http_module"),
+        NativeStdlibModule::WebSocket => Some("adesh_std_ws_module"),
+        NativeStdlibModule::Url => Some("adesh_std_url_module"),
+        NativeStdlibModule::Atp => Some("adesh_std_atp_module"),
         _ => None,
     }
 }
@@ -482,6 +503,7 @@ fn stdlib_module_keeps_boxed_results(m: NativeStdlibModule) -> bool {
             | NativeStdlibModule::Collections
             | NativeStdlibModule::Io
             | NativeStdlibModule::Parallel
+            | NativeStdlibModule::Simd
     )
 }
 
@@ -623,6 +645,9 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
         }
         "math" if has_std_prefix || path == "Math" || path == "math" => {
             Some(NativeStdlibModule::Math)
+        }
+        "simd" if has_std_prefix || path == "Simd" || path == "simd" => {
+            Some(NativeStdlibModule::Simd)
         }
         "cmath" if has_std_prefix || path == "cmath" => Some(NativeStdlibModule::Cmath),
         "time" if has_std_prefix || path == "Time" || path == "time" => {
@@ -2690,6 +2715,7 @@ impl<'a> FunctionLoweringContext<'a> {
             target,
             call_conv,
             local_vars: HashMap::new(),
+            bigint_vars: std::collections::HashSet::new(),
             var_scopes: vec![HashMap::new()],
             var_scope_order: vec![Vec::new()],
             loop_stack: Vec::new(),
@@ -2772,6 +2798,7 @@ impl<'a> FunctionLoweringContext<'a> {
             target,
             call_conv,
             local_vars: HashMap::new(),
+            bigint_vars: std::collections::HashSet::new(),
             var_scopes: vec![HashMap::new()],
             var_scope_order: vec![Vec::new()],
             loop_stack: Vec::new(),
@@ -5097,10 +5124,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
             }
             HirLiteral::BigInt(bi) => {
-                let val = self.bigint_u64_or_abort(bi);
+                let reg = self.emit_bigint_literal(bi);
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                    src: MachineOperand::Immediate(val),
+                    src: MachineOperand::Register(MachineRegister::Virtual(reg)),
                 });
             }
             HirLiteral::Null => {
@@ -7102,7 +7129,14 @@ impl<'a> FunctionLoweringContext<'a> {
             .first()
             .and_then(|a| self.infer_expr_type(a))
             .map(|t| matches!(t, HirType::Float | HirType::F32 | HirType::F64));
-        stdlib_call_spec(module, method, arg0_is_float)
+        let spec = stdlib_call_spec(module, method, arg0_is_float)?;
+        if matches!(module, NativeStdlibModule::Math)
+            && matches!(method, "min" | "max")
+            && args.len() != spec.args.len()
+        {
+            return None;
+        }
+        Some(spec)
     }
 
     fn emit_stdlib_call(&mut self, spec: StdlibCallSpec, args: &[HirExpr]) -> VirtualRegister {
@@ -7198,6 +7232,21 @@ impl<'a> FunctionLoweringContext<'a> {
             // machine Add instead of `aot_wrap_ptr`/`aot_value_add` (i686
             // Profile A refuses those helpers).
             HirExpr::MemberAccess(target, field) => {
+                if let HirExpr::LoadVar(name) = &**target {
+                    if !self.local_vars.contains_key(name)
+                        && !self.captured_vars.contains_key(name)
+                        && matches!(
+                            self.scope.stdlib_aliases.get(name),
+                            Some(&NativeStdlibModule::Math)
+                        )
+                        && matches!(
+                            field.as_str(),
+                            "PI" | "E" | "TAU" | "SQRT2" | "LN2" | "LN10"
+                        )
+                    {
+                        return Some(HirType::Float);
+                    }
+                }
                 if let Some(HirType::Class(struct_name) | HirType::Instance(struct_name)) =
                     self.infer_expr_type(target)
                 {
@@ -7350,6 +7399,20 @@ impl<'a> FunctionLoweringContext<'a> {
                 ) {
                     return Some(HirType::Bool);
                 }
+                if matches!(op, BinOp::Div)
+                    && matches!(
+                        rhs.as_ref(),
+                        HirExpr::Literal(
+                            HirLiteral::Int(0)
+                                | HirLiteral::I64(0)
+                                | HirLiteral::I32(0)
+                                | HirLiteral::U64(0)
+                                | HirLiteral::U32(0)
+                        )
+                    )
+                {
+                    return Some(HirType::Float);
+                }
                 let l = self.infer_expr_type(lhs);
                 let r = self.infer_expr_type(rhs);
                 if matches!(op, BinOp::NullCoalesce) && matches!(l.as_ref(), Some(HirType::Null)) {
@@ -7479,6 +7542,49 @@ impl<'a> FunctionLoweringContext<'a> {
             src: MachineOperand::Register(MachineRegister::Virtual(base_reg)),
         });
         scaled_reg
+    }
+
+    fn emit_bigint_literal(&mut self, bi: &num_bigint::BigInt) -> VirtualRegister {
+        let out_reg = self.func.alloc_vreg();
+        if self.has_legalized_32bit() {
+            let val = self.bigint_u64_or_abort(bi);
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                src: MachineOperand::Immediate(val),
+            });
+            return out_reg;
+        }
+        let str_idx = self.module.add_string(&bi.to_string());
+        let sym_name = format!("__str_{}", str_idx);
+        let ptr_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr_reg)),
+            src: MachineOperand::Symbol(sym_name),
+        });
+        self.emit_call_with_args("aot_bigint_from_str", &[ptr_reg]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out_reg
+    }
+
+    fn is_bigint_expr(&self, expr: &HirExpr) -> bool {
+        if self.has_legalized_32bit() {
+            return false;
+        }
+        match expr {
+            HirExpr::Literal(HirLiteral::BigInt(_)) => true,
+            HirExpr::LoadVar(name) => self.bigint_vars.contains(name),
+            HirExpr::BinaryOp(lhs, op, rhs) => {
+                matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                ) && (self.is_bigint_expr(lhs) || self.is_bigint_expr(rhs))
+            }
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.is_bigint_expr(inner),
+            _ => false,
+        }
     }
 
     fn bigint_u64_or_abort(&mut self, value: &num_bigint::BigInt) -> i64 {
@@ -7761,6 +7867,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// side effects twice) and routes strings through their explicit
     /// NUL-terminated-string boxing ABI rather than guessing from raw words.
     fn wrap_vreg_to_handle(&mut self, expr: &HirExpr, vreg: VirtualRegister) -> VirtualRegister {
+        if self.is_bigint_expr(expr) {
+            return vreg;
+        }
         let make_fn: Option<&'static str> = match self.infer_expr_type(expr) {
             Some(HirType::Bool) => Some("aot_make_bool"),
             Some(HirType::Char) => Some("aot_make_char"),
@@ -8004,6 +8113,9 @@ impl<'a> FunctionLoweringContext<'a> {
         expr: &HirExpr,
         ty: Option<&HirType>,
     ) -> VirtualRegister {
+        if self.is_bigint_expr(expr) {
+            return self.lower_expression(expr);
+        }
         if let Some(t) = ty {
             match t {
                 HirType::I8 => {
@@ -8369,18 +8481,10 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     HirLiteral::BigInt(bi) => {
-                        let arg_reg = self.func.alloc_vreg();
-                        let val = self.bigint_u64_or_abort(bi);
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(arg_reg)),
-                            src: MachineOperand::Immediate(val),
-                        });
-                        self.emit_call_with_args("aot_make_u64", &[arg_reg]);
+                        let reg = self.emit_bigint_literal(bi);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_handle)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
+                            src: MachineOperand::Register(MachineRegister::Virtual(reg)),
                         });
                     }
                     HirLiteral::Null => {
@@ -8631,6 +8735,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 is_atomic,
                 ..
             } => {
+                if init.as_ref().is_some_and(|e| self.is_bigint_expr(e)) {
+                    self.bigint_vars.insert(name.clone());
+                } else {
+                    self.bigint_vars.remove(name);
+                }
                 let mut inferred_ty = if let Some(t) = ty {
                     Some(t.clone())
                 } else if let Some(HirExpr::Share(inner)) = init {
@@ -10294,10 +10403,10 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     HirLiteral::BigInt(bi) => {
-                        let val = self.bigint_u64_or_abort(bi);
+                        let reg = self.emit_bigint_literal(bi);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Immediate(val),
+                            src: MachineOperand::Register(MachineRegister::Virtual(reg)),
                         });
                     }
                     HirLiteral::Null => {
@@ -10934,6 +11043,31 @@ impl<'a> FunctionLoweringContext<'a> {
                     if self.variant_tags.contains_key(&qualified) {
                         return self.emit_construct_enum(&qualified, None);
                     }
+                    if !self.local_vars.contains_key(name)
+                        && !self.captured_vars.contains_key(name)
+                        && matches!(
+                            self.scope.stdlib_aliases.get(name),
+                            Some(&NativeStdlibModule::Math)
+                        )
+                    {
+                        let math_const = match field_name.as_str() {
+                            "PI" => Some(std::f64::consts::PI),
+                            "E" => Some(std::f64::consts::E),
+                            "TAU" => Some(std::f64::consts::TAU),
+                            "SQRT2" => Some(std::f64::consts::SQRT_2),
+                            "LN2" => Some(std::f64::consts::LN_2),
+                            "LN10" => Some(std::f64::consts::LN_10),
+                            _ => None,
+                        };
+                        if let Some(f) = math_const {
+                            let out_reg = self.func.alloc_fp_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::FloatImmediate(f),
+                            });
+                            return out_reg;
+                        }
+                    }
                     // Phase 18: packed ≤16-byte POD return (e.g. libc div_t /
                     // lldiv_t). ≤8 bytes live packed in the local; 9–16 bytes
                     // store a pointer to a stack buffer holding RAX:RDX.
@@ -11244,22 +11378,33 @@ impl<'a> FunctionLoweringContext<'a> {
                             };
                             return self.emit_native_thread_spawn(callable);
                         }
-                        // Prefer C-ABI Specs for:
-                        // - `import "std:…"` async aliases (Net/Async/Io/… need Spec
-                        //   under both NJIT and AOT; bare `import ATP`/`Math` must
-                        //   stay NativeFn so instance methods like `server.localPort`
-                        //   keep working)
-                        // - modules without a NativeFn init symbol (Path/Time/…)
-                        // Otherwise prefer NativeFn module objects
-                        // (`adesh_std_math_module`, `adesh_std_atp_module`, …).
-                        let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
-                            || stdlib_module_init_symbol(stdlib_mod).is_none();
-                        if prefer_spec {
+                        // Resolve a concrete native call before materializing a
+                        // module object.  The latter is a compiler/JIT bridge for
+                        // NativeFn namespaces and is not part of the standalone
+                        // AOT runtime ABI (for example, `adesh_std_math_module`).
+                        // Emitting it first makes supported calls fail during
+                        // dependency-pruned stdlib generation.
+                        if self.scope.enable_native_unwind
+                            || self.scope.async_stdlib_aliases.contains(name)
+                            || stdlib_module_init_symbol(stdlib_mod).is_none()
+                        {
                             if let Some(spec) =
                                 self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
                             {
                                 return self.emit_stdlib_call(spec, args);
                             }
+                        }
+                        let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
+                            || stdlib_module_init_symbol(stdlib_mod).is_none();
+                        // In AOT mode, only module initializers supplied by the
+                        // standalone runtime are valid fallbacks.  Compiler-side
+                        // NativeFn bridges (Math/JSON/Random/...) are JIT-only;
+                        // let the common unsupported diagnostic fire instead of
+                        // leaking an unresolvable symbol into stdlib pruning.
+                        if !(self.scope.enable_native_unwind
+                            && aot_runtime_module_init_symbol(stdlib_mod).is_none())
+                            && prefer_spec
+                        {
                             if stdlib_module_init_symbol(stdlib_mod).is_some() {
                                 return self.emit_stdlib_ns_method_call(
                                     stdlib_mod,
@@ -11268,17 +11413,16 @@ impl<'a> FunctionLoweringContext<'a> {
                                     args,
                                 );
                             }
-                        } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                        } else if !(self.scope.enable_native_unwind
+                            && aot_runtime_module_init_symbol(stdlib_mod).is_none())
+                            && stdlib_module_init_symbol(stdlib_mod).is_some()
+                        {
                             return self.emit_stdlib_ns_method_call(
                                 stdlib_mod,
                                 target,
                                 method_name,
                                 args,
                             );
-                        } else if let Some(spec) =
-                            self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
-                        {
-                            return self.emit_stdlib_call(spec, args);
                         }
                         if !(stdlib_mod == NativeStdlibModule::Collections
                             && matches!(
@@ -12315,11 +12459,90 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     return out_reg;
                 }
+                if matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Mod
+                        | BinOp::Eq
+                        | BinOp::StrictEq
+                        | BinOp::Ne
+                        | BinOp::StrictNe
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                ) && (self.is_bigint_expr(lhs) || self.is_bigint_expr(rhs))
+                {
+                    let l_handle = self.lower_to_handle(lhs);
+                    let r_handle = self.lower_to_handle(rhs);
+                    let out_reg = self.func.alloc_vreg();
+                    if let Some(helper) = match op {
+                        BinOp::Add => Some("aot_bigint_add"),
+                        BinOp::Sub => Some("aot_bigint_sub"),
+                        BinOp::Mul => Some("aot_bigint_mul"),
+                        BinOp::Div => Some("aot_bigint_div"),
+                        BinOp::Mod => Some("aot_bigint_mod"),
+                        _ => None,
+                    } {
+                        self.emit_call_with_args(helper, &[l_handle, r_handle]);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                    } else {
+                        self.emit_call_with_args("aot_bigint_cmp", &[l_handle, r_handle]);
+                        let ord_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(ord_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        let cc = match op {
+                            BinOp::Eq | BinOp::StrictEq => ConditionCode::Equal,
+                            BinOp::Ne | BinOp::StrictNe => ConditionCode::NotEqual,
+                            BinOp::Lt => ConditionCode::LessThan,
+                            BinOp::Le => ConditionCode::LessOrEqual,
+                            BinOp::Gt => ConditionCode::GreaterThan,
+                            BinOp::Ge => ConditionCode::GreaterOrEqual,
+                            _ => unreachable!(),
+                        };
+                        self.emit(MachineInstruction::Compare {
+                            lhs: MachineOperand::Register(MachineRegister::Virtual(ord_reg)),
+                            rhs: MachineOperand::Immediate(0),
+                        });
+                        self.emit(MachineInstruction::SetCc {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            cc,
+                        });
+                        self.emit(MachineInstruction::And {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Immediate(1),
+                        });
+                    }
+                    return out_reg;
+                }
                 let mut l_reg = self.lower_expression(lhs);
                 let mut r_reg = self.lower_expression(rhs);
                 let l_is_fp = self.is_expr_float(lhs, l_reg);
                 let r_is_fp = self.is_expr_float(rhs, r_reg);
-                let is_fp = l_is_fp || r_is_fp;
+                let rhs_is_zero_div = matches!(op, BinOp::Div)
+                    && matches!(
+                        rhs.as_ref(),
+                        HirExpr::Literal(
+                            HirLiteral::Int(0)
+                                | HirLiteral::I64(0)
+                                | HirLiteral::I32(0)
+                                | HirLiteral::U64(0)
+                                | HirLiteral::U32(0)
+                        )
+                    );
+                let is_fp = l_is_fp || r_is_fp || rhs_is_zero_div;
 
                 if !is_fp && self.has_legalized_32bit() {
                     let lw = self.func.vreg_width(l_reg, 2);
@@ -13213,14 +13436,29 @@ impl<'a> FunctionLoweringContext<'a> {
                         if stdlib_alias_live
                             && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(name)
                         {
-                            let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
-                                || stdlib_module_init_symbol(stdlib_mod).is_none();
-                            if prefer_spec {
+                            // A direct native call spec is the canonical AOT path.  In
+                            // particular, do not eagerly materialize the compiler-side
+                            // NativeFn namespace for modules such as Math: its
+                            // `adesh_std_*_module` bridge is available to the JIT, but is
+                            // not part of the standalone `adesh-runtime` AOT ABI.  The
+                            // old ordering emitted that bridge first and made otherwise
+                            // supported calls fail during AOT stdlib dependency pruning.
+                            if self.scope.enable_native_unwind
+                                || self.scope.async_stdlib_aliases.contains(name)
+                                || stdlib_module_init_symbol(stdlib_mod).is_none()
+                            {
                                 if let Some(spec) =
                                     self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
                                 {
                                     return self.emit_stdlib_call(spec, args);
                                 }
+                            }
+                            let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
+                                || stdlib_module_init_symbol(stdlib_mod).is_none();
+                            if !(self.scope.enable_native_unwind
+                                && aot_runtime_module_init_symbol(stdlib_mod).is_none())
+                                && prefer_spec
+                            {
                                 if stdlib_module_init_symbol(stdlib_mod).is_some() {
                                     return self.emit_stdlib_ns_method_call(
                                         stdlib_mod,
@@ -13229,17 +13467,16 @@ impl<'a> FunctionLoweringContext<'a> {
                                         args,
                                     );
                                 }
-                            } else if stdlib_module_init_symbol(stdlib_mod).is_some() {
+                            } else if !(self.scope.enable_native_unwind
+                                && aot_runtime_module_init_symbol(stdlib_mod).is_none())
+                                && stdlib_module_init_symbol(stdlib_mod).is_some()
+                            {
                                 return self.emit_stdlib_ns_method_call(
                                     stdlib_mod,
                                     target,
                                     method_name,
                                     args,
                                 );
-                            } else if let Some(spec) =
-                                self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
-                            {
-                                return self.emit_stdlib_call(spec, args);
                             }
                             self.unsupported(format!(
                                 "unknown function `{method_name}` on native standard library module `{name}`"
@@ -19210,6 +19447,7 @@ fn lower_hir_module_internal(
 mod tests {
     use super::*;
     use adesh_object::{Architecture, TargetDescriptor};
+    use crate::parsing::{hir_lower::ast_to_hir, lexer::Lexer, parser::Parser};
 
     #[test]
     fn test_aarch64_lowering_uses_x29_frame_pointer() {
@@ -19230,5 +19468,102 @@ mod tests {
         let mut x86_module = NativeModule::new("test_x86_mod");
         let x86_ctx = FunctionLoweringContext::new(&mut x86_func, &mut x86_module, &x86_target);
         assert_eq!(x86_ctx.frame_pointer_reg(), PhysicalRegister(5));
+    }
+
+    #[test]
+    fn math_stdlib_calls_use_aot_specs_without_jit_module_bridge() {
+        let source = r#"
+            import "Math" as Math;
+            fn main() {
+                print(Math.abs(-99));
+            }
+        "#;
+        let tokens = Lexer::new(source).tokenize().expect("lex Math program");
+        let ast = Parser::new(tokens, None)
+            .parse_program()
+            .expect("parse Math program");
+        let hir = ast_to_hir(&ast, true).expect("lower Math program to HIR");
+        let target = TargetDescriptor::from_triple("x86_64-pc-windows-msvc")
+            .expect("valid Windows target");
+        let module = lower_hir_module(&hir, &target).expect("lower Math program natively");
+
+        let calls: Vec<&str> = module
+            .functions
+            .iter()
+            .flat_map(|function| function.blocks.iter())
+            .flat_map(|block| block.instructions.iter())
+            .filter_map(|instruction| match instruction {
+                MachineInstruction::Call {
+                    target: MachineOperand::Symbol(symbol),
+                    ..
+                } => Some(symbol.as_str()),
+                _ => None,
+            })
+            .collect();
+
+        assert!(
+            calls.contains(&"adesh_std_math_abs_i64"),
+            "Math.abs should lower to the AOT stdlib call spec; calls: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&"adesh_std_math_module"),
+            "Math.abs must not require the compiler-side JIT module bridge; calls: {calls:?}"
+        );
+
+        let source = r#"
+            import Math;
+            fn main() {
+                print(Math.sin(10));
+            }
+        "#;
+        let tokens = Lexer::new(source).tokenize().expect("lex bare Math program");
+        let ast = Parser::new(tokens, None)
+            .parse_program()
+            .expect("parse bare Math program");
+        let hir = ast_to_hir(&ast, true).expect("lower bare Math program to HIR");
+        let module = lower_hir_module(&hir, &target).expect("lower bare Math program natively");
+        let calls: Vec<&str> = module
+            .functions
+            .iter()
+            .flat_map(|function| function.blocks.iter())
+            .flat_map(|block| block.instructions.iter())
+            .filter_map(|instruction| match instruction {
+                MachineInstruction::Call {
+                    target: MachineOperand::Symbol(symbol),
+                    ..
+                } => Some(symbol.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            calls.contains(&"adesh_std_math_sin"),
+            "bare Math.sin should lower to the AOT stdlib call spec; calls: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&"adesh_std_math_module"),
+            "bare Math.sin must not require the compiler-side JIT module bridge; calls: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn aot_rejects_unsupported_math_without_emitting_jit_bridge_symbol() {
+        let source = r#"
+            import Math;
+            fn main() {
+                print(Math.atan2(1, 1));
+            }
+        "#;
+        let tokens = Lexer::new(source).tokenize().expect("lex unsupported Math program");
+        let ast = Parser::new(tokens, None)
+            .parse_program()
+            .expect("parse unsupported Math program");
+        let hir = ast_to_hir(&ast, true).expect("lower unsupported Math program to HIR");
+        let target = TargetDescriptor::from_triple("x86_64-pc-windows-msvc")
+            .expect("valid Windows target");
+        let error = lower_hir_module(&hir, &target)
+            .expect_err("unsupported Math.atan2 must fail during native lowering");
+        let message = error.to_string();
+        assert!(message.contains("unknown function `atan2`"), "{message}");
+        assert!(!message.contains("adesh_std_math_module"), "{message}");
     }
 }

@@ -57,7 +57,7 @@ struct HandleSlab {
 impl HandleSlab {
     fn new() -> Self {
         Self {
-            slots: Vec::with_capacity(256),
+            slots: Vec::new(),
             free_list: Vec::new(),
         }
     }
@@ -89,7 +89,12 @@ impl HandleSlab {
             slot.value = Some(value);
             Self::encode(idx, slot.generation)
         } else {
-            let idx = self.slots.len() as u32;
+            let Ok(idx) = u32::try_from(self.slots.len()) else {
+                return 0;
+            };
+            if self.slots.try_reserve(1).is_err() {
+                return 0;
+            }
             let generation = 1u32;
             self.slots.push(HandleSlot {
                 generation,
@@ -132,7 +137,7 @@ impl HandleSlab {
                 // this slot is retired permanently, so an ancient handle can
                 // never become valid again. Retirement costs one slot only
                 // after 2^28 lifetimes of that slot.
-                if slot.generation < GEN_MASK as u32 {
+                if slot.generation < GEN_MASK as u32 && self.free_list.try_reserve(1).is_ok() {
                     slot.generation += 1;
                     self.free_list.push(idx as u32);
                 }
@@ -694,6 +699,112 @@ pub extern "C" fn jit_wrap_str(ptr: i64) -> u64 {
         } else {
             store_value(RuntimeValue::String(String::new()))
         }
+    }
+}
+
+fn runtime_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
+    use num_bigint::BigInt;
+    match val {
+        RuntimeValue::BigInt(bi) => bi,
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => BigInt::from(n),
+        RuntimeValue::I8(n) => BigInt::from(n),
+        RuntimeValue::I16(n) => BigInt::from(n),
+        RuntimeValue::I32(n) => BigInt::from(n),
+        RuntimeValue::I128(n) => BigInt::from(n),
+        RuntimeValue::U8(n) => BigInt::from(n),
+        RuntimeValue::U16(n) => BigInt::from(n),
+        RuntimeValue::U32(n) => BigInt::from(n),
+        RuntimeValue::U64(n) => BigInt::from(n),
+        RuntimeValue::U128(n) => BigInt::from(n),
+        RuntimeValue::Bool(b) => BigInt::from(if b { 1i64 } else { 0i64 }),
+        _ => BigInt::from(0i64),
+    }
+}
+
+/// Construct an arbitrary-precision `RuntimeValue::BigInt` handle from a
+/// NUL-terminated decimal string pointer (or existing string handle).
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_from_str(ptr: i64) -> u64 {
+    let s = if ptr == 0 {
+        None
+    } else {
+        let u_ptr = ptr as u64;
+        if u_ptr >= HANDLE_TAG {
+            get_string_val(u_ptr)
+        } else {
+            unsafe {
+                std::ffi::CStr::from_ptr(ptr as *const c_char)
+                    .to_str()
+                    .ok()
+                    .map(|s| s.to_string())
+            }
+        }
+    };
+    let bi = s
+        .and_then(|text| text.trim().parse::<num_bigint::BigInt>().ok())
+        .unwrap_or_else(|| num_bigint::BigInt::from(0i64));
+    store_value(RuntimeValue::BigInt(bi))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_add(lhs: u64, rhs: u64) -> u64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    store_value(RuntimeValue::BigInt(a + b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_sub(lhs: u64, rhs: u64) -> u64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    store_value(RuntimeValue::BigInt(a - b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_mul(lhs: u64, rhs: u64) -> u64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    store_value(RuntimeValue::BigInt(a * b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_div(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt division by zero");
+        std::process::exit(1);
+    }
+    store_value(RuntimeValue::BigInt(a / b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_mod(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt modulo by zero");
+        std::process::exit(1);
+    }
+    store_value(RuntimeValue::BigInt(a % b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_neg(val: u64) -> u64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(val));
+    store_value(RuntimeValue::BigInt(-a))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_cmp(lhs: u64, rhs: u64) -> i64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    match a.cmp(&b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
     }
 }
 
@@ -5557,6 +5668,14 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_unwrap_i64", jit_unwrap_i64 as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
         ("jit_unwrap_f64", jit_unwrap_f64 as *const u8),
+        ("jit_bigint_from_str", jit_bigint_from_str as *const u8),
+        ("jit_bigint_add", jit_bigint_add as *const u8),
+        ("jit_bigint_sub", jit_bigint_sub as *const u8),
+        ("jit_bigint_mul", jit_bigint_mul as *const u8),
+        ("jit_bigint_div", jit_bigint_div as *const u8),
+        ("jit_bigint_mod", jit_bigint_mod as *const u8),
+        ("jit_bigint_neg", jit_bigint_neg as *const u8),
+        ("jit_bigint_cmp", jit_bigint_cmp as *const u8),
         ("jit_first", jit_first as *const u8),
         ("jit_last", jit_last as *const u8),
         ("jit_len", jit_len as *const u8),

@@ -790,7 +790,17 @@ pub(super) fn lower_expr(
                             )
                         )
                     };
-                    if is_int(&left_val) && is_int(&right_val) {
+                    let rhs_is_zero = matches!(
+                        unwrap_hir_expr(right),
+                        HirExpr::Literal(
+                            HirLiteral::Int(0)
+                                | HirLiteral::I64(0)
+                                | HirLiteral::I32(0)
+                                | HirLiteral::U64(0)
+                                | HirLiteral::U32(0)
+                        )
+                    );
+                    if !rhs_is_zero && is_int(&left_val) && is_int(&right_val) {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::DivI64(result, left_val, right_val),
@@ -1745,8 +1755,10 @@ pub(super) fn lower_expr(
                 let result = func.alloc_value();
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::CallBuiltin(result, builtin_name, vec![]),
+                    LirInst::CallBuiltin(result, builtin_name.clone(), vec![]),
                 );
+                ctx.value_types
+                    .insert(result, builtin_return_type(&builtin_name));
                 return Ok(result);
             }
 

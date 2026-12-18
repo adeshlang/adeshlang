@@ -223,8 +223,15 @@ pub fn check_memory_safety_compile_time_in(
         Err(errors) => {
             let mut unique_errors = Vec::new();
             let mut seen = FastSet::default();
+            let tokens = file
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|source| crate::parsing::lexer::Lexer::new(&source).tokenize().ok());
             for err in errors {
-                let msg = err.format_error();
+                let msg = if let Some(tokens) = &tokens {
+                    err.format_error_with_tokens(tokens)
+                } else {
+                    err.format_error()
+                };
                 if seen.insert(msg.clone()) {
                     unique_errors.push(msg);
                 }

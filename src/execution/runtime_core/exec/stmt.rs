@@ -170,7 +170,7 @@ impl Exec {
                         }
                     }
 
-                    self.envs[self.current].values.insert(name.clone(), val);
+                    self.envs[self.current].insert_value(name.clone(), val);
                     self.envs[self.current]
                         .consts
                         .insert(name.clone(), *is_const || *is_readonly);
@@ -214,17 +214,13 @@ impl Exec {
                 }
                 map.insert("__defaults__".into(), Value::Object(defaults_map.into()));
                 let alias_val = Value::Object(map.into());
-                self.envs[self.current]
-                    .values
-                    .insert(ta.name.clone(), alias_val);
+                self.envs[self.current].insert_value(ta.name.clone(), alias_val);
                 Ok(ExecFlow::Next)
             }
             StmtKind::ShareDeclaration(decl, _is_export) => {
                 let val = self.eval_expr(&decl.expr)?;
                 let shared_val = Value::Share(crate::memory::arc::allocate_share(val));
-                self.envs[self.current]
-                    .values
-                    .insert(decl.name.clone(), shared_val);
+                self.envs[self.current].insert_value(decl.name.clone(), shared_val);
                 Ok(ExecFlow::Next)
             }
             StmtKind::StrongDeclaration(decl, _is_export) => {
@@ -233,9 +229,7 @@ impl Exec {
                     Value::Share(sr) => {
                         let new_sr = sr.clone();
                         let shared_val = Value::Share(new_sr);
-                        self.envs[self.current]
-                            .values
-                            .insert(decl.name.clone(), shared_val);
+                        self.envs[self.current].insert_value(decl.name.clone(), shared_val);
                         Ok(ExecFlow::Next)
                     }
                     _ => Err(err(
@@ -249,15 +243,11 @@ impl Exec {
                     Value::Share(sr) => {
                         let weak_val =
                             Value::Weak(crate::memory::arc::create_weak_from_strong(&sr));
-                        self.envs[self.current]
-                            .values
-                            .insert(decl.name.clone(), weak_val);
+                        self.envs[self.current].insert_value(decl.name.clone(), weak_val);
                         Ok(ExecFlow::Next)
                     }
                     Value::Weak(wr) => {
-                        self.envs[self.current]
-                            .values
-                            .insert(decl.name.clone(), Value::Weak(wr));
+                        self.envs[self.current].insert_value(decl.name.clone(), Value::Weak(wr));
                         Ok(ExecFlow::Next)
                     }
                     _ => Err(err(
@@ -420,7 +410,7 @@ impl Exec {
                     }
                 }
 
-                self.envs[self.current].values.insert(name.clone(), val);
+                self.envs[self.current].insert_value(name.clone(), val);
                 self.envs[self.current]
                     .consts
                     .insert(name.clone(), *is_const || *is_readonly);
@@ -454,9 +444,7 @@ impl Exec {
                     no_extend: crate::parsing::ast::has_no_extend_attr(&s.decorators),
                 };
                 let v = Value::Struct(us);
-                self.envs[self.current]
-                    .values
-                    .insert(s.name.clone(), v.clone());
+                self.envs[self.current].insert_value(s.name.clone(), v.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(s.name.clone(), None);
@@ -479,9 +467,7 @@ impl Exec {
                     no_extend: crate::parsing::ast::has_no_extend_attr(&e.decorators),
                 };
                 let v = Value::Enum(ue);
-                self.envs[self.current]
-                    .values
-                    .insert(e.name.clone(), v.clone());
+                self.envs[self.current].insert_value(e.name.clone(), v.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(e.name.clone(), None);
@@ -546,9 +532,7 @@ impl Exec {
                     defining_class: None,
                     is_unsafe: f.is_unsafe,
                 });
-                self.envs[self.current]
-                    .values
-                    .insert(f.name.clone(), fun.clone());
+                self.envs[self.current].insert_value(f.name.clone(), fun.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(f.name.clone(), None);
@@ -578,9 +562,7 @@ impl Exec {
                     defining_class: None,
                     is_unsafe: f.is_unsafe,
                 });
-                self.envs[self.current]
-                    .values
-                    .insert(f.name.clone(), fun.clone());
+                self.envs[self.current].insert_value(f.name.clone(), fun.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(f.name.clone(), None);
@@ -817,9 +799,7 @@ impl Exec {
                     field_types,
                     field_initializers,
                 });
-                self.envs[self.current]
-                    .values
-                    .insert(c.name.clone(), class.clone());
+                self.envs[self.current].insert_value(c.name.clone(), class.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(c.name.clone(), None);
@@ -944,9 +924,7 @@ impl Exec {
                     getters,
                     setters,
                 });
-                self.envs[self.current]
-                    .values
-                    .insert(c.name.clone(), class.clone());
+                self.envs[self.current].insert_value(c.name.clone(), class.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(c.name.clone(), None);
@@ -994,7 +972,7 @@ impl Exec {
                 let it = self.eval_expr(iter)?;
                 if let Value::Array(xs) = it {
                     for v in xs {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -1006,7 +984,7 @@ impl Exec {
                     Ok(ExecFlow::Next)
                 } else if let Value::RawArray(_, xs) = it {
                     for v in xs {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -1018,7 +996,7 @@ impl Exec {
                     Ok(ExecFlow::Next)
                 } else if let Value::DynArray(da) = it {
                     for v in da.data {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -1030,9 +1008,7 @@ impl Exec {
                     Ok(ExecFlow::Next)
                 } else if let Value::Str(s) = it {
                     for ch in s.chars() {
-                        self.envs[self.current]
-                            .values
-                            .insert(name.clone(), Value::Char(ch));
+                        self.envs[self.current].insert_value(name.clone(), Value::Char(ch));
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -1044,7 +1020,7 @@ impl Exec {
                     Ok(ExecFlow::Next)
                 } else if let Value::Set(st) = it {
                     for v in st {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -1056,7 +1032,7 @@ impl Exec {
                     Ok(ExecFlow::Next)
                 } else if let Value::Tuple(ts) = it {
                     for v in ts {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -1068,9 +1044,7 @@ impl Exec {
                     Ok(ExecFlow::Next)
                 } else if let Value::Object(map) = it {
                     for k in map.keys() {
-                        self.envs[self.current]
-                            .values
-                            .insert(name.clone(), Value::Str(k.clone()));
+                        self.envs[self.current].insert_value(name.clone(), Value::Str(k.clone()));
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -1083,9 +1057,7 @@ impl Exec {
                 } else if let Value::LazyRange(start, end, step) = it {
                     let mut cur = start;
                     while if step > 0.0 { cur < end } else { cur > end } {
-                        self.envs[self.current]
-                            .values
-                            .insert(name.clone(), Value::Number(cur));
+                        self.envs[self.current].insert_value(name.clone(), Value::Number(cur));
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),

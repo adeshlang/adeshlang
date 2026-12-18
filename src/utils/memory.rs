@@ -71,7 +71,16 @@ impl RefCount {
     /// Increment strong reference count with Relaxed ordering.
     #[inline]
     pub fn inc_strong(&self) -> usize {
-        self.strong.fetch_add(1, Ordering::Relaxed) + 1
+        self.strong
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                if count == 0 {
+                    None
+                } else {
+                    count.checked_add(1)
+                }
+            })
+            .map(|old| old + 1)
+            .expect("cannot clone an exhausted or destroyed reference count")
     }
 
     /// Decrement strong reference count, returns true if count reached 0.
@@ -79,7 +88,13 @@ impl RefCount {
     /// to eliminate pipeline serialization barriers.
     #[inline]
     pub fn dec_strong(&self) -> bool {
-        if self.strong.fetch_sub(1, Ordering::Release) == 1 {
+        if self
+            .strong
+            .try_update(Ordering::Release, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            })
+            == Ok(1)
+        {
             std::sync::atomic::fence(Ordering::Acquire);
             true
         } else {
@@ -96,13 +111,25 @@ impl RefCount {
     /// Increment weak reference count
     #[inline]
     pub fn inc_weak(&self) -> usize {
-        self.weak.fetch_add(1, Ordering::Relaxed) + 1
+        self.weak
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_add(1)
+            })
+            .map(|old| old + 1)
+            .expect("weak reference count overflow")
     }
 
     /// Decrement weak reference count
     #[inline]
     pub fn dec_weak(&self) -> usize {
-        let prev = self.weak.fetch_sub(1, Ordering::Release);
+        let Ok(prev) = self
+            .weak
+            .try_update(Ordering::Release, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            })
+        else {
+            return 0;
+        };
         if prev == 1 {
             std::sync::atomic::fence(Ordering::Acquire);
         }
@@ -1105,6 +1132,18 @@ struct SharedInner<T> {
     created_at: Option<String>,
 }
 
+impl<T: Clone> Clone for SharedInner<T> {
+    fn clone(&self) -> Self {
+        Self {
+            value: self.value.clone(),
+            ref_count: RefCount::new(),
+            alloc_source: self.alloc_source,
+            #[cfg(debug_assertions)]
+            created_at: self.created_at.clone(),
+        }
+    }
+}
+
 impl<T> Shared<T> {
     /// Create a new shared value
     pub fn new(value: T) -> Self {
@@ -1198,19 +1237,9 @@ impl<T> Shared<T> {
 impl<T: Clone> Shared<T> {
     /// Get a mutable reference, cloning if necessary
     pub fn make_mut(&mut self) -> &mut T {
-        if !self.is_unique() {
-            // Clone the data
-            self.data = Arc::new(SharedInner {
-                value: self.data.value.clone(),
-                ref_count: RefCount::new(),
-                alloc_source: self.data.alloc_source,
-                #[cfg(debug_assertions)]
-                created_at: self.data.created_at.clone(),
-            });
-        }
-        Arc::get_mut(&mut self.data)
-            .map(|inner| &mut inner.value)
-            .unwrap()
+        // make_mut also dissociates weak references when there is one strong
+        // owner. get_mut alone would fail while those weak references exist.
+        &mut Arc::make_mut(&mut self.data).value
     }
 }
 
@@ -2331,6 +2360,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_make_mut_dissociates_weak_and_preserves_other_owners() {
+        let mut value = Shared::new(String::from("original"));
+        let weak = value.downgrade();
+        value.make_mut().push_str(" updated");
+        assert!(weak.upgrade().is_none());
+        let other = value.clone();
+        value.make_mut().push('!');
+        assert_eq!(other.get(), "original updated");
+        assert_eq!(value.get(), "original updated!");
+    }
+
+    #[test]
+    fn concurrent_weak_upgrade_never_resurrects_payload() {
+        struct Payload(Arc<AtomicUsize>);
+        impl Drop for Payload {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        for _ in 0..32 {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let owner = Shared::new(Payload(Arc::clone(&drops)));
+            let weak = owner.downgrade();
+            let observer = weak.clone();
+            let thread = std::thread::spawn(move || {
+                for _ in 0..1000 {
+                    drop(observer.upgrade());
+                }
+            });
+            drop(owner);
+            thread.join().unwrap();
+            assert!(weak.upgrade().is_none());
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
     fn test_ref_count() {
         let rc = RefCount::new();
         assert_eq!(rc.strong_count(), 1);
@@ -2342,6 +2408,11 @@ mod tests {
         assert_eq!(rc.strong_count(), 1);
 
         assert!(rc.dec_strong());
+        assert!(!rc.dec_strong());
+        assert_eq!(rc.strong_count(), 0);
+        assert_eq!(rc.dec_weak(), 0);
+        assert_eq!(rc.inc_weak(), 1);
+        assert_eq!(rc.dec_weak(), 0);
     }
 
     #[test]

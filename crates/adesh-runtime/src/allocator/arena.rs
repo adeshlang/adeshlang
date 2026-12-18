@@ -26,6 +26,16 @@ impl ArenaAllocator {
         arena
     }
 
+    /// Construct an arena, reporting failure to reserve its first chunk.
+    pub fn try_new(default_chunk_size: usize) -> Option<Self> {
+        let arena = Self::new(default_chunk_size);
+        if arena.chunks.is_empty() {
+            None
+        } else {
+            Some(arena)
+        }
+    }
+
     /// Allocate a new chunk of at least `min_size` bytes.
     /// Returns `false` (leaving the arena untouched) if the allocation failed.
     fn grow(&mut self, min_size: usize, min_align: usize) -> bool {
@@ -34,6 +44,9 @@ impl ArenaAllocator {
         let Ok(layout) = Layout::from_size_align(alloc_sz, alignment) else {
             return false;
         };
+        if self.chunks.try_reserve(1).is_err() {
+            return false;
+        }
         // SAFETY: layout was just validated.
         let ptr = unsafe { std::alloc::alloc(layout) };
         if ptr.is_null() {
@@ -53,7 +66,7 @@ impl ArenaAllocator {
             return null_mut();
         }
         let Some(&(current_chunk, current_size, current_align)) = self.chunks.last() else {
-            return null_mut();
+            return self.alloc_new_chunk(size, align);
         };
 
         // Align the current offset (overflow-safe: checked adds below bail
@@ -125,6 +138,17 @@ impl Drop for ArenaAllocator {
 #[cfg(test)]
 mod tests {
     use super::ArenaAllocator;
+
+    #[test]
+    fn oversized_arena_request_fails_without_consuming_previous_allocation() {
+        assert!(ArenaAllocator::try_new(usize::MAX).is_none());
+        let mut arena = ArenaAllocator::try_new(4096).unwrap();
+        let first = arena.alloc(32, 16);
+        assert!(!first.is_null());
+        assert!(arena.alloc(usize::MAX, 16).is_null());
+        let second = arena.alloc(32, 16);
+        assert_eq!(second, unsafe { first.add(32) });
+    }
 
     #[test]
     fn arena_honors_large_alignment_and_oversized_chunks() {

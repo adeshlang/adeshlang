@@ -160,7 +160,7 @@ impl Exec {
                 } else {
                     v = crate::execution::runtime_core::interpreter::infer_numeric_type(v);
                 }
-                self.envs[id].values.insert(name.into(), v);
+                self.envs[id].insert_value(name.into(), v);
                 return true;
             }
             c = self.envs[id].enclosing;
@@ -177,9 +177,7 @@ impl Exec {
         match pat {
             Pattern::Literal(v) => crate::execution::runtime_core::ops::equals(v, val),
             Pattern::Variable(name) => {
-                self.envs[self.current]
-                    .values
-                    .insert(name.clone(), val.clone());
+                self.envs[self.current].insert_value(name.clone(), val.clone());
                 true
             }
             Pattern::Wildcard => true,
@@ -277,9 +275,7 @@ impl Exec {
             if name.starts_with("...") {
                 let rest_name = name.trim_start_matches("...").to_string();
                 let rest_args: Vec<Value> = args[i..].to_vec();
-                self.envs[fn_env]
-                    .values
-                    .insert(rest_name, Value::Array(rest_args));
+                self.envs[fn_env].insert_value(rest_name, Value::Array(rest_args));
                 break;
             } else {
                 let val = if let Some(v) = args.get(i).cloned() {
@@ -293,16 +289,14 @@ impl Exec {
                 } else {
                     Value::Null
                 };
-                self.envs[fn_env].values.insert(name.clone(), val);
+                self.envs[fn_env].insert_value(name.clone(), val);
                 i += 1;
             }
         }
 
         // Only bind function name if not already found in enclosing chain to prevent heavy cloning
         if !u.name.is_empty() && u.name != "<anon>" && self.get_fast(&u.name).is_none() {
-            self.envs[fn_env]
-                .values
-                .insert(u.name.clone(), Value::UserFunction(u.clone()));
+            self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
         }
 
         // Execute
@@ -346,9 +340,7 @@ impl Exec {
             if name.starts_with("...") {
                 let rest_name = name.trim_start_matches("...").to_string();
                 let rest_args: Vec<Value> = args[i..].to_vec();
-                self.envs[fn_env]
-                    .values
-                    .insert(rest_name, Value::Array(rest_args));
+                self.envs[fn_env].insert_value(rest_name, Value::Array(rest_args));
                 break;
             } else {
                 let val = if let Some(v) = args.get(i).cloned() {
@@ -362,23 +354,19 @@ impl Exec {
                 } else {
                     Value::Null
                 };
-                self.envs[fn_env].values.insert(name.clone(), val);
+                self.envs[fn_env].insert_value(name.clone(), val);
                 i += 1;
             }
         }
 
         // Bind `this` and `self`
-        self.envs[fn_env]
-            .values
-            .insert("this".into(), this_val.clone());
-        self.envs[fn_env]
-            .values
-            .insert("self".into(), this_val.clone());
+        self.envs[fn_env].insert_value("this".into(), this_val.clone());
+        self.envs[fn_env].insert_value("self".into(), this_val.clone());
 
         // Bind `super` if class has parent
         if let Value::Instance(ref inst) = this_val {
             if let Some(parent_box) = inst.class.parent.clone() {
-                self.envs[fn_env].values.insert(
+                self.envs[fn_env].insert_value(
                     "super".into(),
                     Value::Super(parent_box, Box::new(inst.clone())),
                 );
@@ -390,16 +378,12 @@ impl Exec {
         let class_context = u.defining_class.clone(); // Use the function's defining_class!
         self.current_class_context = class_context.clone();
         if let Some(ref cc) = class_context {
-            self.envs[fn_env]
-                .values
-                .insert("__class_context__".to_string(), Value::Str(cc.clone()));
+            self.envs[fn_env].insert_value("__class_context__".to_string(), Value::Str(cc.clone()));
         }
 
         // Bind function name for recursion
         if !u.name.is_empty() && u.name != "<anon>" {
-            self.envs[fn_env]
-                .values
-                .insert(u.name.clone(), Value::UserFunction(u.clone()));
+            self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
         }
 
         // Execute
