@@ -14,6 +14,9 @@ pub enum AliasResult {
     NoAlias,
     MayAlias,
     MustAlias,
+    /// The provenance or range information is insufficient to make a safe
+    /// aliasing claim. Optimizations must treat this as potentially aliasing.
+    Unknown,
 }
 
 pub struct AliasAnalysis;
@@ -49,33 +52,31 @@ impl AliasAnalysis {
                 if b1 == b2 && idx1 == idx2 {
                     if off1 == off2 {
                         AliasResult::MustAlias
-                    } else if (off1 - off2).abs() >= 8 {
-                        // 8-byte aligned disjoint offsets from same base
-                        AliasResult::NoAlias
                     } else {
+                        // Without access widths, different offsets from the
+                        // same base are not provably disjoint.
                         AliasResult::MayAlias
                     }
                 } else {
-                    AliasResult::MayAlias
+                    AliasResult::Unknown
                 }
             }
 
             // Stack slot vs non-stack memory
             (MachineOperand::StackSlot(_), MachineOperand::Memory { base, .. })
             | (MachineOperand::Memory { base, .. }, MachineOperand::StackSlot(_)) => {
-                // If base is stack pointer (RSP/RBP), they might alias, otherwise they are independent heaps/globals
-                if let MachineRegister::Physical(p) = base {
-                    if p.0 == 4 || p.0 == 5 {
-                        AliasResult::MayAlias
-                    } else {
-                        AliasResult::NoAlias
-                    }
-                } else {
-                    AliasResult::MayAlias
-                }
+                // A register identity does not prove provenance. A non-stack
+                // pointer may still point into a stack object or an aliased
+                // global, so this must remain conservative.
+                let _ = base;
+                AliasResult::Unknown
             }
 
-            _ => AliasResult::MayAlias,
+            (MachineOperand::Symbol(a), MachineOperand::Symbol(b)) if a == b => {
+                AliasResult::MustAlias
+            }
+            (MachineOperand::Symbol(_), MachineOperand::Symbol(_)) => AliasResult::NoAlias,
+            _ => AliasResult::Unknown,
         }
     }
 }
@@ -94,6 +95,22 @@ impl DeadStoreEliminationPass {
     pub fn new() -> Self {
         Self
     }
+
+    fn covers(new_slot: i32, new_size: u8, old_slot: i32, old_size: u8) -> bool {
+        let new_start = i64::from(new_slot);
+        let new_end = new_start + i64::from(new_size);
+        let old_start = i64::from(old_slot);
+        let old_end = old_start + i64::from(old_size);
+        new_start <= old_start && new_end >= old_end
+    }
+
+    fn overlaps(a_slot: i32, a_size: u8, b_slot: i32, b_size: u8) -> bool {
+        let a_start = i64::from(a_slot);
+        let a_end = a_start + i64::from(a_size);
+        let b_start = i64::from(b_slot);
+        let b_end = b_start + i64::from(b_size);
+        a_start < b_end && b_start < a_end
+    }
 }
 
 impl MachinePass for DeadStoreEliminationPass {
@@ -105,34 +122,61 @@ impl MachinePass for DeadStoreEliminationPass {
         let mut changed = false;
 
         for block in &mut func.blocks {
-            let mut live_stores: HashMap<i32, usize> = HashMap::new(); // slot -> instruction index in block
+            #[derive(Clone, Copy)]
+            struct PendingStore {
+                slot: i32,
+                size: u8,
+                index: usize,
+            }
+
+            let mut live_stores = Vec::<PendingStore>::new();
             let mut dead_indices = Vec::new();
 
             for (idx, inst) in block.instructions.iter().enumerate() {
                 let effect = MemoryEffect::of_instruction(inst);
-
-                if effect.may_read() {
-                    // Any read or unknown call clears active live stores that might be read
-                    live_stores.clear();
-                }
-
-                if let MachineInstruction::Store {
-                    dst: MachineOperand::StackSlot(slot),
-                    ..
-                } = inst
-                    && let Some(prev_idx) = live_stores.insert(*slot, idx)
-                {
-                    // Previous store to this same slot was never read before this overwrite!
-                    dead_indices.push(prev_idx);
-                    changed = true;
+                match inst {
+                    MachineInstruction::Load {
+                        src: MachineOperand::StackSlot(slot),
+                        size,
+                        ..
+                    } => {
+                        live_stores
+                            .retain(|store| !Self::overlaps(*slot, *size, store.slot, store.size));
+                    }
+                    MachineInstruction::Store {
+                        dst: MachineOperand::StackSlot(slot),
+                        size,
+                        ..
+                    } => {
+                        let mut retained = Vec::with_capacity(live_stores.len());
+                        for store in live_stores.drain(..) {
+                            if Self::covers(*slot, *size, store.slot, store.size) {
+                                // The previous store was fully overwritten
+                                // without an intervening read.
+                                dead_indices.push(store.index);
+                                changed = true;
+                            } else {
+                                retained.push(store);
+                            }
+                        }
+                        live_stores = retained;
+                        live_stores.push(PendingStore {
+                            slot: *slot,
+                            size: *size,
+                            index: idx,
+                        });
+                    }
+                    _ if effect == MemoryEffect::NoMemoryEffect => {}
+                    _ => {
+                        // Calls, atomics, barriers, and unknown memory
+                        // effects may observe or overwrite every pending store.
+                        live_stores.clear();
+                    }
                 }
             }
 
-            if !dead_indices.is_empty() {
-                dead_indices.sort_unstable();
-                for &dead_idx in dead_indices.iter().rev() {
-                    block.instructions.remove(dead_idx);
-                }
+            for &dead_idx in dead_indices.iter().rev() {
+                block.instructions.remove(dead_idx);
             }
         }
 
@@ -166,7 +210,7 @@ impl MachinePass for LoadStoreForwardingPass {
         let mut changed = false;
 
         for block in &mut func.blocks {
-            let mut store_map: HashMap<i32, MachineOperand> = HashMap::new(); // slot -> stored register value
+            let mut store_map: HashMap<i32, (u8, MachineOperand)> = HashMap::new();
 
             for inst in &mut block.instructions {
                 let effect = MemoryEffect::of_instruction(inst);
@@ -175,17 +219,23 @@ impl MachinePass for LoadStoreForwardingPass {
                     MachineInstruction::Store {
                         dst: MachineOperand::StackSlot(slot),
                         src,
-                        ..
-                    } => {
-                        store_map.insert(*slot, src.clone());
+                        size,
+                    } if matches!(
+                        src,
+                        MachineOperand::Register(_) | MachineOperand::Immediate(_)
+                    ) =>
+                    {
+                        store_map.insert(*slot, (*size, src.clone()));
                     }
 
                     MachineInstruction::Load {
                         dst,
                         src: MachineOperand::StackSlot(slot),
-                        ..
+                        size,
                     } => {
-                        if let Some(forwarded_src) = store_map.get(slot) {
+                        if let Some((stored_size, forwarded_src)) = store_map.get(slot)
+                            && stored_size == size
+                        {
                             // Forward the store source directly!
                             *inst = MachineInstruction::Move {
                                 dst: dst.clone(),
@@ -195,15 +245,78 @@ impl MachinePass for LoadStoreForwardingPass {
                         }
                     }
 
-                    _ => {
-                        if effect.may_write() {
-                            store_map.clear();
-                        }
-                    }
+                    MachineInstruction::Store { .. } => store_map.clear(),
+                    _ if effect.may_write() => store_map.clear(),
+                    _ if effect.may_read() => store_map.clear(),
+                    _ => {}
                 }
             }
         }
 
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dse_tracks_stack_slots_across_unrelated_loads() {
+        let mut func = MachineFunction::new("dse_unrelated_stack");
+        let value = func.alloc_vreg();
+        let loaded = func.alloc_vreg();
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::Store {
+            dst: MachineOperand::StackSlot(-8),
+            src: MachineOperand::Register(MachineRegister::Virtual(value)),
+            size: 8,
+        });
+        block.push(MachineInstruction::Load {
+            dst: MachineOperand::Register(MachineRegister::Virtual(loaded)),
+            src: MachineOperand::StackSlot(-16),
+            size: 8,
+        });
+        block.push(MachineInstruction::Store {
+            dst: MachineOperand::StackSlot(-8),
+            src: MachineOperand::Register(MachineRegister::Virtual(loaded)),
+            size: 8,
+        });
+
+        let mut pass = DeadStoreEliminationPass::new();
+        assert!(pass.run_on_function(&mut func).unwrap());
+        assert_eq!(
+            func.blocks[0]
+                .instructions
+                .iter()
+                .filter(|inst| matches!(inst, MachineInstruction::Store { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn load_forwarding_requires_matching_width() {
+        let mut func = MachineFunction::new("forward_width");
+        let value = func.alloc_vreg();
+        let loaded = func.alloc_vreg();
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::Store {
+            dst: MachineOperand::StackSlot(-8),
+            src: MachineOperand::Register(MachineRegister::Virtual(value)),
+            size: 8,
+        });
+        block.push(MachineInstruction::Load {
+            dst: MachineOperand::Register(MachineRegister::Virtual(loaded)),
+            src: MachineOperand::StackSlot(-8),
+            size: 4,
+        });
+
+        let mut pass = LoadStoreForwardingPass::new();
+        assert!(!pass.run_on_function(&mut func).unwrap());
+        assert!(matches!(
+            func.blocks[0].instructions[1],
+            MachineInstruction::Load { .. }
+        ));
     }
 }

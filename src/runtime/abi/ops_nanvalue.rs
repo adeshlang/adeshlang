@@ -19,6 +19,8 @@ use num_bigint::BigInt;
 fn as_f64_nan(v: &NanValue) -> Result<f64, RuntimeError> {
     if v.is_double() {
         Ok(v.as_f64().unwrap())
+    } else if let Some(n) = v.as_f32() {
+        Ok(n as f64)
     } else if v.is_int48() {
         Ok(v.as_i48().unwrap() as f64)
     } else if v.is_null() {

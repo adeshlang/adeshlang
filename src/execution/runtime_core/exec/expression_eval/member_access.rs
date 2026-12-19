@@ -32,7 +32,7 @@ impl Exec {
                             class_context.as_deref(),
                             self,
                         );
-                        self.envs[id].values.insert(name.clone(), target);
+                        self.envs[id].insert_value(name.clone(), target);
                         res?;
                         return Ok(vv);
                     }

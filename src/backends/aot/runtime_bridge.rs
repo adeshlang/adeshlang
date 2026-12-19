@@ -56,7 +56,7 @@ struct AotHandleSlab {
 impl AotHandleSlab {
     fn new() -> Self {
         Self {
-            slots: Vec::with_capacity(256),
+            slots: Vec::new(),
             free_list: Vec::new(),
         }
     }
@@ -91,7 +91,12 @@ impl AotHandleSlab {
             slot.value = Some(value);
             Self::encode(idx, slot.generation)
         } else {
-            let idx = self.slots.len() as u32;
+            let Ok(idx) = u32::try_from(self.slots.len()) else {
+                return 0;
+            };
+            if self.slots.try_reserve(1).is_err() {
+                return 0;
+            }
             let generation = 1u32;
             self.slots.push(AotHandleSlot {
                 generation,
@@ -132,7 +137,7 @@ impl AotHandleSlab {
             if val.is_some() {
                 // Retire the slot at generation exhaustion instead of
                 // wrapping and potentially making a stale handle valid again.
-                if slot.generation < AOT_GEN_MASK as u32 {
+                if slot.generation < AOT_GEN_MASK as u32 && self.free_list.try_reserve(1).is_ok() {
                     slot.generation += 1;
                     self.free_list.push(idx as u32);
                 }
@@ -988,6 +993,24 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
     }
 }
 
+pub extern "C" fn aot_spread(handle: u64) -> u64 {
+    let value = aot_get_value(handle).unwrap_or_else(|| unpack_aot_arg(handle));
+    aot_store_value(crate::backends::common::builtins::arrays::runtime_spread(&[value]))
+}
+
+pub extern "C" fn aot_value_strict_eq(h1: u64, h2: u64) -> i64 {
+    use crate::backends::common::builtins::comparison::{
+        is_identity_value, runtime_values_strict_equal,
+    };
+    let v1 = aot_get_value(h1).unwrap_or_else(|| unpack_aot_arg(h1));
+    let v2 = aot_get_value(h2).unwrap_or_else(|| unpack_aot_arg(h2));
+    if is_identity_value(&v1) || is_identity_value(&v2) {
+        (h1 == h2) as i64
+    } else {
+        runtime_values_strict_equal(&v1, &v2) as i64
+    }
+}
+
 pub extern "C" fn aot_value_eq(h1: u64, h2: u64) -> i64 {
     // Prefer handle-table lookups, but also accept raw/C-string forms so
     // `obj.tag == other.tag` works when fields were re-boxed as distinct handles.
@@ -1475,6 +1498,10 @@ pub extern "C" fn adesh_std_math_module() -> u64 {
     aot_stdlib_ns_module("Math")
 }
 
+pub extern "C" fn adesh_std_simd_module() -> u64 {
+    aot_stdlib_ns_module("Simd")
+}
+
 pub extern "C" fn adesh_std_cmath_module() -> u64 {
     aot_stdlib_ns_module("cmath")
 }
@@ -1601,10 +1628,31 @@ unsafe fn invoke_closure_0(cb_ptr: u64) -> u64 {
         }
         ret
     }
-    #[cfg(not(all(target_arch = "x86_64", not(target_os = "windows"))))]
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     {
-        let _ = code_ptr;
-        0
+        // Win64 callees may use the 32-byte shadow space above the return address.
+        let ret: u64;
+        unsafe {
+            std::arch::asm!(
+                "push r15",
+                "mov r15, rsp",
+                "and rsp, -16",
+                "sub rsp, 32",
+                "call rax",
+                "mov rsp, r15",
+                "pop r15",
+                in("rax") code_ptr,
+                in("r10") cb_ptr,
+                lateout("rax") ret,
+                clobber_abi("C"),
+            );
+        }
+        ret
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let func: extern "C" fn() -> u64 = unsafe { std::mem::transmute(code_ptr) };
+        func()
     }
 }
 
@@ -3512,6 +3560,103 @@ pub extern "C" fn aot_input_method(
     aot_store_value(res)
 }
 
+fn aot_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
+    use num_bigint::BigInt;
+    match val {
+        RuntimeValue::BigInt(bi) => bi,
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => BigInt::from(n),
+        RuntimeValue::I8(n) => BigInt::from(n),
+        RuntimeValue::I16(n) => BigInt::from(n),
+        RuntimeValue::I32(n) => BigInt::from(n),
+        RuntimeValue::I128(n) => BigInt::from(n),
+        RuntimeValue::U8(n) => BigInt::from(n),
+        RuntimeValue::U16(n) => BigInt::from(n),
+        RuntimeValue::U32(n) => BigInt::from(n),
+        RuntimeValue::U64(n) => BigInt::from(n),
+        RuntimeValue::U128(n) => BigInt::from(n),
+        RuntimeValue::Bool(b) => BigInt::from(if b { 1i64 } else { 0i64 }),
+        _ => BigInt::from(0i64),
+    }
+}
+
+/// Construct an arbitrary-precision `RuntimeValue::BigInt` handle from a
+/// NUL-terminated decimal string pointer.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_from_str(ptr: *const c_char) -> u64 {
+    let bi = if ptr.is_null() {
+        num_bigint::BigInt::from(0i64)
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<num_bigint::BigInt>().ok())
+            .unwrap_or_else(|| num_bigint::BigInt::from(0i64))
+    };
+    aot_store_value(RuntimeValue::BigInt(bi))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_add(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a + b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_sub(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a - b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_mul(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a * b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_div(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt division by zero");
+        std::process::exit(1);
+    }
+    aot_store_value(RuntimeValue::BigInt(a / b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_mod(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt modulo by zero");
+        std::process::exit(1);
+    }
+    aot_store_value(RuntimeValue::BigInt(a % b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_neg(val: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(val));
+    aot_store_value(RuntimeValue::BigInt(-a))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_cmp(lhs: u64, rhs: u64) -> i64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    match a.cmp(&b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
 /// Dynamic `+`: numeric add or string concat (matches interpreter `runtime_add`).
 pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
     let left = unpack_aot_arg(left_handle);
@@ -4224,4 +4369,52 @@ pub unsafe extern "C" fn aot_promise_from_executor(cb_ptr: u64) -> u64 {
         other => aot_store_value(other) as i64,
     };
     adesh_runtime::adesh_async_future_ready(bits) as u64
+}
+
+/// Convert a supported native bridge value into an owned v2 wire value.
+/// Unsupported values are rejected before the legacy conversion can erase them.
+pub fn encode_v2(value: &RuntimeValue) -> Result<adesh_runtime::abi_v2::Value, adesh_runtime::abi_v2::Status> {
+    use adesh_runtime::abi_v2::Status;
+    fn check(value: &RuntimeValue, depth: usize) -> Result<(), Status> {
+        if depth > 128 { return Err(Status::Unsupported); }
+        match value {
+            RuntimeValue::Null | RuntimeValue::Bool(_) | RuntimeValue::Int(_) |
+            RuntimeValue::Float(_) | RuntimeValue::String(_) => Ok(()),
+            RuntimeValue::Array(v) | RuntimeValue::Tuple(v) => {
+                for item in v { check(item, depth + 1)?; }
+                Ok(())
+            }
+            RuntimeValue::Object(v) => {
+                for item in v.values() { check(item, depth + 1)?; }
+                Ok(())
+            }
+            _ => Err(Status::Unsupported),
+        }
+    }
+    check(value, 0)?;
+    adesh_runtime::abi_v2::encode(bridge_rv_to_adesh_rv(value))
+}
+
+/// Borrow a v2 wire value and copy it into the native bridge representation.
+pub fn decode_v2(value: adesh_runtime::abi_v2::Value) -> Result<RuntimeValue, adesh_runtime::abi_v2::Status> {
+    use adesh_runtime::abi_v2::Status;
+    use adesh_runtime::RuntimeValue as R;
+    fn check(value: &R, depth: usize) -> Result<(), Status> {
+        if depth > 128 { return Err(Status::Unsupported); }
+        match value {
+            R::Null | R::Bool(_) | R::Int(_) | R::I64(_) | R::Float(_) | R::F64(_) | R::String(_) => Ok(()),
+            R::Array(v) | R::Tuple(v) => {
+                for item in v { check(item, depth + 1)?; }
+                Ok(())
+            }
+            R::Object(v) => {
+                for item in v.values() { check(item, depth + 1)?; }
+                Ok(())
+            }
+            _ => Err(Status::Unsupported),
+        }
+    }
+    let value = adesh_runtime::abi_v2::decode(value)?;
+    check(&value, 0)?;
+    Ok(adesh_rv_to_bridge_rv(&value))
 }

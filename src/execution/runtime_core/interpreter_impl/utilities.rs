@@ -321,15 +321,14 @@ pub fn value_to_string(value: &Value) -> String {
         Value::BoundNative(_, _) => "<bound native>".to_string(),
         Value::Ref(inner, _) => format!("&{}", value_to_string(inner)),
         Value::Error(e) => format!("Error: {}", e.message),
-        Value::Share(strong_ref) => unsafe {
-            let obj = &*strong_ref.ptr;
+        Value::Share(strong_ref) => {
             format!(
                 "<share strong_count={} weak_count={} value={}>",
                 strong_ref.strong_count(),
                 strong_ref.weak_count(),
-                value_to_string(&obj.value)
+                value_to_string(&strong_ref.snapshot())
             )
-        },
+        }
         Value::Weak(weak_ref) => {
             format!(
                 "<weak strong_count={} weak_count={}>",

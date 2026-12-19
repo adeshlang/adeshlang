@@ -1,6 +1,7 @@
 //! Binary & Machine IR Optimization Pipeline for Adesh.
 
 pub mod alias_analysis;
+pub mod analysis;
 pub mod array_opt;
 pub mod branch_opt;
 pub mod cmov;
@@ -36,6 +37,13 @@ pub mod verifier;
 pub use alias_analysis::{
     AliasAnalysis, AliasResult, DeadStoreEliminationPass, LoadStoreForwardingPass,
 };
+pub use analysis::{
+    AlignmentFact, AnalysisCacheStats, AnalysisContext, AnalysisKind, AnalysisMemoryStats,
+    AnalysisRejectionReason, DependencyKind, FunctionRevision, IrMutation, LoopDependency,
+    LoopFacts, MemoryAccess, MemoryAccessKind, MemoryOrdering, MemoryRegion, OverflowSemantics,
+    ReductionFact, ReductionOperation, SharedLoopFacts, VectorLegality, classify_memory_alias,
+    collect_memory_accesses,
+};
 pub use array_opt::ArrayOptimizer;
 pub use branch_opt::BranchOptimizationPass;
 pub use cmov::ConditionalMovePass;
@@ -54,7 +62,10 @@ pub use loop_opt::{LoopOptConfig, LoopOptReport, LoopOptimizer};
 pub use lto::{FunctionSummary, LtoConfig, LtoEngine, LtoMode, LtoReport, ModuleSummary};
 pub use memory_effects::MemoryEffect;
 pub use opt_level::OptLevel;
-pub use pass::{MachinePass, ModulePass, OptimizationReport, PassStats};
+pub use pass::{
+    MachinePass, ModulePass, OptimizationReport, PassStats, VectorizationStats,
+    last_vectorization_stats, record_last_vectorization_stats,
+};
 pub use peephole::PeepholeOptimizer;
 pub use pgo::{
     BlockProfile, EdgeProfile, FunctionProfile, PgoConfig, PgoEngine, PgoInstrumentationPass,
@@ -67,18 +78,139 @@ pub use strength_reduction::StrengthReductionPass;
 pub use switch_lowering::{SwitchCase, SwitchLowering, SwitchStrategy};
 pub use tail_call::TailCallOptimizationPass;
 pub use vector_dispatch::{SimdArchitecture, SimdDispatcher, VectorReduction, VectorReductionKind};
-pub use vector_prep::{CpuFeatures, VectorCostModel, VectorElementType, VectorType};
-pub use vectorization::AutoVectorizePass;
+pub use vector_prep::{
+    CostModelInputs, CpuFeatures, ExecutionStrategy, VectorCostModel, VectorElementType, VectorType,
+};
+pub use vectorization::{AutoVectorizePass, analyze_loop_vectorizability_with_facts};
 pub use verifier::MachineIRVerifier;
 
 pub use switch_lowering as jump_table;
 
 use crate::error::CodegenError;
 use crate::machine_ir::{MachineFunction, NativeModule};
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+/// Individual passes that can be enabled or disabled in the shared native
+/// pipeline.  NJIT and AOT use the same pipeline, so this configuration is the
+/// single place where pass policy is defined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OptimizationPassKind {
+    ConstantFolding,
+    Sccp,
+    CopyPropagation,
+    LoadStoreForwarding,
+    DeadStoreElimination,
+    LocalCse,
+    Gvn,
+    StrengthReduction,
+    Licm,
+    InductionVariables,
+    BranchOptimization,
+    ConditionalMove,
+    TailCall,
+    ArrayOptimization,
+    DeadCodeElimination,
+    MoveCoalescing,
+    AutoVectorization,
+}
+
+/// Policy for the shared Machine IR optimization pipeline.
+#[derive(Debug, Clone)]
+pub struct OptimizationPipelineConfig {
+    enabled_passes: BTreeSet<OptimizationPassKind>,
+    pub verify_ir: bool,
+    pub vector_features: CpuFeatures,
+}
+
+impl Default for OptimizationPipelineConfig {
+    fn default() -> Self {
+        Self {
+            enabled_passes: BTreeSet::from([
+                OptimizationPassKind::ConstantFolding,
+                OptimizationPassKind::Sccp,
+                OptimizationPassKind::CopyPropagation,
+                OptimizationPassKind::LoadStoreForwarding,
+                OptimizationPassKind::DeadStoreElimination,
+                OptimizationPassKind::LocalCse,
+                OptimizationPassKind::Gvn,
+                OptimizationPassKind::StrengthReduction,
+                OptimizationPassKind::Licm,
+                OptimizationPassKind::InductionVariables,
+                OptimizationPassKind::BranchOptimization,
+                OptimizationPassKind::ConditionalMove,
+                OptimizationPassKind::TailCall,
+                OptimizationPassKind::ArrayOptimization,
+                OptimizationPassKind::DeadCodeElimination,
+                OptimizationPassKind::MoveCoalescing,
+                OptimizationPassKind::AutoVectorization,
+            ]),
+            verify_ir: cfg!(debug_assertions),
+            vector_features: CpuFeatures::detect_host(),
+        }
+    }
+}
+
+impl OptimizationPipelineConfig {
+    pub fn for_target(target: &crate::target_spec::TargetSpec) -> Self {
+        let mut config = Self::default();
+        config.vector_features = target.cpu_features();
+        config
+    }
+
+    pub fn is_enabled(&self, pass: OptimizationPassKind) -> bool {
+        self.enabled_passes.contains(&pass)
+    }
+
+    pub fn enable(&mut self, pass: OptimizationPassKind) {
+        self.enabled_passes.insert(pass);
+    }
+
+    pub fn disable(&mut self, pass: OptimizationPassKind) {
+        self.enabled_passes.remove(&pass);
+    }
+
+    pub fn enabled_passes(&self) -> impl Iterator<Item = OptimizationPassKind> + '_ {
+        self.enabled_passes.iter().copied()
+    }
+}
+
+fn run_tracked_pass<P: MachinePass>(
+    pass: &mut P,
+    func: &mut MachineFunction,
+    report: &mut OptimizationReport,
+) -> Result<bool, CodegenError> {
+    let before = func
+        .blocks
+        .iter()
+        .map(|block| block.instructions.len())
+        .sum();
+    let start = Instant::now();
+    let changed = pass.run_on_function(func)?;
+    let after = func
+        .blocks
+        .iter()
+        .map(|block| block.instructions.len())
+        .sum();
+    report.record_pass(
+        &func.name,
+        PassStats {
+            pass_name: pass.name().to_string(),
+            instructions_before: before,
+            instructions_after: after,
+            changes_made: usize::from(changed),
+            elapsed_micros: start.elapsed().as_micros() as u64,
+        },
+    );
+    Ok(changed)
+}
 
 /// Complete Production Optimization Pipeline Manager.
 pub struct OptimizationPipeline {
     pub opt_level: OptLevel,
+    pub config: OptimizationPipelineConfig,
+    pub analysis: AnalysisContext,
+    pub report: OptimizationReport,
     pub const_folding: ConstantFoldingPass,
     pub sccp: SCCPPass,
     pub copy_prop: CopyPropagationPass,
@@ -101,8 +233,67 @@ pub struct OptimizationPipeline {
     pub vectorize: AutoVectorizePass,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_configuration_can_disable_and_reenable_a_pass() {
+        let mut pipeline = OptimizationPipeline::new(OptLevel::O2);
+        assert!(
+            pipeline
+                .config
+                .is_enabled(OptimizationPassKind::ConstantFolding)
+        );
+
+        pipeline.disable_pass(OptimizationPassKind::ConstantFolding);
+        assert!(
+            !pipeline
+                .config
+                .is_enabled(OptimizationPassKind::ConstantFolding)
+        );
+
+        pipeline.enable_pass(OptimizationPassKind::ConstantFolding);
+        assert!(
+            pipeline
+                .config
+                .is_enabled(OptimizationPassKind::ConstantFolding)
+        );
+    }
+
+    #[test]
+    fn host_feature_detection_is_consistent() {
+        let features = CpuFeatures::detect_host();
+        assert!(!features.has_avx2 || features.has_avx);
+        assert!(!features.has_avx512 || features.has_avx2);
+        assert!(features.has_any_simd() || !cfg!(any(target_arch = "x86", target_arch = "x86_64")));
+    }
+
+    #[test]
+    fn pipeline_records_scalar_pass_timing_and_instruction_counts() {
+        let mut pipeline = OptimizationPipeline::new(OptLevel::O2);
+        let mut func = MachineFunction::new("pipeline_report");
+        func.entry_block_mut()
+            .push(crate::machine_ir::MachineInstruction::Return);
+        pipeline
+            .optimize_function_pre_alloc(&mut func)
+            .expect("debug pipeline report runs");
+
+        assert_eq!(pipeline.report.total_instructions_before, 1);
+        assert_eq!(pipeline.report.total_instructions_after, 1);
+        let passes = pipeline
+            .report
+            .function_reports
+            .get("pipeline_report")
+            .expect("tracked passes for function");
+        assert!(!passes.is_empty());
+        assert!(passes.iter().all(|pass| !pass.pass_name.is_empty()));
+    }
+}
+
 impl OptimizationPipeline {
     pub fn new(opt_level: OptLevel) -> Self {
+        let config = OptimizationPipelineConfig::default();
         let level_u8 = match opt_level {
             OptLevel::O0 => 0,
             OptLevel::O1 => 1,
@@ -110,6 +301,9 @@ impl OptimizationPipeline {
         };
         Self {
             opt_level,
+            config: config.clone(),
+            analysis: AnalysisContext::new(),
+            report: OptimizationReport::new(),
             const_folding: ConstantFoldingPass::new(),
             sccp: SCCPPass::new(),
             copy_prop: CopyPropagationPass::new(),
@@ -129,10 +323,26 @@ impl OptimizationPipeline {
             dce: DeadCodeElimination::new(),
             array_opt: ArrayOptimizer::new(),
             scheduler: BasicBlockScheduler::new(),
-            vectorize: AutoVectorizePass::new(
-                crate::opt::vector_prep::CpuFeatures::x86_64_baseline(),
-            ),
+            vectorize: AutoVectorizePass::new(config.vector_features),
         }
+    }
+
+    /// Construct a pipeline with an explicit pass policy and target feature
+    /// set.  This is used by both JIT and AOT callers when they need a target
+    /// baseline instead of host feature detection.
+    pub fn with_config(opt_level: OptLevel, config: OptimizationPipelineConfig) -> Self {
+        let mut pipeline = Self::new(opt_level);
+        pipeline.vectorize = AutoVectorizePass::new(config.vector_features);
+        pipeline.config = config;
+        pipeline
+    }
+
+    pub fn enable_pass(&mut self, pass: OptimizationPassKind) {
+        self.config.enable(pass);
+    }
+
+    pub fn disable_pass(&mut self, pass: OptimizationPassKind) {
+        self.config.disable(pass);
     }
 
     /// Run full pre-allocation optimization pipeline on a NativeModule.
@@ -141,16 +351,19 @@ impl OptimizationPipeline {
         module: &mut NativeModule,
     ) -> Result<usize, CodegenError> {
         let mut total_improvements = 0;
+        let mut accumulated_vec = VectorizationStats::default();
         for func in &mut module.functions {
             total_improvements += self.optimize_function_pre_alloc(func)?;
+            accumulated_vec.merge(&self.report.vectorization);
         }
+        self.report.vectorization = accumulated_vec;
         Ok(total_improvements)
     }
 
     /// Returns true when MachineIRVerifier should run around optimization passes.
     #[inline]
-    fn should_verify() -> bool {
-        cfg!(debug_assertions) || std::env::var_os("ADESH_JIT_VERIFY").is_some()
+    fn should_verify(&self) -> bool {
+        self.config.verify_ir || std::env::var_os("ADESH_JIT_VERIFY").is_some()
     }
 
     /// Run pre-allocation optimization passes on a function.
@@ -158,7 +371,13 @@ impl OptimizationPipeline {
         &mut self,
         func: &mut MachineFunction,
     ) -> Result<usize, CodegenError> {
-        if Self::should_verify() {
+        self.report = OptimizationReport::new();
+        self.report.total_instructions_before = func
+            .blocks
+            .iter()
+            .map(|block| block.instructions.len())
+            .sum();
+        if self.should_verify() {
             MachineIRVerifier::verify(func)?;
         }
         if !self.opt_level.is_optimized() {
@@ -172,84 +391,158 @@ impl OptimizationPipeline {
             let mut pass_total = 0;
 
             // 1. Constant folding & propagation
-            if self.const_folding.run_on_function(func)? {
+            if self
+                .config
+                .is_enabled(OptimizationPassKind::ConstantFolding)
+                && run_tracked_pass(&mut self.const_folding, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 2. Sparse Conditional Constant Propagation (SCCP)
-            if self.opt_level.is_aggressive() && self.sccp.run_on_function(func)? {
+            if self.opt_level.is_aggressive()
+                && self.config.is_enabled(OptimizationPassKind::Sccp)
+                && run_tracked_pass(&mut self.sccp, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 3. Copy propagation
-            if self.copy_prop.run_on_function(func)? {
+            if self
+                .config
+                .is_enabled(OptimizationPassKind::CopyPropagation)
+                && run_tracked_pass(&mut self.copy_prop, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 4. Load-store forwarding
-            if self.opt_level.is_aggressive() && self.load_forwarding.run_on_function(func)? {
+            if self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::LoadStoreForwarding)
+                && run_tracked_pass(&mut self.load_forwarding, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 5. Dead-store elimination
-            if self.opt_level.is_aggressive() && self.dse.run_on_function(func)? {
+            if self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::DeadStoreElimination)
+                && run_tracked_pass(&mut self.dse, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 6. Local CSE & Global Value Numbering (GVN)
-            if self.opt_level.is_aggressive() && self.cse.run_on_function(func)? {
+            if self.opt_level.is_aggressive()
+                && self.config.is_enabled(OptimizationPassKind::LocalCse)
+                && run_tracked_pass(&mut self.cse, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
-            if self.opt_level.is_aggressive() && self.gvn.run_on_function(func)? {
+            if self.opt_level.is_aggressive()
+                && self.config.is_enabled(OptimizationPassKind::Gvn)
+                && run_tracked_pass(&mut self.gvn, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 7. Strength reduction & algebraic identities
-            if self.strength_red.run_on_function(func)? {
+            if self
+                .config
+                .is_enabled(OptimizationPassKind::StrengthReduction)
+                && run_tracked_pass(&mut self.strength_red, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 8. Loop Invariant Code Motion (LICM)
-            if self.opt_level.is_aggressive() && self.licm.run_on_function(func)? {
+            if self.opt_level.is_aggressive()
+                && self.config.is_enabled(OptimizationPassKind::Licm)
+                && run_tracked_pass(&mut self.licm, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 9. Induction Variable Analysis & Loop Reduction
-            if self.opt_level.is_aggressive() && self.induction.run_on_function(func)? {
+            if self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::InductionVariables)
+                && run_tracked_pass(&mut self.induction, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 10. Branch optimization & jump threading
-            if self.branch_opt.run_on_function(func)? {
+            if self
+                .config
+                .is_enabled(OptimizationPassKind::BranchOptimization)
+                && run_tracked_pass(&mut self.branch_opt, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 11. Conditional move optimization
-            if self.cmov.run_on_function(func)? {
+            if self
+                .config
+                .is_enabled(OptimizationPassKind::ConditionalMove)
+                && run_tracked_pass(&mut self.cmov, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 12. Tail call optimization
-            if self.tail_call.run_on_function(func)? {
+            if self.config.is_enabled(OptimizationPassKind::TailCall)
+                && run_tracked_pass(&mut self.tail_call, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
             // 13. Array optimizations & bounds check elimination
-            pass_total += self.array_opt.optimize_function(func);
+            if self
+                .config
+                .is_enabled(OptimizationPassKind::ArrayOptimization)
+            {
+                pass_total += self.array_opt.optimize_function(func);
+            }
 
             // 14. Dead code elimination
-            pass_total += self.dce.run(func);
+            if self
+                .config
+                .is_enabled(OptimizationPassKind::DeadCodeElimination)
+            {
+                pass_total += self.dce.run(func);
+            }
 
             // 15. Move coalescing
-            if self.opt_level.is_aggressive() && self.coalescing.run_on_function(func)? {
+            if self.opt_level.is_aggressive()
+                && self.config.is_enabled(OptimizationPassKind::MoveCoalescing)
+                && run_tracked_pass(&mut self.coalescing, func, &mut self.report)?
+            {
                 pass_total += 1;
             }
 
-            // 16. Auto-vectorization. This is currently fail-closed and
-            // returns unchanged until packed lane values and loop legality are
-            // modeled in MachineIR.
-            if self.opt_level.is_aggressive() && self.vectorize.run_on_function(func)? {
-                pass_total += 1;
+            // 16. Auto-vectorization (conservative, fail-closed for unproven loops).
+            if self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::AutoVectorization)
+            {
+                let facts = self.analysis.analyze_function(func);
+                self.vectorize.set_shared_facts(facts);
+                let vec_changed = self.vectorize.run_on_function(func)?;
+                let cache_stats = self.analysis.stats();
+                let mut vs = self.vectorize.take_stats();
+                vs.cache_hits = cache_stats.hits;
+                vs.cache_misses = cache_stats.misses;
+                self.report.vectorization.merge(&vs);
+                if vec_changed {
+                    pass_total += 1;
+                }
             }
 
             total += pass_total;
@@ -258,9 +551,14 @@ impl OptimizationPipeline {
             }
         }
 
-        if Self::should_verify() {
+        if self.should_verify() {
             MachineIRVerifier::verify(func)?;
         }
+        self.report.total_instructions_after = func
+            .blocks
+            .iter()
+            .map(|block| block.instructions.len())
+            .sum();
         Ok(total)
     }
 
@@ -270,7 +568,7 @@ impl OptimizationPipeline {
         func: &mut MachineFunction,
     ) -> Result<usize, CodegenError> {
         if !self.opt_level.is_optimized() {
-            if Self::should_verify() {
+            if self.should_verify() {
                 MachineIRVerifier::verify(func)?;
             }
             return Ok(0);
@@ -286,7 +584,7 @@ impl OptimizationPipeline {
             total += self.scheduler.schedule_function(func)?;
         }
 
-        if Self::should_verify() {
+        if self.should_verify() {
             MachineIRVerifier::verify(func)?;
         }
         Ok(total)

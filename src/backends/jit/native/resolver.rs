@@ -60,6 +60,23 @@ impl StandardHostSymbolResolver {
             };
         }
 
+        // Versioned ABI exports share the runtime implementation with AOT.
+        macro_rules! register_v2 {
+            ($($symbol:ident),+ $(,)?) => {
+                $(symbols.insert(stringify!($symbol).to_string(),
+                    adesh_runtime::abi_v2::$symbol as *const u8);)+
+            };
+        }
+        register_v2!(
+            adesh_v2_negotiate,
+            adesh_v2_validate,
+            adesh_v2_release,
+            adesh_v2_transfer,
+            adesh_v2_index,
+            adesh_v2_append,
+            adesh_v2_string_new,
+            adesh_v2_array_new
+        );
         // 1. Standard C library functions
         symbols.insert("printf".to_string(), libc::printf as *const u8);
         symbols.insert("malloc".to_string(), libc::malloc as *const u8);
@@ -288,6 +305,8 @@ impl StandardHostSymbolResolver {
             aot_clear_exception,
             aot_throw_exception,
             aot_value_eq,
+            aot_value_strict_eq,
+            aot_spread,
             aot_print_i8,
             aot_print_i16,
             aot_print_i32,
@@ -395,6 +414,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "adesh_std_math_module".to_string(),
             crate::backends::aot::runtime_bridge::adesh_std_math_module as *const u8,
+        );
+        symbols.insert(
+            "adesh_std_simd_module".to_string(),
+            crate::backends::aot::runtime_bridge::adesh_std_simd_module as *const u8,
         );
         symbols.insert(
             "adesh_std_cmath_module".to_string(),
@@ -505,6 +528,38 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_value_add".to_string(),
             crate::backends::aot::runtime_bridge::aot_value_add as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_from_str".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_from_str as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_add".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_add as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_sub".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_sub as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_mul".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_mul as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_div".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_div as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_mod".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_mod as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_neg".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_neg as *const u8,
+        );
+        symbols.insert(
+            "aot_bigint_cmp".to_string(),
+            crate::backends::aot::runtime_bridge::aot_bigint_cmp as *const u8,
         );
         symbols.insert(
             "aot_set_field".to_string(),

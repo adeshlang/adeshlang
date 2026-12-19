@@ -1083,9 +1083,70 @@ impl X86_64Encoder {
         self.emit_sse_reg_reg(Some(0x66), 0xFE, dst, src);
     }
 
+    /// PADDQ xmm, xmm (66 0F D4 /r) — 64-bit packed integer add (v2i64)
+    pub fn paddq_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0xD4, dst, src);
+    }
+
     /// PSUBD xmm, xmm (66 0F FA /r)
     pub fn psubd_xmm_xmm(&mut self, dst: u8, src: u8) {
         self.emit_sse_reg_reg(Some(0x66), 0xFA, dst, src);
+    }
+
+    /// PSUBQ xmm, xmm (66 0F FB /r) — 64-bit packed integer sub (v2i64)
+    pub fn psubq_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0xFB, dst, src);
+    }
+
+    /// Emit 3-byte VEX (0F map, W=0, pp=66h, L=1 for 256-bit YMM) register-register op.
+    /// Encoding: C4 [R X B 00001] [0 vvvv 1 01] opcode ModRM(11, dst, src2)
+    fn emit_vex3_ymm_66_0f(&mut self, opcode: u8, dst: u8, src1: u8, src2: u8) {
+        let r = if (dst & 8) != 0 { 0u8 } else { 1u8 };
+        let x = 1u8;
+        let b = if (src2 & 8) != 0 { 0u8 } else { 1u8 };
+        let byte1 = (r << 7) | (x << 6) | (b << 5) | 0x01; // mmmmm = 00001 (0F)
+        let vvvv = (!src1) & 0x0F;
+        let byte2 = (vvvv << 3) | (1 << 2) | 0x01; // W=0, L=1 (256-bit), pp=01 (66)
+        self.emit_u8(0xC4);
+        self.emit_u8(byte1);
+        self.emit_u8(byte2);
+        self.emit_u8(opcode);
+        self.emit_u8(0xC0 | ((dst & 7) << 3) | (src2 & 7));
+    }
+
+    /// VPADDD ymm, ymm, ymm (VEX.256.66.0F.WIG FE /r)
+    pub fn vpaddd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0xFE, dst, src1, src2);
+    }
+
+    /// VPSUBD ymm, ymm, ymm (VEX.256.66.0F.WIG FA /r)
+    pub fn vpsubd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0xFA, dst, src1, src2);
+    }
+
+    /// VPADDQ ymm, ymm, ymm (VEX.256.66.0F.WIG D4 /r)
+    pub fn vpaddq_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0xD4, dst, src1, src2);
+    }
+
+    /// VPSUBQ ymm, ymm, ymm (VEX.256.66.0F.WIG FB /r)
+    pub fn vpsubq_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0xFB, dst, src1, src2);
+    }
+
+    /// VPAND ymm, ymm, ymm (VEX.256.66.0F.WIG DB /r)
+    pub fn vpand_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0xDB, dst, src1, src2);
+    }
+
+    /// VPOR ymm, ymm, ymm (VEX.256.66.0F.WIG EB /r)
+    pub fn vpor_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0xEB, dst, src1, src2);
+    }
+
+    /// VPXOR ymm, ymm, ymm (VEX.256.66.0F.WIG EF /r)
+    pub fn vpxor_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0xEF, dst, src1, src2);
     }
 
     /// PMULLD xmm, xmm (66 0F 38 40 /r)
@@ -1096,6 +1157,77 @@ impl X86_64Encoder {
         self.emit_u8(0x38);
         self.emit_u8(0x40);
         self.emit_modrm(0b11, dst & 7, src & 7);
+    }
+
+    /// VPMULLD ymm, ymm, ymm (VEX.256.66.0F38.WIG 40 /r)
+    pub fn vpmulld_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        let r = if (dst & 8) != 0 { 0u8 } else { 1u8 };
+        let x = 1u8;
+        let b = if (src2 & 8) != 0 { 0u8 } else { 1u8 };
+        let mmmmm = 0b00010u8; // 0F 38 map
+        let vvvv = (!src1) & 0x0F;
+        let l = 1u8; // 256-bit YMM
+        let pp = 0b01u8; // 66 prefix
+        self.emit_u8(0xC4);
+        self.emit_u8((r << 7) | (x << 6) | (b << 5) | mmmmm);
+        self.emit_u8((vvvv << 3) | (l << 2) | pp);
+        self.emit_u8(0x40);
+        self.emit_modrm(0b11, dst & 7, src2 & 7);
+    }
+
+    /// PSHUFD xmm, xmm, imm8 (66 0F 70 /r ib)
+    pub fn pshufd_xmm_xmm_imm8(&mut self, dst: u8, src: u8, imm: u8) {
+        self.emit_u8(0x66);
+        self.emit_rex(false, dst, src);
+        self.emit_u8(0x0F);
+        self.emit_u8(0x70);
+        self.emit_modrm(0b11, dst & 7, src & 7);
+        self.emit_u8(imm);
+    }
+
+    /// VEXTRACTI128 xmm, ymm, imm8 (VEX.256.66.0F3A.W0 39 /r ib)
+    /// Note: ModRM `reg` encodes `src` (ymm) and `rm` encodes `dst` (xmm).
+    pub fn vextracti128_xmm_ymm_imm8(&mut self, dst: u8, src: u8, imm: u8) {
+        let r = if (src & 8) != 0 { 0u8 } else { 1u8 };
+        let x = 1u8;
+        let b = if (dst & 8) != 0 { 0u8 } else { 1u8 };
+        let mmmmm = 0b00011u8; // 0F 3A map
+        self.emit_u8(0xC4);
+        self.emit_u8((r << 7) | (x << 6) | (b << 5) | mmmmm);
+        self.emit_u8(0x7D); // W=0, vvvv=1111, L=1 (256-bit), pp=01 (66)
+        self.emit_u8(0x39);
+        self.emit_modrm(0b11, src & 7, dst & 7);
+        self.emit_u8(imm);
+    }
+
+    /// PCMPEQD xmm, xmm (66 0F 76 /r)
+    pub fn pcmpeqd_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0x76, dst, src);
+    }
+
+    /// PCMPGTD xmm, xmm (66 0F 66 /r)
+    pub fn pcmpgtd_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0x66, dst, src);
+    }
+
+    /// PAND xmm, xmm (66 0F DB /r)
+    pub fn pand_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0xDB, dst, src);
+    }
+
+    /// PANDN xmm, xmm (66 0F DF /r) — dst = (~dst) & src
+    pub fn pandn_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0xDF, dst, src);
+    }
+
+    /// POR xmm, xmm (66 0F EB /r)
+    pub fn por_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0xEB, dst, src);
+    }
+
+    /// PXOR xmm, xmm (66 0F EF /r)
+    pub fn pxor_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0xEF, dst, src);
     }
 
     /// ANDPS xmm, xmm (0F 54 /r)
@@ -1121,6 +1253,51 @@ impl X86_64Encoder {
     /// MOVUPS [mem], xmm (0F 11 /r)
     pub fn movups_mem_xmm(&mut self, base: u8, offset: i32, index: Option<(u8, u8)>, src: u8) {
         self.emit_sse_mem_reg(None, 0x11, base, offset, index, src);
+    }
+
+    /// MOVAPS xmm, [mem] (0F 28 /r) — caller MUST prove 16-byte alignment.
+    pub fn movaps_xmm_mem(&mut self, dst: u8, base: u8, offset: i32, index: Option<(u8, u8)>) {
+        self.emit_sse_reg_mem(None, 0x28, dst, base, offset, index);
+    }
+
+    /// MOVAPS [mem], xmm (0F 29 /r) — caller MUST prove 16-byte alignment.
+    pub fn movaps_mem_xmm(&mut self, base: u8, offset: i32, index: Option<(u8, u8)>, src: u8) {
+        self.emit_sse_mem_reg(None, 0x29, base, offset, index, src);
+    }
+
+    /// Emit 3-byte VEX (0F map, W=0, pp=F3h, L=1 for 256-bit YMM) register-memory op.
+    /// Used for `VMOVDQU ymm, [mem]` (0x6F) and `VMOVDQU [mem], ymm` (0x7F).
+    fn emit_vex3_ymm_f3_0f_mem(
+        &mut self,
+        opcode: u8,
+        reg: u8,
+        base: u8,
+        offset: i32,
+        index: Option<(u8, u8)>,
+    ) {
+        let r = if (reg & 8) != 0 { 0u8 } else { 1u8 };
+        let x = match index {
+            Some((idx, _)) if (idx & 8) != 0 => 0u8,
+            _ => 1u8,
+        };
+        let b = if (base & 8) != 0 { 0u8 } else { 1u8 };
+        let byte1 = (r << 7) | (x << 6) | (b << 5) | 0x01; // mmmmm = 00001 (0F)
+        let byte2 = (0x0F << 3) | (1 << 2) | 0x02; // vvvv=1111, W=0, L=1 (256-bit), pp=10 (F3)
+        self.emit_u8(0xC4);
+        self.emit_u8(byte1);
+        self.emit_u8(byte2);
+        self.emit_u8(opcode);
+        self.emit_mem_operand(reg, base, offset, index);
+    }
+
+    /// VMOVDQU ymm, [mem] (VEX.256.F3.0F.WIG 6F /r) — safe for unaligned 256-bit loads.
+    pub fn vmovdqu_ymm_mem(&mut self, dst: u8, base: u8, offset: i32, index: Option<(u8, u8)>) {
+        self.emit_vex3_ymm_f3_0f_mem(0x6F, dst, base, offset, index);
+    }
+
+    /// VMOVDQU [mem], ymm (VEX.256.F3.0F.WIG 7F /r) — safe for unaligned 256-bit stores.
+    pub fn vmovdqu_mem_ymm(&mut self, base: u8, offset: i32, index: Option<(u8, u8)>, src: u8) {
+        self.emit_vex3_ymm_f3_0f_mem(0x7F, src, base, offset, index);
     }
 
     /// SHUFPS xmm, xmm, imm8 (0F C6 /r ib)
@@ -1505,6 +1682,87 @@ mod tests {
         // xorpd xmm0, xmm1 -> 66 0F 57 C1
         enc.xorpd_xmm_xmm(0, 1);
         assert_eq!(enc.buffer, vec![0x66, 0x0F, 0x57, 0xC1]);
+        enc.buffer.clear();
+    }
+
+    #[test]
+    fn test_sse2_paddq_psubq_and_avx2_vex_encodings() {
+        let mut enc = X86_64Encoder::new();
+
+        // paddq xmm0, xmm1 -> 66 0F D4 C1
+        enc.paddq_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0xD4, 0xC1]);
+        enc.buffer.clear();
+
+        // psubq xmm0, xmm1 -> 66 0F FB C1
+        enc.psubq_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0xFB, 0xC1]);
+        enc.buffer.clear();
+
+        // vpaddd ymm0, ymm1, ymm2 -> C4 E1 75 FE C2
+        enc.vpaddd_ymm(0, 1, 2);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x75, 0xFE, 0xC2]);
+        enc.buffer.clear();
+
+        // vpaddq ymm0, ymm1, ymm2 -> C4 E1 75 D4 C2
+        enc.vpaddq_ymm(0, 1, 2);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x75, 0xD4, 0xC2]);
+        enc.buffer.clear();
+
+        // vpxor ymm3, ymm3, ymm3 -> C4 E1 65 EF DB
+        enc.vpxor_ymm(3, 3, 3);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x65, 0xEF, 0xDB]);
+        enc.buffer.clear();
+
+        // vmovdqu ymm0, [rbp-32] -> C4 E1 7E 6F 45 E0
+        enc.vmovdqu_ymm_mem(0, 5, -32, None);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x7E, 0x6F, 0x45, 0xE0]);
+        enc.buffer.clear();
+
+        // vmovdqu [rbp-32], ymm0 -> C4 E1 7E 7F 45 E0
+        enc.vmovdqu_mem_ymm(5, -32, None, 0);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x7E, 0x7F, 0x45, 0xE0]);
+        enc.buffer.clear();
+
+        // movaps xmm0, [rbp-16] -> 0F 28 45 F0
+        enc.movaps_xmm_mem(0, 5, -16, None);
+        assert_eq!(enc.buffer, vec![0x0F, 0x28, 0x45, 0xF0]);
+        enc.buffer.clear();
+
+        // vpmulld ymm0, ymm1, ymm2 -> C4 E2 75 40 C2
+        enc.vpmulld_ymm(0, 1, 2);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE2, 0x75, 0x40, 0xC2]);
+        enc.buffer.clear();
+
+        // pshufd xmm0, xmm1, 0x4E -> 66 0F 70 C1 4E
+        enc.pshufd_xmm_xmm_imm8(0, 1, 0x4E);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0x70, 0xC1, 0x4E]);
+        enc.buffer.clear();
+
+        // vextracti128 xmm0, ymm1, 1 -> C4 E3 7D 39 C8 01
+        enc.vextracti128_xmm_ymm_imm8(0, 1, 1);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE3, 0x7D, 0x39, 0xC8, 0x01]);
+        enc.buffer.clear();
+
+        // pcmpeqd xmm0, xmm1 -> 66 0F 76 C1
+        enc.pcmpeqd_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0x76, 0xC1]);
+        enc.buffer.clear();
+
+        // pcmpgtd xmm0, xmm1 -> 66 0F 66 C1
+        enc.pcmpgtd_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0x66, 0xC1]);
+        enc.buffer.clear();
+
+        // pand/pandn/por xmm0, xmm1
+        enc.pand_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0xDB, 0xC1]);
+        enc.buffer.clear();
+        enc.pandn_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0xDF, 0xC1]);
+        enc.buffer.clear();
+        enc.por_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0xEB, 0xC1]);
         enc.buffer.clear();
     }
 }

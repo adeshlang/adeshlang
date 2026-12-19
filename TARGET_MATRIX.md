@@ -455,3 +455,7 @@ adesh target list
 adesh target info x86_64-pc-windows-msvc
 adesh target info aarch64-apple-darwin
 ```
+
+## Runtime ABI v2 development
+
+The runtime provides a partial v2 contract and handle table. Existing engines continue using legacy paths. See [implementation status](docs/runtime-abi-v2/IMPLEMENTATION_STATUS.md) for verification and pending work.

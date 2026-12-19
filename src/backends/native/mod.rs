@@ -2,6 +2,7 @@
 
 pub mod coroutine;
 pub mod lower;
+pub mod reg_loop_opt;
 pub mod vir_lower;
 
 pub use lower::{

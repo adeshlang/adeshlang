@@ -2,7 +2,7 @@
 //!
 //! Inserts ARC clone and drop operations where needed for shared ownership.
 
-use super::{MirFunction, MirModule, MirStatement, MirType};
+use super::{MirFunction, MirModule, MirOperand, MirRvalue, MirStatement, MirType};
 
 /// ARC insertion pass
 pub struct ArcInsertion;
@@ -37,36 +37,22 @@ impl ArcInsertion {
 
             for stmt in &block.statements {
                 match stmt {
-                    MirStatement::Assign(dest, rvalue) => {
-                        if arc_locals.contains(dest) {
-                            let src_local_opt = match rvalue {
-                                super::MirRvalue::Use(super::MirOperand::Move(place)) => {
-                                    Some(place.local)
-                                }
-                                super::MirRvalue::Use(super::MirOperand::Copy(place)) => {
-                                    Some(place.local)
-                                }
-                                _ => None,
-                            };
-                            if let Some(src_local) = src_local_opt {
-                                if arc_locals.contains(&src_local) {
-                                    new_statements.push(MirStatement::ArcClone(*dest, src_local));
-                                }
-                            }
-                            new_statements.push(stmt.clone());
-                        } else {
-                            new_statements.push(stmt.clone());
+                    MirStatement::Assign(dest, MirRvalue::Use(MirOperand::Copy(place)))
+                        if arc_locals.contains(dest)
+                            && arc_locals.contains(&place.local)
+                            && place.projection.is_empty() =>
+                    {
+                        if *dest != place.local {
+                            // ArcClone defines its destination. A following
+                            // assignment would overwrite that result.
+                            new_statements.push(MirStatement::ArcClone(*dest, place.local));
                         }
                     }
-                    _ => {
-                        new_statements.push(stmt.clone());
+                    MirStatement::Drop(local) if arc_locals.contains(local) => {
+                        new_statements.push(MirStatement::ArcDrop(*local));
                     }
+                    _ => new_statements.push(stmt.clone()),
                 }
-            }
-
-            // Insert ARC drops at end of scope for ARC locals
-            for &local in &arc_locals {
-                new_statements.push(MirStatement::ArcDrop(local));
             }
 
             block.statements = new_statements;

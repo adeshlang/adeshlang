@@ -1,3 +1,7 @@
+# Phase 29 — Ownership and memory safety (in progress)
+
+Phase 29 has debug validation on Windows x86-64, including 933 passing library tests and direct Interpreter, Native JIT and Native AOT execution. Implemented improvements include definite initialization, explicit MIR drop flags and projection propagation, cleanup order, cooperative task cancellation, shared ownership synchronization, fallible allocation and MEM diagnostics. Backend projection-level execution, full aggregate/constructor parity and full certification remain open. Local and cloud development uses debug builds only. See [Phase 29 certification](docs/phase-29/PHASE29_CERTIFICATION.md) and [implementation report](docs/phase-29/PHASE29_IMPLEMENTATION_REPORT.md).
+
 ## Phase 27 (WASM Production Depth) — 2026-12-07
 
 Production-depth follow-on to Phases 24–26: shared-memory encoding (`0x03` limits) under `--features=atomics`; bulk-memory `memory.copy` in WASI `cabi_realloc`/`concat2`; module DCE (stub dead bodies) + tiny leaf inlining; standalone MIR through `adesh-codegen` `OptimizationPipeline` via `-O*`; fail-closed AST auto-vectorization to SIMD128 with scalar remainder; denser async SM frame packing; native Wasmtime HTTP host (`wasi_http_host`) for `env.adesh_http_*` without Node. See `docs/phase-27/PHASE_27_PRODUCTION_DEPTH.md` and `tests/phase27_production_depth_test.rs`.
@@ -2043,3 +2047,7 @@ Real, working subsystems:
 | :--- | :--- | :--- |
 | **Quantum IR & Simulator** | Implemented (library-level) | 15-gate circuit IR, QASM 3.0 export, state-vector simulator (deterministic mock measurement), decomposer, topological routing. No language-level `qubit` construct; no hardware backend. |
 | **GPU / NPU / TPU** | Scaffolding | Metadata + container packaging only; no device ISA generation; MLIR path requires external tools; no kernel-launch runtime. |
+
+## Runtime ABI v2 development
+
+The runtime provides a partial v2 contract and handle table. Existing engines continue using legacy paths. See [implementation status](docs/runtime-abi-v2/IMPLEMENTATION_STATUS.md) for verification and pending work.

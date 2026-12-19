@@ -22,6 +22,21 @@ use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirStmt, HirType};
 use crate::parsing::hir_lower::clean_type_name;
 use std::collections::HashSet;
 
+fn nonnegative_range_count(func: &mut LirFunction, ctx: &mut LowerCtx, count: ValueId) -> ValueId {
+    // Closed-form accumulation must not treat a descending range as a
+    // negative number of iterations.
+    let zero = func.alloc_value();
+    let positive = func.alloc_value();
+    let result = func.alloc_value();
+    func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+    func.push_to_block(ctx.current_block, LirInst::CmpGtI64(positive, count, zero));
+    func.push_to_block(ctx.current_block, LirInst::MulI64(result, count, positive));
+    ctx.value_types.insert(zero, LirType::I64);
+    ctx.value_types.insert(positive, LirType::Bool);
+    ctx.value_types.insert(result, LirType::I64);
+    result
+}
+
 pub(super) fn lower_stmt(
     lir: &mut LirModule,
     func: &mut LirFunction,
@@ -41,9 +56,6 @@ pub(super) fn lower_stmt(
         } => {
             if let Some(hir_type) = ty {
                 record_var_kind(ctx, name, hir_type);
-                if ctx.drop_kinds.contains_key(name) {
-                    track_drop_var(ctx, name);
-                }
             }
             if let Some(init_expr) = init {
                 // Auto-detect and record ARC drop kinds when type annotations are missing
@@ -51,17 +63,14 @@ pub(super) fn lower_stmt(
                     HirExpr::Share(_) => {
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
-                        track_drop_var(ctx, name);
                     }
                     HirExpr::Downgrade(_) => {
                         ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Weak);
-                        track_drop_var(ctx, name);
                     }
                     // `handle.upgrade()` produces a new strong clone — must be dropped at scope exit
                     HirExpr::MethodCall(_, method, _) if method == "upgrade" => {
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
-                        track_drop_var(ctx, name);
                     }
                     HirExpr::ArrayLiteral(_)
                     | HirExpr::DictLiteral(_)
@@ -71,7 +80,6 @@ pub(super) fn lower_stmt(
                     | HirExpr::NewInstance { .. }
                     | HirExpr::TupleLiteral(_) => {
                         ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
-                        track_drop_var(ctx, name);
                     }
                     _ => {}
                 }
@@ -128,6 +136,9 @@ pub(super) fn lower_stmt(
                     LirInst::StoreVar(name.clone(), stored_val),
                 );
                 func.set_var(name.clone(), stored_val);
+                if ctx.drop_kinds.contains_key(name) {
+                    track_drop_var(ctx, name);
+                }
 
                 // Track the variable's type for proper operation selection (e.g., SubF64 vs SubI64)
                 // For boxed cells, remember the payload type (not the cell array).
@@ -185,6 +196,9 @@ pub(super) fn lower_stmt(
                         LirInst::StoreVar(name.clone(), converted_val),
                     );
                     func.set_var(name.clone(), converted_val);
+                    if ctx.drop_kinds.contains_key(name) {
+                        track_drop_var(ctx, name);
+                    }
                     if let Some(value_type) = ctx.value_types.get(&converted_val) {
                         ctx.var_types.insert(name.clone(), *value_type);
                     }
@@ -284,18 +298,55 @@ pub(super) fn lower_stmt(
                 HirExpr::Index(obj, idx) => {
                     let val = lower_expr(lir, func, ctx, value)?;
                     let idx_val = lower_expr(lir, func, ctx, idx)?;
-                    if let HirExpr::LoadVar(name) = obj.as_ref() {
-                        let obj_val = lower_expr(lir, func, ctx, obj)?;
-                        let updated_obj = func.alloc_value();
+                    let mut root = obj.as_ref();
+                    let mut indices = Vec::new();
+                    while let HirExpr::Index(parent, index) = root {
+                        indices.push(index.as_ref());
+                        root = parent.as_ref();
+                    }
+                    let mut obj_val = lower_expr(lir, func, ctx, root)?;
+                    let mut parents = Vec::new();
+                    for index in indices.into_iter().rev() {
+                        let index_val = lower_expr(lir, func, ctx, index)?;
+                        let child = func.alloc_value();
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::CallBuiltin(
-                                updated_obj,
-                                "set_index".to_string(),
-                                vec![obj_val, idx_val, val],
+                                child,
+                                "get_index".to_string(),
+                                vec![obj_val, index_val],
                             ),
                         );
                         insert_exception_check(lir, func, ctx)?;
+                        parents.push((obj_val, index_val));
+                        obj_val = child;
+                    }
+                    let mut updated_obj = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            updated_obj,
+                            "set_index".to_string(),
+                            vec![obj_val, idx_val, val],
+                        ),
+                    );
+                    insert_exception_check(lir, func, ctx)?;
+                    // Index reads return value copies, so rebuild every parent
+                    // with the updated child before rebinding the root.
+                    for (parent, index) in parents.into_iter().rev() {
+                        let updated_parent = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                updated_parent,
+                                "set_index".to_string(),
+                                vec![parent, index, updated_obj],
+                            ),
+                        );
+                        insert_exception_check(lir, func, ctx)?;
+                        updated_obj = updated_parent;
+                    }
+                    if let HirExpr::LoadVar(name) = root {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(name.clone(), updated_obj),
@@ -303,18 +354,6 @@ pub(super) fn lower_stmt(
                         if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
                             func.set_var(name.clone(), updated_obj);
                         }
-                    } else {
-                        let obj_val = lower_expr(lir, func, ctx, obj)?;
-                        let dummy = func.alloc_value();
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                dummy,
-                                "set_index".to_string(),
-                                vec![obj_val, idx_val, val],
-                            ),
-                        );
-                        insert_exception_check(lir, func, ctx)?;
                     }
                 }
                 HirExpr::MemberAccess(obj, field) => {
@@ -367,10 +406,6 @@ pub(super) fn lower_stmt(
         }
 
         HirStmt::Return(expr) => {
-            // Emit ALL defers from ALL active scopes in LIFO order before returning.
-            // This unwinds every enclosing scope's defers (compile-time inlining, zero runtime overhead).
-            emit_all_defers(lir, func, ctx, loc, drop_plan)?;
-
             let skip_var = match expr.as_ref() {
                 Some(HirExpr::LoadVar(name)) => Some(name.as_str()),
                 _ => None,
@@ -379,6 +414,8 @@ pub(super) fn lower_stmt(
                 .as_ref()
                 .map(|e| lower_expr(lir, func, ctx, e))
                 .transpose()?;
+            // Evaluate the return expression while its inputs are still live.
+            emit_all_defers(lir, func, ctx, loc, drop_plan)?;
             emit_drops_for_location_except(func, ctx, drop_plan, loc, skip_var);
             func.push_to_block(ctx.current_block, LirInst::Return(ret_val));
             Ok(())
@@ -407,7 +444,7 @@ pub(super) fn lower_stmt(
             lower_stmt(lir, func, ctx, then_branch, &then_loc, drop_plan)?;
             if !is_block_terminated(func, ctx.current_block) {
                 emit_scope_defers(lir, func, ctx, &then_loc, drop_plan)?;
-                emit_drops_for_location(func, ctx, drop_plan, loc);
+                emit_drops_for_location(func, ctx, drop_plan, &format!("{then_loc}.exit"));
                 func.push_to_block(ctx.current_block, LirInst::Jump(merge_block));
             } else {
                 // Block terminated (e.g. by break/return) — pop the scope to keep stack balanced
@@ -422,7 +459,7 @@ pub(super) fn lower_stmt(
                 lower_stmt(lir, func, ctx, else_stmt, &else_loc, drop_plan)?;
                 if !is_block_terminated(func, ctx.current_block) {
                     emit_scope_defers(lir, func, ctx, &else_loc, drop_plan)?;
-                    emit_drops_for_location(func, ctx, drop_plan, loc);
+                    emit_drops_for_location(func, ctx, drop_plan, &format!("{else_loc}.exit"));
                 } else {
                     pop_defer_scope(ctx);
                 }
@@ -632,6 +669,8 @@ pub(super) fn lower_stmt(
                                                     count_val = inc_val;
                                                 }
 
+                                                let count_val =
+                                                    nonnegative_range_count(func, ctx, count_val);
                                                 let scale_val = if lit_num == 1 {
                                                     count_val
                                                 } else {
@@ -792,6 +831,9 @@ pub(super) fn lower_stmt(
                                                     ctx.value_types.insert(inc_n, LirType::I64);
                                                     n_val = inc_n;
                                                 }
+
+                                                let n_val =
+                                                    nonnegative_range_count(func, ctx, n_val);
 
                                                 // 2 * start
                                                 let two_val = func.alloc_value();
@@ -1342,7 +1384,9 @@ pub(super) fn lower_stmt(
             ctx.catch_block = prev_catch;
 
             // After try block (if no throw), jump to after block
-            func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
+            if !is_block_terminated(func, ctx.current_block) {
+                func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
+            }
 
             // Catch block
             ctx.current_block = catch_block_id;
@@ -1366,7 +1410,9 @@ pub(super) fn lower_stmt(
 
             let catch_loc = format!("{loc}.catch");
             lower_stmt(lir, func, ctx, catch_block, &catch_loc, drop_plan)?;
-            func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
+            if !is_block_terminated(func, ctx.current_block) {
+                func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
+            }
 
             // Continue after try-catch
             ctx.current_block = after_block;
@@ -1632,9 +1678,7 @@ pub(super) fn lower_stmt(
             // If inside a for-in loop over an array/range, set the loop index
             // variable to the jump target and jump to the condition block to
             // re-evaluate (mirrors interpreter: i = n; then check i < len).
-            if let (Some(idx_var), Some(cond_block)) =
-                (&ctx.loop_idx_var, ctx.loop_cond_block)
-            {
+            if let (Some(idx_var), Some(cond_block)) = (&ctx.loop_idx_var, ctx.loop_cond_block) {
                 func.push_to_block(
                     ctx.current_block,
                     LirInst::StoreVar(idx_var.clone(), target_val),

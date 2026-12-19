@@ -375,14 +375,10 @@ impl BuiltinEnv for Interpreter {
                 // Execute user-defined executor within interpreter with proper closure
                 let fn_env = self.acquire_scope(Some(u.closure));
                 if u.params.len() >= 1 {
-                    self.envs[fn_env]
-                        .values
-                        .insert(u.params[0].0.clone(), resolve_fn.clone());
+                    self.envs[fn_env].insert_value(u.params[0].0.clone(), resolve_fn.clone());
                 }
                 if u.params.len() >= 2 {
-                    self.envs[fn_env]
-                        .values
-                        .insert(u.params[1].0.clone(), reject_fn.clone());
+                    self.envs[fn_env].insert_value(u.params[1].0.clone(), reject_fn.clone());
                 }
                 let mut executor_error: Option<String> = None;
                 for s in u.body.iter() {
@@ -771,14 +767,38 @@ fn apply_accumulated_op_preserving_type(
     }
 
     match orig {
-        Some(Value::U8(x)) => Value::U8(int_op!(x, u8)),
-        Some(Value::U16(x)) => Value::U16(int_op!(x, u16)),
-        Some(Value::U32(x)) => Value::U32(int_op!(x, u32)),
+        Some(Value::U8(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            u8::try_from(res).map(Value::U8).unwrap_or(Value::I64(res))
+        }
+        Some(Value::U16(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            u16::try_from(res).map(Value::U16).unwrap_or(Value::I64(res))
+        }
+        Some(Value::U32(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            u32::try_from(res).map(Value::U32).unwrap_or(Value::I64(res))
+        }
         Some(Value::U64(x)) => Value::U64(int_op!(x, u64)),
         Some(Value::U128(x)) => Value::U128(int_op!(x, u128)),
-        Some(Value::I8(x)) => Value::I8(int_op!(x, i8)),
-        Some(Value::I16(x)) => Value::I16(int_op!(x, i16)),
-        Some(Value::I32(x)) => Value::I32(int_op!(x, i32)),
+        Some(Value::I8(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            i8::try_from(res).map(Value::I8).unwrap_or(Value::I64(res))
+        }
+        Some(Value::I16(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            i16::try_from(res).map(Value::I16).unwrap_or(Value::I64(res))
+        }
+        Some(Value::I32(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            i32::try_from(res).map(Value::I32).unwrap_or(Value::I64(res))
+        }
         Some(Value::I64(x)) => Value::I64(int_op!(x, i64)),
         Some(Value::I128(x)) => Value::I128(int_op!(x, i128)),
         Some(Value::F32(x)) => {
@@ -898,95 +918,81 @@ fn eval_accumulator_preserving_type(
 ) -> Value {
     match orig {
         Some(Value::U8(x)) => {
-            let mut cur = *x;
             if let Some(lit) = step {
                 let n = match lit {
-                    Value::U8(v) => *v,
-                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as u8,
+                    Value::U8(v) => *v as i64,
+                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
                 };
-                let iters = (limit - start).max(0) as u64;
+                let iters = (limit - start).max(0);
                 let res = match op {
-                    TokenKind::Plus => (*x as u64).wrapping_add(iters.wrapping_mul(n as u64)) as u8,
-                    TokenKind::Minus => {
-                        (*x as u64).wrapping_sub(iters.wrapping_mul(n as u64)) as u8
-                    }
-                    _ => *x,
+                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
+                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
+                    _ => *x as i64,
                 };
-                Value::U8(res)
+                u8::try_from(res).map(Value::U8).unwrap_or(Value::I64(res))
             } else {
+                let mut cur = *x as i64;
                 for c in start..limit {
                     cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as u8),
-                        TokenKind::Minus => cur.wrapping_sub(c as u8),
-                        TokenKind::Star => cur.wrapping_mul(c as u8),
+                        TokenKind::Plus => cur.wrapping_add(c),
+                        TokenKind::Minus => cur.wrapping_sub(c),
+                        TokenKind::Star => cur.wrapping_mul(c),
                         _ => cur,
                     };
                 }
-                Value::U8(cur)
+                u8::try_from(cur).map(Value::U8).unwrap_or(Value::I64(cur))
             }
         }
         Some(Value::U16(x)) => {
-            let mut cur = *x;
             if let Some(lit) = step {
                 let n = match lit {
-                    Value::U16(v) => *v,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as u16
-                    }
+                    Value::U16(v) => *v as i64,
+                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
                 };
-                let iters = (limit - start).max(0) as u64;
+                let iters = (limit - start).max(0);
                 let res = match op {
-                    TokenKind::Plus => {
-                        (*x as u64).wrapping_add(iters.wrapping_mul(n as u64)) as u16
-                    }
-                    TokenKind::Minus => {
-                        (*x as u64).wrapping_sub(iters.wrapping_mul(n as u64)) as u16
-                    }
-                    _ => *x,
+                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
+                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
+                    _ => *x as i64,
                 };
-                Value::U16(res)
+                u16::try_from(res).map(Value::U16).unwrap_or(Value::I64(res))
             } else {
+                let mut cur = *x as i64;
                 for c in start..limit {
                     cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as u16),
-                        TokenKind::Minus => cur.wrapping_sub(c as u16),
-                        TokenKind::Star => cur.wrapping_mul(c as u16),
+                        TokenKind::Plus => cur.wrapping_add(c),
+                        TokenKind::Minus => cur.wrapping_sub(c),
+                        TokenKind::Star => cur.wrapping_mul(c),
                         _ => cur,
                     };
                 }
-                Value::U16(cur)
+                u16::try_from(cur).map(Value::U16).unwrap_or(Value::I64(cur))
             }
         }
         Some(Value::U32(x)) => {
-            let mut cur = *x;
             if let Some(lit) = step {
                 let n = match lit {
-                    Value::U32(v) => *v,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as u32
-                    }
+                    Value::U32(v) => *v as i64,
+                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
                 };
-                let iters = (limit - start).max(0) as u64;
+                let iters = (limit - start).max(0);
                 let res = match op {
-                    TokenKind::Plus => {
-                        (*x as u64).wrapping_add(iters.wrapping_mul(n as u64)) as u32
-                    }
-                    TokenKind::Minus => {
-                        (*x as u64).wrapping_sub(iters.wrapping_mul(n as u64)) as u32
-                    }
-                    _ => *x,
+                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
+                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
+                    _ => *x as i64,
                 };
-                Value::U32(res)
+                u32::try_from(res).map(Value::U32).unwrap_or(Value::I64(res))
             } else {
+                let mut cur = *x as i64;
                 for c in start..limit {
                     cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as u32),
-                        TokenKind::Minus => cur.wrapping_sub(c as u32),
-                        TokenKind::Star => cur.wrapping_mul(c as u32),
+                        TokenKind::Plus => cur.wrapping_add(c),
+                        TokenKind::Minus => cur.wrapping_sub(c),
+                        TokenKind::Star => cur.wrapping_mul(c),
                         _ => cur,
                     };
                 }
-                Value::U32(cur)
+                u32::try_from(cur).map(Value::U32).unwrap_or(Value::I64(cur))
             }
         }
         Some(Value::U64(x)) => {
@@ -1259,7 +1265,7 @@ impl Interpreter {
         match obj {
             Ref(inner, _) => self.get_prop((*inner).clone(), key),
             Share(sr) => {
-                let inner_val = unsafe { &(*sr.ptr).value };
+                let inner_val = &sr.snapshot();
                 self.get_prop(inner_val.clone(), key)
             }
             Object(m) => {
@@ -2355,7 +2361,12 @@ impl Interpreter {
     ) -> Result<(), String> {
         use crate::parsing::ast::Value::*;
         match obj {
-            Share(sr) => unsafe { self.set_prop(&mut (*sr.ptr).value, key, val, env) },
+            Share(sr) => {
+                let mut payload = sr.snapshot();
+                self.set_prop(&mut payload, key, val, env)?;
+                sr.replace(payload);
+                Ok(())
+            }
             Object(marc) => {
                 if let Some(Value::Str(struct_name)) = marc.get("__struct") {
                     let mut struct_def: Option<crate::parsing::ast::UserStruct> = None;
@@ -3655,7 +3666,11 @@ impl Interpreter {
                 Value::BigInt(_) => "bigint",
                 Value::Char(_) => "char",
                 Value::Str(_) => "string",
-                Value::Array(_) => "array",
+                Value::Array(values) => {
+                    return Ok(Value::Str(
+                        crate::parsing::ast::DynamicArray::inferred_type_name(values),
+                    ));
+                }
                 Value::RawArray(elem_type, _) => {
                     return Ok(Value::Str(format!("[{};raw]", elem_type)));
                 }
@@ -4257,7 +4272,8 @@ impl Interpreter {
             Ok(Value::Str(msg))
         });
 
-        // Unsafe heap allocation: alloc(size: number) -> u64 pointer (elem_size=1 by default)
+        // Unsafe heap allocation: alloc(size) is raw byte allocation;
+        // alloc<T>(count) is element-count based and uses T's recorded width.
         self.define_builtin("alloc", |_ctx, args| {
             if args.len() != 1 {
                 return Err(err("alloc(size)"));
@@ -4289,14 +4305,23 @@ impl Interpreter {
                 }
                 _ => return Err(err("alloc expects numeric size")),
             };
-            let ptr = crate::backends::unsafe_heap::alloc_typed(size_u, 1)
+            let elem_size = GENERIC_TYPE_CONTEXT.with(|ctx| {
+                ctx.borrow()
+                    .first()
+                    .map(|name| crate::backends::unsafe_heap::elem_size_of(name))
+                    .unwrap_or(1)
+            });
+            let total_size = size_u.checked_mul(elem_size).ok_or_else(|| {
+                err("alloc size overflow: element count multiplied by element width")
+            })?;
+            let ptr = crate::backends::unsafe_heap::alloc_typed(total_size, elem_size)
                 .map_err(|e| format!("allocation failed: {}", e))?;
             Ok(Value::U64(ptr))
         });
         // Alias for unary syntax parser emits: `alloc x` -> "__alloc"
         self.define_builtin("__alloc", |_ctx, args| {
-            if args.len() != 1 {
-                return Err("alloc expects alloc(size)".to_string());
+            if args.len() != 1 && args.len() != 2 {
+                return Err("alloc expects alloc(size) or alloc<T>(count)".to_string());
             }
             if !in_unsafe_context() {
                 return Err("alloc requires unsafe { ... } block".to_string());
@@ -4325,7 +4350,20 @@ impl Interpreter {
                 }
                 _ => return Err("alloc expects numeric size".to_string()),
             };
-            let ptr = crate::backends::unsafe_heap::alloc_typed(size_u, 1)
+            let elem_size = if let Some(Value::Str(type_name)) = args.get(1) {
+                crate::backends::unsafe_heap::elem_size_of(type_name)
+            } else {
+                GENERIC_TYPE_CONTEXT.with(|ctx| {
+                    ctx.borrow()
+                        .first()
+                        .map(|name| crate::backends::unsafe_heap::elem_size_of(name))
+                        .unwrap_or(1)
+                })
+            };
+            let total_size = size_u.checked_mul(elem_size).ok_or_else(|| {
+                "alloc size overflow: element count multiplied by element width".to_string()
+            })?;
+            let ptr = crate::backends::unsafe_heap::alloc_typed(total_size, elem_size)
                 .map_err(|e| format!("allocation failed: {}", e))?;
             Ok(Value::U64(ptr))
         });
@@ -5748,12 +5786,13 @@ impl Interpreter {
                                             layout: None,
                                             raw: None,
                                         };
-                                        interp.envs[fn_env]
-                                            .values
-                                            .insert("this".into(), Value::Instance(this_inst));
+                                        interp.envs[fn_env].insert_value(
+                                            "this".into(),
+                                            Value::Instance(this_inst),
+                                        );
                                         // bind function name for recursion if present
                                         if !fun.name.is_empty() && fun.name != "<anon>" {
-                                            interp.envs[fn_env].values.insert(
+                                            interp.envs[fn_env].insert_value(
                                                 fun.name.clone(),
                                                 Value::UserFunction(fun.clone()),
                                             );
@@ -5774,12 +5813,12 @@ impl Interpreter {
                                         let mut loader =
                                             ModuleLoader::new(std::path::Path::new("."));
                                         let fn_env = push_env(&mut interp.envs, Some(fun.closure));
-                                        interp.envs[fn_env].values.insert(
+                                        interp.envs[fn_env].insert_value(
                                             "this".into(),
                                             Value::Instance((*inst).clone()),
                                         );
                                         if !fun.name.is_empty() && fun.name != "<anon>" {
-                                            interp.envs[fn_env].values.insert(
+                                            interp.envs[fn_env].insert_value(
                                                 fun.name.clone(),
                                                 Value::UserFunction(fun.clone()),
                                             );
@@ -6225,6 +6264,76 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Attempt to run a compiled pure-integer loop directly on a dense register
+    /// array, falling back cleanly if any variable is missing or non-integer.
+    fn try_run_compiled_int_loop(
+        &mut self,
+        env: usize,
+        compiled: &crate::execution::runtime_core::fast_int_loop::CompiledIntLoop,
+    ) -> bool {
+        use crate::execution::runtime_core::fast_int_loop::{
+            value_to_exact_i128, value_to_exact_i64, wrap_like, wrap_like_i128,
+        };
+        let n = compiled.var_names.len();
+        let mut templates: Vec<Value> = Vec::with_capacity(n);
+        let mut needs_i128 = false;
+        let mut regs_i128: Vec<i128> = Vec::with_capacity(n);
+
+        for (i, name) in compiled.var_names.iter().enumerate() {
+            if let Some(val) = self.get_fast(env, name) {
+                if matches!(val, Value::I128(_) | Value::U128(_)) {
+                    needs_i128 = true;
+                }
+                let Some(iv) = value_to_exact_i128(&val) else {
+                    return false;
+                };
+                if value_to_exact_i64(&val).is_none() {
+                    needs_i128 = true;
+                }
+                regs_i128.push(iv);
+                templates.push(val);
+            } else if compiled.is_loop_local[i] {
+                regs_i128.push(0);
+                templates.push(Value::Number(0.0));
+            } else {
+                return false;
+            }
+        }
+
+        if needs_i128 {
+            if compiled.execute_i128(&mut regs_i128).is_none() {
+                return false;
+            }
+            for (i, name) in compiled.var_names.iter().enumerate() {
+                if !compiled.written[i] {
+                    continue;
+                }
+                if let Some(wrapped) = wrap_like_i128(&templates[i], regs_i128[i]) {
+                    if !self.assign(env, name, wrapped.clone()) {
+                        self.envs[env].insert_value(name.clone(), wrapped);
+                    }
+                }
+            }
+            return true;
+        }
+
+        let mut regs_i64: Vec<i64> = regs_i128.iter().map(|&v| v as i64).collect();
+        if compiled.execute(&mut regs_i64).is_none() {
+            return false;
+        }
+        for (i, name) in compiled.var_names.iter().enumerate() {
+            if !compiled.written[i] {
+                continue;
+            }
+            if let Some(wrapped) = wrap_like(&templates[i], regs_i64[i]) {
+                if !self.assign(env, name, wrapped.clone()) {
+                    self.envs[env].insert_value(name.clone(), wrapped);
+                }
+            }
+        }
+        true
+    }
+
     pub(crate) fn exec_stmt(
         &mut self,
         s: &Stmt,
@@ -6405,7 +6514,7 @@ impl Interpreter {
             StmtKind::ShareDeclaration(decl, _is_export) => {
                 let val = self.eval_expr(&decl.expr, env, loader)?;
                 let shared_val = Value::Share(crate::memory::arc::allocate_share(val));
-                self.envs[env].values.insert(decl.name.clone(), shared_val);
+                self.envs[env].insert_value(decl.name.clone(), shared_val);
                 Ok(Flow::Next)
             }
             StmtKind::StrongDeclaration(decl, _is_export) => {
@@ -6414,7 +6523,7 @@ impl Interpreter {
                     Value::Share(sr) => {
                         let new_sr = sr.clone();
                         let shared_val = Value::Share(new_sr);
-                        self.envs[env].values.insert(decl.name.clone(), shared_val);
+                        self.envs[env].insert_value(decl.name.clone(), shared_val);
                         Ok(Flow::Next)
                     }
                     _ => Err(RunErr::Msg(err(
@@ -6428,13 +6537,11 @@ impl Interpreter {
                     Value::Share(sr) => {
                         let weak_val =
                             Value::Weak(crate::memory::arc::create_weak_from_strong(&sr));
-                        self.envs[env].values.insert(decl.name.clone(), weak_val);
+                        self.envs[env].insert_value(decl.name.clone(), weak_val);
                         Ok(Flow::Next)
                     }
                     Value::Weak(wr) => {
-                        self.envs[env]
-                            .values
-                            .insert(decl.name.clone(), Value::Weak(wr));
+                        self.envs[env].insert_value(decl.name.clone(), Value::Weak(wr));
                         Ok(Flow::Next)
                     }
                     _ => Err(RunErr::Msg(err(
@@ -6945,6 +7052,15 @@ impl Interpreter {
                 }
             }
             StmtKind::While { cond, body } => {
+                if let Some(compiled) =
+                    crate::execution::runtime_core::fast_int_loop::CompiledIntLoop::compile_while(
+                        cond, body,
+                    )
+                {
+                    if self.try_run_compiled_int_loop(env, &compiled) {
+                        return Ok(Flow::Next);
+                    }
+                }
                 loop {
                     if !self
                         .eval_expr(cond, env, loader)
@@ -7069,9 +7185,10 @@ impl Interpreter {
                                                         target_name,
                                                         final_val.clone(),
                                                     ) {
-                                                        self.envs[env]
-                                                            .values
-                                                            .insert(target_name.clone(), final_val);
+                                                        self.envs[env].insert_value(
+                                                            target_name.clone(),
+                                                            final_val,
+                                                        );
                                                     }
                                                     return Ok(Flow::Next);
                                                 }
@@ -7089,9 +7206,10 @@ impl Interpreter {
                                                 );
                                                 if !self.assign(env, target_name, final_val.clone())
                                                 {
-                                                    self.envs[env]
-                                                        .values
-                                                        .insert(target_name.clone(), final_val);
+                                                    self.envs[env].insert_value(
+                                                        target_name.clone(),
+                                                        final_val,
+                                                    );
                                                 }
                                                 return Ok(Flow::Next);
                                             }
@@ -7164,7 +7282,7 @@ impl Interpreter {
                                                                     target_name,
                                                                     final_val.clone(),
                                                                 ) {
-                                                                    self.envs[env].values.insert(
+                                                                    self.envs[env].insert_value(
                                                                         target_name.clone(),
                                                                         final_val,
                                                                     );
@@ -7195,9 +7313,10 @@ impl Interpreter {
                                                         target_name,
                                                         cur_val.clone(),
                                                     ) {
-                                                        self.envs[env]
-                                                            .values
-                                                            .insert(target_name.clone(), cur_val);
+                                                        self.envs[env].insert_value(
+                                                            target_name.clone(),
+                                                            cur_val,
+                                                        );
                                                     }
                                                 }
                                                 return Ok(Flow::Next);
@@ -7262,11 +7381,11 @@ impl Interpreter {
                                                             } else {
                                                                 x_val
                                                             };
-                                                            self.envs[env].values.insert(
+                                                            self.envs[env].insert_value(
                                                                 x_name.clone(),
                                                                 Value::Number(final_x),
                                                             );
-                                                            self.envs[env].values.insert(
+                                                            self.envs[env].insert_value(
                                                                 y_name.clone(),
                                                                 Value::Number(final_y),
                                                             );
@@ -7283,11 +7402,20 @@ impl Interpreter {
                         }
                     }
 
+                    // FAST PATH: Compiled register-based integer loop (no AST walk / HashMap lookups)
+                    if let Some(compiled) =
+                        crate::execution::runtime_core::fast_int_loop::CompiledIntLoop::compile_for_range(
+                            name, start_num, limit, body,
+                        )
+                    {
+                        if self.try_run_compiled_int_loop(env, &compiled) {
+                            return Ok(Flow::Next);
+                        }
+                    }
+
                     // Slower path: native integer iteration but still exec_stmt
                     // Still MUCH faster than creating array
-                    self.envs[env]
-                        .values
-                        .insert(name.clone(), Value::Number(start_num as f64));
+                    self.envs[env].insert_value(name.clone(), Value::Number(start_num as f64));
                     let mut current = start_num;
                     while current < limit {
                         if let Some(slot) = self.envs[env].values.get_mut(name) {
@@ -7312,7 +7440,7 @@ impl Interpreter {
                     it = (*inner).clone();
                 }
                 if let Value::Array(xs) = it {
-                    self.envs[env].values.insert(name.clone(), Value::Null);
+                    self.envs[env].insert_value(name.clone(), Value::Null);
                     let mut i: usize = 0;
                     while i < xs.len() {
                         let v = xs[i].clone();
@@ -7343,7 +7471,7 @@ impl Interpreter {
                     }
                     Ok(Flow::Next)
                 } else if let Value::RawArray(_, xs) = it {
-                    self.envs[env].values.insert(name.clone(), Value::Null);
+                    self.envs[env].insert_value(name.clone(), Value::Null);
                     let mut i: usize = 0;
                     while i < xs.len() {
                         let v = xs[i].clone();
@@ -7374,7 +7502,7 @@ impl Interpreter {
                     }
                     Ok(Flow::Next)
                 } else if let Value::DynArray(da) = it {
-                    self.envs[env].values.insert(name.clone(), Value::Null);
+                    self.envs[env].insert_value(name.clone(), Value::Null);
                     let mut i: usize = 0;
                     while i < da.data.len() {
                         let v = da.data[i].clone();
@@ -7405,7 +7533,7 @@ impl Interpreter {
                     }
                     Ok(Flow::Next)
                 } else if let Value::Str(s) = it {
-                    self.envs[env].values.insert(name.clone(), Value::Null);
+                    self.envs[env].insert_value(name.clone(), Value::Null);
                     let mut i: usize = 0;
                     let chars: Vec<Value> = s.chars().map(Value::Char).collect();
                     while i < chars.len() {
@@ -7437,7 +7565,7 @@ impl Interpreter {
                     }
                     Ok(Flow::Next)
                 } else if let Value::Set(st) = it {
-                    self.envs[env].values.insert(name.clone(), Value::Null);
+                    self.envs[env].insert_value(name.clone(), Value::Null);
                     let mut i: usize = 0;
                     while i < st.len() {
                         let v = st[i].clone();
@@ -7615,14 +7743,13 @@ impl Interpreter {
                                         let run_env =
                                             push_env(&mut interp2.envs, Some(closure_env));
                                         interp2.envs[run_env]
-                                            .values
-                                            .insert("call".to_string(), call_obj);
+                                            .insert_value("call".to_string(), call_obj);
+                                        interp2.envs[run_env].insert_value(
+                                            "target".to_string(),
+                                            target_clone.clone(),
+                                        );
                                         interp2.envs[run_env]
-                                            .values
-                                            .insert("target".to_string(), target_clone.clone());
-                                        interp2.envs[run_env]
-                                            .values
-                                            .insert("meta".to_string(), meta_clone.clone());
+                                            .insert_value("meta".to_string(), meta_clone.clone());
 
                                         let mut loader =
                                             ModuleLoader::new(std::path::Path::new("."));
@@ -7696,7 +7823,7 @@ impl Interpreter {
                                 let factory_env = push_env(&mut interp.envs, Some(capture_env));
                                 for (i, param) in params_clone.iter().enumerate() {
                                     let val = args.get(i).cloned().unwrap_or(Value::Null);
-                                    interp.envs[factory_env].values.insert(param.0.clone(), val);
+                                    interp.envs[factory_env].insert_value(param.0.clone(), val);
                                 }
 
                                 let runtime_body_inner = runtime_body_clone.clone();
@@ -7770,15 +7897,15 @@ impl Interpreter {
                                                 let run_env =
                                                     push_env(&mut interp3.envs, Some(closure_env));
                                                 interp3.envs[run_env]
-                                                    .values
-                                                    .insert("call".to_string(), call_obj);
-                                                interp3.envs[run_env].values.insert(
+                                                    .insert_value("call".to_string(), call_obj);
+                                                interp3.envs[run_env].insert_value(
                                                     "target".to_string(),
                                                     target_clone.clone(),
                                                 );
-                                                interp3.envs[run_env]
-                                                    .values
-                                                    .insert("meta".to_string(), meta_clone.clone());
+                                                interp3.envs[run_env].insert_value(
+                                                    "meta".to_string(),
+                                                    meta_clone.clone(),
+                                                );
 
                                                 let mut loader =
                                                     ModuleLoader::new(std::path::Path::new("."));
@@ -11186,8 +11313,10 @@ impl Interpreter {
         match &expr.kind {
             ExprKind::Variable(var_name) => {
                 if let Some(Value::Share(sr)) = self.get_fast(env, var_name) {
-                    unsafe {
-                        (*sr.ptr).value = value;
+                    // A property update may write back the same shared owner.
+                    // Its payload was already updated by set_prop.
+                    if !matches!(&value, Value::Share(other) if sr.ptr_eq(other)) {
+                        sr.replace(value);
                     }
                     return Ok(());
                 }
@@ -11276,11 +11405,9 @@ impl Interpreter {
                     _ => Ok(v.clone()),
                 }
             }
-            ExprKind::Variable(name) => {
-                statement_helpers::get_checked(&self.envs, env, name)
-                    .map_err(|()| err_with_span(format!("use of moved value '{}'", name), &e.span))?
-                    .ok_or_else(|| err_with_span(format!("Undefined '{}'", name), &e.span))
-            }
+            ExprKind::Variable(name) => statement_helpers::get_checked(&self.envs, env, name)
+                .map_err(|()| err_with_span(format!("use of moved value '{}'", name), &e.span))?
+                .ok_or_else(|| err_with_span(format!("Undefined '{}'", name), &e.span)),
             ExprKind::Assign(name, rhs) => match &rhs.kind {
                 ExprKind::Variable(src) => {
                     let src_val = self
@@ -11444,7 +11571,11 @@ impl Interpreter {
                             Value::BigInt(_) => "bigint",
                             Value::Char(_) => "char",
                             Value::Str(_) => "string",
-                            Value::Array(_) => "array",
+                            Value::Array(values) => {
+                                return Ok(Value::Str(
+                                    crate::parsing::ast::DynamicArray::inferred_type_name(values),
+                                ));
+                            }
                             Value::RawArray(elem_type, _) => {
                                 return Ok(Value::Str(format!("[{};raw]", elem_type)));
                             }
@@ -11533,6 +11664,16 @@ impl Interpreter {
             ExprKind::Binary(l, op, r) => {
                 let lv = self.eval_expr(l, env, loader)?;
                 let rv = self.eval_expr(r, env, loader)?;
+                if matches!(op, TokenKind::StrictEqual | TokenKind::StrictNotEqual) {
+                    let equal = crate::execution::runtime_core::ops::strict_equals_operands(
+                        &self.envs, env, l, r, &lv, &rv,
+                    );
+                    return Ok(Value::Bool(if matches!(op, TokenKind::StrictNotEqual) {
+                        !equal
+                    } else {
+                        equal
+                    }));
+                }
 
                 // Complex arithmetic accepts real numeric operands as values
                 // with a zero imaginary component.
@@ -11730,6 +11871,8 @@ impl Interpreter {
                             Ok(Value::Bool(equals(&lv, &rv)))
                         }
                         TokenKind::BangEqual => Ok(Value::Bool(!equals(&lv, &rv))),
+                        TokenKind::StrictEqual => Ok(Value::Bool(strict_equals(&lv, &rv))),
+                        TokenKind::StrictNotEqual => Ok(Value::Bool(!strict_equals(&lv, &rv))),
                         TokenKind::In => {
                             let check_in = |val: &Value, container: &Value| -> bool {
                                 match container {
@@ -12670,14 +12813,10 @@ impl Interpreter {
                         let mut curr = Some(env);
                         while let Some(e_id) = curr {
                             if self.envs[e_id].values.contains_key("self") {
-                                self.envs[e_id]
-                                    .values
-                                    .insert("self".into(), updated.clone());
+                                self.envs[e_id].insert_value("self".into(), updated.clone());
                             }
                             if self.envs[e_id].values.contains_key("this") {
-                                self.envs[e_id]
-                                    .values
-                                    .insert("this".into(), updated.clone());
+                                self.envs[e_id].insert_value("this".into(), updated.clone());
                             }
                             curr = self.envs[e_id].enclosing;
                         }
@@ -15358,7 +15497,16 @@ impl Interpreter {
                     av.push(self.eval_expr(a, env, loader)?);
                 }
                 match cal {
-                    Value::Function(NativeFn(f)) => (f)(self, av),
+                    Value::Function(NativeFn(f)) => {
+                        GENERIC_TYPE_CONTEXT.with(|ctx| {
+                            *ctx.borrow_mut() = _type_args.clone();
+                        });
+                        let result = (f)(self, av);
+                        GENERIC_TYPE_CONTEXT.with(|ctx| {
+                            ctx.borrow_mut().clear();
+                        });
+                        result
+                    }
                     Value::UserFunction(u) => call_user(
                         u.clone(),
                         av,
@@ -17455,13 +17603,11 @@ impl Interpreter {
             let fn_env = push_env(&mut interp.envs, Some(fun.closure));
             // Bind 'this' if provided
             if let Some(this_val) = &this_opt {
-                interp.envs[fn_env]
-                    .values
-                    .insert("this".into(), this_val.clone());
+                interp.envs[fn_env].insert_value("this".into(), this_val.clone());
                 // If class has parent, expose super as in call_user_with_this
                 if let Value::Instance(inst) = this_val {
                     if let Some(parent_box) = inst.class.parent.clone() {
-                        interp.envs[fn_env].values.insert(
+                        interp.envs[fn_env].insert_value(
                             "super".into(),
                             Value::Super(parent_box, Box::new(inst.clone())),
                         );
@@ -17494,9 +17640,7 @@ impl Interpreter {
                     layout: None,
                     raw: None,
                 };
-                interp.envs[fn_env]
-                    .values
-                    .insert("this".into(), Value::Instance(this_inst));
+                interp.envs[fn_env].insert_value("this".into(), Value::Instance(this_inst));
             }
             // Bind parameters with defaults and runtime type checks
             for (i, param) in fun.params.iter().enumerate() {
@@ -17554,7 +17698,7 @@ impl Interpreter {
                     );
                     return;
                 }
-                interp.envs[fn_env].values.insert(name.clone(), val);
+                interp.envs[fn_env].insert_value(name.clone(), val);
                 interp.envs[fn_env]
                     .type_ann
                     .insert(name.clone(), typ.clone());
@@ -17562,8 +17706,7 @@ impl Interpreter {
             // Bind name for recursion
             if !fun.name.is_empty() && fun.name != "<anon>" {
                 interp.envs[fn_env]
-                    .values
-                    .insert(fun.name.clone(), Value::UserFunction(fun.clone()));
+                    .insert_value(fun.name.clone(), Value::UserFunction(fun.clone()));
             }
             // Execute body
             let module_id = current_module.clone().unwrap_or("<async>".into());
@@ -17790,7 +17933,7 @@ impl Interpreter {
                             fmt(&rest_val)
                         )));
                     }
-                    self.envs[fn_env].values.insert(rest_name.clone(), rest_val);
+                    self.envs[fn_env].insert_value(rest_name.clone(), rest_val);
                     self.envs[fn_env]
                         .type_ann
                         .insert(rest_name.clone(), typ.clone());
@@ -17831,7 +17974,7 @@ impl Interpreter {
                     // Bind each pattern variable to its corresponding element
                     for (j, pname) in pattern_names.iter().enumerate() {
                         let elem_val = elements.get(j).cloned().unwrap_or(Value::Null);
-                        self.envs[fn_env].values.insert(pname.clone(), elem_val);
+                        self.envs[fn_env].insert_value(pname.clone(), elem_val);
                     }
                 } else {
                     let mut val = if let Some(v) = arg_iter.next() {
@@ -17879,7 +18022,7 @@ impl Interpreter {
                             fmt(&val)
                         )));
                     }
-                    self.envs[fn_env].values.insert(name.clone(), val);
+                    self.envs[fn_env].insert_value(name.clone(), val);
                     self.envs[fn_env].type_ann.insert(name.clone(), typ.clone());
                 }
             }
@@ -17889,18 +18032,14 @@ impl Interpreter {
             if !u.name.is_empty() && u.name != "<anon>" {
                 let has_outer = self.get_with_env(closure_env, &u.name).is_some();
                 if !has_outer {
-                    self.envs[fn_env]
-                        .values
-                        .insert(u.name.clone(), Value::UserFunction(u.clone()));
+                    self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
                 }
             }
 
             // Bind 'this' and 'self' to null/dummy for standalone function calls
             let dummy_this = Value::Null;
-            self.envs[fn_env]
-                .values
-                .insert("this".into(), dummy_this.clone());
-            self.envs[fn_env].values.insert("self".into(), dummy_this);
+            self.envs[fn_env].insert_value("this".into(), dummy_this.clone());
+            self.envs[fn_env].insert_value("self".into(), dummy_this);
 
             // Execute function body
             let mut loader = ModuleLoader::new(std::path::Path::new("."));
@@ -18078,7 +18217,7 @@ impl Interpreter {
                             fmt(&rest_val)
                         )));
                     }
-                    self.envs[fn_env].values.insert(rest_name.clone(), rest_val);
+                    self.envs[fn_env].insert_value(rest_name.clone(), rest_val);
                     self.envs[fn_env]
                         .type_ann
                         .insert(rest_name.clone(), typ.clone());
@@ -18113,7 +18252,7 @@ impl Interpreter {
 
                     for (j, pname) in pattern_names.iter().enumerate() {
                         let elem_val = elements.get(j).cloned().unwrap_or(Value::Null);
-                        self.envs[fn_env].values.insert(pname.clone(), elem_val);
+                        self.envs[fn_env].insert_value(pname.clone(), elem_val);
                     }
                 } else {
                     let mut val = if let Some(v) = arg_iter.next() {
@@ -18161,7 +18300,7 @@ impl Interpreter {
                             fmt(&val)
                         )));
                     }
-                    self.envs[fn_env].values.insert(name.clone(), val);
+                    self.envs[fn_env].insert_value(name.clone(), val);
                     self.envs[fn_env].type_ann.insert(name.clone(), typ.clone());
                 }
             }
@@ -18169,24 +18308,18 @@ impl Interpreter {
             if !u.name.is_empty() && u.name != "<anon>" {
                 let has_outer = self.get_with_env(closure_env, &u.name).is_some();
                 if !has_outer {
-                    self.envs[fn_env]
-                        .values
-                        .insert(u.name.clone(), Value::UserFunction(u.clone()));
+                    self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
                 }
             }
 
             // Bind `this` and `self`
-            self.envs[fn_env]
-                .values
-                .insert("this".into(), this_val.clone());
-            self.envs[fn_env]
-                .values
-                .insert("self".into(), this_val.clone());
+            self.envs[fn_env].insert_value("this".into(), this_val.clone());
+            self.envs[fn_env].insert_value("self".into(), this_val.clone());
 
             // Bind `super` if class has parent
             if let Value::Instance(ref inst) = this_val {
                 if let Some(parent_box) = inst.class.parent.clone() {
-                    self.envs[fn_env].values.insert(
+                    self.envs[fn_env].insert_value(
                         "super".into(),
                         Value::Super(parent_box, Box::new(inst.clone())),
                     );
@@ -18196,8 +18329,7 @@ impl Interpreter {
             // Bind class context
             if let Some(ref cc) = class_context {
                 self.envs[fn_env]
-                    .values
-                    .insert("__class_context__".to_string(), Value::Str(cc.clone()));
+                    .insert_value("__class_context__".to_string(), Value::Str(cc.clone()));
             }
 
             // Execute function body
@@ -18321,19 +18453,15 @@ impl Interpreter {
             layout: None,
             raw: None,
         };
-        self.envs[fn_env]
-            .values
-            .insert("this".into(), Value::Instance(this_inst));
+        self.envs[fn_env].insert_value("this".into(), Value::Instance(this_inst));
         // Bind function name for recursion
         if !fun.name.is_empty() && fun.name != "<anon>" {
-            self.envs[fn_env]
-                .values
-                .insert(fun.name.clone(), Value::UserFunction(fun.clone()));
+            self.envs[fn_env].insert_value(fun.name.clone(), Value::UserFunction(fun.clone()));
         }
         // Bind parameters (no defaults here; timeout callbacks typically have none)
         for (i, p) in fun.params.iter().enumerate() {
             let val = args.get(i).cloned().unwrap_or(Value::Null);
-            self.envs[fn_env].values.insert(p.0.clone(), val);
+            self.envs[fn_env].insert_value(p.0.clone(), val);
             self.envs[fn_env].type_ann.insert(p.0.clone(), p.2.clone());
         }
         // Execute body
@@ -18836,7 +18964,7 @@ pub(crate) fn call_user_with_this(
     // (This is critical because u.closure index points to original context, not this Exec)
     if let Some(ref captured) = u.captured {
         for (k, v) in captured {
-            exec.envs[global].values.insert(k.clone(), v.clone());
+            exec.envs[global].insert_value(k.clone(), v.clone());
         }
     }
     // Function env encloses the global
@@ -18844,9 +18972,7 @@ pub(crate) fn call_user_with_this(
     exec.current = fn_env;
 
     // Store class context as special variable for visibility checking
-    exec.envs[fn_env]
-        .values
-        .insert("__class_context__".to_string(), Value::Str(class_context));
+    exec.envs[fn_env].insert_value("__class_context__".to_string(), Value::Str(class_context));
 
     // Captured variables are now in global, accessible via the enclosing chain
     // via the parent chain to reflect runtime changes to captured variables.
@@ -18874,7 +19000,7 @@ pub(crate) fn call_user_with_this(
                     fmt(&rest_val)
                 )));
             }
-            exec.envs[fn_env].values.insert(rest_name.clone(), rest_val);
+            exec.envs[fn_env].insert_value(rest_name.clone(), rest_val);
             exec.envs[fn_env]
                 .type_ann
                 .insert(rest_name.clone(), typ.clone());
@@ -18922,7 +19048,7 @@ pub(crate) fn call_user_with_this(
                     fmt(&val)
                 )));
             }
-            exec.envs[fn_env].values.insert(name.clone(), val);
+            exec.envs[fn_env].insert_value(name.clone(), val);
             exec.envs[fn_env].type_ann.insert(name.clone(), typ.clone());
             i += 1;
         }
@@ -18932,17 +19058,15 @@ pub(crate) fn call_user_with_this(
     // we can return it if the function didn't touch `this`.
     let original_this = this_inst.clone();
     let this_val = Value::Instance(this_inst);
-    exec.envs[fn_env]
-        .values
-        .insert("this".into(), this_val.clone());
-    exec.envs[fn_env].values.insert("self".into(), this_val);
+    exec.envs[fn_env].insert_value("this".into(), this_val.clone());
+    exec.envs[fn_env].insert_value("self".into(), this_val);
 
     // If the instance's class has a parent, expose `super` in the function
     // environment so method bodies can call `super.method(...)` to dispatch
     // to the parent class's implementation bound to the same instance.
     if let Some(parent_box) = original_this.class.parent.clone() {
         // Use the original_this clone as the instance to bind to `super`.
-        exec.envs[fn_env].values.insert(
+        exec.envs[fn_env].insert_value(
             "super".into(),
             Value::Super(parent_box, Box::new(original_this.clone())),
         );
@@ -18952,9 +19076,7 @@ pub(crate) fn call_user_with_this(
 
     // ✅ Bind function name for recursion
     if !u.name.is_empty() && u.name != "<anon>" {
-        exec.envs[fn_env]
-            .values
-            .insert(u.name.clone(), Value::UserFunction(u.clone()));
+        exec.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
     }
 
     // ✅ Execute the function body and propagate returned value correctly
@@ -19042,7 +19164,7 @@ pub(crate) fn call_user_with_this_value(
     }
     if let Some(ref captured) = u.captured {
         for (k, v) in captured {
-            exec.envs[global].values.insert(k.clone(), v.clone());
+            exec.envs[global].insert_value(k.clone(), v.clone());
         }
     }
     let fn_env = push_env(&mut exec.envs, Some(global));
@@ -19063,7 +19185,7 @@ pub(crate) fn call_user_with_this_value(
                     fmt(&rest_val)
                 )));
             }
-            exec.envs[fn_env].values.insert(rest_name.clone(), rest_val);
+            exec.envs[fn_env].insert_value(rest_name.clone(), rest_val);
             exec.envs[fn_env]
                 .type_ann
                 .insert(rest_name.clone(), typ.clone());
@@ -19106,22 +19228,18 @@ pub(crate) fn call_user_with_this_value(
                     fmt(&val)
                 )));
             }
-            exec.envs[fn_env].values.insert(name.clone(), val);
+            exec.envs[fn_env].insert_value(name.clone(), val);
             exec.envs[fn_env].type_ann.insert(name.clone(), typ.clone());
             i += 1;
         }
     }
 
     let original_this = this_val.clone();
-    exec.envs[fn_env]
-        .values
-        .insert("this".into(), this_val.clone());
-    exec.envs[fn_env].values.insert("self".into(), this_val);
+    exec.envs[fn_env].insert_value("this".into(), this_val.clone());
+    exec.envs[fn_env].insert_value("self".into(), this_val);
 
     if !u.name.is_empty() && u.name != "<anon>" {
-        exec.envs[fn_env]
-            .values
-            .insert(u.name.clone(), Value::UserFunction(u.clone()));
+        exec.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
     }
 
     let flow = exec.exec_block(&u.body)?;
@@ -19260,7 +19378,7 @@ impl ExecLegacy {
                         }
                     }
 
-                    self.envs[self.current].values.insert(name.clone(), val);
+                    self.envs[self.current].insert_value(name.clone(), val);
                     self.envs[self.current]
                         .consts
                         .insert(name.clone(), *is_const || *is_readonly);
@@ -19299,7 +19417,7 @@ impl ExecLegacy {
 
                     let val = obj_map.get(key).cloned().unwrap_or(Value::Null);
 
-                    self.envs[self.current].values.insert(var_name.clone(), val);
+                    self.envs[self.current].insert_value(var_name.clone(), val);
                     self.envs[self.current]
                         .consts
                         .insert(var_name.clone(), *is_const || *is_readonly);
@@ -19312,9 +19430,7 @@ impl ExecLegacy {
             StmtKind::ShareDeclaration(decl, _is_export) => {
                 let val = self.eval_expr(&decl.expr)?;
                 let shared_val = Value::Share(crate::memory::arc::allocate_share(val));
-                self.envs[self.current]
-                    .values
-                    .insert(decl.name.clone(), shared_val);
+                self.envs[self.current].insert_value(decl.name.clone(), shared_val);
                 Ok(ExecFlow::Next)
             }
             StmtKind::StrongDeclaration(decl, _is_export) => {
@@ -19323,9 +19439,7 @@ impl ExecLegacy {
                     Value::Share(sr) => {
                         let new_sr = sr.clone();
                         let shared_val = Value::Share(new_sr);
-                        self.envs[self.current]
-                            .values
-                            .insert(decl.name.clone(), shared_val);
+                        self.envs[self.current].insert_value(decl.name.clone(), shared_val);
                         Ok(ExecFlow::Next)
                     }
                     _ => Err(err(
@@ -19339,15 +19453,11 @@ impl ExecLegacy {
                     Value::Share(sr) => {
                         let weak_val =
                             Value::Weak(crate::memory::arc::create_weak_from_strong(&sr));
-                        self.envs[self.current]
-                            .values
-                            .insert(decl.name.clone(), weak_val);
+                        self.envs[self.current].insert_value(decl.name.clone(), weak_val);
                         Ok(ExecFlow::Next)
                     }
                     Value::Weak(wr) => {
-                        self.envs[self.current]
-                            .values
-                            .insert(decl.name.clone(), Value::Weak(wr));
+                        self.envs[self.current].insert_value(decl.name.clone(), Value::Weak(wr));
                         Ok(ExecFlow::Next)
                     }
                     _ => Err(err(
@@ -19482,7 +19592,7 @@ impl ExecLegacy {
                 if type_ann.is_none() {
                     val = infer_numeric_type(val);
                 }
-                self.envs[self.current].values.insert(name.clone(), val);
+                self.envs[self.current].insert_value(name.clone(), val);
                 self.envs[self.current]
                     .consts
                     .insert(name.clone(), *is_const || *is_readonly);
@@ -19505,9 +19615,7 @@ impl ExecLegacy {
                     no_extend: crate::parsing::ast::has_no_extend_attr(&e.decorators),
                 };
                 let v = Value::Enum(ue);
-                self.envs[self.current]
-                    .values
-                    .insert(e.name.clone(), v.clone());
+                self.envs[self.current].insert_value(e.name.clone(), v.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(e.name.clone(), None);
@@ -19568,9 +19676,7 @@ impl ExecLegacy {
                     defining_class: None,
                     is_unsafe: f.is_unsafe,
                 });
-                self.envs[self.current]
-                    .values
-                    .insert(f.name.clone(), fun.clone());
+                self.envs[self.current].insert_value(f.name.clone(), fun.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(f.name.clone(), None);
@@ -19600,9 +19706,7 @@ impl ExecLegacy {
                     defining_class: None,
                     is_unsafe: f.is_unsafe,
                 });
-                self.envs[self.current]
-                    .values
-                    .insert(f.name.clone(), fun.clone());
+                self.envs[self.current].insert_value(f.name.clone(), fun.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(f.name.clone(), None);
@@ -19833,9 +19937,7 @@ impl ExecLegacy {
                     field_types,
                     field_initializers,
                 });
-                self.envs[self.current]
-                    .values
-                    .insert(c.name.clone(), class.clone());
+                self.envs[self.current].insert_value(c.name.clone(), class.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(c.name.clone(), None);
@@ -19938,9 +20040,7 @@ impl ExecLegacy {
                     getters,
                     setters,
                 });
-                self.envs[self.current]
-                    .values
-                    .insert(c.name.clone(), class.clone());
+                self.envs[self.current].insert_value(c.name.clone(), class.clone());
                 self.envs[self.current]
                     .type_ann
                     .insert(c.name.clone(), None);
@@ -20016,8 +20116,7 @@ impl ExecLegacy {
                                                                     final_val.clone(),
                                                                 ) {
                                                                     self.envs[self.current]
-                                                                        .values
-                                                                        .insert(
+                                                                        .insert_value(
                                                                             target_name.clone(),
                                                                             final_val,
                                                                         );
@@ -20043,8 +20142,7 @@ impl ExecLegacy {
                                                                 final_val.clone(),
                                                             ) {
                                                                 self.envs[self.current]
-                                                                    .values
-                                                                    .insert(
+                                                                    .insert_value(
                                                                         target_name.clone(),
                                                                         final_val,
                                                                     );
@@ -20067,7 +20165,7 @@ impl ExecLegacy {
                 }
                 if let Value::Array(xs) = it {
                     for v in xs {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -20079,7 +20177,7 @@ impl ExecLegacy {
                     Ok(ExecFlow::Next)
                 } else if let Value::RawArray(_, xs) = it {
                     for v in xs {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -20091,7 +20189,7 @@ impl ExecLegacy {
                     Ok(ExecFlow::Next)
                 } else if let Value::DynArray(da) = it {
                     for v in da.data {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -20103,9 +20201,7 @@ impl ExecLegacy {
                     Ok(ExecFlow::Next)
                 } else if let Value::Str(s) = it {
                     for ch in s.chars() {
-                        self.envs[self.current]
-                            .values
-                            .insert(name.clone(), Value::Char(ch));
+                        self.envs[self.current].insert_value(name.clone(), Value::Char(ch));
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -20117,7 +20213,7 @@ impl ExecLegacy {
                     Ok(ExecFlow::Next)
                 } else if let Value::Set(st) = it {
                     for v in st {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -20129,7 +20225,7 @@ impl ExecLegacy {
                     Ok(ExecFlow::Next)
                 } else if let Value::Tuple(ts) = it {
                     for v in ts {
-                        self.envs[self.current].values.insert(name.clone(), v);
+                        self.envs[self.current].insert_value(name.clone(), v);
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -20141,9 +20237,7 @@ impl ExecLegacy {
                     Ok(ExecFlow::Next)
                 } else if let Value::Object(map) = it {
                     for k in map.keys() {
-                        self.envs[self.current]
-                            .values
-                            .insert(name.clone(), Value::Str(k.clone()));
+                        self.envs[self.current].insert_value(name.clone(), Value::Str(k.clone()));
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {}
                             ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
@@ -20156,9 +20250,7 @@ impl ExecLegacy {
                 } else if let Value::LazyRange(s, e, step) = it {
                     let mut cur = s;
                     while if step > 0.0 { cur < e } else { cur > e } {
-                        self.envs[self.current]
-                            .values
-                            .insert(name.clone(), Value::Number(cur));
+                        self.envs[self.current].insert_value(name.clone(), Value::Number(cur));
                         match self.exec_stmt(body)? {
                             ExecFlow::Next => {
                                 cur += step;
@@ -21131,17 +21223,24 @@ impl ExecLegacy {
                         )?;
                         // update current function 'this' and 'self'
                         self.envs[self.current]
-                            .values
-                            .insert("this".into(), Value::Instance(updated.clone()));
+                            .insert_value("this".into(), Value::Instance(updated.clone()));
                         self.envs[self.current]
-                            .values
-                            .insert("self".into(), Value::Instance(updated));
+                            .insert_value("self".into(), Value::Instance(updated));
                         return Ok(Value::Null);
                     }
                     return Ok(Value::Null);
                 }
                 match cal {
-                    Value::Function(NativeFn(f)) => (f)(self, av),
+                    Value::Function(NativeFn(f)) => {
+                        GENERIC_TYPE_CONTEXT.with(|ctx| {
+                            *ctx.borrow_mut() = _type_args.clone();
+                        });
+                        let result = (f)(self, av);
+                        GENERIC_TYPE_CONTEXT.with(|ctx| {
+                            ctx.borrow_mut().clear();
+                        });
+                        result
+                    }
                     Value::UserFunction(u) => call_user(
                         u.clone(),
                         av,
@@ -22455,7 +22554,7 @@ impl ExecLegacy {
                 } else {
                     v = infer_numeric_type(v);
                 }
-                self.envs[id].values.insert(name.into(), v.clone());
+                self.envs[id].insert_value(name.into(), v.clone());
                 eprintln!(
                     "[debug exec] assign env={} name='{}' value={}",
                     id,
@@ -22480,9 +22579,7 @@ impl ExecLegacy {
         match pat {
             Pattern::Literal(lv) => equals(lv, v),
             Pattern::Variable(name) => {
-                self.envs[self.current]
-                    .values
-                    .insert(name.clone(), v.clone());
+                self.envs[self.current].insert_value(name.clone(), v.clone());
                 true
             }
             Pattern::Wildcard => true,
@@ -22545,7 +22642,7 @@ impl ExecLegacy {
         // Insert captured env values before parameter binding
         if let Some(captured) = &u.captured {
             for (k, v) in captured {
-                self.envs[fn_env].values.insert(k.clone(), v.clone());
+                self.envs[fn_env].insert_value(k.clone(), v.clone());
             }
         }
 
@@ -22569,7 +22666,7 @@ impl ExecLegacy {
                         fmt(&rest_val)
                     )));
                 }
-                self.envs[fn_env].values.insert(rest_name.clone(), rest_val);
+                self.envs[fn_env].insert_value(rest_name.clone(), rest_val);
                 self.envs[fn_env]
                     .type_ann
                     .insert(rest_name.clone(), typ.clone());
@@ -22595,7 +22692,7 @@ impl ExecLegacy {
                         fmt(&val)
                     )));
                 }
-                self.envs[fn_env].values.insert(name.clone(), val);
+                self.envs[fn_env].insert_value(name.clone(), val);
                 self.envs[fn_env].type_ann.insert(name.clone(), typ.clone());
                 i += 1;
             }
@@ -22603,9 +22700,7 @@ impl ExecLegacy {
 
         // Bind function name for recursion
         if !u.name.is_empty() && u.name != "<anon>" {
-            self.envs[fn_env]
-                .values
-                .insert(u.name.clone(), Value::UserFunction(u.clone()));
+            self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
         }
 
         // Execute function body
@@ -22839,7 +22934,7 @@ mod rt_tests {
             pure_fn_cache: rustc_hash::FxHashMap::default(),
         };
         let g = push_env(&mut ex.envs, None);
-        ex.envs[g].values.insert(
+        ex.envs[g].insert_value(
             "print".into(),
             Value::Function(NativeFn(std::sync::Arc::new(
                 move |_env: &mut dyn BuiltinEnv, _args: Vec<Value>| Ok(Value::Null),
@@ -22874,7 +22969,7 @@ mod rt_tests {
             pure_fn_cache: rustc_hash::FxHashMap::default(),
         };
         let g = push_env(&mut ex.envs, None);
-        ex.envs[g].values.insert(
+        ex.envs[g].insert_value(
             "print".into(),
             Value::Function(NativeFn(std::sync::Arc::new(
                 move |_env: &mut dyn BuiltinEnv, _args: Vec<Value>| Ok(Value::Null),
@@ -22961,22 +23056,16 @@ impl BuiltinEnv for ExecLegacy {
                         let mut loader = ModuleLoader::new(std::path::Path::new("."));
                         let fn_env = push_env(&mut interp.envs, Some(u.closure));
                         // Bind resolve and reject as local variables in the executor's environment
-                        interp.envs[fn_env]
-                            .values
-                            .insert("resolve".into(), resolve_fn.clone());
-                        interp.envs[fn_env]
-                            .values
-                            .insert("reject".into(), reject_fn.clone());
+                        interp.envs[fn_env].insert_value("resolve".into(), resolve_fn.clone());
+                        interp.envs[fn_env].insert_value("reject".into(), reject_fn.clone());
                         // Bind parameters (executor receives resolve, reject as args)
                         if u.params.len() >= 1 {
                             interp.envs[fn_env]
-                                .values
-                                .insert(u.params[0].0.clone(), resolve_fn.clone());
+                                .insert_value(u.params[0].0.clone(), resolve_fn.clone());
                         }
                         if u.params.len() >= 2 {
                             interp.envs[fn_env]
-                                .values
-                                .insert(u.params[1].0.clone(), reject_fn.clone());
+                                .insert_value(u.params[1].0.clone(), reject_fn.clone());
                         }
                         // Execute executor body. If the executor throws, reject the
                         // promise with that error and clear `pending_throw` so it is
@@ -23010,23 +23099,16 @@ impl BuiltinEnv for ExecLegacy {
                         let mut loader = ModuleLoader::new(std::path::Path::new("."));
                         let fn_env = push_env(&mut interp.envs, Some(u.closure));
                         interp.envs[fn_env]
-                            .values
-                            .insert("this".into(), Value::Instance((*inst).clone()));
-                        interp.envs[fn_env]
-                            .values
-                            .insert("resolve".into(), resolve_fn.clone());
-                        interp.envs[fn_env]
-                            .values
-                            .insert("reject".into(), reject_fn.clone());
+                            .insert_value("this".into(), Value::Instance((*inst).clone()));
+                        interp.envs[fn_env].insert_value("resolve".into(), resolve_fn.clone());
+                        interp.envs[fn_env].insert_value("reject".into(), reject_fn.clone());
                         if u.params.len() >= 1 {
                             interp.envs[fn_env]
-                                .values
-                                .insert(u.params[0].0.clone(), resolve_fn.clone());
+                                .insert_value(u.params[0].0.clone(), resolve_fn.clone());
                         }
                         if u.params.len() >= 2 {
                             interp.envs[fn_env]
-                                .values
-                                .insert(u.params[1].0.clone(), reject_fn.clone());
+                                .insert_value(u.params[1].0.clone(), reject_fn.clone());
                         }
                         // Execute executor body. If the executor throws, reject the
                         // promise with that error and clear `pending_throw` so it is

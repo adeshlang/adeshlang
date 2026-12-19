@@ -14,51 +14,53 @@ pub struct PoolAllocator {
 
 impl PoolAllocator {
     pub fn new(chunk_size: usize, capacity: usize) -> Self {
+        Self::try_new(chunk_size, capacity).unwrap_or_else(|| Self {
+            chunk_size: 16,
+            capacity: 0,
+            buffer: null_mut(),
+            free_list: Vec::new(),
+            free_slots: Vec::new(),
+        })
+    }
+
+    /// Construct a pool without aborting on invalid size or metadata allocation failure.
+    pub fn try_new(chunk_size: usize, capacity: usize) -> Option<Self> {
         let requested_chunk_size = chunk_size.max(std::mem::size_of::<usize>());
-        // Keep every chunk aligned to the allocator's 16-byte base alignment.
-        let chunk_size = requested_chunk_size
-            .checked_add(15)
-            .map(|size| size & !15)
-            .unwrap_or(usize::MAX);
-        // Audit fix: `capacity == 0` used to ask the allocator for a
-        // zero-size layout, which is undefined behavior for `alloc`; the
-        // old `Layout::unwrap()`s could also panic on overflow. An empty
-        // pool now simply has no buffer and no free entries.
-        let total_bytes = chunk_size.saturating_mul(capacity);
-        let (buffer, cap) = if total_bytes == 0 {
-            (null_mut(), 0)
+        let chunk_size = requested_chunk_size.checked_add(15)? & !15;
+        let total_bytes = chunk_size.checked_mul(capacity)?;
+        let layout = Layout::from_size_align(total_bytes, 16).ok()?;
+        // Reserve metadata first, so failure cannot leak a raw allocation.
+        let mut free_list = Vec::new();
+        free_list.try_reserve_exact(capacity).ok()?;
+        let mut free_slots = Vec::new();
+        free_slots.try_reserve_exact(capacity).ok()?;
+        free_slots.resize(capacity, true);
+        let buffer = if capacity == 0 {
+            null_mut()
         } else {
-            match Layout::from_size_align(total_bytes, 16) {
-                Ok(layout) => {
-                    // SAFETY: layout was just validated.
-                    let ptr = unsafe { std::alloc::alloc(layout) };
-                    if ptr.is_null() {
-                        (null_mut(), 0)
-                    } else {
-                        (ptr, capacity)
-                    }
-                }
-                Err(_) => (null_mut(), 0),
+            let ptr = unsafe { std::alloc::alloc(layout) };
+            if ptr.is_null() {
+                return None;
             }
+            ptr
         };
 
-        let mut free_list = Vec::with_capacity(cap);
         if !buffer.is_null() {
-            for i in 0..cap {
-                // SAFETY: i < cap, so the offset stays inside the buffer.
+            for i in 0..capacity {
+                // SAFETY: i < capacity, so the offset stays inside the buffer.
                 unsafe {
                     free_list.push(buffer.add(i * chunk_size));
                 }
             }
         }
 
-        Self {
+        Some(Self {
             chunk_size,
-            capacity: cap,
+            capacity,
             buffer,
             free_list,
-            free_slots: vec![true; cap],
-        }
+            free_slots,
+        })
     }
 
     pub fn alloc(&mut self) -> *mut u8 {
@@ -193,5 +195,13 @@ mod tests {
         let b = pool.alloc();
         assert_eq!(a as usize % 16, 0);
         assert_eq!(b as usize % 16, 0);
+    }
+
+    #[test]
+    fn pool_reports_layout_overflow_without_allocating() {
+        assert!(PoolAllocator::try_new(usize::MAX, 1).is_none());
+        assert!(PoolAllocator::try_new(16, usize::MAX).is_none());
+        assert!(PoolAllocator::try_new(16, 0).is_some());
+        assert!(PoolAllocator::new(usize::MAX, 1).alloc().is_null());
     }
 }

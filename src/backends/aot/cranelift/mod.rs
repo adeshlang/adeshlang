@@ -53,6 +53,8 @@ pub enum AotValueType {
     Tuple(Vec<AotValueType>),
     // Handle to a runtime value (for JIT bridge)
     Handle,
+    // Handle to an arbitrary-precision BigInt runtime value
+    BigInt,
 }
 
 // Manual implementation of Clone to handle Box in Array

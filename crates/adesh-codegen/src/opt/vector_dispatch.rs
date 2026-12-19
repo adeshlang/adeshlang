@@ -80,6 +80,7 @@ impl SimdDispatcher {
                 has_avx2: true,
                 has_avx512: false,
                 has_neon: false,
+                has_rvv: false,
             },
             SimdArchitecture::ArmNeon => CpuFeatures {
                 has_sse2: false,
@@ -88,6 +89,7 @@ impl SimdDispatcher {
                 has_avx2: false,
                 has_avx512: false,
                 has_neon: true,
+                has_rvv: false,
             },
             _ => CpuFeatures::default(),
         };

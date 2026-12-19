@@ -10,6 +10,9 @@
 9. type_keyword
 10. syntax
 11. structures
-
+12. stdlib(folder only)
+13. ranges
+14. print
+15. operators
 
  

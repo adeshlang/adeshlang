@@ -160,10 +160,7 @@ pub fn sizeof_value(value: &Value) -> usize {
         Value::BoundNative(_, _) => 16,
         Value::Error(_) => 50,
         Value::DynArray(da) => da.total_bytes(),
-        Value::Share(strong_ref) => unsafe {
-            let obj = &*strong_ref.ptr;
-            16 + sizeof_value(&obj.value)
-        },
+        Value::Share(strong_ref) => 16 + sizeof_value(&strong_ref.snapshot()),
         Value::Weak(_) => 8,
         Value::LazyRange(..) => 24,
     }

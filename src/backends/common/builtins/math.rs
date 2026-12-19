@@ -59,24 +59,36 @@ pub(crate) fn runtime_int_div(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
-/// Minimum of two values
+/// Minimum of one or more values
 pub(crate) fn runtime_min(args: &[RuntimeValue]) -> RuntimeValue {
-    if args.len() < 2 {
-        return args.first().cloned().unwrap_or(RuntimeValue::Null);
+    if args.is_empty() {
+        return RuntimeValue::Null;
     }
-    let a = args[0].as_float().unwrap_or(f64::MAX);
-    let b = args[1].as_float().unwrap_or(f64::MAX);
-    RuntimeValue::Float(a.min(b))
+    if args.len() == 1 {
+        return args[0].clone();
+    }
+    let mut best = args[0].as_float().unwrap_or(f64::MAX);
+    for arg in &args[1..] {
+        let v = arg.as_float().unwrap_or(f64::MAX);
+        best = best.min(v);
+    }
+    RuntimeValue::Float(best)
 }
 
-/// Maximum of two values
+/// Maximum of one or more values
 pub(crate) fn runtime_max(args: &[RuntimeValue]) -> RuntimeValue {
-    if args.len() < 2 {
-        return args.first().cloned().unwrap_or(RuntimeValue::Null);
+    if args.is_empty() {
+        return RuntimeValue::Null;
     }
-    let a = args[0].as_float().unwrap_or(f64::MIN);
-    let b = args[1].as_float().unwrap_or(f64::MIN);
-    RuntimeValue::Float(a.max(b))
+    if args.len() == 1 {
+        return args[0].clone();
+    }
+    let mut best = args[0].as_float().unwrap_or(f64::MIN);
+    for arg in &args[1..] {
+        let v = arg.as_float().unwrap_or(f64::MIN);
+        best = best.max(v);
+    }
+    RuntimeValue::Float(best)
 }
 
 /// Floor function

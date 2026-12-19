@@ -69,6 +69,33 @@ impl Exec {
     ) -> Result<Value, String> {
         let lv = self.eval_expr(l)?;
         let rv = self.eval_expr(r)?;
+        match op {
+            TokenKind::StrictEqual => {
+                return Ok(Value::Bool(
+                    crate::execution::runtime_core::ops::strict_equals_operands(
+                        &self.envs,
+                        self.current,
+                        l,
+                        r,
+                        &lv,
+                        &rv,
+                    ),
+                ));
+            }
+            TokenKind::StrictNotEqual => {
+                return Ok(Value::Bool(
+                    !crate::execution::runtime_core::ops::strict_equals_operands(
+                        &self.envs,
+                        self.current,
+                        l,
+                        r,
+                        &lv,
+                        &rv,
+                    ),
+                ));
+            }
+            _ => {}
+        }
         if let Some(op) = crate::runtime::abi::bitwise::BitOp::from_token(*op) {
             return crate::runtime::abi::bitwise::binary(op, &lv, &rv);
         }

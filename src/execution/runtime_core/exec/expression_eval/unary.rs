@@ -84,7 +84,11 @@ impl Exec {
                     Value::BigInt(_) => "bigint",
                     Value::Char(_) => "char",
                     Value::Str(_) => "string",
-                    Value::Array(_) => "array",
+                    Value::Array(values) => {
+                        return Ok(Value::Str(
+                            crate::parsing::ast::DynamicArray::inferred_type_name(values),
+                        ));
+                    }
                     Value::RawArray(elem_type, _) => {
                         return Ok(Value::Str(format!("[{};raw]", elem_type)));
                     }

@@ -363,6 +363,7 @@ fn instruction_name(inst: &MachineInstruction) -> &'static str {
         MachineInstruction::VectorMax { .. } => "VectorMax",
         MachineInstruction::VectorCmp { .. } => "VectorCmp",
         MachineInstruction::VectorBlend { .. } => "VectorBlend",
+        MachineInstruction::VectorSelect { .. } => "VectorSelect",
         MachineInstruction::VectorShiftLeft { .. } => "VectorShiftLeft",
         MachineInstruction::VectorShiftRight { .. } => "VectorShiftRight",
         MachineInstruction::AtomicLoad { .. } => "AtomicLoad",
@@ -480,6 +481,7 @@ fn collect_instruction_registers(inst: &MachineInstruction, out: &mut Vec<u8>) {
         | MachineInstruction::VectorMax { dst, src, .. }
         | MachineInstruction::VectorCmp { dst, src, .. }
         | MachineInstruction::VectorBlend { dst, src, .. }
+        | MachineInstruction::VectorSelect { dst, src, .. }
         | MachineInstruction::VectorShiftLeft { dst, src, .. }
         | MachineInstruction::VectorShiftRight { dst, src, .. }
         | MachineInstruction::AtomicLoad { dst, src, .. }
@@ -1040,6 +1042,7 @@ fn rewrite_win64_frame_operands(func: &mut MachineFunction, pushed_gpr_bytes: i3
                 | MachineInstruction::VectorMax { dst, src, .. }
                 | MachineInstruction::VectorCmp { dst, src, .. }
                 | MachineInstruction::VectorBlend { dst, src, .. }
+                | MachineInstruction::VectorSelect { dst, src, .. }
                 | MachineInstruction::VectorShiftLeft { dst, src, .. }
                 | MachineInstruction::VectorShiftRight { dst, src, .. }
                 | MachineInstruction::AtomicLoad { dst, src, .. }
@@ -2011,6 +2014,8 @@ impl FunctionEncoding {
                 self.enc.movss_xmm_mem(dst - 16, base, offset, index);
             } else if size == 16 {
                 self.enc.movups_xmm_mem(dst - 16, base, offset, index);
+            } else if size == 32 {
+                self.enc.vmovdqu_ymm_mem(dst - 16, base, offset, index);
             } else {
                 self.enc.movsd_xmm_mem(dst - 16, base, offset, index);
             }
@@ -2031,6 +2036,8 @@ impl FunctionEncoding {
                 self.enc.movss_mem_xmm(base, offset, index, src - 16);
             } else if size == 16 {
                 self.enc.movups_mem_xmm(base, offset, index, src - 16);
+            } else if size == 32 {
+                self.enc.vmovdqu_mem_ymm(base, offset, index, src - 16);
             } else {
                 self.enc.movsd_mem_xmm(base, offset, index, src - 16);
             }
@@ -2728,6 +2735,14 @@ impl FunctionEncoding {
                     } else {
                         self.enc.addps_xmm_xmm(d_xmm, s_xmm);
                     }
+                } else if vec_type.element_type == crate::opt::VectorElementType::I64 {
+                    if vec_type.total_bits() == 256 {
+                        self.enc.vpaddq_ymm(d_xmm, d_xmm, s_xmm);
+                    } else {
+                        self.enc.paddq_xmm_xmm(d_xmm, s_xmm);
+                    }
+                } else if vec_type.total_bits() == 256 {
+                    self.enc.vpaddd_ymm(d_xmm, d_xmm, s_xmm);
                 } else {
                     self.enc.paddd_xmm_xmm(d_xmm, s_xmm);
                 }
@@ -2745,6 +2760,14 @@ impl FunctionEncoding {
                     } else {
                         self.enc.subps_xmm_xmm(d_xmm, s_xmm);
                     }
+                } else if vec_type.element_type == crate::opt::VectorElementType::I64 {
+                    if vec_type.total_bits() == 256 {
+                        self.enc.vpsubq_ymm(d_xmm, d_xmm, s_xmm);
+                    } else {
+                        self.enc.psubq_xmm_xmm(d_xmm, s_xmm);
+                    }
+                } else if vec_type.total_bits() == 256 {
+                    self.enc.vpsubd_ymm(d_xmm, d_xmm, s_xmm);
                 } else {
                     self.enc.psubd_xmm_xmm(d_xmm, s_xmm);
                 }
@@ -2762,6 +2785,8 @@ impl FunctionEncoding {
                     } else {
                         self.enc.mulps_xmm_xmm(d_xmm, s_xmm);
                     }
+                } else if vec_type.total_bits() == 256 {
+                    self.enc.vpmulld_ymm(d_xmm, d_xmm, s_xmm);
                 } else {
                     self.enc.pmulld_xmm_xmm(d_xmm, s_xmm);
                 }
@@ -2779,51 +2804,87 @@ impl FunctionEncoding {
                     self.enc.divps_xmm_xmm(d_xmm, s_xmm);
                 }
             }
-            MachineInstruction::VectorAnd { dst, src, .. } => {
+            MachineInstruction::VectorAnd { dst, src, vec_type } => {
                 let d_xmm = phys_reg(dst)
                     .map(|d| if d >= 16 { d - 16 } else { d })
                     .unwrap_or(FP_SCRATCH);
                 let s_xmm = phys_reg(src)
                     .map(|s| if s >= 16 { s - 16 } else { s })
                     .unwrap_or(FP_SCRATCH2);
-                self.enc.andps_xmm_xmm(d_xmm, s_xmm);
-            }
-            MachineInstruction::VectorOr { dst, src, .. } => {
-                let d_xmm = phys_reg(dst)
-                    .map(|d| if d >= 16 { d - 16 } else { d })
-                    .unwrap_or(FP_SCRATCH);
-                let s_xmm = phys_reg(src)
-                    .map(|s| if s >= 16 { s - 16 } else { s })
-                    .unwrap_or(FP_SCRATCH2);
-                self.enc.orps_xmm_xmm(d_xmm, s_xmm);
-            }
-            MachineInstruction::VectorXor { dst, src, .. } => {
-                let d_xmm = phys_reg(dst)
-                    .map(|d| if d >= 16 { d - 16 } else { d })
-                    .unwrap_or(FP_SCRATCH);
-                let s_xmm = phys_reg(src)
-                    .map(|s| if s >= 16 { s - 16 } else { s })
-                    .unwrap_or(FP_SCRATCH2);
-                self.enc.xorps_xmm_xmm(d_xmm, s_xmm);
-            }
-            MachineInstruction::VectorLoad { dst, src, .. } => {
-                let d_xmm = phys_reg(dst)
-                    .map(|d| if d >= 16 { d - 16 } else { d })
-                    .unwrap_or(FP_SCRATCH);
-                if let Some((b, off, idx)) = mem_operand(src) {
-                    self.enc.movups_xmm_mem(d_xmm, b, off, idx);
-                } else if let Some(slot) = stack_slot(src) {
-                    self.enc.movups_xmm_mem(d_xmm, 5, slot, None);
+                if vec_type.total_bits() == 256 {
+                    self.enc.vpand_ymm(d_xmm, d_xmm, s_xmm);
+                } else {
+                    self.enc.andps_xmm_xmm(d_xmm, s_xmm);
                 }
             }
-            MachineInstruction::VectorStore { dst, src, .. } => {
+            MachineInstruction::VectorOr { dst, src, vec_type } => {
+                let d_xmm = phys_reg(dst)
+                    .map(|d| if d >= 16 { d - 16 } else { d })
+                    .unwrap_or(FP_SCRATCH);
+                let s_xmm = phys_reg(src)
+                    .map(|s| if s >= 16 { s - 16 } else { s })
+                    .unwrap_or(FP_SCRATCH2);
+                if vec_type.total_bits() == 256 {
+                    self.enc.vpor_ymm(d_xmm, d_xmm, s_xmm);
+                } else {
+                    self.enc.orps_xmm_xmm(d_xmm, s_xmm);
+                }
+            }
+            MachineInstruction::VectorXor { dst, src, vec_type } => {
+                let d_xmm = phys_reg(dst)
+                    .map(|d| if d >= 16 { d - 16 } else { d })
+                    .unwrap_or(FP_SCRATCH);
+                let s_xmm = phys_reg(src)
+                    .map(|s| if s >= 16 { s - 16 } else { s })
+                    .unwrap_or(FP_SCRATCH2);
+                if vec_type.total_bits() == 256 {
+                    self.enc.vpxor_ymm(d_xmm, d_xmm, s_xmm);
+                } else {
+                    self.enc.xorps_xmm_xmm(d_xmm, s_xmm);
+                }
+            }
+            MachineInstruction::VectorLoad { dst, src, vec_type } => {
+                let d_xmm = phys_reg(dst)
+                    .map(|d| if d >= 16 { d - 16 } else { d })
+                    .unwrap_or(FP_SCRATCH);
+                if vec_type.total_bits() == 256 {
+                    if let Some((b, off, idx)) = mem_operand(src) {
+                        self.enc.vmovdqu_ymm_mem(d_xmm, b, off, idx);
+                    } else if let Some(slot) = stack_slot(src) {
+                        self.enc.vmovdqu_ymm_mem(d_xmm, 5, slot, None);
+                    }
+                } else if let Some((b, off, idx)) = mem_operand(src) {
+                    // Arbitrary memory operands are not proven 16-byte aligned.
+                    self.enc.movups_xmm_mem(d_xmm, b, off, idx);
+                } else if let Some(slot) = stack_slot(src) {
+                    // RBP is 16-byte aligned after prologue; only emit MOVAPS
+                    // when the slot offset is also provably 16-byte aligned.
+                    if slot % 16 == 0 {
+                        self.enc.movaps_xmm_mem(d_xmm, 5, slot, None);
+                    } else {
+                        self.enc.movups_xmm_mem(d_xmm, 5, slot, None);
+                    }
+                }
+            }
+            MachineInstruction::VectorStore { dst, src, vec_type } => {
                 let s_xmm = phys_reg(src)
                     .map(|s| if s >= 16 { s - 16 } else { s })
                     .unwrap_or(FP_SCRATCH);
-                if let Some((b, off, idx)) = mem_operand(dst) {
+                if vec_type.total_bits() == 256 {
+                    if let Some((b, off, idx)) = mem_operand(dst) {
+                        self.enc.vmovdqu_mem_ymm(b, off, idx, s_xmm);
+                    } else if let Some(slot) = stack_slot(dst) {
+                        self.enc.vmovdqu_mem_ymm(5, slot, None, s_xmm);
+                    }
+                } else if let Some((b, off, idx)) = mem_operand(dst) {
+                    // Arbitrary memory operands are not proven 16-byte aligned.
                     self.enc.movups_mem_xmm(b, off, idx, s_xmm);
                 } else if let Some(slot) = stack_slot(dst) {
-                    self.enc.movups_mem_xmm(5, slot, None, s_xmm);
+                    if slot % 16 == 0 {
+                        self.enc.movaps_mem_xmm(5, slot, None, s_xmm);
+                    } else {
+                        self.enc.movups_mem_xmm(5, slot, None, s_xmm);
+                    }
                 }
             }
             MachineInstruction::VectorBroadcast { dst, src, .. } => {
@@ -2847,7 +2908,7 @@ impl FunctionEncoding {
                     .unwrap_or(FP_SCRATCH2);
                 self.enc.shufps_xmm_xmm_imm8(d_xmm, s_xmm, *mask);
             }
-            MachineInstruction::VectorReduceAdd { dst, src, .. } => {
+            MachineInstruction::VectorReduceAdd { dst, src, vec_type } => {
                 let d_xmm = phys_reg(dst)
                     .map(|d| if d >= 16 { d - 16 } else { d })
                     .unwrap_or(FP_SCRATCH);
@@ -2857,12 +2918,33 @@ impl FunctionEncoding {
                 if d_xmm != s_xmm {
                     self.enc.movaps_xmm_xmm(d_xmm, s_xmm);
                 }
-                self.enc.movaps_xmm_xmm(FP_SCRATCH, d_xmm);
-                self.enc.shufps_xmm_xmm_imm8(FP_SCRATCH, FP_SCRATCH, 0x4E);
-                self.enc.addps_xmm_xmm(d_xmm, FP_SCRATCH);
-                self.enc.movaps_xmm_xmm(FP_SCRATCH, d_xmm);
-                self.enc.shufps_xmm_xmm_imm8(FP_SCRATCH, FP_SCRATCH, 0xB1);
-                self.enc.addps_xmm_xmm(d_xmm, FP_SCRATCH);
+                if !vec_type.is_floating_point() {
+                    if vec_type.total_bits() == 256 {
+                        self.enc.vextracti128_xmm_ymm_imm8(FP_SCRATCH, d_xmm, 1);
+                        if vec_type.element_type == crate::opt::VectorElementType::I64 {
+                            self.enc.paddq_xmm_xmm(d_xmm, FP_SCRATCH);
+                        } else {
+                            self.enc.paddd_xmm_xmm(d_xmm, FP_SCRATCH);
+                        }
+                    }
+                    self.enc.movaps_xmm_xmm(FP_SCRATCH, d_xmm);
+                    self.enc.pshufd_xmm_xmm_imm8(FP_SCRATCH, FP_SCRATCH, 0x4E);
+                    if vec_type.element_type == crate::opt::VectorElementType::I64 {
+                        self.enc.paddq_xmm_xmm(d_xmm, FP_SCRATCH);
+                    } else {
+                        self.enc.paddd_xmm_xmm(d_xmm, FP_SCRATCH);
+                        self.enc.movaps_xmm_xmm(FP_SCRATCH, d_xmm);
+                        self.enc.pshufd_xmm_xmm_imm8(FP_SCRATCH, FP_SCRATCH, 0xB1);
+                        self.enc.paddd_xmm_xmm(d_xmm, FP_SCRATCH);
+                    }
+                } else {
+                    self.enc.movaps_xmm_xmm(FP_SCRATCH, d_xmm);
+                    self.enc.shufps_xmm_xmm_imm8(FP_SCRATCH, FP_SCRATCH, 0x4E);
+                    self.enc.addps_xmm_xmm(d_xmm, FP_SCRATCH);
+                    self.enc.movaps_xmm_xmm(FP_SCRATCH, d_xmm);
+                    self.enc.shufps_xmm_xmm_imm8(FP_SCRATCH, FP_SCRATCH, 0xB1);
+                    self.enc.addps_xmm_xmm(d_xmm, FP_SCRATCH);
+                }
             }
             MachineInstruction::VectorMin { dst, src, vec_type } => {
                 let d_xmm = phys_reg(dst)
@@ -2890,21 +2972,51 @@ impl FunctionEncoding {
                     self.enc.maxps_xmm_xmm(d_xmm, s_xmm);
                 }
             }
-            MachineInstruction::VectorCmp { dst, src, cc, .. } => {
+            MachineInstruction::VectorCmp {
+                dst,
+                src,
+                cc,
+                vec_type,
+            } => {
                 let d_xmm = phys_reg(dst)
                     .map(|d| if d >= 16 { d - 16 } else { d })
                     .unwrap_or(FP_SCRATCH);
                 let s_xmm = phys_reg(src)
                     .map(|s| if s >= 16 { s - 16 } else { s })
                     .unwrap_or(FP_SCRATCH2);
-                let imm = match cc {
-                    ConditionCode::Equal => 0,
-                    ConditionCode::LessThan => 1,
-                    ConditionCode::LessOrEqual => 2,
-                    ConditionCode::NotEqual => 4,
-                    _ => 0,
-                };
-                self.enc.cmpps_xmm_xmm_imm8(d_xmm, s_xmm, imm);
+                if !vec_type.is_floating_point() {
+                    match cc {
+                        ConditionCode::Equal => {
+                            self.enc.pcmpeqd_xmm_xmm(d_xmm, s_xmm);
+                        }
+                        ConditionCode::GreaterThan => {
+                            self.enc.pcmpgtd_xmm_xmm(d_xmm, s_xmm);
+                        }
+                        ConditionCode::LessThan => {
+                            // dst < src  <==>  src > dst
+                            self.enc.movaps_xmm_xmm(FP_SCRATCH, s_xmm);
+                            self.enc.pcmpgtd_xmm_xmm(FP_SCRATCH, d_xmm);
+                            self.enc.movaps_xmm_xmm(d_xmm, FP_SCRATCH);
+                        }
+                        ConditionCode::NotEqual => {
+                            self.enc.pcmpeqd_xmm_xmm(d_xmm, s_xmm);
+                            self.enc.pcmpeqd_xmm_xmm(FP_SCRATCH, FP_SCRATCH);
+                            self.enc.pxor_xmm_xmm(d_xmm, FP_SCRATCH);
+                        }
+                        _ => {
+                            self.enc.pcmpeqd_xmm_xmm(d_xmm, s_xmm);
+                        }
+                    }
+                } else {
+                    let imm = match cc {
+                        ConditionCode::Equal => 0,
+                        ConditionCode::LessThan => 1,
+                        ConditionCode::LessOrEqual => 2,
+                        ConditionCode::NotEqual => 4,
+                        _ => 0,
+                    };
+                    self.enc.cmpps_xmm_xmm_imm8(d_xmm, s_xmm, imm);
+                }
             }
             MachineInstruction::VectorBlend { dst, src, mask, .. } => {
                 let d_xmm = phys_reg(dst)
@@ -2914,6 +3026,25 @@ impl FunctionEncoding {
                     .map(|s| if s >= 16 { s - 16 } else { s })
                     .unwrap_or(FP_SCRATCH2);
                 self.enc.blendps_xmm_xmm_imm8(d_xmm, s_xmm, *mask);
+            }
+            MachineInstruction::VectorSelect {
+                dst, src, mask, ..
+            } => {
+                // Pure SSE2 branchless lane-wise select:
+                //   dst = (mask & dst) | ((~mask) & src)
+                let d_xmm = phys_reg(dst)
+                    .map(|d| if d >= 16 { d - 16 } else { d })
+                    .unwrap_or(FP_SCRATCH);
+                let s_xmm = phys_reg(src)
+                    .map(|s| if s >= 16 { s - 16 } else { s })
+                    .unwrap_or(FP_SCRATCH2);
+                let m_xmm = phys_reg(mask)
+                    .map(|m| if m >= 16 { m - 16 } else { m })
+                    .unwrap_or(FP_SCRATCH2);
+                self.enc.movaps_xmm_xmm(FP_SCRATCH, m_xmm);
+                self.enc.pand_xmm_xmm(d_xmm, FP_SCRATCH);
+                self.enc.pandn_xmm_xmm(FP_SCRATCH, s_xmm);
+                self.enc.por_xmm_xmm(d_xmm, FP_SCRATCH);
             }
             MachineInstruction::VectorShiftLeft { dst, count, .. } => {
                 let d_xmm = phys_reg(dst)
@@ -3580,13 +3711,15 @@ impl CodegenBackend for X86_64Backend {
         let allocator = LinearScanAllocator::new(&reg_file);
 
         for func in &mut lowered.functions {
-            allocator.allocate(func).map_err(|e| {
+            let alloc = allocator.allocate(func).map_err(|e| {
                 CodegenError::new(self.target.triple_string(), e.to_string())
                     .with_function(func.name.clone())
             })?;
+            pipeline.report.vectorization.vector_register_spills += alloc.vector_spills;
             Self::expand_parallel_moves(func)?;
             pipeline.optimize_function_post_alloc(func)?;
         }
+        crate::opt::record_last_vectorization_stats(pipeline.report.vectorization.clone());
 
         Ok(lowered)
     }

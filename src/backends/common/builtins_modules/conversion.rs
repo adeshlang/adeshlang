@@ -494,16 +494,14 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Bool(_) => "boolean",
         RuntimeValue::Char(_) => "char",
         RuntimeValue::String(_) => "string",
-        // Plain arrays: check element type for homogeneous arrays to match
-        // the interpreter's `typeof` behavior (e.g. typeof([1,2,3]) → "[u8]").
         RuntimeValue::Array(arr) => {
-            if arr.is_empty() {
-                "array"
-            } else if arr.iter().all(|v| matches!(v, RuntimeValue::Int(_))) {
-                "[u8]"
-            } else {
-                "array"
-            }
+            let values: Vec<_> = arr
+                .iter()
+                .map(crate::backends::common::builtins::stdlib_bridge::runtime_val_to_ast_val)
+                .collect();
+            return RuntimeValue::String(
+                crate::parsing::ast::DynamicArray::inferred_type_name(&values),
+            );
         }
         RuntimeValue::Set(_) => "set",
         RuntimeValue::Tuple(_) => "tuple",

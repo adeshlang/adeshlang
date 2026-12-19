@@ -7,6 +7,8 @@ Examples demonstrating performance optimization techniques in AdeshLang.
 | File | Description |
 |------|-------------|
 | `fast_map_reduce.adesh` | JIT fast-path optimizations for map/filter/reduce operations. Includes benchmarking and performance tips. |
+| `native_optimization_benchmark.adesh` | Deterministic native workload covering reductions, CSE/GVN, strength reduction, raw loops, nested loops, and separated memory updates. |
+| `raw_loops.adesh` | Non-foldable scalar loop throughput workload for the debug benchmark harness. |
 
 ## Key Concepts
 
@@ -32,14 +34,22 @@ Objects with consistent property layouts share hidden classes, enabling:
 ## Running Examples
 
 ```bash
-# Interpreter mode
+# Deterministic optimization parity example
+adesh run examples/perf/native_optimization_benchmark.adesh --backend=interpreter --quiet
+adesh run examples/perf/native_optimization_benchmark.adesh --njit --quiet
+adesh run examples/perf/native_optimization_benchmark.adesh --adesh-njit --quiet
+
+# Add --profile to any debug run for timing output
+adesh run examples/perf/native_optimization_benchmark.adesh --adesh-njit --profile
+
+# Raw-loop throughput (debug binary only)
+.\examples\perf\loop_bench\run_benchmarks.ps1 -Runs 5 -SkipRef
+
+# Existing fast map/reduce example
 adesh run examples/perf/fast_map_reduce.adesh
 
-# JIT mode (faster)
-adesh run examples/perf/fast_map_reduce.adesh --jit
-
-# With timing statistics
-adesh run examples/perf/fast_map_reduce.adesh --jit --time
+# The local benchmark commands intentionally use the debug binary. Release
+# and optimized certification runs remain pending under AGENTS.md.
 ```
 
 ## Related Documentation

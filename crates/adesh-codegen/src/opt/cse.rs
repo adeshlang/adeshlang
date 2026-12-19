@@ -6,6 +6,7 @@ use crate::error::CodegenError;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
+use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
 use std::collections::HashMap;
 
@@ -19,6 +20,10 @@ pub enum ExpressionKey {
     UnOp {
         op: &'static str,
         src: String,
+    },
+    Load {
+        src: String,
+        size: u8,
     },
 }
 
@@ -61,125 +66,46 @@ impl MachinePass for LocalCSEPass {
             let mut rewritten = Vec::with_capacity(block.instructions.len());
 
             for inst in block.instructions.drain(..) {
-                let mut cse_hit = None;
+                let key = match &inst {
+                    MachineInstruction::Load {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
+                        src: MachineOperand::StackSlot(_) | MachineOperand::Symbol(_),
+                        size,
+                    } => Some((
+                        ExpressionKey::Load {
+                            src: match &inst {
+                                MachineInstruction::Load { src, .. } => Self::op_key(src),
+                                _ => unreachable!(),
+                            },
+                            size: *size,
+                        },
+                        *dst_v,
+                    )),
+                    _ => None,
+                };
 
-                match &inst {
-                    MachineInstruction::Add {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                        src,
-                    } => {
-                        let key = ExpressionKey::BinOp {
-                            op: "add",
-                            lhs: Self::op_key(&MachineOperand::Register(MachineRegister::Virtual(
-                                *dst_v,
-                            ))),
-                            rhs: Self::op_key(src),
-                        };
-                        if let Some(&prev_v) = available.get(&key) {
-                            cse_hit = Some((*dst_v, prev_v));
-                        }
-                    }
-                    MachineInstruction::Sub {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                        src,
-                    } => {
-                        let key = ExpressionKey::BinOp {
-                            op: "sub",
-                            lhs: Self::op_key(&MachineOperand::Register(MachineRegister::Virtual(
-                                *dst_v,
-                            ))),
-                            rhs: Self::op_key(src),
-                        };
-                        if let Some(&prev_v) = available.get(&key) {
-                            cse_hit = Some((*dst_v, prev_v));
-                        }
-                    }
-                    MachineInstruction::Mul {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                        src,
-                    } => {
-                        let key = ExpressionKey::BinOp {
-                            op: "mul",
-                            lhs: Self::op_key(&MachineOperand::Register(MachineRegister::Virtual(
-                                *dst_v,
-                            ))),
-                            rhs: Self::op_key(src),
-                        };
-                        if let Some(&prev_v) = available.get(&key) {
-                            cse_hit = Some((*dst_v, prev_v));
-                        }
-                    }
-                    _ => {}
-                }
-
-                if let Some((dst_v, prev_v)) = cse_hit {
+                let cse_hit = key.as_ref().and_then(|(key, dst_v)| {
+                    available
+                        .get(key)
+                        .copied()
+                        .filter(|prev_v| *prev_v != *dst_v)
+                });
+                if let Some(prev_v) = cse_hit {
+                    let dst_v = key.as_ref().expect("CSE key exists").1;
                     changed = true;
                     rewritten.push(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
                         src: MachineOperand::Register(MachineRegister::Virtual(prev_v)),
                     });
                 } else {
-                    // Record pure expressions
-                    match &inst {
-                        MachineInstruction::Add {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                            src,
-                        } => {
-                            let key = ExpressionKey::BinOp {
-                                op: "add",
-                                lhs: Self::op_key(&MachineOperand::Register(
-                                    MachineRegister::Virtual(*dst_v),
-                                )),
-                                rhs: Self::op_key(src),
-                            };
-                            available.insert(key, *dst_v);
-                        }
-                        MachineInstruction::Sub {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                            src,
-                        } => {
-                            let key = ExpressionKey::BinOp {
-                                op: "sub",
-                                lhs: Self::op_key(&MachineOperand::Register(
-                                    MachineRegister::Virtual(*dst_v),
-                                )),
-                                rhs: Self::op_key(src),
-                            };
-                            available.insert(key, *dst_v);
-                        }
-                        MachineInstruction::Mul {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                            src,
-                        } => {
-                            let key = ExpressionKey::BinOp {
-                                op: "mul",
-                                lhs: Self::op_key(&MachineOperand::Register(
-                                    MachineRegister::Virtual(*dst_v),
-                                )),
-                                rhs: Self::op_key(src),
-                            };
-                            available.insert(key, *dst_v);
-                        }
-                        _ => {}
+                    if let Some((key, dst_v)) = key {
+                        available.insert(key, dst_v);
                     }
-
-                    // Invalidate clobbered keys
-                    for d in inst.defs() {
-                        if let MachineRegister::Virtual(v) = d {
-                            let v_str = format!("v{}", v.0);
-                            available.retain(|k, &mut res_v| {
-                                res_v != v
-                                    && match k {
-                                        ExpressionKey::BinOp { lhs, rhs, .. } => {
-                                            lhs != &v_str && rhs != &v_str
-                                        }
-                                        ExpressionKey::UnOp { src, .. } => src != &v_str,
-                                    }
-                            });
-                        }
-                    }
-
                     rewritten.push(inst);
+                }
+
+                if MemoryEffect::of_instruction(rewritten.last().unwrap()).may_write() {
+                    available.clear();
                 }
             }
 
@@ -187,5 +113,47 @@ impl MachinePass for LocalCSEPass {
         }
 
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eliminates_redundant_stack_load_without_rewriting_two_address_arithmetic() {
+        let mut func = MachineFunction::new("local_load_cse");
+        let first = func.alloc_vreg();
+        let second = func.alloc_vreg();
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::Load {
+            dst: MachineOperand::Register(MachineRegister::Virtual(first)),
+            src: MachineOperand::StackSlot(-8),
+            size: 8,
+        });
+        block.push(MachineInstruction::Load {
+            dst: MachineOperand::Register(MachineRegister::Virtual(second)),
+            src: MachineOperand::StackSlot(-8),
+            size: 8,
+        });
+        block.push(MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(first)),
+            src: MachineOperand::Immediate(1),
+        });
+        block.push(MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(first)),
+            src: MachineOperand::Immediate(1),
+        });
+
+        let mut pass = LocalCSEPass::new();
+        assert!(pass.run_on_function(&mut func).unwrap());
+        assert!(matches!(
+            func.blocks[0].instructions[1],
+            MachineInstruction::Move { .. }
+        ));
+        assert!(matches!(
+            func.blocks[0].instructions[3],
+            MachineInstruction::Add { .. }
+        ));
     }
 }

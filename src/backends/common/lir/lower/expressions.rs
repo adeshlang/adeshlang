@@ -790,7 +790,17 @@ pub(super) fn lower_expr(
                             )
                         )
                     };
-                    if is_int(&left_val) && is_int(&right_val) {
+                    let rhs_is_zero = matches!(
+                        unwrap_hir_expr(right),
+                        HirExpr::Literal(
+                            HirLiteral::Int(0)
+                                | HirLiteral::I64(0)
+                                | HirLiteral::I32(0)
+                                | HirLiteral::U64(0)
+                                | HirLiteral::U32(0)
+                        )
+                    );
+                    if !rhs_is_zero && is_int(&left_val) && is_int(&right_val) {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::DivI64(result, left_val, right_val),
@@ -1745,8 +1755,10 @@ pub(super) fn lower_expr(
                 let result = func.alloc_value();
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::CallBuiltin(result, builtin_name, vec![]),
+                    LirInst::CallBuiltin(result, builtin_name.clone(), vec![]),
                 );
+                ctx.value_types
+                    .insert(result, builtin_return_type(&builtin_name));
                 return Ok(result);
             }
 
@@ -1909,16 +1921,37 @@ pub(super) fn lower_expr(
                 LirFunction::new(lambda_name.clone(), lir_params.clone(), LirType::Ptr);
             let entry_block = lambda_func.entry_block;
 
-            // Set up captured variable mappings - load from hidden params and store to regular names
+            // Set up captured variable mappings - load from hidden params and store to regular names.
+            // Float captures travel boxed, so unbox them once to their outer type.
+            let mut capture_types = Vec::new();
             for cap_var in captured_vars.iter() {
                 let param_val = lambda_func.alloc_value();
                 lambda_func.push_to_block(
                     entry_block,
                     LirInst::LoadVar(param_val, format!("__capture_{}", cap_var)),
                 );
-                lambda_func
-                    .push_to_block(entry_block, LirInst::StoreVar(cap_var.clone(), param_val));
-                lambda_func.set_var(cap_var.clone(), param_val);
+                let float_ty = if ctx.boxed_vars.contains(cap_var) {
+                    None
+                } else {
+                    match ctx.var_types.get(cap_var) {
+                        Some(LirType::F64) => Some(("f64", LirType::F64)),
+                        Some(LirType::F32) => Some(("f32", LirType::F32)),
+                        _ => None,
+                    }
+                };
+                let bound = if let Some((cast, ty)) = float_ty {
+                    let unboxed = lambda_func.alloc_value();
+                    lambda_func.push_to_block(
+                        entry_block,
+                        LirInst::CallBuiltin(unboxed, cast.to_string(), vec![param_val]),
+                    );
+                    capture_types.push((cap_var.clone(), unboxed, ty));
+                    unboxed
+                } else {
+                    param_val
+                };
+                lambda_func.push_to_block(entry_block, LirInst::StoreVar(cap_var.clone(), bound));
+                lambda_func.set_var(cap_var.clone(), bound);
             }
 
             // Set up regular parameter mappings
@@ -1956,6 +1989,10 @@ pub(super) fn lower_expr(
                     .cloned()
                     .collect(),
             };
+            for (name, value, ty) in capture_types {
+                lambda_ctx.value_types.insert(value, ty);
+                lambda_ctx.var_types.insert(name, ty);
+            }
 
             // If the body is a single expression statement, capture its value as the return
             // value instead of discarding it (HirStmt::Expr drops the result).
@@ -2648,13 +2685,23 @@ pub(super) fn lower_expr(
         }
 
         HirExpr::Alloc(elem_ty, size) => {
-            // Allocate memory with unsafe block (typed element size)
+            // Allocate `size` elements, not `size` bytes.  The heap ABI takes
+            // total bytes plus the element width used by pointer indexing.
             let size_val = lower_expr(lir, func, ctx, size)?;
             let elem_size = elem_size_from_hir_type(elem_ty)? as i64;
+            let total_size = if elem_size == 1 {
+                size_val
+            } else {
+                let width = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::ConstI64(width, elem_size));
+                let total = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::MulI64(total, size_val, width));
+                total
+            };
             let result = func.alloc_value();
             func.push_to_block(
                 ctx.current_block,
-                LirInst::AllocTyped(result, size_val, elem_size),
+                LirInst::AllocTyped(result, total_size, elem_size),
             );
             ctx.value_types.insert(result, LirType::Ptr);
             // Track the element size for this pointer value for later use in Index lowering

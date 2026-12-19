@@ -24,10 +24,10 @@ let alpha = 0xA0;
 let color = pack_channels(red, green, blue, alpha);
 let without_alpha = color & ~(CHANNEL_MASK << ALPHA_SHIFT);
 
-print("packed:        {}", color);
-print("alpha:         {}", std.bit_extract(color, ALPHA_SHIFT, 8));
-print("red:           {}", std.bit_extract(color, RED_SHIFT, 8));
-print("green:         {}", std.bit_extract(color, GREEN_SHIFT, 8));
-print("blue:          {}", std.bit_extract(color, BLUE_SHIFT, 8));
-print("alpha masked:  {}", without_alpha);
-print("bit 31 set:    {}", std.bit_test(color | (1 << 31), 31));
+print("packed:        ", color);
+print("alpha:         ", std.bit_extract(color, ALPHA_SHIFT, 8));
+print("red:           ", std.bit_extract(color, RED_SHIFT, 8));
+print("green:         ", std.bit_extract(color, GREEN_SHIFT, 8));
+print("blue:          ", std.bit_extract(color, BLUE_SHIFT, 8));
+print("alpha masked:  ", without_alpha);
+print("bit 31 set:    ", std.bit_test(color | (1 << 31), 31));

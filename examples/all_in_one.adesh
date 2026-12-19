@@ -92,9 +92,11 @@ adesh_assert(nested_obj?.info?.code == 200, "Optional chaining access");
 
 // 9. Unsafe Memory & Pointer Operations
 unsafe {
+    // Raw alloc is byte-width: the argument is bytes and each index is a
+    // byte. Use alloc<u16>(1) when a wider element is required.
     let ptr = alloc(16);
-    ptr[0] = 777;
-    adesh_assert(ptr[0] == 777, "Unsafe memory allocation & pointer indexing");
+    ptr[0] = 200;
+    adesh_assert(ptr[0] == 200, "Unsafe byte allocation & pointer indexing");
     free(ptr);
 }
 

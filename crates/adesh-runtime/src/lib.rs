@@ -13,6 +13,7 @@
 
 pub mod abi;
 pub mod abi_v1;
+pub mod abi_v2;
 pub mod allocator;
 pub mod allocator_v2;
 pub mod async_rt;
@@ -1216,7 +1217,10 @@ fn valid_aot_arg_count(count: usize) -> bool {
 fn ffi_guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(value) => value,
-        Err(_panic_payload) => fallback,
+        Err(panic_payload) => {
+            std::mem::forget(panic_payload);
+            fallback
+        }
     }
 }
 
@@ -3315,12 +3319,16 @@ fn arc_set_object_field(handle: u64, field: &str, value: &RuntimeValue) -> bool 
     if !is_arc_handle(handle) {
         return false;
     }
-    let Some(block) = get_arc_map().get(&handle).cloned() else {
+    let map = get_arc_map();
+    let Some(block) = map.get(&handle) else {
         return false;
     };
     let mut guard = block.value.lock();
     if let Some(RuntimeValue::Object(obj)) = guard.as_mut() {
-        obj.insert(field.to_string(), value.clone());
+        let old = obj.insert(field.to_string(), value.clone());
+        drop(guard);
+        drop(map);
+        drop(old);
         true
     } else {
         false
@@ -3340,7 +3348,11 @@ pub extern "C" fn adesh_rt_arc_new(val_handle: u64) -> u64 {
             weak: AtomicI64::new(0),
             value: RuntimeMutex::new(Some(val)),
         });
-        let id = ARC_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let Ok(id) = ARC_COUNTER.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+            is_arc_handle(id).then(|| id + 1)
+        }) else {
+            return 0;
+        };
         get_arc_map().insert(id, block);
         id
     })
@@ -3364,12 +3376,12 @@ pub extern "C" fn adesh_rt_arc_clone(handle: u64) -> u64 {
                     Ordering::SeqCst,
                     Ordering::SeqCst,
                 ) {
-                    Ok(_) => break,
+                    Ok(_) => return handle,
                     Err(actual) => cur = actual,
                 }
             }
         }
-        handle
+        0
     })
 }
 
@@ -3435,21 +3447,19 @@ pub extern "C" fn adesh_rt_arc_get(handle: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_set(handle: u64, val_handle: u64) -> u64 {
     ffi_guard(0, || {
-        let block = {
-            let map = get_arc_map();
-            map.get(&handle).cloned()
-        };
-        let Some(block) = block else {
+        let value = unpack_aot_arg(val_handle);
+        let map = get_arc_map();
+        let Some(block) = map.get(&handle) else {
             return 0;
         };
         if block.strong.load(Ordering::SeqCst) <= 0 {
             return 0;
         }
-        let value = unpack_aot_arg(val_handle);
         let mut guard = block.value.lock();
-        if block.strong.load(Ordering::SeqCst) > 0 {
-            *guard = Some(value);
-        }
+        let old = guard.replace(value);
+        drop(guard);
+        drop(map);
+        drop(old);
         0
     })
 }
@@ -3489,45 +3499,42 @@ fn runtime_value_nested_arc_handles(value: &RuntimeValue, out: &mut Vec<u64>) {
     }
 }
 
-fn arc_payload_snapshot(handle: u64) -> Option<RuntimeValue> {
-    let map = get_arc_map();
-    let block = map.get(&handle)?;
-    if block.strong.load(Ordering::SeqCst) <= 0 {
-        return None;
+fn arc_edges(map: &BTreeMap<u64, Arc<ArcControlBlock>>, handle: u64) -> Vec<u64> {
+    let mut edges = Vec::new();
+    let Some(block) = map.get(&handle) else {
+        return edges;
+    };
+    if block.strong.load(Ordering::SeqCst) > 0 {
+        if let Some(value) = block.value.lock().as_ref() {
+            runtime_value_nested_arc_handles(value, &mut edges);
+        }
     }
-    block.value.lock().clone()
+    edges
 }
 
 fn arc_detect_cycle_inner(handle: u64) -> bool {
-    if !is_arc_handle(handle) {
+    arc_reaches(&get_arc_map(), handle, handle)
+}
+
+/// Test reachability along at least one edge, using a visited set to bound cycles.
+fn arc_reaches(map: &BTreeMap<u64, Arc<ArcControlBlock>>, start: u64, target: u64) -> bool {
+    if !is_arc_handle(start) || !is_arc_handle(target) {
         return false;
     }
-    let mut stack = vec![handle];
-    let mut visiting = std::collections::BTreeSet::new();
+    let mut stack = vec![start];
     let mut visited = std::collections::BTreeSet::new();
     while let Some(cur) = stack.pop() {
-        if !visiting.insert(cur) {
-            return true;
-        }
         if !visited.insert(cur) {
-            visiting.remove(&cur);
             continue;
         }
-        let Some(payload) = arc_payload_snapshot(cur) else {
-            visiting.remove(&cur);
-            continue;
-        };
-        let mut nested = Vec::new();
-        runtime_value_nested_arc_handles(&payload, &mut nested);
-        for n in nested {
-            if n == handle || visiting.contains(&n) {
+        for n in arc_edges(map, cur) {
+            if n == target {
                 return true;
             }
             if !visited.contains(&n) {
                 stack.push(n);
             }
         }
-        visiting.remove(&cur);
     }
     false
 }
@@ -3545,12 +3552,17 @@ pub extern "C" fn adesh_rt_arc_detect_cycle(handle: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
     ffi_guard(0, || {
-        if !arc_detect_cycle_inner(handle) {
-            return 0;
-        }
-        let Some(mut payload) = arc_payload_snapshot(handle) else {
+        let map = get_arc_map();
+        let Some(block) = map.get(&handle) else {
             return 0;
         };
+        let cyclic_edges: std::collections::BTreeSet<_> = arc_edges(&map, handle)
+            .into_iter()
+            .filter(|edge| *edge == handle || arc_reaches(&map, *edge, handle))
+            .collect();
+        if cyclic_edges.is_empty() {
+            return 0;
+        }
         let mut broken = 0i64;
         fn edge_handle(v: &RuntimeValue) -> Option<u64> {
             match v {
@@ -3560,43 +3572,42 @@ pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
                 _ => None,
             }
         }
-        fn scrub(value: &mut RuntimeValue, root: u64, broken: &mut i64) {
+        fn scrub(
+            value: &mut RuntimeValue,
+            cyclic_edges: &std::collections::BTreeSet<u64>,
+            broken: &mut i64,
+        ) {
+            if let Some(handle) = edge_handle(value) {
+                if cyclic_edges.contains(&handle) {
+                    *value = RuntimeValue::Null;
+                    *broken += 1;
+                }
+                return;
+            }
             match value {
                 RuntimeValue::Object(map) | RuntimeValue::BTreeMap(map) => {
                     for v in map.values_mut() {
-                        if let Some(h) = edge_handle(v) {
-                            // Sever edges that close a cycle back to `root`.
-                            if h == root || arc_detect_cycle_inner(h) {
-                                *v = RuntimeValue::Null;
-                                *broken += 1;
-                                continue;
-                            }
-                        }
-                        scrub(v, root, broken);
+                        scrub(v, cyclic_edges, broken);
                     }
                 }
                 RuntimeValue::Array(items)
                 | RuntimeValue::Tuple(items)
                 | RuntimeValue::Set(items) => {
                     for v in items.iter_mut() {
-                        scrub(v, root, broken);
+                        scrub(v, cyclic_edges, broken);
                     }
                 }
                 RuntimeValue::VecDeque(items) => {
                     for v in items.iter_mut() {
-                        scrub(v, root, broken);
+                        scrub(v, cyclic_edges, broken);
                     }
                 }
-                RuntimeValue::Ref(inner) => scrub(inner, root, broken),
+                RuntimeValue::Ref(inner) => scrub(inner, cyclic_edges, broken),
                 _ => {}
             }
         }
-        scrub(&mut payload, handle, &mut broken);
-        let map = get_arc_map();
-        if let Some(block) = map.get(&handle)
-            && block.strong.load(Ordering::SeqCst) > 0
-        {
-            *block.value.lock() = Some(payload);
+        if let Some(payload) = block.value.lock().as_mut() {
+            scrub(payload, &cyclic_edges, &mut broken);
         }
         broken
     })
@@ -5791,7 +5802,7 @@ mod audit_tests {
 
             // A dangling weak ref must NOT resurrect the dead block.
             assert_eq!(adesh_rt_weak_upgrade(weak), 0);
-            assert_eq!(adesh_rt_arc_clone(strong), strong); // no-op on dead block
+            assert_eq!(adesh_rt_arc_clone(strong), 0); // dead block cannot be cloned
             assert_eq!(adesh_rt_arc_strong_count(strong), 0);
             assert_eq!(adesh_rt_weak_new(strong), 0);
             let got = adesh_rt_arc_get(strong);
