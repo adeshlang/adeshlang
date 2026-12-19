@@ -20,6 +20,39 @@ pub struct InductionVariable {
     pub loop_header: u32,
 }
 
+/// Read-only induction-variable discovery shared by analysis consumers and
+/// the mutating induction optimization pass.
+pub fn analyze_induction_variables(func: &MachineFunction) -> Vec<InductionVariable> {
+    let dom = DominatorTree::compute(func);
+    let loop_info = LoopInfo::analyze(func, &dom);
+    let mut induction_vars = HashMap::<VirtualRegister, InductionVariable>::new();
+
+    for nat_loop in loop_info.loops.values() {
+        for &b_id in &nat_loop.block_ids {
+            if let Some(block) = func.blocks.iter().find(|b| b.id == b_id) {
+                for inst in &block.instructions {
+                    if let MachineInstruction::Add {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(v)),
+                        src: MachineOperand::Immediate(step),
+                    } = inst
+                    {
+                        induction_vars.insert(
+                            *v,
+                            InductionVariable {
+                                primary_vreg: *v,
+                                step: *step,
+                                loop_header: nat_loop.header_id,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    induction_vars.into_values().collect()
+}
+
 pub struct InductionVariablePass;
 
 impl Default for InductionVariablePass {
@@ -48,31 +81,13 @@ impl MachinePass for InductionVariablePass {
         }
 
         let mut changed = false;
-        let mut induction_vars: HashMap<VirtualRegister, InductionVariable> = HashMap::new();
-
-        // 1. Detect basic induction variables (`v = v + step`) in loop bodies
-        for nat_loop in loop_info.loops.values() {
-            for &b_id in &nat_loop.block_ids {
-                if let Some(block) = func.blocks.iter().find(|b| b.id == b_id) {
-                    for inst in &block.instructions {
-                        if let MachineInstruction::Add {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(v)),
-                            src: MachineOperand::Immediate(step),
-                        } = inst
-                        {
-                            induction_vars.insert(
-                                *v,
-                                InductionVariable {
-                                    primary_vreg: *v,
-                                    step: *step,
-                                    loop_header: nat_loop.header_id,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        // 1. Detect basic induction variables (`v = v + step`) in loop bodies.
+        // The shared read-only analysis owns discovery; this pass only uses it
+        // as input for the transformation below.
+        let induction_vars = analyze_induction_variables(func)
+            .into_iter()
+            .map(|iv| (iv.primary_vreg, iv))
+            .collect::<HashMap<_, _>>();
 
         // 2. Simplify derived induction multiplications (`d = v * power_of_two`) inside the loop
         for nat_loop in loop_info.loops.values() {

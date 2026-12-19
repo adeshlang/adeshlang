@@ -637,6 +637,13 @@ pub enum MachineInstruction {
         mask: u8,
         vec_type: crate::opt::VectorType,
     },
+    /// Lane-wise register-mask select: `dst = mask ? dst : src`.
+    VectorSelect {
+        dst: MachineOperand,
+        src: MachineOperand,
+        mask: MachineOperand,
+        vec_type: crate::opt::VectorType,
+    },
     VectorShiftLeft {
         dst: MachineOperand,
         src: MachineOperand,
@@ -728,6 +735,7 @@ impl MachineInstruction {
             | MachineInstruction::VectorMax { dst, .. }
             | MachineInstruction::VectorCmp { dst, .. }
             | MachineInstruction::VectorBlend { dst, .. }
+            | MachineInstruction::VectorSelect { dst, .. }
             | MachineInstruction::VectorShiftLeft { dst, .. }
             | MachineInstruction::VectorShiftRight { dst, .. }
             | MachineInstruction::AtomicLoad { dst, .. }
@@ -850,6 +858,13 @@ impl MachineInstruction {
                 add_op(dst);
                 add_op(src);
             }
+            MachineInstruction::VectorSelect {
+                dst, src, mask, ..
+            } => {
+                add_op(dst);
+                add_op(src);
+                add_op(mask);
+            }
             MachineInstruction::AtomicCompareExchange {
                 dst,
                 expected,
@@ -954,6 +969,11 @@ pub struct MachineFunction {
     pub vreg_count: u32,
     pub vreg_classes: std::collections::HashMap<VirtualRegister, RegisterClass>,
     pub vreg_widths: std::collections::HashMap<VirtualRegister, u8>,
+    /// Optional first-class vector type metadata for virtual registers.
+    /// Scalar lowering may omit this metadata; vector-producing lowering must
+    /// use it so legality checks can distinguish a 128-bit value from a scalar
+    /// floating-point value in the same register class.
+    pub vreg_vector_types: std::collections::HashMap<VirtualRegister, crate::opt::VectorType>,
     /// Landing-pad block label -> EH kind (`Catch` or `Cleanup`).
     pub eh_landing_pads: std::collections::HashMap<String, MachineEhKind>,
 }
@@ -969,6 +989,7 @@ impl MachineFunction {
             vreg_count: 0,
             vreg_classes: std::collections::HashMap::new(),
             vreg_widths: std::collections::HashMap::new(),
+            vreg_vector_types: std::collections::HashMap::new(),
             eh_landing_pads: std::collections::HashMap::new(),
         };
         func.blocks.push(MachineBlock::new(0, "entry"));
@@ -994,6 +1015,31 @@ impl MachineFunction {
         let reg = self.alloc_vreg_with_class(RegisterClass::Float);
         self.vreg_widths.insert(reg, 8);
         reg
+    }
+
+    /// Allocate a vector virtual register and record its lane type and width.
+    pub fn alloc_vector_vreg(&mut self, vec_type: crate::opt::VectorType) -> VirtualRegister {
+        let reg = self.alloc_vreg_with_class(RegisterClass::Float);
+        let width = u8::try_from(vec_type.total_bytes())
+            .expect("Machine IR vector widths must fit in u8 metadata");
+        self.vreg_widths.insert(reg, width);
+        self.vreg_vector_types.insert(reg, vec_type);
+        reg
+    }
+
+    pub fn set_vreg_vector_type(
+        &mut self,
+        vreg: VirtualRegister,
+        vec_type: crate::opt::VectorType,
+    ) {
+        let width = u8::try_from(vec_type.total_bytes())
+            .expect("Machine IR vector widths must fit in u8 metadata");
+        self.vreg_widths.insert(vreg, width);
+        self.vreg_vector_types.insert(vreg, vec_type);
+    }
+
+    pub fn vreg_vector_type(&self, vreg: VirtualRegister) -> Option<crate::opt::VectorType> {
+        self.vreg_vector_types.get(&vreg).copied()
     }
 
     pub fn alloc_vreg_with_class(&mut self, class: RegisterClass) -> VirtualRegister {

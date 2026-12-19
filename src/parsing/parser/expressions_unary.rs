@@ -12,7 +12,7 @@
 //! - non-null assertion (!)
 
 use super::core::{PResult, Parser};
-use crate::parsing::ast::{Expr, ExprKind, TokenKind};
+use crate::parsing::ast::{Expr, ExprKind, TokenKind, Value};
 
 impl Parser {
     pub(super) fn unary(&mut self) -> PResult<Expr> {
@@ -272,6 +272,16 @@ impl Parser {
                     }
                 }
                 self.consume(TokenKind::RightParen, "Expect ')' after alloc arguments")?;
+                // The interpreter evaluates AST calls directly, so preserve
+                // the allocation element type as an explicit hidden argument
+                // instead of relying only on generic-call context. HIR
+                // lowering still consumes `type_args` and emits typed LIR.
+                if call_type_args.len() == 1 {
+                    args.push(Expr {
+                        kind: ExprKind::Literal(Value::Str(call_type_args[0].clone())),
+                        span: start_span.clone(),
+                    });
+                }
                 return Ok(Expr {
                     kind: ExprKind::Call(
                         Box::new(Expr {

@@ -34,6 +34,9 @@ fn vector_operands_mut(
         | MachineInstruction::VectorBlend {
             dst, src, vec_type, ..
         }
+        | MachineInstruction::VectorSelect {
+            dst, src, vec_type, ..
+        }
         | MachineInstruction::VectorShiftLeft {
             dst, src, vec_type, ..
         }
@@ -624,6 +627,8 @@ pub struct AllocationResult {
     pub spill_map: HashMap<VirtualRegister, i32>,
     pub spill_size_map: HashMap<VirtualRegister, u8>,
     pub total_spill_bytes: u32,
+    pub vector_spills: usize,
+    pub scalar_spills: usize,
     pub used_callee_saved: HashSet<PhysicalRegister>,
 }
 
@@ -943,6 +948,44 @@ impl<'a> SpillRewriter<'a> {
             inst,
             MachineInstruction::VectorStore { .. } | MachineInstruction::Store { .. }
         );
+        if let MachineInstruction::VectorSelect {
+            mut dst,
+            mut src,
+            mut mask,
+            vec_type,
+        } = inst
+        {
+            let dst_spill = self.get_spill(&dst);
+            let src_spill = self.get_spill(&src);
+            let mask_spill = self.get_spill(&mask);
+            // Fail loudly rather than silently clobbering `fp_s2` if both `src`
+            // and `mask` are simultaneously spilled on a 2-scratch target.
+            assert!(
+                !(src_spill.is_some() && mask_spill.is_some()),
+                "VectorSelect simultaneous src+mask spill requires a 3rd FP scratch register"
+            );
+            self.reload_value(&mut src, gpr_s2, fp_s2, out);
+            self.reload_value(&mut mask, gpr_s2, fp_s2, out);
+            self.reload_value(&mut dst, gpr_s1, fp_s1, out);
+            out.push(MachineInstruction::VectorSelect {
+                dst,
+                src,
+                mask,
+                vec_type,
+            });
+            if let Some((slot, size, class)) = dst_spill {
+                out.push(MachineInstruction::Store {
+                    dst: Self::stack_op(slot),
+                    src: Self::phys_op(if class == RegisterClass::Float {
+                        fp_s1
+                    } else {
+                        gpr_s1
+                    }),
+                    size,
+                });
+            }
+            return;
+        }
         if let Some((dst, src, _)) = vector_operands_mut(&mut inst) {
             let dst_spill = self.get_spill(dst);
             self.reload_value(src, gpr_s2, fp_s2, out);
@@ -2439,11 +2482,22 @@ impl<'a> LinearScanAllocator<'a> {
             self.reg_file,
         )?;
 
+        let mut vector_spills = 0usize;
+        let mut scalar_spills = 0usize;
+        for vreg in spill_map.keys() {
+            if func.vreg_vector_types.contains_key(vreg) {
+                vector_spills += 1;
+            } else {
+                scalar_spills += 1;
+            }
+        }
         Ok(AllocationResult {
             vreg_map,
             spill_map,
             spill_size_map,
             total_spill_bytes,
+            vector_spills,
+            scalar_spills,
             used_callee_saved,
         })
     }

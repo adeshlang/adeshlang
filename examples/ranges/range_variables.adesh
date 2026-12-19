@@ -98,7 +98,7 @@ fn safeSum(start, end) {
     }
     
     let sum = 0;
-    for (i in start..end) {
+    for (i in start...end) {
         sum = sum + i;
     }
     return sum;

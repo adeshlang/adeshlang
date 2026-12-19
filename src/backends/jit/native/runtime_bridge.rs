@@ -44,11 +44,13 @@ const INDEX_MASK: u64 = 0xFFFF_FFFF;
 const HANDLE_DOMAIN_MASK: u64 = 0x3000_0000_0000_0000;
 const HANDLE_DOMAIN: u64 = 0x0000_0000_0000_0000;
 
+#[derive(Clone)]
 struct HandleSlot {
     generation: u32,
     value: Option<RuntimeValue>,
 }
 
+#[derive(Clone)]
 struct HandleSlab {
     slots: Vec<HandleSlot>,
     free_list: Vec<u32>,
@@ -447,6 +449,85 @@ fn resolve_jit_callback_ptr(raw: u64) -> Option<usize> {
         .filter(|p| *p != 0)
 }
 
+#[derive(Clone)]
+struct JitCallbackState {
+    values: HandleSlab,
+    functions: FastMap<String, usize>,
+    closures: FastMap<u64, (String, Vec<u64>)>,
+    modules: FastMap<u64, crate::parsing::ast::Value>,
+    module_handles: FastMap<String, u64>,
+    exception: Option<RuntimeValue>,
+}
+
+impl JitCallbackState {
+    fn capture() -> Self {
+        Self {
+            values: RUNTIME_VALUES.with(|v| v.borrow().clone()),
+            functions: JIT_FUNCTIONS.with(|v| v.borrow().clone()),
+            closures: JIT_CLOSURES.with(|v| v.borrow().clone()),
+            modules: JIT_NATIVE_MODULES.with(|v| v.borrow().clone()),
+            module_handles: STDLIB_MODULE_HANDLES.with(|v| v.borrow().clone()),
+            exception: None,
+        }
+    }
+
+    fn swap_with_thread(&mut self) {
+        RUNTIME_VALUES.with(|v| std::mem::swap(&mut self.values, &mut v.borrow_mut()));
+        JIT_FUNCTIONS.with(|v| std::mem::swap(&mut self.functions, &mut v.borrow_mut()));
+        JIT_CLOSURES.with(|v| std::mem::swap(&mut self.closures, &mut v.borrow_mut()));
+        JIT_NATIVE_MODULES.with(|v| std::mem::swap(&mut self.modules, &mut v.borrow_mut()));
+        STDLIB_MODULE_HANDLES.with(|v| std::mem::swap(&mut self.module_handles, &mut v.borrow_mut()));
+        CURRENT_EXCEPTION.with(|v| std::mem::swap(&mut self.exception, &mut v.borrow_mut()));
+    }
+}
+
+struct JitCallbackGuard(JitCallbackState);
+
+impl JitCallbackGuard {
+    fn enter(state: &JitCallbackState) -> Self {
+        let mut saved = state.clone();
+        saved.swap_with_thread();
+        Self(saved)
+    }
+}
+
+impl Drop for JitCallbackGuard {
+    fn drop(&mut self) {
+        self.0.swap_with_thread();
+    }
+}
+
+fn jit_handle_to_ast_arg(raw: u64) -> crate::parsing::ast::Value {
+    use crate::parsing::ast::{NativeFn, Value};
+    if resolve_jit_callback_ptr(raw).is_some() {
+        let owner = std::thread::current().id();
+        let state = JitCallbackState::capture();
+        let function_name = get_string_val(raw).and_then(|name| std::ffi::CString::new(name).ok());
+        return Value::Function(NativeFn(std::sync::Arc::new(move |_env, args| {
+            // JIT handles and closure lookup tables are thread-local. Workers
+            // need the originating handle domain, and must restore their own
+            // state after converting the result back to an owned AST value.
+            let _worker_state = (std::thread::current().id() != owner)
+                .then(|| JitCallbackGuard::enter(&state));
+            let handles: Vec<_> = args
+                .iter()
+                .map(|arg| store_value(ast_value_to_runtime_value(arg)))
+                .collect();
+            let callee = function_name.as_ref().map_or(raw, |name| name.as_ptr() as u64);
+            let result = jit_call_closure(callee, handles.as_ptr(), handles.len());
+            if let Some(error) = CURRENT_EXCEPTION.with(|v| v.borrow_mut().take()) {
+                return Err(value_to_simple_string(&error));
+            }
+            Ok(runtime_value_to_ast_value(&unpack_jit_arg(result)))
+        })));
+    }
+    match unpack_jit_arg(raw) {
+        RuntimeValue::Int(i) | RuntimeValue::I64(i) => Value::I64(i),
+        RuntimeValue::U64(u) => Value::U64(u),
+        other => runtime_value_to_ast_value(&other),
+    }
+}
+
 fn jit_as_i64(val: &RuntimeValue) -> Option<i64> {
     match val {
         RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n),
@@ -470,6 +551,11 @@ fn jit_as_i64(val: &RuntimeValue) -> Option<i64> {
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_wrap_i64(value: i64) -> u64 {
     store_value(RuntimeValue::Int(value))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_wrap_fixed_i64(value: i64) -> u64 {
+    store_value(RuntimeValue::I64(value))
 }
 
 /// Create a RuntimeValue handle from an i8
@@ -4017,6 +4103,20 @@ pub extern "C" fn jit_value_eq(a: u64, b: u64) -> i64 {
     crate::backends::common::builtins::comparison::runtime_values_equal(&va, &vb) as i64
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_value_strict_eq(a: u64, b: u64) -> i64 {
+    use crate::backends::common::builtins::comparison::{
+        is_identity_value, runtime_values_strict_equal,
+    };
+    let va = unpack_jit_arg(a);
+    let vb = unpack_jit_arg(b);
+    if is_identity_value(&va) || is_identity_value(&vb) {
+        (a == b) as i64
+    } else {
+        runtime_values_strict_equal(&va, &vb) as i64
+    }
+}
+
 /// jit_str_eq(a, b) - Check string equality (handles vs pointers)
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_str_eq(a: u64, b: u64) -> i64 {
@@ -4819,16 +4919,10 @@ pub extern "C" fn jit_call_method(
         let count = (argc as usize).min(4);
         let mut ast_args = Vec::with_capacity(count);
         for &arg_handle in &raw_args[..count] {
-            let rv = unpack_jit_arg(arg_handle);
             // Match `aot_std_call`: untyped Int must stay width-64 (I64/Number),
             // not shrink via `infer_int_value_type` (204 → U8 breaks rotate /
             // leading_zeros / bit_test on the `std` bit-intrinsic module).
-            let ast = match rv {
-                RuntimeValue::Int(i) | RuntimeValue::I64(i) => crate::parsing::ast::Value::I64(i),
-                RuntimeValue::U64(u) => crate::parsing::ast::Value::U64(u),
-                other => runtime_value_to_ast_value(&other),
-            };
-            ast_args.push(ast);
+            ast_args.push(jit_handle_to_ast_arg(arg_handle));
         }
         let mut env = crate::parsing::ast::NoopEnv;
         match f(&mut env, ast_args) {
@@ -5360,7 +5454,7 @@ pub extern "C" fn jit_call_builtin(
                 }
                 if let Some(stdlib_fn) = with_stdlib_registry(|reg| reg.get(&name)) {
                     let ast_args: Vec<crate::parsing::ast::Value> =
-                        args.iter().map(runtime_value_to_ast_value).collect();
+                        raw_args[..count].iter().copied().map(jit_handle_to_ast_arg).collect();
                     let mut env = crate::parsing::ast::NoopEnv;
                     match stdlib_fn(&mut env, ast_args) {
                         Ok(ret_val) => return store_prebound_value(&ret_val),
@@ -5434,7 +5528,7 @@ pub extern "C" fn jit_call_builtin(
                                 ) = map.get(method)
                                 {
                                     let ast_args: Vec<crate::parsing::ast::Value> =
-                                        args.iter().map(runtime_value_to_ast_value).collect();
+                                        raw_args[..count].iter().copied().map(jit_handle_to_ast_arg).collect();
                                     match native(&mut env, ast_args) {
                                         Ok(ret_val) => return store_prebound_value(&ret_val),
                                         Err(e) => {
@@ -5510,6 +5604,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_int_sizeof", jit_int_sizeof as *const u8),
         ("jit_unbox_f64", jit_unbox_f64 as *const u8),
         ("jit_wrap_i64", jit_wrap_i64 as *const u8),
+        ("jit_wrap_fixed_i64", jit_wrap_fixed_i64 as *const u8),
         ("jit_wrap_i8", jit_wrap_i8 as *const u8),
         ("jit_wrap_i16", jit_wrap_i16 as *const u8),
         ("jit_wrap_i32", jit_wrap_i32 as *const u8),
@@ -5617,6 +5712,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_args_index_of", jit_args_index_of as *const u8),
         ("jit_str_eq", jit_str_eq as *const u8),
         ("jit_value_eq", jit_value_eq as *const u8),
+        ("jit_value_strict_eq", jit_value_strict_eq as *const u8),
         ("jit_str_concat_typed", jit_str_concat_typed as *const u8),
         ("jit_to_string_typed", jit_to_string_typed as *const u8),
         ("jit_format_value", jit_format_value as *const u8),

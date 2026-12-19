@@ -993,6 +993,24 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
     }
 }
 
+pub extern "C" fn aot_spread(handle: u64) -> u64 {
+    let value = aot_get_value(handle).unwrap_or_else(|| unpack_aot_arg(handle));
+    aot_store_value(crate::backends::common::builtins::arrays::runtime_spread(&[value]))
+}
+
+pub extern "C" fn aot_value_strict_eq(h1: u64, h2: u64) -> i64 {
+    use crate::backends::common::builtins::comparison::{
+        is_identity_value, runtime_values_strict_equal,
+    };
+    let v1 = aot_get_value(h1).unwrap_or_else(|| unpack_aot_arg(h1));
+    let v2 = aot_get_value(h2).unwrap_or_else(|| unpack_aot_arg(h2));
+    if is_identity_value(&v1) || is_identity_value(&v2) {
+        (h1 == h2) as i64
+    } else {
+        runtime_values_strict_equal(&v1, &v2) as i64
+    }
+}
+
 pub extern "C" fn aot_value_eq(h1: u64, h2: u64) -> i64 {
     // Prefer handle-table lookups, but also accept raw/C-string forms so
     // `obj.tag == other.tag` works when fields were re-boxed as distinct handles.
@@ -1610,10 +1628,31 @@ unsafe fn invoke_closure_0(cb_ptr: u64) -> u64 {
         }
         ret
     }
-    #[cfg(not(all(target_arch = "x86_64", not(target_os = "windows"))))]
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     {
-        let _ = code_ptr;
-        0
+        // Win64 callees may use the 32-byte shadow space above the return address.
+        let ret: u64;
+        unsafe {
+            std::arch::asm!(
+                "push r15",
+                "mov r15, rsp",
+                "and rsp, -16",
+                "sub rsp, 32",
+                "call rax",
+                "mov rsp, r15",
+                "pop r15",
+                in("rax") code_ptr,
+                in("r10") cb_ptr,
+                lateout("rax") ret,
+                clobber_abi("C"),
+            );
+        }
+        ret
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let func: extern "C" fn() -> u64 = unsafe { std::mem::transmute(code_ptr) };
+        func()
     }
 }
 

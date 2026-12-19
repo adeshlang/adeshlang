@@ -767,14 +767,38 @@ fn apply_accumulated_op_preserving_type(
     }
 
     match orig {
-        Some(Value::U8(x)) => Value::U8(int_op!(x, u8)),
-        Some(Value::U16(x)) => Value::U16(int_op!(x, u16)),
-        Some(Value::U32(x)) => Value::U32(int_op!(x, u32)),
+        Some(Value::U8(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            u8::try_from(res).map(Value::U8).unwrap_or(Value::I64(res))
+        }
+        Some(Value::U16(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            u16::try_from(res).map(Value::U16).unwrap_or(Value::I64(res))
+        }
+        Some(Value::U32(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            u32::try_from(res).map(Value::U32).unwrap_or(Value::I64(res))
+        }
         Some(Value::U64(x)) => Value::U64(int_op!(x, u64)),
         Some(Value::U128(x)) => Value::U128(int_op!(x, u128)),
-        Some(Value::I8(x)) => Value::I8(int_op!(x, i8)),
-        Some(Value::I16(x)) => Value::I16(int_op!(x, i16)),
-        Some(Value::I32(x)) => Value::I32(int_op!(x, i32)),
+        Some(Value::I8(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            i8::try_from(res).map(Value::I8).unwrap_or(Value::I64(res))
+        }
+        Some(Value::I16(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            i16::try_from(res).map(Value::I16).unwrap_or(Value::I64(res))
+        }
+        Some(Value::I32(x)) => {
+            let widened = *x as i64;
+            let res = int_op!(&widened, i64);
+            i32::try_from(res).map(Value::I32).unwrap_or(Value::I64(res))
+        }
         Some(Value::I64(x)) => Value::I64(int_op!(x, i64)),
         Some(Value::I128(x)) => Value::I128(int_op!(x, i128)),
         Some(Value::F32(x)) => {
@@ -894,95 +918,81 @@ fn eval_accumulator_preserving_type(
 ) -> Value {
     match orig {
         Some(Value::U8(x)) => {
-            let mut cur = *x;
             if let Some(lit) = step {
                 let n = match lit {
-                    Value::U8(v) => *v,
-                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as u8,
+                    Value::U8(v) => *v as i64,
+                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
                 };
-                let iters = (limit - start).max(0) as u64;
+                let iters = (limit - start).max(0);
                 let res = match op {
-                    TokenKind::Plus => (*x as u64).wrapping_add(iters.wrapping_mul(n as u64)) as u8,
-                    TokenKind::Minus => {
-                        (*x as u64).wrapping_sub(iters.wrapping_mul(n as u64)) as u8
-                    }
-                    _ => *x,
+                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
+                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
+                    _ => *x as i64,
                 };
-                Value::U8(res)
+                u8::try_from(res).map(Value::U8).unwrap_or(Value::I64(res))
             } else {
+                let mut cur = *x as i64;
                 for c in start..limit {
                     cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as u8),
-                        TokenKind::Minus => cur.wrapping_sub(c as u8),
-                        TokenKind::Star => cur.wrapping_mul(c as u8),
+                        TokenKind::Plus => cur.wrapping_add(c),
+                        TokenKind::Minus => cur.wrapping_sub(c),
+                        TokenKind::Star => cur.wrapping_mul(c),
                         _ => cur,
                     };
                 }
-                Value::U8(cur)
+                u8::try_from(cur).map(Value::U8).unwrap_or(Value::I64(cur))
             }
         }
         Some(Value::U16(x)) => {
-            let mut cur = *x;
             if let Some(lit) = step {
                 let n = match lit {
-                    Value::U16(v) => *v,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as u16
-                    }
+                    Value::U16(v) => *v as i64,
+                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
                 };
-                let iters = (limit - start).max(0) as u64;
+                let iters = (limit - start).max(0);
                 let res = match op {
-                    TokenKind::Plus => {
-                        (*x as u64).wrapping_add(iters.wrapping_mul(n as u64)) as u16
-                    }
-                    TokenKind::Minus => {
-                        (*x as u64).wrapping_sub(iters.wrapping_mul(n as u64)) as u16
-                    }
-                    _ => *x,
+                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
+                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
+                    _ => *x as i64,
                 };
-                Value::U16(res)
+                u16::try_from(res).map(Value::U16).unwrap_or(Value::I64(res))
             } else {
+                let mut cur = *x as i64;
                 for c in start..limit {
                     cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as u16),
-                        TokenKind::Minus => cur.wrapping_sub(c as u16),
-                        TokenKind::Star => cur.wrapping_mul(c as u16),
+                        TokenKind::Plus => cur.wrapping_add(c),
+                        TokenKind::Minus => cur.wrapping_sub(c),
+                        TokenKind::Star => cur.wrapping_mul(c),
                         _ => cur,
                     };
                 }
-                Value::U16(cur)
+                u16::try_from(cur).map(Value::U16).unwrap_or(Value::I64(cur))
             }
         }
         Some(Value::U32(x)) => {
-            let mut cur = *x;
             if let Some(lit) = step {
                 let n = match lit {
-                    Value::U32(v) => *v,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as u32
-                    }
+                    Value::U32(v) => *v as i64,
+                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
                 };
-                let iters = (limit - start).max(0) as u64;
+                let iters = (limit - start).max(0);
                 let res = match op {
-                    TokenKind::Plus => {
-                        (*x as u64).wrapping_add(iters.wrapping_mul(n as u64)) as u32
-                    }
-                    TokenKind::Minus => {
-                        (*x as u64).wrapping_sub(iters.wrapping_mul(n as u64)) as u32
-                    }
-                    _ => *x,
+                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
+                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
+                    _ => *x as i64,
                 };
-                Value::U32(res)
+                u32::try_from(res).map(Value::U32).unwrap_or(Value::I64(res))
             } else {
+                let mut cur = *x as i64;
                 for c in start..limit {
                     cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as u32),
-                        TokenKind::Minus => cur.wrapping_sub(c as u32),
-                        TokenKind::Star => cur.wrapping_mul(c as u32),
+                        TokenKind::Plus => cur.wrapping_add(c),
+                        TokenKind::Minus => cur.wrapping_sub(c),
+                        TokenKind::Star => cur.wrapping_mul(c),
                         _ => cur,
                     };
                 }
-                Value::U32(cur)
+                u32::try_from(cur).map(Value::U32).unwrap_or(Value::I64(cur))
             }
         }
         Some(Value::U64(x)) => {
@@ -3656,7 +3666,11 @@ impl Interpreter {
                 Value::BigInt(_) => "bigint",
                 Value::Char(_) => "char",
                 Value::Str(_) => "string",
-                Value::Array(_) => "array",
+                Value::Array(values) => {
+                    return Ok(Value::Str(
+                        crate::parsing::ast::DynamicArray::inferred_type_name(values),
+                    ));
+                }
                 Value::RawArray(elem_type, _) => {
                     return Ok(Value::Str(format!("[{};raw]", elem_type)));
                 }
@@ -4258,7 +4272,8 @@ impl Interpreter {
             Ok(Value::Str(msg))
         });
 
-        // Unsafe heap allocation: alloc(size: number) -> u64 pointer (elem_size=1 by default)
+        // Unsafe heap allocation: alloc(size) is raw byte allocation;
+        // alloc<T>(count) is element-count based and uses T's recorded width.
         self.define_builtin("alloc", |_ctx, args| {
             if args.len() != 1 {
                 return Err(err("alloc(size)"));
@@ -4290,14 +4305,23 @@ impl Interpreter {
                 }
                 _ => return Err(err("alloc expects numeric size")),
             };
-            let ptr = crate::backends::unsafe_heap::alloc_typed(size_u, 1)
+            let elem_size = GENERIC_TYPE_CONTEXT.with(|ctx| {
+                ctx.borrow()
+                    .first()
+                    .map(|name| crate::backends::unsafe_heap::elem_size_of(name))
+                    .unwrap_or(1)
+            });
+            let total_size = size_u.checked_mul(elem_size).ok_or_else(|| {
+                err("alloc size overflow: element count multiplied by element width")
+            })?;
+            let ptr = crate::backends::unsafe_heap::alloc_typed(total_size, elem_size)
                 .map_err(|e| format!("allocation failed: {}", e))?;
             Ok(Value::U64(ptr))
         });
         // Alias for unary syntax parser emits: `alloc x` -> "__alloc"
         self.define_builtin("__alloc", |_ctx, args| {
-            if args.len() != 1 {
-                return Err("alloc expects alloc(size)".to_string());
+            if args.len() != 1 && args.len() != 2 {
+                return Err("alloc expects alloc(size) or alloc<T>(count)".to_string());
             }
             if !in_unsafe_context() {
                 return Err("alloc requires unsafe { ... } block".to_string());
@@ -4326,7 +4350,20 @@ impl Interpreter {
                 }
                 _ => return Err("alloc expects numeric size".to_string()),
             };
-            let ptr = crate::backends::unsafe_heap::alloc_typed(size_u, 1)
+            let elem_size = if let Some(Value::Str(type_name)) = args.get(1) {
+                crate::backends::unsafe_heap::elem_size_of(type_name)
+            } else {
+                GENERIC_TYPE_CONTEXT.with(|ctx| {
+                    ctx.borrow()
+                        .first()
+                        .map(|name| crate::backends::unsafe_heap::elem_size_of(name))
+                        .unwrap_or(1)
+                })
+            };
+            let total_size = size_u.checked_mul(elem_size).ok_or_else(|| {
+                "alloc size overflow: element count multiplied by element width".to_string()
+            })?;
+            let ptr = crate::backends::unsafe_heap::alloc_typed(total_size, elem_size)
                 .map_err(|e| format!("allocation failed: {}", e))?;
             Ok(Value::U64(ptr))
         });
@@ -6227,6 +6264,76 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Attempt to run a compiled pure-integer loop directly on a dense register
+    /// array, falling back cleanly if any variable is missing or non-integer.
+    fn try_run_compiled_int_loop(
+        &mut self,
+        env: usize,
+        compiled: &crate::execution::runtime_core::fast_int_loop::CompiledIntLoop,
+    ) -> bool {
+        use crate::execution::runtime_core::fast_int_loop::{
+            value_to_exact_i128, value_to_exact_i64, wrap_like, wrap_like_i128,
+        };
+        let n = compiled.var_names.len();
+        let mut templates: Vec<Value> = Vec::with_capacity(n);
+        let mut needs_i128 = false;
+        let mut regs_i128: Vec<i128> = Vec::with_capacity(n);
+
+        for (i, name) in compiled.var_names.iter().enumerate() {
+            if let Some(val) = self.get_fast(env, name) {
+                if matches!(val, Value::I128(_) | Value::U128(_)) {
+                    needs_i128 = true;
+                }
+                let Some(iv) = value_to_exact_i128(&val) else {
+                    return false;
+                };
+                if value_to_exact_i64(&val).is_none() {
+                    needs_i128 = true;
+                }
+                regs_i128.push(iv);
+                templates.push(val);
+            } else if compiled.is_loop_local[i] {
+                regs_i128.push(0);
+                templates.push(Value::Number(0.0));
+            } else {
+                return false;
+            }
+        }
+
+        if needs_i128 {
+            if compiled.execute_i128(&mut regs_i128).is_none() {
+                return false;
+            }
+            for (i, name) in compiled.var_names.iter().enumerate() {
+                if !compiled.written[i] {
+                    continue;
+                }
+                if let Some(wrapped) = wrap_like_i128(&templates[i], regs_i128[i]) {
+                    if !self.assign(env, name, wrapped.clone()) {
+                        self.envs[env].insert_value(name.clone(), wrapped);
+                    }
+                }
+            }
+            return true;
+        }
+
+        let mut regs_i64: Vec<i64> = regs_i128.iter().map(|&v| v as i64).collect();
+        if compiled.execute(&mut regs_i64).is_none() {
+            return false;
+        }
+        for (i, name) in compiled.var_names.iter().enumerate() {
+            if !compiled.written[i] {
+                continue;
+            }
+            if let Some(wrapped) = wrap_like(&templates[i], regs_i64[i]) {
+                if !self.assign(env, name, wrapped.clone()) {
+                    self.envs[env].insert_value(name.clone(), wrapped);
+                }
+            }
+        }
+        true
+    }
+
     pub(crate) fn exec_stmt(
         &mut self,
         s: &Stmt,
@@ -6945,6 +7052,15 @@ impl Interpreter {
                 }
             }
             StmtKind::While { cond, body } => {
+                if let Some(compiled) =
+                    crate::execution::runtime_core::fast_int_loop::CompiledIntLoop::compile_while(
+                        cond, body,
+                    )
+                {
+                    if self.try_run_compiled_int_loop(env, &compiled) {
+                        return Ok(Flow::Next);
+                    }
+                }
                 loop {
                     if !self
                         .eval_expr(cond, env, loader)
@@ -7283,6 +7399,17 @@ impl Interpreter {
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // FAST PATH: Compiled register-based integer loop (no AST walk / HashMap lookups)
+                    if let Some(compiled) =
+                        crate::execution::runtime_core::fast_int_loop::CompiledIntLoop::compile_for_range(
+                            name, start_num, limit, body,
+                        )
+                    {
+                        if self.try_run_compiled_int_loop(env, &compiled) {
+                            return Ok(Flow::Next);
                         }
                     }
 
@@ -11444,7 +11571,11 @@ impl Interpreter {
                             Value::BigInt(_) => "bigint",
                             Value::Char(_) => "char",
                             Value::Str(_) => "string",
-                            Value::Array(_) => "array",
+                            Value::Array(values) => {
+                                return Ok(Value::Str(
+                                    crate::parsing::ast::DynamicArray::inferred_type_name(values),
+                                ));
+                            }
                             Value::RawArray(elem_type, _) => {
                                 return Ok(Value::Str(format!("[{};raw]", elem_type)));
                             }
@@ -11533,6 +11664,16 @@ impl Interpreter {
             ExprKind::Binary(l, op, r) => {
                 let lv = self.eval_expr(l, env, loader)?;
                 let rv = self.eval_expr(r, env, loader)?;
+                if matches!(op, TokenKind::StrictEqual | TokenKind::StrictNotEqual) {
+                    let equal = crate::execution::runtime_core::ops::strict_equals_operands(
+                        &self.envs, env, l, r, &lv, &rv,
+                    );
+                    return Ok(Value::Bool(if matches!(op, TokenKind::StrictNotEqual) {
+                        !equal
+                    } else {
+                        equal
+                    }));
+                }
 
                 // Complex arithmetic accepts real numeric operands as values
                 // with a zero imaginary component.
@@ -11730,6 +11871,8 @@ impl Interpreter {
                             Ok(Value::Bool(equals(&lv, &rv)))
                         }
                         TokenKind::BangEqual => Ok(Value::Bool(!equals(&lv, &rv))),
+                        TokenKind::StrictEqual => Ok(Value::Bool(strict_equals(&lv, &rv))),
+                        TokenKind::StrictNotEqual => Ok(Value::Bool(!strict_equals(&lv, &rv))),
                         TokenKind::In => {
                             let check_in = |val: &Value, container: &Value| -> bool {
                                 match container {
@@ -15354,7 +15497,16 @@ impl Interpreter {
                     av.push(self.eval_expr(a, env, loader)?);
                 }
                 match cal {
-                    Value::Function(NativeFn(f)) => (f)(self, av),
+                    Value::Function(NativeFn(f)) => {
+                        GENERIC_TYPE_CONTEXT.with(|ctx| {
+                            *ctx.borrow_mut() = _type_args.clone();
+                        });
+                        let result = (f)(self, av);
+                        GENERIC_TYPE_CONTEXT.with(|ctx| {
+                            ctx.borrow_mut().clear();
+                        });
+                        result
+                    }
                     Value::UserFunction(u) => call_user(
                         u.clone(),
                         av,
@@ -21079,7 +21231,16 @@ impl ExecLegacy {
                     return Ok(Value::Null);
                 }
                 match cal {
-                    Value::Function(NativeFn(f)) => (f)(self, av),
+                    Value::Function(NativeFn(f)) => {
+                        GENERIC_TYPE_CONTEXT.with(|ctx| {
+                            *ctx.borrow_mut() = _type_args.clone();
+                        });
+                        let result = (f)(self, av);
+                        GENERIC_TYPE_CONTEXT.with(|ctx| {
+                            ctx.borrow_mut().clear();
+                        });
+                        result
+                    }
                     Value::UserFunction(u) => call_user(
                         u.clone(),
                         av,

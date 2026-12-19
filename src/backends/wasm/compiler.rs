@@ -4715,9 +4715,23 @@ fn gen_stmt(
                     // Soft-fail to scalar on emit error.
                 }
                 if let Some(idx) = ctx.locals_i32.get(name) {
+                    let end_key = format!(
+                        "__adesh_range_end_{}_{}_{}",
+                        name, end.span.line, end.span.col
+                    );
+                    let hoisted_end = if !matches!(&end.kind, ExprKind::Literal(_)) {
+                        ctx.locals_i32.get(&end_key).copied()
+                    } else {
+                        None
+                    };
                     gen_expr_i32(start, out, ctx)?;
                     out.push(0x21);
                     write_u32_leb(*idx, out);
+                    if let Some(end_idx) = hoisted_end {
+                        gen_expr_i32(end, out, ctx)?;
+                        out.push(0x21); // local.set
+                        write_u32_leb(end_idx, out);
+                    }
 
                     out.push(0x02);
                     out.push(0x40);
@@ -4727,7 +4741,12 @@ fn gen_stmt(
 
                     out.push(0x20);
                     write_u32_leb(*idx, out);
-                    gen_expr_i32(end, out, ctx)?;
+                    if let Some(end_idx) = hoisted_end {
+                        out.push(0x20); // local.get
+                        write_u32_leb(end_idx, out);
+                    } else {
+                        gen_expr_i32(end, out, ctx)?;
+                    }
                     if *inclusive {
                         out.push(0x4A); // i32.gt_s
                     } else {
@@ -4761,9 +4780,23 @@ fn gen_stmt(
                     out.push(0x0B);
                     out.push(0x0B);
                 } else if let Some(idx) = ctx.locals_f64.get(name) {
+                    let end_key = format!(
+                        "__adesh_range_end_{}_{}_{}",
+                        name, end.span.line, end.span.col
+                    );
+                    let hoisted_end = if !matches!(&end.kind, ExprKind::Literal(_)) {
+                        ctx.locals_f64.get(&end_key).copied()
+                    } else {
+                        None
+                    };
                     gen_expr_f64(start, out, ctx)?;
                     out.push(0x21);
                     write_u32_leb(*idx, out);
+                    if let Some(end_idx) = hoisted_end {
+                        gen_expr_f64(end, out, ctx)?;
+                        out.push(0x21); // local.set
+                        write_u32_leb(end_idx, out);
+                    }
 
                     out.push(0x02);
                     out.push(0x40);
@@ -4773,7 +4806,12 @@ fn gen_stmt(
 
                     out.push(0x20);
                     write_u32_leb(*idx, out);
-                    gen_expr_f64(end, out, ctx)?;
+                    if let Some(end_idx) = hoisted_end {
+                        out.push(0x20); // local.get
+                        write_u32_leb(end_idx, out);
+                    } else {
+                        gen_expr_f64(end, out, ctx)?;
+                    }
                     if *inclusive {
                         out.push(0x64); // f64.gt
                     } else {
@@ -5578,10 +5616,27 @@ pub(crate) fn compile_ast_to_file_with_options(
                     *local_count_f64 += 1;
                 }
             }
-            StmtKind::ForIn { name, body, .. } => {
+            StmtKind::ForIn { name, iter, body } => {
                 if !locals_map_i32.contains_key(name) && !locals_map_f64.contains_key(name) {
                     locals_map_i32.insert(name.clone(), *local_count_i32);
                     *local_count_i32 += 1;
+                }
+                if let ExprKind::Range(_, end, _) = &iter.kind {
+                    if !matches!(&end.kind, ExprKind::Literal(_)) {
+                        let end_key = format!(
+                            "__adesh_range_end_{}_{}_{}",
+                            name, end.span.line, end.span.col
+                        );
+                        if locals_map_i32.contains_key(name) {
+                            if !locals_map_i32.contains_key(&end_key) {
+                                locals_map_i32.insert(end_key, *local_count_i32);
+                                *local_count_i32 += 1;
+                            }
+                        } else if !locals_map_f64.contains_key(&end_key) {
+                            locals_map_f64.insert(end_key, *local_count_f64);
+                            *local_count_f64 += 1;
+                        }
+                    }
                 }
                 collect_top_locals(
                     body,
@@ -6248,11 +6303,28 @@ pub(crate) fn compile_ast_to_file_with_options(
                         *f_local_count_f64 += 1;
                     }
                 }
-                StmtKind::ForIn { name, body, .. } => {
+                StmtKind::ForIn { name, iter, body } => {
                     f_locals_types.insert(name.clone(), "int".into());
                     if !f_locals_i32.contains_key(name) && !f_locals_f64.contains_key(name) {
                         f_locals_i32.insert(name.clone(), *f_local_count_i32 + pcount);
                         *f_local_count_i32 += 1;
+                    }
+                    if let ExprKind::Range(_, end, _) = &iter.kind {
+                        if !matches!(&end.kind, ExprKind::Literal(_)) {
+                            let end_key = format!(
+                                "__adesh_range_end_{}_{}_{}",
+                                name, end.span.line, end.span.col
+                            );
+                            if f_locals_i32.contains_key(name) {
+                                if !f_locals_i32.contains_key(&end_key) {
+                                    f_locals_i32.insert(end_key, *f_local_count_i32 + pcount);
+                                    *f_local_count_i32 += 1;
+                                }
+                            } else if !f_locals_f64.contains_key(&end_key) {
+                                f_locals_f64.insert(end_key, *f_local_count_f64 + pcount);
+                                *f_local_count_f64 += 1;
+                            }
+                        }
                     }
                     collect_fn_locals(
                         body,

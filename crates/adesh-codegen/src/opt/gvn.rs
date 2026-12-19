@@ -1,23 +1,81 @@
-//! Global Value Numbering (GVN) and Global CSE.
+//! Global value numbering and CSE for two-address Machine IR.
 //!
-//! Extends basic-block CSE across basic blocks by taking advantage of dominator relationships
-//! and side-effect guarantees.
+//! Machine IR is not SSA: arithmetic redefines its destination in place. A
+//! key therefore uses the current value number of the destination (the
+//! implicit left operand) and source, rather than virtual-register numbers.
 
 use crate::error::CodegenError;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
 use crate::opt::dominance::DominatorTree;
+use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GlobalExprKey {
-    Add(u32, u32),
-    Sub(u32, u32),
-    Mul(u32, u32),
-    Shl(u32, i64),
-    Shr(u32, i64),
+    Binary {
+        op: &'static str,
+        lhs: u64,
+        rhs: u64,
+    },
+    Shift {
+        op: &'static str,
+        value: u64,
+        amount: i64,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+struct ValueState {
+    next_value: u64,
+    values: HashMap<VirtualRegister, u64>,
+    leaves: HashMap<String, u64>,
+    expressions: HashMap<GlobalExprKey, (u64, VirtualRegister)>,
+}
+
+impl ValueState {
+    fn fresh(&mut self) -> u64 {
+        let value = self.next_value;
+        self.next_value = self.next_value.wrapping_add(1);
+        value
+    }
+
+    fn leaf(&mut self, operand: &MachineOperand) -> Option<u64> {
+        let key = match operand {
+            MachineOperand::Immediate(value) => format!("i:{value}"),
+            MachineOperand::FloatImmediate(value) => format!("f:{}", value.to_bits()),
+            MachineOperand::StackSlot(slot) => format!("s:{slot}"),
+            MachineOperand::Symbol(symbol) => format!("sym:{symbol}"),
+            _ => return None,
+        };
+        if let Some(value) = self.leaves.get(&key) {
+            return Some(*value);
+        }
+        let value = self.fresh();
+        self.leaves.insert(key, value);
+        Some(value)
+    }
+
+    fn operand(&mut self, operand: &MachineOperand) -> Option<u64> {
+        match operand {
+            MachineOperand::Register(MachineRegister::Virtual(vreg)) => {
+                if let Some(value) = self.values.get(vreg) {
+                    Some(*value)
+                } else {
+                    let value = self.fresh();
+                    self.values.insert(*vreg, value);
+                    Some(value)
+                }
+            }
+            _ => self.leaf(operand),
+        }
+    }
+
+    fn set_register(&mut self, vreg: VirtualRegister, value: u64) {
+        self.values.insert(vreg, value);
+    }
 }
 
 pub struct GVNPass;
@@ -34,80 +92,223 @@ impl GVNPass {
     }
 }
 
+fn binary_key(op: &'static str, lhs: u64, rhs: u64, commutative: bool) -> GlobalExprKey {
+    if commutative && rhs < lhs {
+        GlobalExprKey::Binary {
+            op,
+            lhs: rhs,
+            rhs: lhs,
+        }
+    } else {
+        GlobalExprKey::Binary { op, lhs, rhs }
+    }
+}
+
+fn arithmetic_shape(inst: &MachineInstruction) -> Option<(&'static str, bool, Option<i64>)> {
+    match inst {
+        MachineInstruction::Add { .. } => Some(("add", true, None)),
+        MachineInstruction::Sub { .. } => Some(("sub", false, None)),
+        MachineInstruction::Mul { .. } => Some(("mul", true, None)),
+        MachineInstruction::And { .. } => Some(("and", true, None)),
+        MachineInstruction::Or { .. } => Some(("or", true, None)),
+        MachineInstruction::Xor { .. } => Some(("xor", true, None)),
+        MachineInstruction::Shl {
+            src: MachineOperand::Immediate(amount),
+            ..
+        } => Some(("shl", false, Some(*amount))),
+        MachineInstruction::Shr {
+            src: MachineOperand::Immediate(amount),
+            ..
+        } => Some(("shr", false, Some(*amount))),
+        MachineInstruction::Sar {
+            src: MachineOperand::Immediate(amount),
+            ..
+        } => Some(("sar", false, Some(*amount))),
+        _ => None,
+    }
+}
+
+fn visit_block(
+    block_id: u32,
+    func: &mut MachineFunction,
+    dom: &DominatorTree,
+    mut state: ValueState,
+    changed: &mut bool,
+) {
+    let Some(block_index) = func.blocks.iter().position(|block| block.id == block_id) else {
+        return;
+    };
+    let mut rewritten = Vec::with_capacity(func.blocks[block_index].instructions.len());
+
+    for mut inst in func.blocks[block_index].instructions.drain(..) {
+        let mut rewritten_binary = false;
+
+        if let Some((op, commutative, shift_amount)) = arithmetic_shape(&inst)
+            && let Some(dst) = inst.defs().into_iter().find_map(|reg| match reg {
+                MachineRegister::Virtual(vreg) => Some(vreg),
+                MachineRegister::Physical(_) => None,
+            })
+            && let Some(lhs) =
+                state.operand(&MachineOperand::Register(MachineRegister::Virtual(dst)))
+            && let Some(src) = match &inst {
+                MachineInstruction::Add { src, .. }
+                | MachineInstruction::Sub { src, .. }
+                | MachineInstruction::Mul { src, .. }
+                | MachineInstruction::And { src, .. }
+                | MachineInstruction::Or { src, .. }
+                | MachineInstruction::Xor { src, .. }
+                | MachineInstruction::Shl { src, .. }
+                | MachineInstruction::Shr { src, .. }
+                | MachineInstruction::Sar { src, .. } => state.operand(src),
+                _ => None,
+            }
+        {
+            let key = if let Some(amount) = shift_amount {
+                GlobalExprKey::Shift {
+                    op,
+                    value: lhs,
+                    amount,
+                }
+            } else {
+                binary_key(op, lhs, src, commutative)
+            };
+            if let Some((value, representative)) = state.expressions.get(&key).copied()
+                && representative != dst
+            {
+                inst = MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(representative)),
+                };
+                state.set_register(dst, value);
+                rewritten_binary = true;
+                *changed = true;
+            } else {
+                let value = state.fresh();
+                state.set_register(dst, value);
+                state.expressions.insert(key, (value, dst));
+                rewritten_binary = true;
+            }
+        }
+
+        if !rewritten_binary {
+            match &inst {
+                MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+                    src,
+                } => {
+                    let value = state.operand(src).unwrap_or_else(|| state.fresh());
+                    state.set_register(*dst, value);
+                }
+                _ => {
+                    for reg in inst.uses() {
+                        if let MachineRegister::Virtual(vreg) = reg {
+                            let _ = state
+                                .operand(&MachineOperand::Register(MachineRegister::Virtual(vreg)));
+                        }
+                    }
+                    for reg in inst.defs() {
+                        if let MachineRegister::Virtual(vreg) = reg {
+                            let value = state.fresh();
+                            state.set_register(vreg, value);
+                        }
+                    }
+                }
+            }
+        }
+
+        if MemoryEffect::of_instruction(&inst).may_write() {
+            state.expressions.clear();
+        }
+        rewritten.push(inst);
+    }
+    func.blocks[block_index].instructions = rewritten;
+
+    let children = dom
+        .dom_tree_children
+        .get(&block_id)
+        .cloned()
+        .unwrap_or_default();
+    for child in children {
+        visit_block(child, func, dom, state.clone(), changed);
+    }
+}
+
 impl MachinePass for GVNPass {
     fn name(&self) -> &'static str {
         "GlobalValueNumbering"
     }
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
-        if func.blocks.len() < 2 {
+        if func.blocks.is_empty() {
             return Ok(false);
         }
-
         let dom = DominatorTree::compute(func);
         let mut changed = false;
-
-        // Map computed expression -> (defining_block_id, virtual_register)
-        let mut expr_defs: HashMap<GlobalExprKey, (u32, VirtualRegister)> = HashMap::new();
-
-        for block in &mut func.blocks {
-            for inst in &mut block.instructions {
-                match inst {
-                    MachineInstruction::Add {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                        src: MachineOperand::Register(MachineRegister::Virtual(src_v)),
-                    } => {
-                        let key = if dst_v.0 <= src_v.0 {
-                            GlobalExprKey::Add(dst_v.0, src_v.0)
-                        } else {
-                            GlobalExprKey::Add(src_v.0, dst_v.0)
-                        };
-
-                        if let Some(&(def_block, existing_vreg)) = expr_defs.get(&key) {
-                            if dom.dominates(def_block, block.id) && existing_vreg != *dst_v {
-                                *inst = MachineInstruction::Move {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(*dst_v)),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(
-                                        existing_vreg,
-                                    )),
-                                };
-                                changed = true;
-                            }
-                        } else {
-                            expr_defs.insert(key, (block.id, *dst_v));
-                        }
-                    }
-
-                    MachineInstruction::Mul {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                        src: MachineOperand::Register(MachineRegister::Virtual(src_v)),
-                    } => {
-                        let key = if dst_v.0 <= src_v.0 {
-                            GlobalExprKey::Mul(dst_v.0, src_v.0)
-                        } else {
-                            GlobalExprKey::Mul(src_v.0, dst_v.0)
-                        };
-
-                        if let Some(&(def_block, existing_vreg)) = expr_defs.get(&key) {
-                            if dom.dominates(def_block, block.id) && existing_vreg != *dst_v {
-                                *inst = MachineInstruction::Move {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(*dst_v)),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(
-                                        existing_vreg,
-                                    )),
-                                };
-                                changed = true;
-                            }
-                        } else {
-                            expr_defs.insert(key, (block.id, *dst_v));
-                        }
-                    }
-
-                    _ => {}
-                }
-            }
-        }
-
+        visit_block(
+            dom.entry_id,
+            func,
+            &dom,
+            ValueState::default(),
+            &mut changed,
+        );
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vreg(v: VirtualRegister) -> MachineOperand {
+        MachineOperand::Register(MachineRegister::Virtual(v))
+    }
+
+    #[test]
+    fn gvn_reuses_equal_two_address_values_without_collapsing_recurrences() {
+        let mut func = MachineFunction::new("gvn_two_address");
+        let a = func.alloc_vreg();
+        let b = func.alloc_vreg();
+        let x = func.alloc_vreg();
+        let y = func.alloc_vreg();
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::Move {
+            dst: vreg(a),
+            src: MachineOperand::Immediate(10),
+        });
+        block.push(MachineInstruction::Move {
+            dst: vreg(b),
+            src: MachineOperand::Immediate(2),
+        });
+        block.push(MachineInstruction::Move {
+            dst: vreg(x),
+            src: vreg(a),
+        });
+        block.push(MachineInstruction::Add {
+            dst: vreg(x),
+            src: vreg(b),
+        });
+        block.push(MachineInstruction::Move {
+            dst: vreg(y),
+            src: vreg(a),
+        });
+        block.push(MachineInstruction::Add {
+            dst: vreg(y),
+            src: vreg(b),
+        });
+        block.push(MachineInstruction::Add {
+            dst: vreg(y),
+            src: vreg(b),
+        });
+
+        let mut pass = GVNPass::new();
+        assert!(pass.run_on_function(&mut func).unwrap());
+        assert!(matches!(
+            func.blocks[0].instructions[5],
+            MachineInstruction::Move { .. }
+        ));
+        assert!(matches!(
+            func.blocks[0].instructions[6],
+            MachineInstruction::Add { .. }
+        ));
     }
 }

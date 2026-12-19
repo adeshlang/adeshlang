@@ -332,6 +332,8 @@ pub struct FunctionLoweringContext<'a> {
     pub enclosing_locals: HashSet<String>,
     /// Offsets in closure environment for captured variables.
     pub captured_vars: HashMap<String, i32>,
+    /// Declared/inferred types of captured variables, keyed like `captured_vars`.
+    pub captured_var_types: HashMap<String, HirType>,
     /// Stack slot containing closure env pointer (if in a closure).
     pub closure_env_slot: Option<i32>,
     /// True while lowering a lambda body. Lambda values are always invoked
@@ -2744,6 +2746,7 @@ impl<'a> FunctionLoweringContext<'a> {
             diagnostics: Diagnostics::default(),
             enclosing_locals: HashSet::new(),
             captured_vars: HashMap::new(),
+            captured_var_types: HashMap::new(),
             closure_env_slot: None,
             is_lambda_body: false,
             module_aliases: HashSet::new(),
@@ -2827,6 +2830,7 @@ impl<'a> FunctionLoweringContext<'a> {
             diagnostics: Diagnostics::default(),
             enclosing_locals: HashSet::new(),
             captured_vars: HashMap::new(),
+            captured_var_types: HashMap::new(),
             closure_env_slot: None,
             is_lambda_body: false,
             module_aliases: HashSet::new(),
@@ -3476,6 +3480,428 @@ impl<'a> FunctionLoweringContext<'a> {
             .push(format!("in `{}`: {}", self.func.name, what.into()));
     }
 
+    /// Lower `for (var in start..end)` / `start..=end` without materializing a
+    /// heap array via `aot_make_range`.
+    ///
+    /// - Fast path A: closed-form O(1) folding for single-statement integer
+    ///   accumulators (`acc = acc +/- K`, `acc = acc +/- i`, `acc = acc +/- i * K`).
+    /// - Fast path B: direct stack-local `i64` loop counter with zero heap
+    ///   allocation and zero FFI calls per iteration.
+    fn try_lower_for_range(
+        &mut self,
+        var: &str,
+        start: &HirExpr,
+        end: &HirExpr,
+        inclusive: bool,
+        body: &HirStmt,
+    ) -> bool {
+        fn is_int_ty(ty: Option<&HirType>) -> bool {
+            matches!(
+                ty,
+                Some(
+                    HirType::Int
+                        | HirType::I8
+                        | HirType::I16
+                        | HirType::I32
+                        | HirType::I64
+                        | HirType::U8
+                        | HirType::U16
+                        | HirType::U32
+                        | HirType::U64
+                )
+            )
+        }
+
+        fn extract_int_lit(expr: &HirExpr) -> Option<i64> {
+            match expr {
+                HirExpr::Literal(HirLiteral::Int(n)) => Some(*n),
+                HirExpr::Literal(HirLiteral::I64(n)) => Some(*n),
+                HirExpr::Literal(HirLiteral::I32(n)) => Some(*n as i64),
+                HirExpr::Literal(HirLiteral::I16(n)) => Some(*n as i64),
+                HirExpr::Literal(HirLiteral::I8(n)) => Some(*n as i64),
+                HirExpr::Literal(HirLiteral::U64(n)) => i64::try_from(*n).ok(),
+                HirExpr::Literal(HirLiteral::U32(n)) => Some(*n as i64),
+                HirExpr::Literal(HirLiteral::U16(n)) => Some(*n as i64),
+                HirExpr::Literal(HirLiteral::U8(n)) => Some(*n as i64),
+                _ => None,
+            }
+        }
+
+        let start_ty = self.infer_expr_type(start);
+        let end_ty = self.infer_expr_type(end);
+        if !is_int_ty(start_ty.as_ref()) || !is_int_ty(end_ty.as_ref()) {
+            return false;
+        }
+
+        // Fast path A: exact closed-form accumulator folding (O(1))
+        let single_stmt: Option<&HirStmt> = match body {
+            HirStmt::Block(stmts) if stmts.len() == 1 => Some(&stmts[0]),
+            HirStmt::Block(_) => None,
+            other => Some(other),
+        };
+        if let Some(stmt) = single_stmt {
+            let assign_opt: Option<(&String, &HirExpr)> = match stmt {
+                HirStmt::Assign {
+                    target: HirExpr::LoadVar(target_name),
+                    value,
+                    ..
+                } => Some((target_name, value)),
+                HirStmt::Expr(HirExpr::StoreVar(target_name, value)) => {
+                    Some((target_name, value.as_ref()))
+                }
+                _ => None,
+            };
+            if let Some((target_name, rhs)) = assign_opt {
+                if target_name != var
+                    && !self.captured_vars.contains_key(target_name)
+                    && let Some(&(target_slot, ref target_ty)) = self.local_vars.get(target_name)
+                    && is_int_ty(target_ty.as_ref())
+                    && let HirExpr::BinaryOp(lhs_bin, op, rhs_bin) = rhs
+                    && matches!(op, BinOp::Add | BinOp::Sub)
+                    && let HirExpr::LoadVar(lhs_name) = lhs_bin.as_ref()
+                    && lhs_name == target_name
+                {
+                    let is_add = *op == BinOp::Add;
+                    enum FoldKind {
+                        Const(i64),
+                        LinearVar(i64),
+                    }
+                    let fold = if let Some(k) = extract_int_lit(rhs_bin.as_ref()) {
+                        Some(FoldKind::Const(k))
+                    } else {
+                        match rhs_bin.as_ref() {
+                            HirExpr::LoadVar(vname) if vname == var => {
+                                Some(FoldKind::LinearVar(1))
+                            }
+                            HirExpr::BinaryOp(v1, BinOp::Mul, v2) => match (v1.as_ref(), v2.as_ref())
+                            {
+                                (HirExpr::LoadVar(vname), other) if vname == var => {
+                                    extract_int_lit(other).map(FoldKind::LinearVar)
+                                }
+                                (other, HirExpr::LoadVar(vname)) if vname == var => {
+                                    extract_int_lit(other).map(FoldKind::LinearVar)
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    };
+
+                    if let Some(kind) = fold {
+                        let s_reg = self.lower_expression(start);
+                        let e_reg = self.lower_expression(end);
+                        let count_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+                            src: MachineOperand::Register(MachineRegister::Virtual(e_reg)),
+                        });
+                        self.emit(MachineInstruction::Sub {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+                            src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
+                        });
+                        if inclusive {
+                            self.emit(MachineInstruction::Add {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+                                src: MachineOperand::Immediate(1),
+                            });
+                        }
+
+                        let apply_lbl = self.fresh_label("range_fold_apply");
+                        let done_lbl = self.fresh_label("range_fold_done");
+                        self.emit(MachineInstruction::Compare {
+                            lhs: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
+                            rhs: MachineOperand::Immediate(0),
+                        });
+                        self.emit(MachineInstruction::BranchCc {
+                            cc: ConditionCode::LessOrEqual,
+                            target: done_lbl.clone(),
+                        });
+                        self.emit(MachineInstruction::Branch {
+                            target: apply_lbl.clone(),
+                        });
+
+                        let apply_id = self.func.create_block(&apply_lbl);
+                        self.current_block_id = apply_id;
+
+                        let delta_reg = match kind {
+                            FoldKind::Const(k) => {
+                                if k == 1 {
+                                    count_reg
+                                } else {
+                                    let d = self.func.alloc_vreg();
+                                    let k_reg = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            k_reg,
+                                        )),
+                                        src: MachineOperand::Immediate(k),
+                                    });
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                                        src: MachineOperand::Register(MachineRegister::Virtual(
+                                            count_reg,
+                                        )),
+                                    });
+                                    self.emit(MachineInstruction::Mul {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                                        src: MachineOperand::Register(MachineRegister::Virtual(
+                                            k_reg,
+                                        )),
+                                    });
+                                    d
+                                }
+                            }
+                            FoldKind::LinearVar(scale) => {
+                                // sum(i for i in start..start+N) = N * (2*start + N - 1) / 2
+                                // Halve whichever factor is even to avoid unnecessary overflow.
+                                let t1 = self.func.alloc_vreg();
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(t1)),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(
+                                        count_reg,
+                                    )),
+                                });
+                                let t2 = self.func.alloc_vreg();
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
+                                });
+                                self.emit(MachineInstruction::Add {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
+                                });
+                                self.emit(MachineInstruction::Add {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(
+                                        count_reg,
+                                    )),
+                                });
+                                self.emit(MachineInstruction::Sub {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
+                                    src: MachineOperand::Immediate(1),
+                                });
+
+                                let parity = self.func.alloc_vreg();
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(parity)),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(t1)),
+                                });
+                                self.emit(MachineInstruction::And {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(parity)),
+                                    src: MachineOperand::Immediate(1),
+                                });
+                                let halve_t1_lbl = self.fresh_label("range_halve_t1");
+                                let halve_t2_lbl = self.fresh_label("range_halve_t2");
+                                let mul_lbl = self.fresh_label("range_sum_mul");
+                                self.emit(MachineInstruction::Compare {
+                                    lhs: MachineOperand::Register(MachineRegister::Virtual(parity)),
+                                    rhs: MachineOperand::Immediate(0),
+                                });
+                                self.emit(MachineInstruction::BranchCc {
+                                    cc: ConditionCode::Equal,
+                                    target: halve_t1_lbl.clone(),
+                                });
+                                self.emit(MachineInstruction::Branch {
+                                    target: halve_t2_lbl.clone(),
+                                });
+
+                                let h1_id = self.func.create_block(&halve_t1_lbl);
+                                self.current_block_id = h1_id;
+                                self.emit(MachineInstruction::Sar {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(t1)),
+                                    src: MachineOperand::Immediate(1),
+                                });
+                                self.emit(MachineInstruction::Branch {
+                                    target: mul_lbl.clone(),
+                                });
+
+                                let h2_id = self.func.create_block(&halve_t2_lbl);
+                                self.current_block_id = h2_id;
+                                self.emit(MachineInstruction::Sar {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
+                                    src: MachineOperand::Immediate(1),
+                                });
+                                self.emit(MachineInstruction::Branch {
+                                    target: mul_lbl.clone(),
+                                });
+
+                                let mul_id = self.func.create_block(&mul_lbl);
+                                self.current_block_id = mul_id;
+                                let sum_reg = self.func.alloc_vreg();
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(
+                                        sum_reg,
+                                    )),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(t1)),
+                                });
+                                self.emit(MachineInstruction::Mul {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(
+                                        sum_reg,
+                                    )),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(t2)),
+                                });
+                                if scale != 1 {
+                                    let scale_reg = self.func.alloc_vreg();
+                                    self.emit(MachineInstruction::Move {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            scale_reg,
+                                        )),
+                                        src: MachineOperand::Immediate(scale),
+                                    });
+                                    self.emit(MachineInstruction::Mul {
+                                        dst: MachineOperand::Register(MachineRegister::Virtual(
+                                            sum_reg,
+                                        )),
+                                        src: MachineOperand::Register(MachineRegister::Virtual(
+                                            scale_reg,
+                                        )),
+                                    });
+                                }
+                                sum_reg
+                            }
+                        };
+
+                        let acc_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(acc_reg)),
+                            src: MachineOperand::StackSlot(target_slot),
+                        });
+                        if is_add {
+                            self.emit(MachineInstruction::Add {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(acc_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(delta_reg)),
+                            });
+                        } else {
+                            self.emit(MachineInstruction::Sub {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(acc_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(delta_reg)),
+                            });
+                        }
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::StackSlot(target_slot),
+                            src: MachineOperand::Register(MachineRegister::Virtual(acc_reg)),
+                        });
+                        self.emit(MachineInstruction::Branch {
+                            target: done_lbl.clone(),
+                        });
+
+                        let done_id = self.func.create_block(&done_lbl);
+                        self.current_block_id = done_id;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Fast path A2: register-promoted pure-integer loop (zero stack traffic per iter)
+        if crate::backends::native::reg_loop_opt::try_emit_reg_promoted_for_range(
+            self, var, start, end, inclusive, body,
+        ) {
+            return true;
+        }
+
+        // Fast path B: direct integer range loop (zero heap allocation, zero FFI per iter)
+        let s_reg = self.lower_expression(start);
+        let e_reg = self.lower_expression(end);
+
+        let end_slot = self.alloc_stack_slot(8);
+        let end_off = -(end_slot + 8);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(end_off),
+            src: MachineOperand::Register(MachineRegister::Virtual(e_reg)),
+        });
+
+        let var_slot = if let Some(&(s, _)) = self.local_vars.get(var) {
+            s
+        } else {
+            let s = self.alloc_stack_slot(8);
+            let off = -(s + 8);
+            self.declare_local(var, off, Some(HirType::Int));
+            off
+        };
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(var_slot),
+            src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
+        });
+
+        let start_lbl = self.fresh_label("for_range_start");
+        let step_lbl = self.fresh_label("for_range_step");
+        let end_lbl = self.fresh_label("for_range_end");
+
+        self.loop_stack.push(LoopContext {
+            start_label: start_lbl.clone(),
+            step_label: step_lbl.clone(),
+            end_label: end_lbl.clone(),
+            idx_slot: Some(var_slot),
+            defer_mark: self.defer_stack.len(),
+            tracked_scope_mark: self.tracked_scope_stack.len(),
+        });
+
+        self.emit(MachineInstruction::Branch {
+            target: start_lbl.clone(),
+        });
+
+        let start_id = self.func.create_block(&start_lbl);
+        self.current_block_id = start_id;
+
+        let cur_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(cur_reg)),
+            src: MachineOperand::StackSlot(var_slot),
+        });
+        let lim_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(lim_reg)),
+            src: MachineOperand::StackSlot(end_off),
+        });
+        self.emit(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Virtual(cur_reg)),
+            rhs: MachineOperand::Register(MachineRegister::Virtual(lim_reg)),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: if inclusive {
+                ConditionCode::GreaterThan
+            } else {
+                ConditionCode::GreaterOrEqual
+            },
+            target: end_lbl.clone(),
+        });
+
+        let body_defer_mark = self.defer_stack.len();
+        self.lower_statement(body);
+        if !self.block_is_terminated() {
+            self.run_defers_down_to(body_defer_mark);
+            self.emit(MachineInstruction::Branch {
+                target: step_lbl.clone(),
+            });
+        } else {
+            self.discard_defers_down_to(body_defer_mark);
+        }
+
+        let step_id = self.func.create_block(&step_lbl);
+        self.current_block_id = step_id;
+        let inc_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
+            src: MachineOperand::StackSlot(var_slot),
+        });
+        self.emit(MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
+            src: MachineOperand::Immediate(1),
+        });
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(var_slot),
+            src: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
+        });
+        self.emit(MachineInstruction::Branch { target: start_lbl });
+
+        let end_id = self.func.create_block(&end_lbl);
+        self.current_block_id = end_id;
+
+        self.loop_stack.pop();
+        true
+    }
+
     pub fn is_expr_float(&self, expr: &HirExpr, vreg: VirtualRegister) -> bool {
         if self.func.vreg_class(vreg) == RegisterClass::Float {
             return true;
@@ -3510,6 +3936,63 @@ impl<'a> FunctionLoweringContext<'a> {
             _ => {}
         }
         is_f32_type(infer_hir_expr_type(expr).as_ref())
+    }
+
+    /// True when `expr` is guaranteed to evaluate to an unboxed machine integer
+    /// (never a tagged heap handle such as an unchecked array element load).
+    pub fn is_guaranteed_raw_int(&self, expr: &HirExpr) -> bool {
+        fn is_int_ty(ty: Option<&HirType>) -> bool {
+            matches!(
+                ty,
+                Some(
+                    HirType::Int
+                        | HirType::I8
+                        | HirType::I16
+                        | HirType::I32
+                        | HirType::I64
+                        | HirType::U8
+                        | HirType::U16
+                        | HirType::U32
+                        | HirType::U64
+                )
+            )
+        }
+        match expr {
+            HirExpr::Literal(lit) => matches!(
+                lit,
+                HirLiteral::Int(_)
+                    | HirLiteral::I8(_)
+                    | HirLiteral::I16(_)
+                    | HirLiteral::I32(_)
+                    | HirLiteral::I64(_)
+                    | HirLiteral::U8(_)
+                    | HirLiteral::U16(_)
+                    | HirLiteral::U32(_)
+                    | HirLiteral::U64(_)
+            ),
+            HirExpr::LoadVar(name) => {
+                !self.captured_vars.contains_key(name)
+                    && is_int_ty(self.var_type(name).as_ref())
+            }
+            HirExpr::BinaryOp(lhs, op, rhs) => {
+                matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                        | BinOp::ShiftLeft
+                        | BinOp::ShiftRight
+                ) && self.is_guaranteed_raw_int(lhs)
+                    && self.is_guaranteed_raw_int(rhs)
+            }
+            HirExpr::UnaryOp(UnaryOp::Neg | UnaryOp::BitNot, inner) => {
+                self.is_guaranteed_raw_int(inner)
+            }
+            _ => false,
+        }
     }
 
     /// Run (and drain) ALL pending defers, innermost first. Used at an
@@ -3582,6 +4065,9 @@ impl<'a> FunctionLoweringContext<'a> {
     fn var_type(&self, name: &str) -> Option<HirType> {
         if let Some((_, ty)) = self.local_vars.get(name) {
             return ty.clone();
+        }
+        if self.captured_vars.contains_key(name) {
+            return self.captured_var_types.get(name).cloned();
         }
         self.global_for(name).and_then(|(_, ty, _)| ty)
     }
@@ -6682,6 +7168,8 @@ impl<'a> FunctionLoweringContext<'a> {
             | "aot_wrap_ptr"
             | "aot_format_value"
             | "aot_value_eq"
+            | "aot_value_strict_eq"
+            | "aot_spread"
             | "aot_value_to_string_cstr"
             | "aot_to_string"
             | "aot_to_int"
@@ -6930,6 +7418,58 @@ impl<'a> FunctionLoweringContext<'a> {
         )
     }
 
+    /// `a[i][j] = v` updates a copy returned by `a[i]`; store each updated
+    /// child back into its parent so the root container observes the write.
+    fn write_back_nested_index(&mut self, target: &HirExpr, child: VirtualRegister) {
+        let HirExpr::Index(parent_expr, index_expr) = target else {
+            return;
+        };
+        if self.is_raw_pointer_expr(parent_expr) {
+            return;
+        }
+        let parent_reg = self.lower_expression(parent_expr);
+        let index_handle = self.lower_to_handle(index_expr);
+        self.emit_call_with_args("aot_set_index", &[parent_reg, index_handle, child]);
+        self.write_back_nested_index(parent_expr, parent_reg);
+    }
+
+    fn numeric_operand_to_float(
+        &mut self,
+        expr: &HirExpr,
+        vreg: VirtualRegister,
+        single: bool,
+    ) -> VirtualRegister {
+        let out = self.func.alloc_fp_vreg();
+        if self.is_guaranteed_raw_scalar(expr) {
+            let is_signed = self.is_expr_signed_int(expr);
+            self.emit(MachineInstruction::FCvtIntToFloat {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Virtual(vreg)),
+                is_f64: !single,
+                is_signed,
+            });
+        } else {
+            // Untyped callback parameters can contain boxed floats as well
+            // as integers. Converting their handle bits changes the value.
+            let handle = self.wrap_vreg_to_handle(expr, vreg);
+            self.emit_call_with_args("aot_to_float", &[handle]);
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister::xmm(0))),
+            });
+            if single {
+                let narrowed = self.func.alloc_fp_vreg();
+                self.emit(MachineInstruction::FCvtFloatToFloat {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(narrowed)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(out)),
+                    to_f64: false,
+                });
+                return narrowed;
+            }
+        }
+        out
+    }
+
     /// Convert an initializer to the representation a declared float type
     /// expects: f32 slots hold single precision, f64 slots double precision,
     /// and integer initializers of float declarations are converted.
@@ -7003,15 +7543,10 @@ impl<'a> FunctionLoweringContext<'a> {
         fp
     }
 
-    /// When `container[index]` yields a float element, unboxed payload is IEEE
-    /// bits in a GPR — promote to an FP vreg so typed float ABI/ops work.
-    fn maybe_bitcast_index_float_result(
-        &mut self,
-        target: &HirExpr,
-        index_expr: &HirExpr,
-        out_reg: VirtualRegister,
-    ) -> VirtualRegister {
-        let elem_ty = match self.infer_expr_type(target) {
+    /// Infer the static element type of `target[index_expr]`, unwrapping
+    /// borrows and selecting the tuple slot when the index is constant.
+    fn index_elem_type(&self, target: &HirExpr, index_expr: &HirExpr) -> Option<HirType> {
+        match self.infer_expr_type(target) {
             Some(HirType::Array(elem, _)) => Some(*elem),
             Some(HirType::Tuple(elems)) => tuple_elem_type_at(&elems, index_expr),
             Some(HirType::Borrow(inner, _))
@@ -7022,8 +7557,18 @@ impl<'a> FunctionLoweringContext<'a> {
                 other => Some(other),
             },
             other => other,
-        };
-        if is_float_type(elem_ty.as_ref()) {
+        }
+    }
+
+    /// When `container[index]` yields a float element, unboxed payload is IEEE
+    /// bits in a GPR — promote to an FP vreg so typed float ABI/ops work.
+    fn maybe_bitcast_index_float_result(
+        &mut self,
+        target: &HirExpr,
+        index_expr: &HirExpr,
+        out_reg: VirtualRegister,
+    ) -> VirtualRegister {
+        if is_float_type(self.index_elem_type(target, index_expr).as_ref()) {
             self.bitcast_gpr_bits_to_fp(out_reg)
         } else {
             out_reg
@@ -7870,7 +8415,17 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.is_bigint_expr(expr) {
             return vreg;
         }
-        let make_fn: Option<&'static str> = match self.infer_expr_type(expr) {
+        let inferred = self.infer_expr_type(expr);
+        // A float register never holds an integer, whatever inference
+        // concluded about untyped operands.
+        let inferred = if self.func.vreg_class(vreg) == RegisterClass::Float
+            && !matches!(inferred, Some(HirType::F32 | HirType::F64 | HirType::Float))
+        {
+            Some(HirType::F64)
+        } else {
+            inferred
+        };
+        let make_fn: Option<&'static str> = match inferred {
             Some(HirType::Bool) => Some("aot_make_bool"),
             Some(HirType::Char) => Some("aot_make_char"),
             Some(HirType::F32) => Some("aot_make_f32"),
@@ -8088,7 +8643,7 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    fn block_is_terminated(&self) -> bool {
+    pub(super) fn block_is_terminated(&self) -> bool {
         self.func
             .blocks
             .iter()
@@ -9386,6 +9941,9 @@ impl<'a> FunctionLoweringContext<'a> {
                             &[obj_reg, index_handle, val_handle],
                         );
                     }
+                    if !is_raw && borrowed_inner.is_none() {
+                        self.write_back_nested_index(obj_expr, obj_reg);
+                    }
                 }
                 HirExpr::Deref(ptr_expr) => {
                     let ptr_reg = self.lower_expression(ptr_expr);
@@ -9544,13 +10102,16 @@ impl<'a> FunctionLoweringContext<'a> {
                 } else if let Some(vreg) = return_value {
                     let is_fp = self.func.vreg_class(vreg) == RegisterClass::Float
                         || is_float_type(self.func_ret_type.as_ref());
-                    if is_fp && self.is_lambda_body {
-                        self.unsupported(
-                            "float-returning lambda: closure calls are indirect and read the \
-                             integer return register, so the float result would be lost",
-                        );
-                    }
-                    let ret_phys = if is_fp {
+                    let boxed_float = if is_fp && self.is_lambda_body {
+                        // Indirect closure calls return one integer word, so
+                        // floating-point results must travel as value handles.
+                        expr_opt
+                            .as_ref()
+                            .map(|expr| self.wrap_vreg_to_handle(expr, vreg))
+                    } else {
+                        None
+                    };
+                    let ret_phys = if is_fp && boxed_float.is_none() {
                         PhysicalRegister::xmm(0)
                     } else {
                         // The integer return register is ABI-specific: RAX/X0 on
@@ -9558,7 +10119,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         // is the hardwired zero register and would discard the value.
                         self.call_conv.return_registers()[0]
                     };
-                    let vreg = if !is_fp {
+                    let vreg = if let Some(handle) = boxed_float {
+                        handle
+                    } else if !is_fp {
                         let ret_src_ty = expr_opt.as_ref().and_then(|e| {
                             self.normalize_target_int_type(e, self.infer_expr_type(e))
                         });
@@ -9764,6 +10327,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.current_block_id = end_id;
             }
             HirStmt::While { cond, body } => {
+                if !self.is_avr()
+                    && !self.is_dsp56000()
+                    && crate::backends::native::reg_loop_opt::try_emit_reg_promoted_while(
+                        self, cond, body,
+                    )
+                {
+                    return;
+                }
                 let loop_start_lbl = self.fresh_label("while_start");
                 let loop_end_lbl = self.fresh_label("while_end");
 
@@ -9804,6 +10375,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.loop_stack.pop();
             }
             HirStmt::ForIn { var, iter, body } => {
+                if let HirExpr::Range(start, end, inclusive) = iter {
+                    if !self.is_avr()
+                        && !self.is_dsp56000()
+                        && self.try_lower_for_range(var, start, end, *inclusive, body)
+                    {
+                        return;
+                    }
+                }
                 let iter_handle = self.lower_to_handle(iter);
                 let iter_slot = self.alloc_stack_slot(8);
                 let iter_off = -(iter_slot + 8);
@@ -10458,6 +11037,8 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 let is_fp = if let Some(&(_, Some(ref ty))) = self.local_vars.get(name) {
                     is_float_type(Some(ty))
+                } else if self.captured_vars.contains_key(name) {
+                    is_float_type(self.captured_var_types.get(name))
                 } else {
                     false
                 };
@@ -11285,7 +11866,16 @@ impl<'a> FunctionLoweringContext<'a> {
                             0,
                         ))),
                     });
-                    self.emit_call_with_args("aot_unbox", &[out_reg]);
+                    // `aot_unbox` intentionally leaves Float handles boxed, so
+                    // bitcasting its return value into an FP register would
+                    // reinterpret the handle tag as IEEE bits.
+                    let unbox_sym =
+                        if is_float_type(self.index_elem_type(target, index_expr).as_ref()) {
+                            "aot_unbox_f64_bits"
+                        } else {
+                            "aot_unbox"
+                        };
+                    self.emit_call_with_args(unbox_sym, &[out_reg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
@@ -11995,6 +12585,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 lambda_func.is_exported = true;
                 let enclosing = self.locals_for_nested();
                 let captured = collect_lambda_captures(body, params, &enclosing);
+                let capture_types: HashMap<String, HirType> = captured
+                    .iter()
+                    .filter(|name| !self.boxed_vars.contains(*name))
+                    .filter_map(|name| self.var_type(name).map(|ty| (name.clone(), ty)))
+                    .collect();
 
                 {
                     let mut lambda_ctx =
@@ -12024,6 +12619,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         for (i, name) in captured.iter().enumerate() {
                             let off = (8 + 8 * i) as i32;
                             lambda_ctx.captured_vars.insert(name.clone(), off);
+                            if let Some(ty) = capture_types.get(name) {
+                                lambda_ctx.captured_var_types.insert(name.clone(), ty.clone());
+                            }
                         }
                     }
 
@@ -12459,6 +13057,33 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     return out_reg;
                 }
+                if self.target.arch_descriptor().runtime_capabilities.allocation
+                    && (matches!(op, BinOp::StrictEq | BinOp::StrictNe)
+                        || (matches!(op, BinOp::Eq | BinOp::Ne)
+                            && (matches!(self.infer_expr_type(lhs), Some(HirType::Bool))
+                                || matches!(self.infer_expr_type(rhs), Some(HirType::Bool)))))
+                {
+                    let l_handle = self.lower_to_handle(lhs);
+                    let r_handle = self.lower_to_handle(rhs);
+                    let out_reg = self.func.alloc_vreg();
+                    let helper = if matches!(op, BinOp::StrictEq | BinOp::StrictNe) {
+                        "aot_value_strict_eq"
+                    } else {
+                        "aot_value_eq"
+                    };
+                    self.emit_call_with_args(helper, &[l_handle, r_handle]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                    });
+                    if matches!(op, BinOp::Ne | BinOp::StrictNe) {
+                        self.emit(MachineInstruction::Xor {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Immediate(1),
+                        });
+                    }
+                    return out_reg;
+                }
                 if matches!(
                     op,
                     BinOp::Add
@@ -12581,26 +13206,10 @@ impl<'a> FunctionLoweringContext<'a> {
 
                     // If one operand is integer and one is float, cast the integer to float
                     if !l_is_fp {
-                        let is_signed = self.is_expr_signed_int(lhs);
-                        let fp_l = self.func.alloc_fp_vreg();
-                        self.emit(MachineInstruction::FCvtIntToFloat {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(fp_l)),
-                            src: MachineOperand::Register(MachineRegister::Virtual(l_reg)),
-                            is_f64: !is_single,
-                            is_signed,
-                        });
-                        l_reg = fp_l;
+                        l_reg = self.numeric_operand_to_float(lhs, l_reg, is_single);
                     }
                     if !r_is_fp {
-                        let is_signed = self.is_expr_signed_int(rhs);
-                        let fp_r = self.func.alloc_fp_vreg();
-                        self.emit(MachineInstruction::FCvtIntToFloat {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(fp_r)),
-                            src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                            is_f64: !is_single,
-                            is_signed,
-                        });
-                        r_reg = fp_r;
+                        r_reg = self.numeric_operand_to_float(rhs, r_reg, is_single);
                     }
 
                     let size = if is_single { 4 } else { 8 };
@@ -12820,6 +13429,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         .arch_descriptor()
                         .runtime_capabilities
                         .allocation
+                        || (self.is_guaranteed_raw_int(lhs) && self.is_guaranteed_raw_int(rhs))
                     {
                         self.emit(MachineInstruction::Compare {
                             lhs: MachineOperand::Register(MachineRegister::Virtual(l_reg)),
@@ -15941,9 +16551,17 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
                 out_reg
             }
-            // Move is a type-system ownership transfer; NonNull/Spread are
-            // value-preserving wrappers consumed by surrounding lowering.
-            HirExpr::Move(inner) | HirExpr::NonNull(inner) | HirExpr::Spread(inner) => {
+            HirExpr::Spread(inner) => {
+                let handle = self.lower_to_handle(inner);
+                self.emit_call_with_args("aot_spread", &[handle]);
+                let out_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                out_reg
+            }
+            HirExpr::Move(inner) | HirExpr::NonNull(inner) => {
                 self.lower_expression(inner)
             }
             HirExpr::Spawn(inner) => {

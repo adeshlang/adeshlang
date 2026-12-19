@@ -140,7 +140,12 @@ impl Exec {
         }
     }
 
-    pub(super) fn eval_call(&mut self, callee: &Expr, args: &[Expr]) -> Result<Value, String> {
+    pub(super) fn eval_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        type_args: &[String],
+    ) -> Result<Value, String> {
         // Check if this is a method call (object.method(args))
         if let ExprKind::Get(obj, method_name) = &callee.kind {
             if method_name == "mock" {
@@ -391,7 +396,19 @@ impl Exec {
             return Ok(Value::Null);
         }
         match cal {
-            Value::Function(NativeFn(f)) => (f)(self, av),
+            Value::Function(NativeFn(f)) => {
+                // Generic builtin calls such as alloc<u16>(2) carry their
+                // type arguments in the AST rather than in runtime values.
+                // Make that context visible while invoking the builtin.
+                crate::execution::runtime_core::GENERIC_TYPE_CONTEXT.with(|ctx| {
+                    *ctx.borrow_mut() = type_args.to_vec();
+                });
+                let result = (f)(self, av);
+                crate::execution::runtime_core::GENERIC_TYPE_CONTEXT.with(|ctx| {
+                    ctx.borrow_mut().clear();
+                });
+                result
+            }
             Value::UserFunction(u) => self._call_user_fn(&u, av),
             Value::BoundMethod(u, inst) => {
                 // Use type-based overload resolution if multiple overloads exist

@@ -98,9 +98,11 @@ pub use machine_ir::{
     MachineRegister, NativeModule, PhysicalRegister, VirtualRegister,
 };
 pub use opt::{
-    AliasAnalysis, ArrayOptimizer, AutoVectorizePass, BasicBlockScheduler, BlockProfile,
+    AliasAnalysis, AnalysisCacheStats, AnalysisContext, AnalysisKind, AnalysisMemoryStats,
+    AnalysisRejectionReason, ArrayOptimizer, AutoVectorizePass, BasicBlockScheduler, BlockProfile,
     CpuFeatures, DeadCodeElimination, DominatorTree, EdgeProfile, FunctionProfile, FunctionSummary,
-    LtoConfig, LtoEngine, LtoMode, LtoReport, ModuleSummary, OptLevel, OptimizationPipeline,
+    LtoConfig, LtoEngine, LtoMode, LtoReport, ModuleSummary, OptLevel, OptimizationPassKind,
+    OptimizationPipeline, OptimizationPipelineConfig, OptimizationReport, PassStats,
     PeepholeOptimizer, PgoInstrumentationPass, PgoOptimizationPass, ProfileData, SwitchCase,
     SwitchLowering, SwitchStrategy, VectorCostModel, VectorElementType, VectorType,
 };
@@ -115,7 +117,8 @@ pub use safety::{ControlFlowIntegrityPass, StackCanaryPass};
 pub use stack_maps::{FunctionStackMap, LiveLocationKind, LiveLocationRecord, SafepointRecord};
 pub use stdlib_builder::StdlibAdobBuilder;
 pub use target_spec::{
-    CodeModel, Endianness, ObjectFormatKind, RelocationModel, TargetAbi, TargetSpec,
+    CodeModel, Endianness, InstructionCostModel, ObjectFormatKind, RelocationModel, TargetAbi,
+    TargetDescription, TargetSpec,
 };
 pub use targets::{
     aarch64::AArch64Backend, create_backend, riscv::RiscVBackend, x86_64::X86_64Backend,

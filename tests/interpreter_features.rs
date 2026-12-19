@@ -20,6 +20,26 @@ fn run_code(src: &str) -> Result<(), String> {
     handle.join().expect("test thread panicked")
 }
 
+#[test]
+fn test_pointer_element_width_semantics() {
+    let result = run_code(
+        r#"
+unsafe {
+    // Untyped allocation is explicitly byte-count/byte-index based.
+    let bytes = alloc(2);
+    bytes[0] = 255;
+    if bytes[0] != 255 { throw "raw allocation uses byte elements"; }
+    free(bytes);
+}
+"#,
+    );
+    assert!(
+        result.is_ok(),
+        "pointer width test failed: {:?}",
+        result.err()
+    );
+}
+
 // ============================================================================
 // OOP Tests
 // ============================================================================

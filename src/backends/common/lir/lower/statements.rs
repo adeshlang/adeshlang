@@ -22,6 +22,21 @@ use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirStmt, HirType};
 use crate::parsing::hir_lower::clean_type_name;
 use std::collections::HashSet;
 
+fn nonnegative_range_count(func: &mut LirFunction, ctx: &mut LowerCtx, count: ValueId) -> ValueId {
+    // Closed-form accumulation must not treat a descending range as a
+    // negative number of iterations.
+    let zero = func.alloc_value();
+    let positive = func.alloc_value();
+    let result = func.alloc_value();
+    func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+    func.push_to_block(ctx.current_block, LirInst::CmpGtI64(positive, count, zero));
+    func.push_to_block(ctx.current_block, LirInst::MulI64(result, count, positive));
+    ctx.value_types.insert(zero, LirType::I64);
+    ctx.value_types.insert(positive, LirType::Bool);
+    ctx.value_types.insert(result, LirType::I64);
+    result
+}
+
 pub(super) fn lower_stmt(
     lir: &mut LirModule,
     func: &mut LirFunction,
@@ -283,18 +298,55 @@ pub(super) fn lower_stmt(
                 HirExpr::Index(obj, idx) => {
                     let val = lower_expr(lir, func, ctx, value)?;
                     let idx_val = lower_expr(lir, func, ctx, idx)?;
-                    if let HirExpr::LoadVar(name) = obj.as_ref() {
-                        let obj_val = lower_expr(lir, func, ctx, obj)?;
-                        let updated_obj = func.alloc_value();
+                    let mut root = obj.as_ref();
+                    let mut indices = Vec::new();
+                    while let HirExpr::Index(parent, index) = root {
+                        indices.push(index.as_ref());
+                        root = parent.as_ref();
+                    }
+                    let mut obj_val = lower_expr(lir, func, ctx, root)?;
+                    let mut parents = Vec::new();
+                    for index in indices.into_iter().rev() {
+                        let index_val = lower_expr(lir, func, ctx, index)?;
+                        let child = func.alloc_value();
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::CallBuiltin(
-                                updated_obj,
-                                "set_index".to_string(),
-                                vec![obj_val, idx_val, val],
+                                child,
+                                "get_index".to_string(),
+                                vec![obj_val, index_val],
                             ),
                         );
                         insert_exception_check(lir, func, ctx)?;
+                        parents.push((obj_val, index_val));
+                        obj_val = child;
+                    }
+                    let mut updated_obj = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            updated_obj,
+                            "set_index".to_string(),
+                            vec![obj_val, idx_val, val],
+                        ),
+                    );
+                    insert_exception_check(lir, func, ctx)?;
+                    // Index reads return value copies, so rebuild every parent
+                    // with the updated child before rebinding the root.
+                    for (parent, index) in parents.into_iter().rev() {
+                        let updated_parent = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                updated_parent,
+                                "set_index".to_string(),
+                                vec![parent, index, updated_obj],
+                            ),
+                        );
+                        insert_exception_check(lir, func, ctx)?;
+                        updated_obj = updated_parent;
+                    }
+                    if let HirExpr::LoadVar(name) = root {
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(name.clone(), updated_obj),
@@ -302,18 +354,6 @@ pub(super) fn lower_stmt(
                         if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
                             func.set_var(name.clone(), updated_obj);
                         }
-                    } else {
-                        let obj_val = lower_expr(lir, func, ctx, obj)?;
-                        let dummy = func.alloc_value();
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                dummy,
-                                "set_index".to_string(),
-                                vec![obj_val, idx_val, val],
-                            ),
-                        );
-                        insert_exception_check(lir, func, ctx)?;
                     }
                 }
                 HirExpr::MemberAccess(obj, field) => {
@@ -629,6 +669,8 @@ pub(super) fn lower_stmt(
                                                     count_val = inc_val;
                                                 }
 
+                                                let count_val =
+                                                    nonnegative_range_count(func, ctx, count_val);
                                                 let scale_val = if lit_num == 1 {
                                                     count_val
                                                 } else {
@@ -789,6 +831,9 @@ pub(super) fn lower_stmt(
                                                     ctx.value_types.insert(inc_n, LirType::I64);
                                                     n_val = inc_n;
                                                 }
+
+                                                let n_val =
+                                                    nonnegative_range_count(func, ctx, n_val);
 
                                                 // 2 * start
                                                 let two_val = func.alloc_value();

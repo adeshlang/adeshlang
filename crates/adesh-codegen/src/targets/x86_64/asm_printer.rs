@@ -622,6 +622,16 @@ impl FuncPrinter {
                     mask
                 ));
             }
+            MachineInstruction::VectorSelect {
+                dst, src, mask, ..
+            } => {
+                self.line(&format!(
+                    "vsel {}, {}, {}",
+                    X86_64AsmPrinter::format_operand(dst),
+                    X86_64AsmPrinter::format_operand(src),
+                    X86_64AsmPrinter::format_operand(mask)
+                ));
+            }
             MachineInstruction::VectorShiftLeft { dst, count, .. } => {
                 self.line(&format!(
                     "pslld {}, {}",

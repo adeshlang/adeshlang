@@ -1209,6 +1209,20 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
                     return Ok(HirExpr::Free(Box::new(hir_ptr)));
                 }
 
+                // `alloc<T>(count)` is element-count based.  Preserve the
+                // type argument as the dedicated HIR allocation node so LIR
+                // and AOT/JIT lowering can retain the element width.  The
+                // untyped `alloc(count)` form intentionally remains a raw
+                // byte allocation for compatibility.
+                if fn_name == "__alloc"
+                    && (args.len() == 1 || args.len() == 2)
+                    && type_args.len() == 1
+                {
+                    let elem_type = type_from_annotation(&type_args[0]);
+                    let count = lower_expr(&args[0])?;
+                    return Ok(HirExpr::Alloc(Box::new(elem_type), Box::new(count)));
+                }
+
                 // If calling a known function with default parameter values, pad missing arguments
                 let fn_params_opt =
                     KNOWN_FN_PARAMS.with(|cell| cell.borrow().get(fn_name).cloned());

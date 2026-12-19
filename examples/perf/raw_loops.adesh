@@ -1,0 +1,42 @@
+// Raw non-foldable loop throughput benchmark (8.25M iterations total).
+// Exercises loops that cannot be reduced to a closed-form formula:
+//   1. for-range + conditional branch (2M iters)
+//   2. for-range + XOR/add mixing    (2M iters)
+//   3. while loop + bitwise mask     (2M iters)
+//   4. nested for-range loops        (1500 x 1500 = 2.25M iters)
+
+fn main() {
+    let n = 2000000;
+
+    let c1 = 0;
+    for (i in 0..n) {
+        if ((i & 1) == 0) {
+            c1 = c1 + 1;
+        }
+    }
+    print(c1);
+
+    let h = 0;
+    for (i in 0..n) {
+        h = h ^ (i + 7);
+    }
+    print(h);
+
+    let w = 0;
+    let j = 0;
+    while (j < n) {
+        w = w + (j & 3);
+        j = j + 1;
+    }
+    print(w);
+
+    let ns = 0;
+    for (a in 0..1500) {
+        for (b in 0..1500) {
+            ns = ns + ((a ^ b) & 1);
+        }
+    }
+    print(ns);
+
+    return 0;
+}

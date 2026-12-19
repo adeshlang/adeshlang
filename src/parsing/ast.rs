@@ -166,6 +166,15 @@ pub struct DynamicArray {
 }
 
 impl DynamicArray {
+    pub(crate) fn inferred_type_name(values: &[Value]) -> String {
+        let (concrete, element_type) = Self::infer_concrete_type_and_element(values);
+        if element_type == ArrayElementType::Any {
+            "array".to_string()
+        } else {
+            format!("[{concrete}]")
+        }
+    }
+
     /// Create a new dynamic array from values with inferred element type
     pub fn new(values: Vec<Value>) -> Self {
         // Infer a concrete element type (u8/i8/u16/..., f32/f64) based on all
@@ -439,7 +448,11 @@ impl DynamicArray {
         let signed_needed = min_signed.is_some();
         if signed_needed {
             let min_v = min_signed.unwrap_or(0);
-            let max_v = max_signed.unwrap_or(min_v);
+            let unsigned_max = max_unsigned.unwrap_or(0);
+            if unsigned_max > i128::MAX as u128 {
+                return ("number".to_string(), ArrayElementType::Any);
+            }
+            let max_v = max_signed.unwrap_or(min_v).max(unsigned_max as i128);
             if min_v >= i8::MIN as i128 && max_v <= i8::MAX as i128 {
                 return ("i8".to_string(), ArrayElementType::Byte);
             } else if min_v >= i16::MIN as i128 && max_v <= i16::MAX as i128 {
