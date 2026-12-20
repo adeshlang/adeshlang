@@ -2152,8 +2152,18 @@ impl<'a> LinearScanAllocator<'a> {
             let expired = active.partition_point(|act| act.end() <= cutoff);
             active.drain(..expired);
 
-            let used_phys: HashSet<PhysicalRegister> =
-                active.iter().filter_map(|act| act.assigned_reg).collect();
+            // A range can span a branch where it is entirely dead. Reserve a
+            // register only for actual segment intersections, including future
+            // segments. Evicting one occupant must free the whole register.
+            let mut used_phys = HashSet::new();
+            let mut shared = HashSet::new();
+            for live in &active {
+                if let Some(reg) = live.assigned_reg {
+                    if current.overlaps(live) && !used_phys.insert(reg) {
+                        shared.insert(reg);
+                    }
+                }
+            }
 
             // Exact instruction-level liveness distinguishes arguments that
             // die at the call from values that must survive its clobbers.
@@ -2234,15 +2244,10 @@ impl<'a> LinearScanAllocator<'a> {
                                     })
                                 })
                         } else {
-                            let caller_saved: Vec<PhysicalRegister> = allocatable
+                            allocatable
                                 .iter()
                                 .copied()
-                                .filter(|r| !callee_set.contains(r))
-                                .collect();
-                            caller_saved
-                                .iter()
-                                .copied()
-                                .find(|r| !used_phys.contains(r))
+                                .find(|r| !callee_set.contains(r) && !used_phys.contains(r))
                                 .or_else(|| {
                                     callee_saved
                                         .iter()
@@ -2301,7 +2306,8 @@ impl<'a> LinearScanAllocator<'a> {
                         .filter(|(_, active_range)| current.overlaps(active_range))
                         .filter_map(|(idx, active_range)| {
                             let reg = active_range.assigned_reg?;
-                            if !current_reg_allowed(reg)
+                            if shared.contains(&reg)
+                                || !current_reg_allowed(reg)
                                 || !allowed_for_interval(reg)
                                 || matches!(active_range.constraint, RegisterConstraint::Fixed(_))
                             {
@@ -2312,7 +2318,8 @@ impl<'a> LinearScanAllocator<'a> {
                                 current.start(),
                                 &position_weights,
                             );
-                            (priority.0 < current_priority.0)
+                            (priority.0 < current_priority.0
+                                || (priority.0 == current_priority.0 && priority.1 > current_priority.1))
                                 .then_some((idx, priority.0, priority.1))
                         })
                         .min_by_key(|(_, score, next_use)| (*score, std::cmp::Reverse(*next_use)))
@@ -2944,7 +2951,8 @@ impl<'a> LinearScanAllocator<'a> {
             let Some(&(start, end)) = liveness.block_ranges.get(&block.id) else {
                 continue;
             };
-            let multiplier = 10u32.pow(loop_depth.get(&block.id).copied().unwrap_or(0));
+            let depth = loop_depth.get(&block.id).copied().unwrap_or(0).min(9);
+            let multiplier = 10u32.saturating_pow(depth);
             for weight in weights.iter_mut().take(end).skip(start) {
                 *weight = multiplier;
             }
@@ -2976,8 +2984,20 @@ impl<'a> LinearScanAllocator<'a> {
             .filter(|&use_pos| use_pos >= position)
             .map(|use_pos| position_weights.get(use_pos).copied().unwrap_or(1) as u128)
             .sum();
+        // Vector/FP spills are ~2x costlier to reload/writeback than scalar GPRs.
+        let class_factor: u128 = if interval.class == RegisterClass::Float {
+            2
+        } else {
+            1
+        };
         let distance = next_use.saturating_sub(position).max(1) as u128;
-        (weighted_uses.saturating_mul(1_000_000) / distance, next_use)
+        (
+            weighted_uses
+                .saturating_mul(class_factor)
+                .saturating_mul(1_000_000)
+                / distance,
+            next_use,
+        )
     }
 }
 
@@ -3418,6 +3438,34 @@ mod tests {
             .expect("the conservative retry should spill after reserved-register rejection");
         assert!(allocation.vreg_map.is_empty());
         assert!(allocation.spill_map.contains_key(&value));
+    }
+
+    #[test]
+    fn reuse_registers_between_disjoint_definitions() {
+        let file = X86_64RegisterFile::sysv();
+        let mut func = MachineFunction::new("disjoint_definitions");
+        let pressure = file.allocatable_for_class(RegisterClass::Gpr).len();
+        let outer: Vec<_> = (0..pressure).map(|_| func.alloc_vreg()).collect();
+        let inner: Vec<_> = (0..pressure).map(|_| func.alloc_vreg()).collect();
+        let entry = func.entry_block_mut();
+        for group in [&outer, &inner, &outer] {
+            for &v in group {
+                entry.push(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(v)),
+                    src: MachineOperand::Immediate(7),
+                });
+            }
+            for &v in group {
+                entry.push(MachineInstruction::Compare {
+                    lhs: MachineOperand::Register(MachineRegister::Virtual(v)),
+                    rhs: MachineOperand::Immediate(0),
+                });
+            }
+        }
+        entry.push(MachineInstruction::Return);
+        let result = LinearScanAllocator::new(&file).allocate(&mut func).unwrap();
+        eprintln!("GPRs={pressure} spills={} bytes={}", result.scalar_spills, result.total_spill_bytes);
+        assert_eq!(result.scalar_spills, 0);
     }
 
     #[test]

@@ -311,6 +311,8 @@ pub struct Interpreter {
     /// When a `return f(args)` is detected where `f` matches this name,
     /// the interpreter emits `Flow::TailCall` instead of recursing.
     tco_current_fn: Option<String>,
+    tco_args: Vec<Value>,
+    recurrences: HashMap<usize, crate::parsing::recurrence::Plan>,
 }
 
 #[derive(Clone)]
@@ -388,7 +390,7 @@ impl BuiltinEnv for Interpreter {
                         &mut ModuleLoader::new(std::path::Path::new(".")),
                         "<promise_executor>".into(),
                     ) {
-                        Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                        Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                         Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {}
                         Err(e) => {
                             executor_error = Some(e.to_string());
@@ -482,7 +484,13 @@ fn eval_numeric_expr_with_var(e: &Expr, var_name: &str, var_val: i64) -> Option<
                 None
             }
         }
-        ExprKind::Literal(Value::Number(n)) => Some(*n as i64),
+        ExprKind::Literal(Value::Number(n)) => {
+            if n.is_finite() && n.fract() == 0.0 && *n >= i64::MIN as f64 && *n < i64::MAX as f64 {
+                Some(*n as i64)
+            } else {
+                None
+            }
+        }
         ExprKind::Literal(Value::I64(n)) => Some(*n),
         ExprKind::Literal(Value::I32(n)) => Some(*n as i64),
         ExprKind::Literal(Value::U32(n)) => Some(*n as i64),
@@ -491,8 +499,21 @@ fn eval_numeric_expr_with_var(e: &Expr, var_name: &str, var_val: i64) -> Option<
         ExprKind::Literal(Value::I8(n)) => Some(*n as i64),
         ExprKind::Literal(Value::U16(n)) => Some(*n as i64),
         ExprKind::Literal(Value::I16(n)) => Some(*n as i64),
-        ExprKind::Literal(Value::F32(n)) => Some(*n as i64),
-        ExprKind::Literal(Value::F64(n)) => Some(*n as i64),
+        ExprKind::Literal(Value::F32(n)) => {
+            let f = *n as f64;
+            if f.is_finite() && f.fract() == 0.0 && f >= i64::MIN as f64 && f < i64::MAX as f64 {
+                Some(f as i64)
+            } else {
+                None
+            }
+        }
+        ExprKind::Literal(Value::F64(n)) => {
+            if n.is_finite() && n.fract() == 0.0 && *n >= i64::MIN as f64 && *n < i64::MAX as f64 {
+                Some(*n as i64)
+            } else {
+                None
+            }
+        }
         ExprKind::Binary(l, op, r) => {
             let lv = eval_numeric_expr_with_var(l, var_name, var_val)?;
             let rv = eval_numeric_expr_with_var(r, var_name, var_val)?;
@@ -2500,6 +2521,8 @@ impl Interpreter {
             current_class_context: None,
             skip_main_on_module_load: false,
             tco_current_fn: None,
+            tco_args: Vec::new(),
+            recurrences: HashMap::default(),
         };
         i.install_builtins();
         i.install_stdlib_registry();
@@ -5473,7 +5496,7 @@ impl Interpreter {
         for s in stmts {
             match self.exec_stmt(s, env, loader, &module_id) {
                 Ok(Flow::Next) => {}
-                Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => { /* ignore return/tailcall in repl */
+                Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => { /* ignore return/tailcall in repl */
                 }
                 Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
                     return Err(IndiaError::from(format!(
@@ -6032,6 +6055,8 @@ impl Interpreter {
         loader: &mut ModuleLoader,
         id: Option<String>,
     ) -> Result<(), String> {
+        let optimized = crate::parsing::recurrence::optimize(program, Some(&mut self.recurrences));
+        let program = optimized.as_ref().unwrap_or(program);
         // set current module so throws can attach file info
         let module_id = id.unwrap_or("<module>".into());
         self.current_module = Some(module_id.clone());
@@ -6050,7 +6075,7 @@ impl Interpreter {
                 | StmtKind::ExternBlock { .. }
                 | StmtKind::HeaderImport { .. } => {
                     match self.exec_stmt(s, self.global, loader, &module_id) {
-                        Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                        Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                         Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
                             return Err(format!("control flow outside loop\n[at {}]", module_id));
                         }
@@ -6168,7 +6193,7 @@ impl Interpreter {
                                 let _ = v;
                                 return Ok(());
                             }
-                            Ok(Flow::TailCall(_, _)) => {
+                            Ok(Flow::TailCall(_)) => {
                                 return Ok(());
                             }
                             Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
@@ -6218,7 +6243,7 @@ impl Interpreter {
                         self.exec_defers(env);
                         return Ok(());
                     }
-                    Ok(Flow::TailCall(_, _)) => {
+                    Ok(Flow::TailCall(_)) => {
                         self.exec_defers(env);
                         return Ok(());
                     }
@@ -7006,10 +7031,10 @@ impl Interpreter {
                             self.release_scope(be);
                             return Ok(Flow::Return(v));
                         }
-                        Ok(Flow::TailCall(name, args)) => {
+                        Ok(Flow::TailCall(args)) => {
                             self.exec_defers(be);
                             self.release_scope(be);
-                            return Ok(Flow::TailCall(name, args));
+                            return Ok(Flow::TailCall(args));
                         }
                         Ok(Flow::Break) => {
                             self.exec_defers(be);
@@ -7072,7 +7097,7 @@ impl Interpreter {
                     match self.exec_stmt(body, env, loader, module_id)? {
                         Flow::Next => {}
                         Flow::Return(v) => return Ok(Flow::Return(v)),
-                        Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                        Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                         Flow::Break => break,
                         Flow::Continue => continue,
                         Flow::Jump(_n) => {
@@ -7294,11 +7319,18 @@ impl Interpreter {
                                                     }
                                                 }
 
-                                                if !handled {
-                                                    // Tight in-place native evaluation for all operators and all types
+                                                if !handled
+                                                    && start_num < limit
+                                                    && eval_numeric_expr_with_var(
+                                                        accum_rhs, name, start_num,
+                                                    )
+                                                    .is_some()
+                                                {
+                                                    // Tight in-place native evaluation for integer accumulators
                                                     let orig_val = self.get_fast(env, target_name);
                                                     let mut cur_val =
                                                         orig_val.unwrap_or(Value::Number(0.0));
+                                                    let mut all_ok = true;
                                                     for c in start_num..limit {
                                                         if let Some(val) =
                                                             eval_numeric_expr_with_var(
@@ -7306,20 +7338,28 @@ impl Interpreter {
                                                             )
                                                         {
                                                             cur_val = apply_accumulated_op_preserving_type(Some(&cur_val), val, accum_op);
+                                                        } else {
+                                                            all_ok = false;
+                                                            break;
                                                         }
                                                     }
-                                                    if !self.assign(
-                                                        env,
-                                                        target_name,
-                                                        cur_val.clone(),
-                                                    ) {
-                                                        self.envs[env].insert_value(
-                                                            target_name.clone(),
-                                                            cur_val,
-                                                        );
+                                                    if all_ok {
+                                                        if !self.assign(
+                                                            env,
+                                                            target_name,
+                                                            cur_val.clone(),
+                                                        ) {
+                                                            self.envs[env].insert_value(
+                                                                target_name.clone(),
+                                                                cur_val,
+                                                            );
+                                                        }
+                                                        handled = true;
                                                     }
                                                 }
-                                                return Ok(Flow::Next);
+                                                if handled {
+                                                    return Ok(Flow::Next);
+                                                }
                                             }
                                         }
                                     }
@@ -7424,7 +7464,7 @@ impl Interpreter {
                         match self.exec_stmt(body, env, loader, module_id)? {
                             Flow::Next => {}
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {}
                             Flow::Jump(_) => {}
@@ -7452,7 +7492,7 @@ impl Interpreter {
                                 i += 1;
                             }
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {
                                 i += 1;
@@ -7483,7 +7523,7 @@ impl Interpreter {
                                 i += 1;
                             }
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {
                                 i += 1;
@@ -7514,7 +7554,7 @@ impl Interpreter {
                                 i += 1;
                             }
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {
                                 i += 1;
@@ -7546,7 +7586,7 @@ impl Interpreter {
                                 i += 1;
                             }
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {
                                 i += 1;
@@ -7577,7 +7617,7 @@ impl Interpreter {
                                 i += 1;
                             }
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {
                                 i += 1;
@@ -7598,7 +7638,7 @@ impl Interpreter {
                                 i += 1;
                             }
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {
                                 i += 1;
@@ -7620,7 +7660,7 @@ impl Interpreter {
                                 i += 1;
                             }
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {
                                 i += 1;
@@ -7640,7 +7680,7 @@ impl Interpreter {
                                 cur += step;
                             }
                             Flow::Return(v) => return Ok(Flow::Return(v)),
-                            Flow::TailCall(n, a) => return Ok(Flow::TailCall(n, a)),
+                            Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
                             Flow::Break => break,
                             Flow::Continue => {
                                 cur += step;
@@ -7777,7 +7817,7 @@ impl Interpreter {
                                                     break;
                                                 }
                                                 Ok(Flow::Next) => {}
-                                                Ok(Flow::TailCall(_, _)) => {
+                                                Ok(Flow::TailCall(_)) => {
                                                     interp2.exec_defers(run_env);
                                                     return Err(
                                                         "Tail calls not supported in decorators"
@@ -7933,7 +7973,7 @@ impl Interpreter {
                                                             break;
                                                         }
                                                         Ok(Flow::Next) => {}
-                                                        Ok(Flow::TailCall(_, _)) => {
+                                                        Ok(Flow::TailCall(_)) => {
                                                             interp3.exec_defers(run_env);
                                                             return Err("Tail calls not supported in decorators".to_string());
                                                         }
@@ -8823,20 +8863,15 @@ impl Interpreter {
             StmtKind::Return(v) => {
                 if let Some(e) = v {
                     // TCO: detect `return f(args)` where f is the current function
-                    let tco_fn_name = self.tco_current_fn.clone();
-                    if let Some(ref tco_fn) = tco_fn_name {
-                        if let ExprKind::Call(callee, call_args, _) = &e.kind {
-                            let is_self_call = match &callee.kind {
-                                ExprKind::Variable(name) => name == tco_fn,
-                                _ => false,
-                            };
-                            if is_self_call {
-                                // Evaluate args, then signal a tail call instead of recursing
-                                let mut av = Vec::with_capacity(call_args.len());
+                    if let ExprKind::Call(callee, call_args, _) = &e.kind {
+                        if let ExprKind::Variable(name) = &callee.kind {
+                            if self.tco_current_fn.as_ref() == Some(name) {
+                                let mut av = std::mem::take(&mut self.tco_args);
+                                av.reserve(call_args.len());
                                 for a in call_args {
                                     av.push(self.eval_expr(a, env, loader)?);
                                 }
-                                return Ok(Flow::TailCall(tco_fn.clone(), av));
+                                return Ok(Flow::TailCall(av));
                             }
                         }
                     }
@@ -9132,7 +9167,7 @@ impl Interpreter {
                         }
                         match self.exec_stmt(s, mod_env, loader, &full) {
                             Ok(Flow::Next) => {}
-                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                             _ => {
                                 return Err(RunErr::Msg(format!(
                                     "control flow outside loop\n[at {}]",
@@ -9265,7 +9300,7 @@ impl Interpreter {
                         }
                         match self.exec_stmt(s, mod_env, loader, &full) {
                             Ok(Flow::Next) => {}
-                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                             _ => {
                                 return Err(RunErr::Msg(format!(
                                     "control flow outside loop\n[at {}]",
@@ -9343,7 +9378,7 @@ impl Interpreter {
                         }
                         match self.exec_stmt(s, mod_env, loader, &full) {
                             Ok(Flow::Next) => {}
-                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                             _ => {
                                 return Err(RunErr::Msg(format!(
                                     "control flow outside loop\n[at {}]",
@@ -9469,7 +9504,7 @@ impl Interpreter {
                     }
                     match self.exec_stmt(s, mod_env, loader, &full) {
                         Ok(Flow::Next) => {}
-                        Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                        Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                         Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
                             return Err(RunErr::Msg(format!(
                                 "control flow outside loop\n[at {}]",
@@ -9798,7 +9833,7 @@ impl Interpreter {
                         }
                         match self.exec_stmt(s, mod_env, loader, &full) {
                             Ok(Flow::Next) => {}
-                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                             _ => {
                                 return Err(RunErr::Msg(format!(
                                     "control flow outside loop\n[at {}]",
@@ -9931,7 +9966,7 @@ impl Interpreter {
                         }
                         match self.exec_stmt(s, mod_env, loader, &full) {
                             Ok(Flow::Next) => {}
-                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                             _ => {
                                 return Err(RunErr::Msg(format!(
                                     "control flow outside loop\n[at {}]",
@@ -10009,7 +10044,7 @@ impl Interpreter {
                         }
                         match self.exec_stmt(s, mod_env, loader, &full) {
                             Ok(Flow::Next) => {}
-                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                            Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                             _ => {
                                 return Err(RunErr::Msg(format!(
                                     "control flow outside loop\n[at {}]",
@@ -10194,7 +10229,7 @@ impl Interpreter {
                             continue;
                         }
                         match self.exec_stmt(s, mod_env, loader, &full) {
-                            Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                            Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                             Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
                                 return Err(RunErr::Msg(format!(
                                     "control flow outside loop\n[at {}]",
@@ -10637,7 +10672,7 @@ impl Interpreter {
                             }
                             match self.exec_stmt(s, mod_env, loader, &full_path) {
                                 Ok(Flow::Next) => {}
-                                Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {}
+                                Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                                 _ => {
                                     return Err(RunErr::Msg(format!(
                                         "control flow outside loop\n[at {}]",
@@ -10724,7 +10759,7 @@ impl Interpreter {
                                 continue;
                             }
                             match self.exec_stmt(s, mod_env, loader, &full) {
-                                Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_, _)) => {
+                                Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {
                                 }
                                 Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
                                     return Err(RunErr::Msg(format!(
@@ -17718,7 +17753,7 @@ impl Interpreter {
                         ret = v;
                         break;
                     }
-                    Ok(Flow::TailCall(_, _)) => {
+                    Ok(Flow::TailCall(_)) => {
                         break;
                     }
                     Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
@@ -17802,6 +17837,39 @@ impl Interpreter {
         }
     }
 
+    // A direct length projection needs no user frame for a string. Resolve
+    // the native binding in the closure so a shadowing user function still
+    // takes the ordinary call path. Only skip infallible unused conversions.
+    fn string_length_projection(&mut self, u: &UserFn, args: &[Value]) -> Option<Result<Value, String>> {
+        let [stmt] = u.body.as_slice() else { return None };
+        let StmtKind::Return(Some(expr)) = &stmt.kind else { return None };
+        let ExprKind::Call(target, inputs, types) = &expr.kind else { return None };
+        let [input] = inputs.as_slice() else { return None };
+        let ExprKind::Variable(name) = &input.kind else { return None };
+        if !matches!(&target.kind, ExprKind::Variable(v) if v == "len")
+            || !types.is_empty() || u.is_async || u.is_unsafe || u.ret_type.is_some()
+            || !u.type_params.is_empty() || u.defining_class.is_some() || u.captured.is_some()
+            || args.len() != u.params.len() || u.name == "len"
+        {
+            return None;
+        }
+        let mut value = None;
+        for ((param, default, ty), arg) in u.params.iter().zip(args) {
+            if default.is_some() || param == "len" || param.starts_with("...") || param.starts_with('(') {
+                return None;
+            }
+            if param == name {
+                if ty.is_some() || !matches!(arg, Value::Str(_)) { return None; }
+                value = Some(arg);
+            } else if !matches!((ty.as_deref(), arg),
+                (None, _) | (Some("i64"), Value::I64(_) | Value::U8(_) | Value::U16(_) | Value::U32(_))) {
+                return None;
+            }
+        }
+        let (_, Value::Function(NativeFn(len))) = self.get_with_env(u.closure, "len")? else { return None };
+        Some(len(self, vec![value?.clone()]))
+    }
+
     /// Call a user function in the current interpreter context without creating a new Exec.
     /// This prevents O(n²) performance degradation when decorators are applied.
     /// Includes built-in tail-call optimization (TCO) trampoline: when the function body
@@ -17813,6 +17881,17 @@ impl Interpreter {
                 "call to unsafe function '{}' requires unsafe block",
                 u.name
             ));
+        }
+
+        if let Some(result) = self.string_length_projection(u, &args) {
+            return result;
+        }
+
+        if let Some(value) = self.recurrences
+            .get(&(std::sync::Arc::as_ptr(&u.body) as usize))
+            .and_then(|plan| plan.evaluate(&args))
+        {
+            return Ok(value);
         }
 
         // Memoize deterministic single-argument integer functions before
@@ -17910,11 +17989,10 @@ impl Interpreter {
 
         let result = 'tco: loop {
             // Clear and rebind the function environment for each TCO iteration
-            self.envs[fn_env].values.clear();
-            self.envs[fn_env].type_ann.clear();
+            self.envs[fn_env].clear_tail_bindings();
 
             // Bind parameters (move args into bindings — do not clone call-vector slots)
-            let mut arg_iter = current_args.into_iter();
+            let mut arg_iter = current_args.drain(..);
             let mut arg_index = 0;
             for param in &u.params {
                 let (name, def, typ) = param;
@@ -17922,7 +18000,7 @@ impl Interpreter {
 
                 if name.starts_with("...") {
                     let rest_name = name.trim_start_matches("...").to_string();
-                    let rest_args: Vec<Value> = arg_iter.collect();
+                    let rest_args: Vec<Value> = arg_iter.by_ref().collect();
                     let rest_val = Value::Array(rest_args);
 
                     if typ.is_some() && !ann_matches_value(typ, &rest_val) {
@@ -18030,7 +18108,11 @@ impl Interpreter {
             // Bind function name for recursion, but only if not already defined in closure/parent environments
             // (so that recursive calls can resolve through decorators like @memoize)
             if !u.name.is_empty() && u.name != "<anon>" {
-                let has_outer = self.get_with_env(closure_env, &u.name).is_some();
+                // Avoid cloning the function and its captured values for an existence test.
+                let has_outer = self.envs[closure_env].values.contains_key(&u.name)
+                    || self.envs[closure_env].enclosing.is_some_and(|outer| {
+                        self.get_with_env(outer, &u.name).is_some()
+                    });
                 if !has_outer {
                     self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
                 }
@@ -18067,6 +18149,11 @@ impl Interpreter {
                 }
                 v
             })));
+            drop(arg_iter);
+            // Recycle only empty storage. Nested calls may safely replace it.
+            if tco_eligible && current_args.capacity() <= 64 {
+                self.tco_args = current_args;
+            }
             for stmt in u.body.iter() {
                 match self.exec_stmt(stmt, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Return(Some(v))) => {
@@ -18081,7 +18168,7 @@ impl Interpreter {
                         had_flow = true;
                         break;
                     }
-                    Ok(Flow::TailCall(_name, new_args)) => {
+                    Ok(Flow::TailCall(new_args)) => {
                         // TCO: rebind parameters and restart the function body
                         self.exec_defers(fn_env);
                         current_args = new_args;
@@ -18194,11 +18281,10 @@ impl Interpreter {
         self.current_class_context = class_context.clone();
 
         let result = 'tco: loop {
-            self.envs[fn_env].values.clear();
-            self.envs[fn_env].type_ann.clear();
+            self.envs[fn_env].clear_tail_bindings();
 
             // Bind parameters (move args into bindings — do not clone call-vector slots)
-            let mut arg_iter = current_args.into_iter();
+            let mut arg_iter = current_args.drain(..);
             let mut arg_index = 0;
             for param in &u.params {
                 let (name, def, typ) = param;
@@ -18206,7 +18292,7 @@ impl Interpreter {
 
                 if name.starts_with("...") {
                     let rest_name = name.trim_start_matches("...").to_string();
-                    let rest_args: Vec<Value> = arg_iter.collect();
+                    let rest_args: Vec<Value> = arg_iter.by_ref().collect();
                     let rest_val = Value::Array(rest_args);
 
                     if typ.is_some() && !ann_matches_value(typ, &rest_val) {
@@ -18306,7 +18392,11 @@ impl Interpreter {
             }
 
             if !u.name.is_empty() && u.name != "<anon>" {
-                let has_outer = self.get_with_env(closure_env, &u.name).is_some();
+                // Avoid cloning the function and its captured values for an existence test.
+                let has_outer = self.envs[closure_env].values.contains_key(&u.name)
+                    || self.envs[closure_env].enclosing.is_some_and(|outer| {
+                        self.get_with_env(outer, &u.name).is_some()
+                    });
                 if !has_outer {
                     self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
                 }
@@ -18358,6 +18448,11 @@ impl Interpreter {
                 }
                 v
             })));
+            drop(arg_iter);
+            // Recycle only empty storage. Nested calls may safely replace it.
+            if tco_eligible && current_args.capacity() <= 64 {
+                self.tco_args = current_args;
+            }
             for stmt in u.body.iter() {
                 match self.exec_stmt(stmt, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Return(Some(v))) => {
@@ -18372,7 +18467,7 @@ impl Interpreter {
                         had_flow = true;
                         break;
                     }
-                    Ok(Flow::TailCall(_name, new_args)) => {
+                    Ok(Flow::TailCall(new_args)) => {
                         self.exec_defers(fn_env);
                         current_args = new_args;
                         continue 'tco;
@@ -18477,7 +18572,7 @@ impl Interpreter {
                     result = Value::Null;
                     break;
                 }
-                Ok(Flow::TailCall(_, _)) => {
+                Ok(Flow::TailCall(_)) => {
                     break;
                 }
                 Ok(Flow::Next) => {}

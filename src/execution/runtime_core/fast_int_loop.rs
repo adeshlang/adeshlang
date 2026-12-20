@@ -608,6 +608,16 @@ impl Compiler {
                 }
                 Some(FastStmt::Block(out))
             }
+            StmtKind::Let(name, Some(init), None, false, false, false) => {
+                // Only introduce a fresh loop-local slot when `name` is not already
+                // bound in an outer slot, so shadowing never leaks back to caller env.
+                if self.var_names.iter().any(|n| n == name) {
+                    return None;
+                }
+                let r = self.compile_expr(init)?;
+                let slot = self.slot_for(name, true);
+                Some(FastStmt::Assign(slot, r))
+            }
             StmtKind::ExprStmt(expr) => match &expr.kind {
                 ExprKind::Assign(name, rhs) => {
                     let slot = self.slot_for(name, false);

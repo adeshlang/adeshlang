@@ -350,6 +350,9 @@ impl OptimizationPipeline {
         &mut self,
         module: &mut NativeModule,
     ) -> Result<usize, CodegenError> {
+        if self.opt_level.is_aggressive() && !self.opt_level.is_size_optimized() {
+            LtoEngine::inline_small_functions(module, 20);
+        }
         let mut total_improvements = 0;
         let mut accumulated_vec = VectorizationStats::default();
         for func in &mut module.functions {

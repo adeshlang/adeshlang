@@ -4,8 +4,55 @@
 //! with cheap shifts, and synthesizes x86-64 LEA addressing mode calculations.
 
 use crate::error::CodegenError;
-use crate::machine_ir::{MachineFunction, MachineInstruction, MachineOperand};
+use crate::machine_ir::{MachineFunction, MachineInstruction, MachineOperand, MachineRegister};
 use crate::opt::pass::MachinePass;
+
+/// Compute Granlund-Montgomery unsigned 64-bit division magic constants `(M, shift, add_indicator)`
+/// for any non-power-of-two divisor `d >= 3`.
+///
+/// Matches Hacker's Delight `magicu2` (`W = 64`):
+/// - When `!add_indicator`: `n / d == (mulhi_u64(n, M) >> shift)`
+/// - When `add_indicator`:  `n / d == ((mulhi_u64(n, M) + ((n - mulhi_u64(n, M)) >> 1)) >> (shift - 1))`
+pub fn magic_u64(d: u64) -> (u64, u32, bool) {
+    debug_assert!(d >= 3 && !d.is_power_of_two());
+    let d128 = d as u128;
+    let two63 = 1u128 << 63;
+    let two64 = 1u128 << 64;
+    let nc = (two64 - 1) - ((two64 - d128) % d128);
+
+    let mut p: u32 = 63;
+    let mut q1 = two63 / nc;
+    let mut r1 = two63 - q1 * nc;
+    let mut q2 = (two63 - 1) / d128;
+    let mut r2 = (two63 - 1) - q2 * d128;
+
+    loop {
+        p += 1;
+        if r1 >= nc - r1 {
+            q1 = 2 * q1 + 1;
+            r1 = 2 * r1 - nc;
+        } else {
+            q1 *= 2;
+            r1 *= 2;
+        }
+        if r2 + 1 >= d128 - r2 {
+            q2 = 2 * q2 + 1;
+            r2 = 2 * r2 + 1 - d128;
+        } else {
+            q2 *= 2;
+            r2 = 2 * r2 + 1;
+        }
+        let delta = d128 - 1 - r2;
+        if p >= 128 || q1 > delta || (q1 == delta && r1 > 0) {
+            break;
+        }
+    }
+
+    let m_full = q2 + 1;
+    let add_indicator = m_full >= two64;
+    let shift = p - 64;
+    (m_full as u64, shift, add_indicator)
+}
 
 pub struct StrengthReductionPass;
 
@@ -29,10 +76,11 @@ impl MachinePass for StrengthReductionPass {
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
 
-        for block in &mut func.blocks {
-            let mut rewritten = Vec::with_capacity(block.instructions.len());
+        for block_idx in 0..func.blocks.len() {
+            let old_insts = std::mem::take(&mut func.blocks[block_idx].instructions);
+            let mut rewritten = Vec::with_capacity(old_insts.len());
 
-            for inst in block.instructions.drain(..) {
+            for inst in old_insts {
                 match inst {
                     // Multiplication by zero/one is an exact two-address
                     // simplification; the destination's previous value is
@@ -62,6 +110,114 @@ impl MachinePass for StrengthReductionPass {
                         rewritten.push(MachineInstruction::Shl {
                             dst,
                             src: MachineOperand::Immediate(shift),
+                        });
+                        changed = true;
+                    }
+                    // mul r, -1 -> neg r (3-cycle imul -> 1-cycle neg)
+                    MachineInstruction::Mul {
+                        dst,
+                        src: MachineOperand::Immediate(-1),
+                    } => {
+                        rewritten.push(MachineInstruction::Neg { dst });
+                        changed = true;
+                    }
+                    // div/udiv r, 1 -> eliminate (saves 20-90 cycle hardware divide)
+                    MachineInstruction::Div {
+                        dst: _,
+                        src: MachineOperand::Immediate(1),
+                    }
+                    | MachineInstruction::UDiv {
+                        dst: _,
+                        src: MachineOperand::Immediate(1),
+                    } => {
+                        changed = true;
+                    }
+                    // udiv r, 2^k -> shr r, k (saves 20-90 cycle hardware divide)
+                    MachineInstruction::UDiv {
+                        dst,
+                        src: MachineOperand::Immediate(val),
+                    } if val > 0 && (val as u64).is_power_of_two() => {
+                        let shift = (val as u64).trailing_zeros() as i64;
+                        rewritten.push(MachineInstruction::Shr {
+                            dst,
+                            src: MachineOperand::Immediate(shift),
+                        });
+                        changed = true;
+                    }
+                    // udiv vreg, d (d >= 3, non-pow2) -> Granlund-Montgomery multiply-high + shifts
+                    MachineInstruction::UDiv {
+                        dst: dst @ MachineOperand::Register(MachineRegister::Virtual(_)),
+                        src: MachineOperand::Immediate(val),
+                    } if val >= 3 && !(val as u64).is_power_of_two() => {
+                        let (m, shift, add_ind) = magic_u64(val as u64);
+                        if !add_ind {
+                            rewritten.push(MachineInstruction::UMulHigh {
+                                dst: dst.clone(),
+                                src: MachineOperand::Immediate(m as i64),
+                            });
+                            if shift > 0 {
+                                rewritten.push(MachineInstruction::Shr {
+                                    dst,
+                                    src: MachineOperand::Immediate(shift as i64),
+                                });
+                            }
+                        } else {
+                            let orig = MachineOperand::Register(MachineRegister::Virtual(
+                                func.alloc_vreg(),
+                            ));
+                            rewritten.push(MachineInstruction::Move {
+                                dst: orig.clone(),
+                                src: dst.clone(),
+                            });
+                            rewritten.push(MachineInstruction::UMulHigh {
+                                dst: dst.clone(),
+                                src: MachineOperand::Immediate(m as i64),
+                            });
+                            rewritten.push(MachineInstruction::Sub {
+                                dst: orig.clone(),
+                                src: dst.clone(),
+                            });
+                            rewritten.push(MachineInstruction::Shr {
+                                dst: orig.clone(),
+                                src: MachineOperand::Immediate(1),
+                            });
+                            rewritten.push(MachineInstruction::Add {
+                                dst: dst.clone(),
+                                src: orig,
+                            });
+                            if shift > 1 {
+                                rewritten.push(MachineInstruction::Shr {
+                                    dst,
+                                    src: MachineOperand::Immediate((shift - 1) as i64),
+                                });
+                            }
+                        }
+                        changed = true;
+                    }
+                    // mod/umod r, 1 -> mov r, 0 (exact identity)
+                    MachineInstruction::Mod {
+                        dst,
+                        src: MachineOperand::Immediate(1),
+                    }
+                    | MachineInstruction::UMod {
+                        dst,
+                        src: MachineOperand::Immediate(1),
+                    } => {
+                        rewritten.push(MachineInstruction::Move {
+                            dst,
+                            src: MachineOperand::Immediate(0),
+                        });
+                        changed = true;
+                    }
+                    // umod r, 2^k -> and r, (2^k - 1) (saves 20-90 cycle hardware divide)
+                    MachineInstruction::UMod {
+                        dst,
+                        src: MachineOperand::Immediate(val),
+                    } if val > 0 && (val as u64).is_power_of_two() => {
+                        let mask = val - 1;
+                        rewritten.push(MachineInstruction::And {
+                            dst,
+                            src: MachineOperand::Immediate(mask),
                         });
                         changed = true;
                     }
@@ -101,7 +257,7 @@ impl MachinePass for StrengthReductionPass {
                     } => {
                         changed = true;
                     }
-                    // and r, -1 -> eliminate
+                    // and r, -1 -> eliminate; and r, r -> eliminate
                     MachineInstruction::And {
                         dst,
                         src: MachineOperand::Immediate(0),
@@ -116,6 +272,23 @@ impl MachinePass for StrengthReductionPass {
                         dst: _,
                         src: MachineOperand::Immediate(-1),
                     } => {
+                        changed = true;
+                    }
+                    MachineInstruction::And { dst, src } if dst == src => {
+                        changed = true;
+                    }
+                    // or r, -1 -> mov r, -1 (breaks false data dependency)
+                    MachineInstruction::Or {
+                        dst,
+                        src: MachineOperand::Immediate(-1),
+                    } => {
+                        rewritten.push(MachineInstruction::Move {
+                            dst,
+                            src: MachineOperand::Immediate(-1),
+                        });
+                        changed = true;
+                    }
+                    MachineInstruction::Or { dst, src } if dst == src => {
                         changed = true;
                     }
                     // or r, 0 | xor r, 0 -> eliminate
@@ -140,7 +313,7 @@ impl MachinePass for StrengthReductionPass {
                 }
             }
 
-            block.instructions = rewritten;
+            func.blocks[block_idx].instructions = rewritten;
         }
 
         Ok(changed)
@@ -190,5 +363,138 @@ mod tests {
             }
         ));
         assert_eq!(func.blocks[0].instructions.len(), 2);
+    }
+
+    #[test]
+    fn reduces_unsigned_div_mod_pow2_and_mul_neg_one() {
+        let mut func = MachineFunction::new("strength_div_mod");
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::UDiv {
+            dst: vreg(0),
+            src: MachineOperand::Immediate(16),
+        });
+        block.push(MachineInstruction::UMod {
+            dst: vreg(1),
+            src: MachineOperand::Immediate(8),
+        });
+        block.push(MachineInstruction::Mul {
+            dst: vreg(2),
+            src: MachineOperand::Immediate(-1),
+        });
+        block.push(MachineInstruction::Or {
+            dst: vreg(3),
+            src: MachineOperand::Immediate(-1),
+        });
+        block.push(MachineInstruction::UDiv {
+            dst: vreg(4),
+            src: MachineOperand::Immediate(0),
+        });
+
+        let mut pass = StrengthReductionPass::new();
+        assert!(pass.run_on_function(&mut func).unwrap());
+        assert_eq!(
+            func.blocks[0].instructions[0],
+            MachineInstruction::Shr {
+                dst: vreg(0),
+                src: MachineOperand::Immediate(4),
+            }
+        );
+        assert_eq!(
+            func.blocks[0].instructions[1],
+            MachineInstruction::And {
+                dst: vreg(1),
+                src: MachineOperand::Immediate(7),
+            }
+        );
+        assert_eq!(
+            func.blocks[0].instructions[2],
+            MachineInstruction::Neg { dst: vreg(2) }
+        );
+        assert_eq!(
+            func.blocks[0].instructions[3],
+            MachineInstruction::Move {
+                dst: vreg(3),
+                src: MachineOperand::Immediate(-1),
+            }
+        );
+        // Division by zero must remain untouched (preserve trap semantics).
+        assert_eq!(
+            func.blocks[0].instructions[4],
+            MachineInstruction::UDiv {
+                dst: vreg(4),
+                src: MachineOperand::Immediate(0),
+            }
+        );
+    }
+
+    #[test]
+    fn granlund_montgomery_magic_u64_matches_exact_division() {
+        let divisors = [
+            3u64,
+            5,
+            6,
+            7,
+            9,
+            10,
+            11,
+            13,
+            17,
+            100,
+            1000,
+            65535,
+            (1u64 << 63) + 1,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for &d in &divisors {
+            let (m, shift, add_ind) = magic_u64(d);
+            let samples = [
+                0u64,
+                1,
+                2,
+                d - 1,
+                d,
+                d.saturating_add(1),
+                d.saturating_mul(2).saturating_sub(1),
+                d.saturating_mul(2),
+                u64::MAX / 2,
+                u64::MAX - 1,
+                u64::MAX,
+            ];
+            for &n in &samples {
+                let hi = (((n as u128) * (m as u128)) >> 64) as u64;
+                let got = if !add_ind {
+                    hi >> shift
+                } else {
+                    let t = ((n - hi) >> 1).wrapping_add(hi);
+                    t >> (shift - 1)
+                };
+                assert_eq!(got, n / d, "mismatch for n={n}, d={d}");
+            }
+        }
+    }
+
+    #[test]
+    fn strength_reduces_non_pow2_udiv_to_umul_high() {
+        let mut func = MachineFunction::new("magic_udiv");
+        let v0 = MachineOperand::Register(MachineRegister::Virtual(func.alloc_vreg()));
+        func.entry_block_mut().push(MachineInstruction::UDiv {
+            dst: v0,
+            src: MachineOperand::Immediate(10),
+        });
+        let mut pass = StrengthReductionPass::new();
+        assert!(pass.run_on_function(&mut func).unwrap());
+        assert!(
+            func.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, MachineInstruction::UMulHigh { .. }))
+        );
+        assert!(
+            !func.blocks[0]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, MachineInstruction::UDiv { .. }))
+        );
     }
 }

@@ -989,7 +989,6 @@ impl ParsedArgs {
                         | "compile-wasm"
                         | "compile-native"
                         | "compile-wasm-js"
-                        | "compile-native-rust"
                         | "docs"
                 ) {
                     output_file = Some(positional_args[2].clone());

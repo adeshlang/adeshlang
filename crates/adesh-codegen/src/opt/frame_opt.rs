@@ -135,6 +135,8 @@ impl FrameUsage {
             | MachineInstruction::Sub { dst, src }
             | MachineInstruction::SubWithBorrow { dst, src }
             | MachineInstruction::Mul { dst, src }
+            | MachineInstruction::UMulHigh { dst, src }
+            | MachineInstruction::CMov { dst, src, .. }
             | MachineInstruction::Div { dst, src }
             | MachineInstruction::UDiv { dst, src }
             | MachineInstruction::Mod { dst, src }

@@ -3559,6 +3559,8 @@ Future enhancements on the roadmap:
 
 ## Source: PRETTY_PRINT_FIX_EXECUTIVE_SUMMARY.md
 
+> Historical report: the Rust transpiler has since been removed. Its implementation and validation results below do not describe a supported backend.
+
 # AdeshLang Pretty Print Fix - Executive Summary
 
 ## ✅ COMPLETED: Pretty Print Compilation Bug Fix
@@ -3751,6 +3753,8 @@ The fix properly distinguishes between compile-time analysis and runtime executi
 ---
 
 ## Source: PRETTY_PRINT_FIX_SUMMARY.md
+
+> Historical report: the Rust transpiler has since been removed. Use direct native compilation with `adesh build` instead.
 
 # AdeshLang Pretty Print Fix - Implementation Summary
 

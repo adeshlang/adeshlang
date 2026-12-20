@@ -8,8 +8,7 @@ pub enum Flow {
     Continue,
     Jump(f64),
     /// Tail call optimization: instead of recursing, restart with new args.
-    /// Contains (function_name, new_args) for the trampoline to pick up.
-    TailCall(String, Vec<Value>),
+    TailCall(Vec<Value>),
 }
 
 #[derive(Clone)]

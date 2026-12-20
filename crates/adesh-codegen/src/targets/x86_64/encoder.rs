@@ -461,6 +461,50 @@ impl X86_64Encoder {
         self.emit_modrm(0b11, 6, src);
     }
 
+    /// MUL reg64 (unsigned RDX:RAX = RAX * src; REX.W + F7 /4)
+    pub fn mul_r64(&mut self, src: u8) {
+        self.emit_rex(true, 0, src);
+        self.emit_u8(0xF7);
+        self.emit_modrm(0b11, 4, src);
+    }
+
+    /// ADC reg64, reg64 (REX.W + 11 /r) — dst = dst + src + CF
+    pub fn adc_r64_r64(&mut self, dst: u8, src: u8) {
+        self.emit_rex(true, src, dst);
+        self.emit_u8(0x11);
+        self.emit_modrm(0b11, src, dst);
+    }
+
+    /// SBB reg64, reg64 (REX.W + 19 /r) — dst = dst - src - CF
+    pub fn sbb_r64_r64(&mut self, dst: u8, src: u8) {
+        self.emit_rex(true, src, dst);
+        self.emit_u8(0x19);
+        self.emit_modrm(0b11, src, dst);
+    }
+
+    /// CMOVcc reg64, reg64 (REX.W + 0F 4x /r)
+    pub fn cmovcc_r64_r64(&mut self, cc: crate::machine_ir::ConditionCode, dst: u8, src: u8) {
+        use crate::machine_ir::ConditionCode;
+        let opcode = match cc {
+            ConditionCode::Equal | ConditionCode::Zero => 0x44,
+            ConditionCode::NotEqual | ConditionCode::NotZero => 0x45,
+            ConditionCode::LessThan => 0x4C,
+            ConditionCode::GreaterOrEqual => 0x4D,
+            ConditionCode::LessOrEqual => 0x4E,
+            ConditionCode::GreaterThan => 0x4F,
+            ConditionCode::Below => 0x42,
+            ConditionCode::AboveOrEqual => 0x43,
+            ConditionCode::BelowOrEqual => 0x46,
+            ConditionCode::Above => 0x47,
+            ConditionCode::Parity => 0x4A,
+            ConditionCode::NotParity => 0x4B,
+        };
+        self.emit_rex(true, dst, src);
+        self.emit_u8(0x0F);
+        self.emit_u8(opcode);
+        self.emit_modrm(0b11, dst & 7, src & 7);
+    }
+
     /// XOR reg32, reg32 (0x31) — zeroes the full 64-bit register when dst == src.
     pub fn xor_r32_r32(&mut self, dst: u8, src: u8) {
         self.emit_rex(false, src, dst);
@@ -1098,20 +1142,25 @@ impl X86_64Encoder {
         self.emit_sse_reg_reg(Some(0x66), 0xFB, dst, src);
     }
 
-    /// Emit 3-byte VEX (0F map, W=0, pp=66h, L=1 for 256-bit YMM) register-register op.
-    /// Encoding: C4 [R X B 00001] [0 vvvv 1 01] opcode ModRM(11, dst, src2)
-    fn emit_vex3_ymm_66_0f(&mut self, opcode: u8, dst: u8, src1: u8, src2: u8) {
+    /// Emit 3-byte VEX (0F map, W=0, L=1 for 256-bit YMM) register-register op.
+    /// Encoding: C4 [R X B 00001] [0 vvvv 1 pp] opcode ModRM(11, dst, src2)
+    fn emit_vex3_ymm_0f(&mut self, pp: u8, opcode: u8, dst: u8, src1: u8, src2: u8) {
         let r = if (dst & 8) != 0 { 0u8 } else { 1u8 };
         let x = 1u8;
         let b = if (src2 & 8) != 0 { 0u8 } else { 1u8 };
         let byte1 = (r << 7) | (x << 6) | (b << 5) | 0x01; // mmmmm = 00001 (0F)
         let vvvv = (!src1) & 0x0F;
-        let byte2 = (vvvv << 3) | (1 << 2) | 0x01; // W=0, L=1 (256-bit), pp=01 (66)
+        let byte2 = (vvvv << 3) | (1 << 2) | (pp & 0x03); // W=0, L=1 (256-bit)
         self.emit_u8(0xC4);
         self.emit_u8(byte1);
         self.emit_u8(byte2);
         self.emit_u8(opcode);
         self.emit_u8(0xC0 | ((dst & 7) << 3) | (src2 & 7));
+    }
+
+    /// Emit 3-byte VEX (0F map, W=0, pp=66h, L=1 for 256-bit YMM) register-register op.
+    fn emit_vex3_ymm_66_0f(&mut self, opcode: u8, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_0f(0x01, opcode, dst, src1, src2);
     }
 
     /// VPADDD ymm, ymm, ymm (VEX.256.66.0F.WIG FE /r)
@@ -1139,6 +1188,11 @@ impl X86_64Encoder {
         self.emit_vex3_ymm_66_0f(0xDB, dst, src1, src2);
     }
 
+    /// VPANDN ymm, ymm, ymm (VEX.256.66.0F.WIG DF /r) — dst = (~src1) & src2
+    pub fn vpandn_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0xDF, dst, src1, src2);
+    }
+
     /// VPOR ymm, ymm, ymm (VEX.256.66.0F.WIG EB /r)
     pub fn vpor_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
         self.emit_vex3_ymm_66_0f(0xEB, dst, src1, src2);
@@ -1147,6 +1201,161 @@ impl X86_64Encoder {
     /// VPXOR ymm, ymm, ymm (VEX.256.66.0F.WIG EF /r)
     pub fn vpxor_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
         self.emit_vex3_ymm_66_0f(0xEF, dst, src1, src2);
+    }
+
+    /// VPCMPEQD ymm, ymm, ymm (VEX.256.66.0F.WIG 76 /r)
+    pub fn vpcmpeqd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0x76, dst, src1, src2);
+    }
+
+    /// VPCMPGTD ymm, ymm, ymm (VEX.256.66.0F.WIG 66 /r)
+    pub fn vpcmpgtd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0x66, dst, src1, src2);
+    }
+
+    /// VADDPS ymm, ymm, ymm (VEX.256.0F.WIG 58 /r)
+    pub fn vaddps_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_0f(0x00, 0x58, dst, src1, src2);
+    }
+
+    /// VSUBPS ymm, ymm, ymm (VEX.256.0F.WIG 5C /r)
+    pub fn vsubps_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_0f(0x00, 0x5C, dst, src1, src2);
+    }
+
+    /// VMULPS ymm, ymm, ymm (VEX.256.0F.WIG 59 /r)
+    pub fn vmulps_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_0f(0x00, 0x59, dst, src1, src2);
+    }
+
+    /// VDIVPS ymm, ymm, ymm (VEX.256.0F.WIG 5E /r)
+    pub fn vdivps_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_0f(0x00, 0x5E, dst, src1, src2);
+    }
+
+    /// VMINPS ymm, ymm, ymm (VEX.256.0F.WIG 5D /r)
+    pub fn vminps_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_0f(0x00, 0x5D, dst, src1, src2);
+    }
+
+    /// VMAXPS ymm, ymm, ymm (VEX.256.0F.WIG 5F /r)
+    pub fn vmaxps_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_0f(0x00, 0x5F, dst, src1, src2);
+    }
+
+    /// VADDPD ymm, ymm, ymm (VEX.256.66.0F.WIG 58 /r)
+    pub fn vaddpd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0x58, dst, src1, src2);
+    }
+
+    /// VSUBPD ymm, ymm, ymm (VEX.256.66.0F.WIG 5C /r)
+    pub fn vsubpd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0x5C, dst, src1, src2);
+    }
+
+    /// VMULPD ymm, ymm, ymm (VEX.256.66.0F.WIG 59 /r)
+    pub fn vmulpd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0x59, dst, src1, src2);
+    }
+
+    /// VDIVPD ymm, ymm, ymm (VEX.256.66.0F.WIG 5E /r)
+    pub fn vdivpd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0x5E, dst, src1, src2);
+    }
+
+    /// VMINPD ymm, ymm, ymm (VEX.256.66.0F.WIG 5D /r)
+    pub fn vminpd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0x5D, dst, src1, src2);
+    }
+
+    /// VMAXPD ymm, ymm, ymm (VEX.256.66.0F.WIG 5F /r)
+    pub fn vmaxpd_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        self.emit_vex3_ymm_66_0f(0x5F, dst, src1, src2);
+    }
+
+    /// VCMPPS ymm, ymm, ymm, imm8 (VEX.256.0F.WIG C2 /r ib)
+    pub fn vcmpps_ymm_imm8(&mut self, dst: u8, src1: u8, src2: u8, imm: u8) {
+        self.emit_vex3_ymm_0f(0x00, 0xC2, dst, src1, src2);
+        self.emit_u8(imm);
+    }
+
+    /// VCMPPD ymm, ymm, ymm, imm8 (VEX.256.66.0F.WIG C2 /r ib)
+    pub fn vcmppd_ymm_imm8(&mut self, dst: u8, src1: u8, src2: u8, imm: u8) {
+        self.emit_vex3_ymm_66_0f(0xC2, dst, src1, src2);
+        self.emit_u8(imm);
+    }
+
+    /// VEXTRACTF128 xmm, ymm, imm8 (VEX.256.66.0F3A.W0 19 /r ib)
+    /// Note: ModRM `reg` encodes `src` (ymm) and `rm` encodes `dst` (xmm).
+    pub fn vextractf128_xmm_ymm_imm8(&mut self, dst: u8, src: u8, imm: u8) {
+        let r = if (src & 8) != 0 { 0u8 } else { 1u8 };
+        let x = 1u8;
+        let b = if (dst & 8) != 0 { 0u8 } else { 1u8 };
+        let mmmmm = 0b00011u8; // 0F 3A map
+        self.emit_u8(0xC4);
+        self.emit_u8((r << 7) | (x << 6) | (b << 5) | mmmmm);
+        self.emit_u8(0x7D); // W=0, vvvv=1111, L=1 (256-bit), pp=01 (66)
+        self.emit_u8(0x19);
+        self.emit_modrm(0b11, src & 7, dst & 7);
+        self.emit_u8(imm);
+    }
+
+    /// SHUFPD xmm, xmm, imm8 (66 0F C6 /r ib)
+    pub fn shufpd_xmm_xmm_imm8(&mut self, dst: u8, src: u8, imm: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0xC6, dst, src);
+        self.emit_u8(imm);
+    }
+
+    /// CMPPD xmm, xmm, imm8 (66 0F C2 /r ib)
+    pub fn cmppd_xmm_xmm_imm8(&mut self, dst: u8, src: u8, imm: u8) {
+        self.emit_sse_reg_reg(Some(0x66), 0xC2, dst, src);
+        self.emit_u8(imm);
+    }
+
+    /// PCMPEQQ xmm, xmm (66 0F 38 29 /r) — SSE4.1 64-bit integer lane equality
+    pub fn pcmpeqq_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_u8(0x66);
+        self.emit_rex(false, dst, src);
+        self.emit_u8(0x0F);
+        self.emit_u8(0x38);
+        self.emit_u8(0x29);
+        self.emit_modrm(0b11, dst & 7, src & 7);
+    }
+
+    /// PCMPGTQ xmm, xmm (66 0F 38 37 /r) — SSE4.2 64-bit signed integer lane >
+    pub fn pcmpgtq_xmm_xmm(&mut self, dst: u8, src: u8) {
+        self.emit_u8(0x66);
+        self.emit_rex(false, dst, src);
+        self.emit_u8(0x0F);
+        self.emit_u8(0x38);
+        self.emit_u8(0x37);
+        self.emit_modrm(0b11, dst & 7, src & 7);
+    }
+
+    /// VPCMPEQQ ymm, ymm, ymm (VEX.256.66.0F38.WIG 29 /r)
+    pub fn vpcmpeqq_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        let r = if (dst & 8) != 0 { 0u8 } else { 1u8 };
+        let x = 1u8;
+        let b = if (src2 & 8) != 0 { 0u8 } else { 1u8 };
+        let vvvv = (!src1) & 0x0F;
+        self.emit_u8(0xC4);
+        self.emit_u8((r << 7) | (x << 6) | (b << 5) | 0b00010);
+        self.emit_u8((vvvv << 3) | 0b00101); // W=0, L=1, pp=01 (66)
+        self.emit_u8(0x29);
+        self.emit_modrm(0b11, dst & 7, src2 & 7);
+    }
+
+    /// VPCMPGTQ ymm, ymm, ymm (VEX.256.66.0F38.WIG 37 /r)
+    pub fn vpcmpgtq_ymm(&mut self, dst: u8, src1: u8, src2: u8) {
+        let r = if (dst & 8) != 0 { 0u8 } else { 1u8 };
+        let x = 1u8;
+        let b = if (src2 & 8) != 0 { 0u8 } else { 1u8 };
+        let vvvv = (!src1) & 0x0F;
+        self.emit_u8(0xC4);
+        self.emit_u8((r << 7) | (x << 6) | (b << 5) | 0b00010);
+        self.emit_u8((vvvv << 3) | 0b00101); // W=0, L=1, pp=01 (66)
+        self.emit_u8(0x37);
+        self.emit_modrm(0b11, dst & 7, src2 & 7);
     }
 
     /// PMULLD xmm, xmm (66 0F 38 40 /r)
@@ -1763,6 +1972,76 @@ mod tests {
         enc.buffer.clear();
         enc.por_xmm_xmm(0, 1);
         assert_eq!(enc.buffer, vec![0x66, 0x0F, 0xEB, 0xC1]);
+        enc.buffer.clear();
+
+        // vpandn ymm0, ymm1, ymm2 -> C4 E1 75 DF C2
+        enc.vpandn_ymm(0, 1, 2);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x75, 0xDF, 0xC2]);
+        enc.buffer.clear();
+
+        // vaddps ymm0, ymm1, ymm2 -> C4 E1 74 58 C2
+        enc.vaddps_ymm(0, 1, 2);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x74, 0x58, 0xC2]);
+        enc.buffer.clear();
+
+        // vmulpd ymm0, ymm1, ymm2 -> C4 E1 75 59 C2
+        enc.vmulpd_ymm(0, 1, 2);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x75, 0x59, 0xC2]);
+        enc.buffer.clear();
+
+        // vextractf128 xmm0, ymm1, 1 -> C4 E3 7D 19 C8 01
+        enc.vextractf128_xmm_ymm_imm8(0, 1, 1);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE3, 0x7D, 0x19, 0xC8, 0x01]);
+        enc.buffer.clear();
+
+        // cmppd xmm0, xmm1, 1 -> 66 0F C2 C1 01
+        enc.cmppd_xmm_xmm_imm8(0, 1, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0xC2, 0xC1, 0x01]);
+        enc.buffer.clear();
+
+        // shufpd xmm0, xmm1, 0x01 -> 66 0F C6 C1 01
+        enc.shufpd_xmm_xmm_imm8(0, 1, 0x01);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0xC6, 0xC1, 0x01]);
+        enc.buffer.clear();
+
+        // pcmpeqq xmm0, xmm1 -> 66 0F 38 29 C1
+        enc.pcmpeqq_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0x38, 0x29, 0xC1]);
+        enc.buffer.clear();
+
+        // pcmpgtq xmm0, xmm1 -> 66 0F 38 37 C1
+        enc.pcmpgtq_xmm_xmm(0, 1);
+        assert_eq!(enc.buffer, vec![0x66, 0x0F, 0x38, 0x37, 0xC1]);
+        enc.buffer.clear();
+
+        // vpcmpeqd ymm0, ymm1, ymm2 -> C4 E1 75 76 C2
+        enc.vpcmpeqd_ymm(0, 1, 2);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x75, 0x76, 0xC2]);
+        enc.buffer.clear();
+
+        // vpcmpgtd ymm0, ymm1, ymm2 -> C4 E1 75 66 C2
+        enc.vpcmpgtd_ymm(0, 1, 2);
+        assert_eq!(enc.buffer, vec![0xC4, 0xE1, 0x75, 0x66, 0xC2]);
+        enc.buffer.clear();
+
+        // mul rcx -> 48 F7 E1
+        enc.mul_r64(1);
+        assert_eq!(enc.buffer, vec![0x48, 0xF7, 0xE1]);
+        enc.buffer.clear();
+
+        // cmovl rax, rcx -> 48 0F 4C C1
+        enc.cmovcc_r64_r64(crate::machine_ir::ConditionCode::LessThan, 0, 1);
+        assert_eq!(enc.buffer, vec![0x48, 0x0F, 0x4C, 0xC1]);
+        enc.buffer.clear();
+
+        // adc rax, rcx -> 48 11 C8
+        enc.adc_r64_r64(0, 1);
+        assert_eq!(enc.buffer, vec![0x48, 0x11, 0xC8]);
+        enc.buffer.clear();
+
+        // sbb rax, rcx -> 48 19 C8
+        enc.sbb_r64_r64(0, 1);
+        assert_eq!(enc.buffer, vec![0x48, 0x19, 0xC8]);
         enc.buffer.clear();
     }
 }

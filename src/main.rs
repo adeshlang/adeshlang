@@ -1103,38 +1103,6 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                 }
             }
         }
-        "compile-native-rust" => {
-            if parsed.input_file.is_none() || parsed.output_file.is_none() {
-                cli_impl::usage_for(&parsed.command);
-                return;
-            }
-            let in_path = PathBuf::from(parsed.input_file.unwrap());
-            let out_path = PathBuf::from(parsed.output_file.unwrap());
-            let src = fs::read_to_string(&in_path).expect("failed to read file");
-            if let Err(e) = adeshlang::types::type_system::check_module_in(
-                &src,
-                Some(&in_path.to_string_lossy()),
-            ) {
-                eprintln!("Type Error: {}", e);
-                std::process::exit(1);
-            }
-            // Enforce ownership checks
-            if let Err(e) = cli_impl::check_ownership_and_parse_in(
-                &src,
-                &parsed.config,
-                Some(&in_path.to_string_lossy()),
-            ) {
-                eprintln!("Ownership Error: {}", e);
-                std::process::exit(1);
-            }
-            match adeshlang::backends::backend::compile_native_rust(&src, &out_path) {
-                Ok(()) => println!("Wrote native Rust to {}", out_path.display()),
-                Err(e) => {
-                    eprintln!("compile native error: {}", e);
-                    std::process::exit(1);
-                }
-            }
-        }
         "docs" | "doc" => {
             let in_path = if let Some(ref ip) = parsed.input_file {
                 PathBuf::from(ip)

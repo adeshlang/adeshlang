@@ -121,6 +121,21 @@ impl DriverConfig {
         self.enable_lto = enable_lto;
         self
     }
+
+    /// Build a host-targeted configuration shared between `--adesh-njit` and
+    /// host AOT compilation so pass policy and LTO/inlining remain consistent.
+    pub fn for_host_jit(opt_level: OptLevel) -> Self {
+        let target_spec = TargetSpec::for_descriptor(adesh_object::TargetDescriptor::host());
+        let enable_lto = opt_level.is_aggressive() && !opt_level.is_size_optimized();
+        Self::new(target_spec)
+            .with_opt_level(opt_level)
+            .with_lto(enable_lto)
+    }
+
+    /// Materialize the `OptimizationPipelineConfig` matching this driver config.
+    pub fn pipeline_config(&self) -> crate::opt::OptimizationPipelineConfig {
+        crate::opt::OptimizationPipelineConfig::for_target(&self.target_spec)
+    }
 }
 
 /// Production Native Compiler Driver.

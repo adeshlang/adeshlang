@@ -1266,7 +1266,9 @@ impl<'a> JitLoader<'a> {
 
         // Prefer execution speed for native JIT code. O1 remains available
         // for workloads dominated by compilation latency.
+        // Resolve shared driver policy so NJIT and AOT use identical opt/LTO defaults.
         let jit_opt_level = self.opt_level.unwrap_or_else(OptLevel::jit_default);
+        let _driver_cfg = crate::driver::DriverConfig::for_host_jit(jit_opt_level);
         backend.set_opt_level(jit_opt_level);
 
         let mut compiled_functions: Vec<(String, Vec<u8>, Vec<AdobRelocation>)>;

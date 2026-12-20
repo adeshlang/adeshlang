@@ -141,7 +141,7 @@ struct HirTypeVerifier<'a> {
     errors: Vec<HirTypeError>,
     structs: HashMap<String, &'a HirStruct>,
     enums: HashMap<String, HashSet<String>>,
-    enum_variants: HashMap<String, String>,
+    enum_variants: HashMap<String, Vec<String>>,
     functions: HashMap<String, FnSig>,
     classes: HashSet<String>,
 }
@@ -154,14 +154,20 @@ impl<'a> HirTypeVerifier<'a> {
         }
 
         let mut enums = HashMap::new();
-        let mut enum_variants = HashMap::new();
+        let mut enum_variants: HashMap<String, Vec<String>> = HashMap::new();
         for e in &module.enums {
             let mut vars = HashSet::new();
             for (vname, _) in &e.variants {
                 vars.insert(vname.clone());
-                enum_variants.insert(vname.clone(), e.name.clone());
-                enum_variants.insert(format!("{}::{}", e.name, vname), e.name.clone());
-                enum_variants.insert(format!("{}.{}", e.name, vname), e.name.clone());
+                enum_variants.entry(vname.clone()).or_default().push(e.name.clone());
+                enum_variants
+                    .entry(format!("{}::{}", e.name, vname))
+                    .or_default()
+                    .push(e.name.clone());
+                enum_variants
+                    .entry(format!("{}.{}", e.name, vname))
+                    .or_default()
+                    .push(e.name.clone());
             }
             enums.insert(e.name.clone(), vars);
         }
@@ -743,7 +749,7 @@ impl<'a> HirTypeVerifier<'a> {
                 self.verify_stmt(body, scope, ret_type, &mut inner_env);
             }
             HirStmt::ClassDef(c) => self.verify_class(c),
-            HirStmt::Extend { target, methods } => {
+            HirStmt::Extend { target, methods, .. } => {
                 for m in methods {
                     let s = format!("{}::{}", target, m.name);
                     self.verify_callable(
@@ -1161,20 +1167,21 @@ impl<'a> HirTypeVerifier<'a> {
                 self.verify_pattern(b, scope, enum_seen);
             }
             HirPattern::EnumVariant(vname, sub) => {
-                if let Some(enum_name) = self.enum_variants.get(vname) {
+                if let Some(enum_names) = self.enum_variants.get(vname) {
                     if let Some(prev) = enum_seen {
-                        if prev != enum_name {
+                        if !enum_names.contains(prev) {
+                            let got = enum_names.first().map(|s| s.as_str()).unwrap_or("");
                             self.push_err(
                                 "HIR-T021",
                                 scope,
                                 format!(
                                     "match mixes variants from enum `{}` and `{}` (`{}`)",
-                                    prev, enum_name, vname
+                                    prev, got, vname
                                 ),
                             );
                         }
-                    } else {
-                        *enum_seen = Some(enum_name.clone());
+                    } else if enum_names.len() == 1 {
+                        *enum_seen = Some(enum_names[0].clone());
                     }
                 } else if !self.enums.is_empty()
                     && !matches!(vname.as_str(), "Some" | "None" | "Ok" | "Err")

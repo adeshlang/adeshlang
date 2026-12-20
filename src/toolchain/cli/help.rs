@@ -133,12 +133,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Compile,
     },
     CommandSpec {
-        name: "compile-native-rust",
-        aliases: &[],
-        summary: "Emit native Rust source",
-        group: Group::Compile,
-    },
-    CommandSpec {
         name: "compile-aot",
         aliases: &[],
         summary: "Compile a native executable (power-user AOT)",
@@ -598,7 +592,6 @@ pub fn help_for_command(command: &str, _subtopic: Option<&str>) -> Option<String
         "compile-wasm" => compile_wasm_help(),
         "compile-wasm-js" => compile_wasm_js_help(),
         "compile-native" => compile_native_help(),
-        "compile-native-rust" => compile_native_rust_help(),
         "compile-aot" => compile_aot_help(),
         "docs" => docs_help(),
         "link" => link_help(),
@@ -1111,17 +1104,6 @@ For the full option set use `adesh build --help`."#;
         "compile to a native object/executable",
         body,
     )
-}
-
-fn compile_native_rust_help() -> String {
-    let body = r#"USAGE:
-    adesh compile-native-rust <IN.adesh> <OUT.rs>
-
-Lowers Adesh source to native Rust source for inspection or external builds.
-
-EXAMPLES:
-    adesh compile-native-rust program.adesh program.rs"#;
-    page("compile-native-rust", "emit native Rust source", body)
 }
 
 fn compile_aot_help() -> String {

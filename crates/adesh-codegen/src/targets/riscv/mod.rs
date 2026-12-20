@@ -1162,6 +1162,23 @@ impl RiscVBackend {
                             ));
                         }
                     }
+                    MachineInstruction::UMulHigh { dst, src } => {
+                        let (d, s) = (get_gpr(dst), get_gpr(src));
+                        if let (Some(d_reg), Some(s_reg)) = (d, s) {
+                            // mulhu rd, rd, rs2
+                            let ins = 0x02003033u32
+                                | ((s_reg as u32) << 20)
+                                | ((d_reg as u32) << 15)
+                                | ((d_reg as u32) << 7);
+                            code.extend_from_slice(&ins.to_le_bytes());
+                        } else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "umulh needs two general-purpose register operands",
+                            ));
+                        }
+                    }
                     MachineInstruction::Mod { dst, src } => {
                         let (d, s) = (get_gpr(dst), get_gpr(src));
                         if let (Some(d_reg), Some(s_reg)) = (d, s) {

@@ -272,7 +272,9 @@ impl MachineIRVerifier {
                     Self::verify_move_location(&mv.src, func)?;
                 }
             }
-            MachineInstruction::Move { dst, src } => {
+            MachineInstruction::Move { dst, src }
+            | MachineInstruction::CMov { dst, src, .. }
+            | MachineInstruction::UMulHigh { dst, src } => {
                 Self::verify_writable_dst(dst, func)?;
                 Self::verify_operand(src, func)?;
             }

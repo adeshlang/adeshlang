@@ -6,6 +6,45 @@
 
 use super::RuntimeValue;
 
+fn numeric_cmp(
+    args: &[RuntimeValue],
+    int_cmp: fn(i64, i64) -> bool,
+    float_cmp: fn(f64, f64) -> bool,
+    str_cmp: fn(&str, &str) -> bool,
+) -> RuntimeValue {
+    if args.len() < 2 {
+        return RuntimeValue::Bool(false);
+    }
+    let res = match (&args[0], &args[1]) {
+        (RuntimeValue::String(a), RuntimeValue::String(b)) => str_cmp(a, b),
+        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => int_cmp(*a, *b),
+        _ => match (args[0].as_float(), args[1].as_float()) {
+            (Some(a), Some(b)) => float_cmp(a, b),
+            _ => match (args[0].as_int(), args[1].as_int()) {
+                (Some(a), Some(b)) => int_cmp(a, b),
+                _ => false,
+            },
+        },
+    };
+    RuntimeValue::Bool(res)
+}
+
+pub(crate) fn runtime_lt(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_cmp(args, |a, b| a < b, |a, b| a < b, |a, b| a < b)
+}
+
+pub(crate) fn runtime_le(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_cmp(args, |a, b| a <= b, |a, b| a <= b, |a, b| a <= b)
+}
+
+pub(crate) fn runtime_gt(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_cmp(args, |a, b| a > b, |a, b| a > b, |a, b| a > b)
+}
+
+pub(crate) fn runtime_ge(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_cmp(args, |a, b| a >= b, |a, b| a >= b, |a, b| a >= b)
+}
+
 /// Loose equality operator (==).
 ///
 /// Compares two values with type coercion where reasonable.
@@ -214,6 +253,34 @@ pub(crate) fn runtime_values_strict_equal(a: &RuntimeValue, b: &RuntimeValue) ->
     std::mem::discriminant(a) == std::mem::discriminant(b) && a == b
 }
 
+thread_local! {
+    static EXTEND_INTERFACES: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub(crate) fn runtime_register_interface(args: &[RuntimeValue]) -> RuntimeValue {
+    if args.len() >= 2 {
+        if let (RuntimeValue::String(target), RuntimeValue::String(iface)) = (&args[0], &args[1]) {
+            EXTEND_INTERFACES.with(|map| {
+                let mut m = map.borrow_mut();
+                let entry = m.entry(target.clone()).or_default();
+                if !entry.contains(iface) {
+                    entry.push(iface.clone());
+                }
+            });
+        }
+    }
+    RuntimeValue::Null
+}
+
+fn implements_interface(type_name: &str, iface_name: &str) -> bool {
+    EXTEND_INTERFACES.with(|map| {
+        map.borrow()
+            .get(type_name)
+            .map_or(false, |list| list.iter().any(|i| i == iface_name))
+    })
+}
+
 /// Type checking operator (instanceof).
 ///
 /// Tests if an instance is of a specific type or class.
@@ -232,7 +299,12 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
     // For class instances (Object with __class__), compare the constructor
     // object or function. A string on the right is not a class constructor.
     if let RuntimeValue::Object(obj) = instance {
-        if let Some(class_value) = obj.get("__class__").or_else(|| obj.get("__class")) {
+        if let Some(class_value) = obj
+            .get("__class__")
+            .or_else(|| obj.get("__class"))
+            .or_else(|| obj.get("__struct"))
+            .or_else(|| obj.get("__enum"))
+        {
             let class_name = match class_value {
                 RuntimeValue::String(name) => Some(name.as_str()),
                 RuntimeValue::Object(class_obj) => class_obj.get("name").and_then(|value| {
@@ -247,18 +319,26 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
             if let Some(class_name) = class_name {
                 if let RuntimeValue::Object(type_obj) = type_check {
                     if let Some(RuntimeValue::String(type_name)) = type_obj.get("name") {
-                        return RuntimeValue::Bool(class_name == type_name);
+                        return RuntimeValue::Bool(
+                            class_name == type_name || implements_interface(class_name, type_name),
+                        );
                     }
                 }
                 if let RuntimeValue::Function(func_info) = type_check {
                     if func_info.name == "Error" && class_name == "UserError" {
                         return RuntimeValue::Bool(true);
                     }
-                    return RuntimeValue::Bool(func_info.name == class_name);
+                    return RuntimeValue::Bool(
+                        func_info.name == class_name
+                            || implements_interface(class_name, &func_info.name),
+                    );
                 }
                 // Matches the interpreter: `obj instanceof "ClassName"` compares by name.
                 if let RuntimeValue::String(type_name) = type_check {
-                    return RuntimeValue::Bool(class_name == type_name.as_str());
+                    return RuntimeValue::Bool(
+                        class_name == type_name.as_str()
+                            || implements_interface(class_name, type_name.as_str()),
+                    );
                 }
             }
         }

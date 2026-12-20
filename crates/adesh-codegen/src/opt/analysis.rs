@@ -82,6 +82,7 @@ impl FunctionRevision {
         format!("{:?}", func.vreg_classes).hash(&mut hasher);
         format!("{:?}", func.vreg_widths).hash(&mut hasher);
         format!("{:?}", func.vreg_vector_types).hash(&mut hasher);
+        func.noalias_vregs.hash(&mut hasher);
         let instructions = func
             .blocks
             .iter()
@@ -411,7 +412,7 @@ impl SharedLoopFacts {
                 .filter(|access| natural_loop.block_ids.contains(&access.block_id))
                 .cloned()
                 .collect();
-            let alias_facts = pairwise_alias_facts(&loop_accesses);
+            let alias_facts = pairwise_alias_facts_in_func(func, &loop_accesses);
             let dependencies = loop_dependencies(func, natural_loop, &loop_accesses, &alias_facts);
             let reductions = recognize_reductions(func, natural_loop);
             let alignments = loop_accesses
@@ -746,6 +747,44 @@ pub fn classify_memory_alias(a: &MemoryAccess, b: &MemoryAccess) -> AliasResult 
     }
 }
 
+/// Classify alias relationship between two memory accesses, using
+/// `func.noalias_vregs` (exclusive borrow / fresh allocation provenance)
+/// to prove `AliasResult::NoAlias` between distinct base registers.
+pub fn classify_memory_alias_in_func(
+    func: &MachineFunction,
+    a: &MemoryAccess,
+    b: &MemoryAccess,
+) -> AliasResult {
+    if let (
+        MemoryRegion::BaseRegister(MachineRegister::Virtual(va)),
+        MemoryRegion::BaseRegister(MachineRegister::Virtual(vb)),
+    ) = (&a.region, &b.region)
+        && va != vb
+        && (func.noalias_vregs.contains(va) || func.noalias_vregs.contains(vb))
+    {
+        return AliasResult::NoAlias;
+    }
+    classify_memory_alias(a, b)
+}
+
+fn pairwise_alias_facts_in_func(
+    func: &MachineFunction,
+    accesses: &[MemoryAccess],
+) -> Vec<(usize, usize, AliasResult)> {
+    let mut facts = Vec::new();
+    for i in 0..accesses.len() {
+        for j in (i + 1)..accesses.len() {
+            facts.push((
+                i,
+                j,
+                classify_memory_alias_in_func(func, &accesses[i], &accesses[j]),
+            ));
+        }
+    }
+    facts
+}
+
+#[allow(dead_code)]
 fn pairwise_alias_facts(accesses: &[MemoryAccess]) -> Vec<(usize, usize, AliasResult)> {
     let mut facts = Vec::new();
     for i in 0..accesses.len() {
@@ -947,6 +986,37 @@ mod tests {
             ..a.clone()
         };
         assert_eq!(classify_memory_alias(&a, &b), AliasResult::Unknown);
+    }
+
+    #[test]
+    fn noalias_vregs_proves_distinct_base_registers_disjoint() {
+        let mut func = MachineFunction::new("borrow_noalias");
+        let va = func.alloc_vreg();
+        let vb = func.alloc_vreg();
+        func.mark_noalias(va);
+        let a = MemoryAccess {
+            block_id: 0,
+            instruction_index: 0,
+            kind: MemoryAccessKind::Read,
+            region: MemoryRegion::BaseRegister(MachineRegister::Virtual(va)),
+            base: Some(MachineOperand::Register(MachineRegister::Virtual(va))),
+            offset: Some(0),
+            size: 4,
+            alignment: None,
+            ordering: MemoryOrdering::NonAtomic,
+        };
+        let b = MemoryAccess {
+            block_id: 0,
+            instruction_index: 1,
+            kind: MemoryAccessKind::Write,
+            region: MemoryRegion::BaseRegister(MachineRegister::Virtual(vb)),
+            base: Some(MachineOperand::Register(MachineRegister::Virtual(vb))),
+            offset: Some(0),
+            size: 4,
+            alignment: None,
+            ordering: MemoryOrdering::NonAtomic,
+        };
+        assert_eq!(classify_memory_alias_in_func(&func, &a, &b), AliasResult::NoAlias);
     }
 
     #[test]

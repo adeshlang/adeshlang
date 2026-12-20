@@ -16,6 +16,39 @@ use crate::backends::aot::cranelift_impl::helpers::{
     make_bg_color_escape, make_fg_color_escape, parse_hex_color,
 };
 use crate::backends::aot::cranelift_impl::{arithmetic, comparisons, conversions};
+// An untyped word return can carry a C string. Record all possible
+// parameter sources and require each one to be a string at the call site.
+fn string_sources(f: &LirFunction) -> Option<Vec<usize>> {
+    let mut sources = Vec::new();
+    let mut found = false;
+    for block in &f.blocks {
+        for inst in &block.instructions {
+            let LirInst::Return(value) = inst else {
+                continue;
+            };
+            let id = (*value)?;
+            found = true;
+            let source = block.instructions.iter().find_map(|def| match def {
+                LirInst::ConstString(dst, _) if *dst == id => Some(None),
+                LirInst::LoadVar(dst, name) if *dst == id => Some(Some(name)),
+                _ => None,
+            })?;
+            if let Some(name) = source {
+                let index = f.params.iter().position(|(p, _)| p == name)?;
+                if f.blocks
+                    .iter()
+                    .flat_map(|b| &b.instructions)
+                    .any(|i| matches!(i, LirInst::StoreVar(v, _) if v == name))
+                {
+                    return None;
+                }
+                sources.push(index);
+            }
+        }
+    }
+    found.then_some(sources)
+}
+
 use crate::backends::common::lir::{BlockId, LirFunction, LirInst, LirModule, ValueId};
 
 /// Native JIT Compiler
@@ -44,7 +77,7 @@ pub struct NativeJitCompiler {
     /// Cached extra string data IDs (format strings, ANSI codes, etc.)
     format_strings: HashMap<String, cranelift_module::DataId>,
     /// Map of function name -> return type (for correct call result typing)
-    function_return_types: HashMap<String, crate::backends::common::lir::LirType>,
+    function_return_types: HashMap<String, (crate::backends::common::lir::LirType, Option<Vec<usize>>)>,
 }
 #[allow(unused)]
 #[derive(Debug, Clone, Default)]
@@ -205,7 +238,7 @@ impl NativeJitCompiler {
         self.function_return_types = lir_module
             .functions
             .iter()
-            .map(|f| (f.name.clone(), f.ret_type))
+            .map(|f| (f.name.clone(), (f.ret_type, string_sources(f))))
             .collect();
 
         // Phase 1: Declare all functions
@@ -224,6 +257,11 @@ impl NativeJitCompiler {
         self.module.finalize_definitions().unwrap();
 
         // Register compiled functions with runtime bridge
+        for func in &lir_module.functions {
+            if func.ret_type == crate::backends::common::lir::LirType::Bool {
+                super::runtime_bridge::register_jit_bool_function(func.name.clone());
+            }
+        }
         for (name, func_id) in &self.functions {
             let ptr = self.module.get_finalized_function(*func_id);
             super::runtime_bridge::register_jit_function(name.clone(), ptr as usize);
@@ -764,7 +802,7 @@ impl NativeJitCompiler {
         global_types: &HashMap<String, crate::backends::common::lir::LirType>,
         module: &mut JITModule,
         format_strings: &mut HashMap<String, cranelift_module::DataId>,
-        function_return_types: &HashMap<String, crate::backends::common::lir::LirType>,
+        function_return_types: &HashMap<String, (crate::backends::common::lir::LirType, Option<Vec<usize>>)>,
     ) -> Result<(), String> {
         // Managed runtime handles must be unwrapped into raw machine values
         // before the shared AOT arithmetic/comparison lowering runs: that
@@ -1201,11 +1239,17 @@ impl NativeJitCompiler {
                     if !results.is_empty() {
                         value_map.insert(*dst, results[0]);
                         // Track actual return type from the LIR function signature
-                        let ret_type = function_return_types
-                            .get(func_name)
-                            .cloned()
+                        let signature = function_return_types.get(func_name);
+                        let ret_type = signature.map(|s| s.0)
                             .unwrap_or(crate::backends::common::lir::LirType::I64);
+                        let string_result = signature.and_then(|s| s.1.as_ref()).is_some_and(|ids| {
+                            ids.iter().all(|&i| matches!(
+                                args.get(i).and_then(|a| value_types.get(a)),
+                                Some(AotValueType::String)
+                            ))
+                        });
                         let value_type = match ret_type {
+                            _ if string_result => AotValueType::String,
                             crate::backends::common::lir::LirType::F32 => AotValueType::F32,
                             crate::backends::common::lir::LirType::F64 => AotValueType::F64,
                             crate::backends::common::lir::LirType::Bool => AotValueType::Bool,
@@ -1495,7 +1539,7 @@ impl NativeJitCompiler {
                                                 Self::call_runtime_fn_3(
                                                     builder,
                                                     module,
-                                                    "jit_object_set_int",
+                                                    "jit_set_literal_int",
                                                     obj_handle,
                                                     field_ptr,
                                                     val,
@@ -1585,7 +1629,11 @@ impl NativeJitCompiler {
                                 let value_handle = Self::call_runtime_fn_2(
                                     builder,
                                     module,
-                                    "jit_get_field",
+                                    if const_strings.contains_key(&field_id) {
+                                        "jit_get_literal_field"
+                                    } else {
+                                        "jit_get_field"
+                                    },
                                     obj_handle,
                                     field_ptr,
                                 )?;

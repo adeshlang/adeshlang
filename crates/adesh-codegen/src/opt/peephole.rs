@@ -64,6 +64,10 @@ impl PeepholeOptimizer {
 
         let mut changes = 0;
         let mut optimized = Vec::with_capacity(block.instructions.len());
+        // Track whether CPU condition flags set by Compare/Test may be consumed
+        // by a later BranchCc/SetCc. Matches LLVM flag-liveness checks so
+        // `mov r, 0 -> xor r, r` never silently clobbers live flags.
+        let mut flags_live = false;
 
         let mut i = 0;
         while i < block.instructions.len() {
@@ -173,15 +177,45 @@ impl PeepholeOptimizer {
                 }
 
                 // 9. Canonical zeroing: mov r, 0 -> xor r, r
-                // Only for provably integer GPR destinations.
+                // Only for provably integer GPR destinations when CPU flags are dead.
                 MachineInstruction::Move {
                     dst,
                     src: MachineOperand::Immediate(0),
-                } if Self::is_integer_gpr(dst, classes) => {
+                } if !flags_live && Self::is_integer_gpr(dst, classes) => {
                     optimized.push(MachineInstruction::Xor {
                         dst: dst.clone(),
                         src: dst.clone(),
                     });
+                    changes += 1;
+                    i += 1;
+                    continue;
+                }
+
+                // 9b. Late strength reduction for unsigned pow2 div/mod
+                MachineInstruction::UDiv {
+                    dst,
+                    src: MachineOperand::Immediate(val),
+                } if *val > 0 && (*val as u64).is_power_of_two() => {
+                    let shift = (*val as u64).trailing_zeros() as i64;
+                    optimized.push(MachineInstruction::Shr {
+                        dst: dst.clone(),
+                        src: MachineOperand::Immediate(shift),
+                    });
+                    flags_live = false;
+                    changes += 1;
+                    i += 1;
+                    continue;
+                }
+                MachineInstruction::UMod {
+                    dst,
+                    src: MachineOperand::Immediate(val),
+                } if *val > 0 && (*val as u64).is_power_of_two() => {
+                    let mask = *val - 1;
+                    optimized.push(MachineInstruction::And {
+                        dst: dst.clone(),
+                        src: MachineOperand::Immediate(mask),
+                    });
+                    flags_live = false;
                     changes += 1;
                     i += 1;
                     continue;
@@ -197,8 +231,20 @@ impl PeepholeOptimizer {
                     break;
                 }
 
-                // Default: preserve instruction
+                // Default: preserve instruction and update flag liveness
                 _ => {
+                    match inst {
+                        MachineInstruction::Compare { .. } | MachineInstruction::Test { .. } => {
+                            flags_live = true;
+                        }
+                        MachineInstruction::BranchCc { .. }
+                        | MachineInstruction::SetCc { .. }
+                        | MachineInstruction::Call { .. }
+                        | MachineInstruction::Branch { .. } => {
+                            flags_live = false;
+                        }
+                        _ => {}
+                    }
                     optimized.push(inst.clone());
                     i += 1;
                 }
@@ -207,5 +253,56 @@ impl PeepholeOptimizer {
 
         block.instructions = optimized;
         changes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine_ir::{ConditionCode, PhysicalRegister};
+
+    #[test]
+    fn mov_zero_to_xor_respects_flag_liveness() {
+        let mut func = MachineFunction::new("flag_liveness");
+        let r0 = MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0)));
+        let r1 = MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(1)));
+        let block = func.entry_block_mut();
+
+        // Flags dead -> rewrite to xor r0, r0.
+        block.push(MachineInstruction::Move {
+            dst: r0.clone(),
+            src: MachineOperand::Immediate(0),
+        });
+        // Flags live between Compare and BranchCc -> MUST keep mov r1, 0.
+        block.push(MachineInstruction::Compare {
+            lhs: r0.clone(),
+            rhs: r1.clone(),
+        });
+        block.push(MachineInstruction::Move {
+            dst: r1.clone(),
+            src: MachineOperand::Immediate(0),
+        });
+        block.push(MachineInstruction::BranchCc {
+            cc: ConditionCode::Equal,
+            target: "done".to_string(),
+        });
+
+        let opt = PeepholeOptimizer::new(2);
+        opt.optimize_function(&mut func);
+
+        assert_eq!(
+            func.blocks[0].instructions[0],
+            MachineInstruction::Xor {
+                dst: r0.clone(),
+                src: r0,
+            }
+        );
+        assert_eq!(
+            func.blocks[0].instructions[2],
+            MachineInstruction::Move {
+                dst: r1,
+                src: MachineOperand::Immediate(0),
+            }
+        );
     }
 }

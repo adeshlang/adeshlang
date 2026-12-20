@@ -363,6 +363,11 @@ pub struct FunctionLoweringContext<'a> {
     pub thread_handles: HashSet<String>,
     /// Phase 18: locals declared with `atomic let` (stack slots for lock RMW).
     pub atomic_locals: HashSet<String>,
+    /// Native 128-bit integer register pairs (`lo_vreg -> hi_vreg`) for
+    /// `i128` / `u128` values lowered without truncation.
+    pub i128_pairs: HashMap<VirtualRegister, VirtualRegister>,
+    /// Non-escaping local arrays stack-allocated as contiguous raw `i64` buffers.
+    pub unboxed_raw_arrays: HashSet<String>,
     /// Compile-time ids of active `adesh_rt_scope_enter` frames (innermost last).
     /// Kept in lockstep with `var_scopes` after the function root scope is entered.
     pub tracked_scope_stack: Vec<i64>,
@@ -2487,6 +2492,11 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             }
             let l = infer_hir_expr_type(lhs);
             let r = infer_hir_expr_type(rhs);
+            if matches!(op, BinOp::Add)
+                && (matches!(l, Some(HirType::String)) || matches!(r, Some(HirType::String)))
+            {
+                return Some(HirType::String);
+            }
             if matches!(op, BinOp::NullCoalesce) && matches!(l.as_ref(), Some(HirType::Null)) {
                 return r;
             }
@@ -2758,6 +2768,8 @@ impl<'a> FunctionLoweringContext<'a> {
             scope: std::rc::Rc::default(),
             thread_handles: HashSet::new(),
             atomic_locals: HashSet::new(),
+            i128_pairs: HashMap::new(),
+            unboxed_raw_arrays: HashSet::new(),
             tracked_scope_stack: Vec::new(),
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
@@ -2842,6 +2854,8 @@ impl<'a> FunctionLoweringContext<'a> {
             scope: std::rc::Rc::default(),
             thread_handles: HashSet::new(),
             atomic_locals: HashSet::new(),
+            i128_pairs: HashMap::new(),
+            unboxed_raw_arrays: HashSet::new(),
             tracked_scope_stack: Vec::new(),
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
@@ -3974,6 +3988,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 !self.captured_vars.contains_key(name)
                     && is_int_ty(self.var_type(name).as_ref())
             }
+            // Integer remainder lowers to Mod/UMod, even if the dividend
+            // arrived in an untyped word. Big integers use a handle instead.
+            HirExpr::BinaryOp(_, BinOp::Mod, rhs)
+                if self.is_guaranteed_raw_int(rhs) && !self.is_bigint_expr(expr)
+                    && is_int_ty(self.infer_expr_type(expr).as_ref()) => true,
             HirExpr::BinaryOp(lhs, op, rhs) => {
                 matches!(
                     op,
@@ -7014,6 +7033,7 @@ impl<'a> FunctionLoweringContext<'a> {
             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
+        self.func.mark_noalias(out_reg);
         out_reg
     }
 
@@ -7742,6 +7762,9 @@ impl<'a> FunctionLoweringContext<'a> {
     pub fn infer_expr_type(&self, expr: &HirExpr) -> Option<HirType> {
         match expr {
             HirExpr::LoadVar(name) => self.var_type(name),
+            HirExpr::StructLiteral(name, _) => {
+                Some(HirType::Instance(clean_type_name(name).to_string()))
+            }
             HirExpr::MethodCall(target, method, args) if matches!(&**target, HirExpr::LoadVar(name) if self.scope.async_stdlib_aliases.contains(name)) =>
             {
                 if let HirExpr::LoadVar(alias) = &**target
@@ -7795,6 +7818,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 if let Some(HirType::Class(struct_name) | HirType::Instance(struct_name)) =
                     self.infer_expr_type(target)
                 {
+                    if let Some(fields) = self.scope.struct_fields.get(&struct_name) {
+                        if let Some(ty) = fields.get(field) {
+                            return Some(ty.clone());
+                        }
+                    }
                     if let Some(layout) = self.pod_layouts.get(&struct_name) {
                         if let Some((_, _, bit_width)) =
                             layout.fields.iter().find(|(f, _, _)| f == field)
@@ -7960,6 +7988,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 let l = self.infer_expr_type(lhs);
                 let r = self.infer_expr_type(rhs);
+                if matches!(op, BinOp::Add)
+                    && (matches!(l, Some(HirType::String)) || matches!(r, Some(HirType::String)))
+                {
+                    return Some(HirType::String);
+                }
                 if matches!(op, BinOp::NullCoalesce) && matches!(l.as_ref(), Some(HirType::Null)) {
                     return r;
                 }
@@ -8048,6 +8081,11 @@ impl<'a> FunctionLoweringContext<'a> {
     /// i64-slot loads/stores; everything else goes through the runtime's
     /// handle-based array operations.
     fn is_raw_pointer_expr(&self, expr: &HirExpr) -> bool {
+        if let HirExpr::LoadVar(name) = expr
+            && self.unboxed_raw_arrays.contains(name)
+        {
+            return true;
+        }
         match self.infer_expr_type(expr) {
             // `*u8` / `*i32` / `*i64` (including `__alloc`) lower as
             // `HirType::Class("*...")`. Runtime-managed `[T; raw]` arrays are
@@ -9385,7 +9423,58 @@ impl<'a> FunctionLoweringContext<'a> {
                     } else {
                         expr
                     };
-                    let vreg = self.lower_expression(lowered_init);
+                    let vreg = if matches!(
+                        ty.as_ref(),
+                        Some(HirType::Array(elem, crate::ir::hir::ArrayKind::FixedRaw(_)))
+                            if matches!(
+                                elem.as_ref(),
+                                HirType::Int
+                                    | HirType::I64
+                                    | HirType::I32
+                                    | HirType::I16
+                                    | HirType::I8
+                                    | HirType::U64
+                                    | HirType::U32
+                                    | HirType::U16
+                                    | HirType::U8
+                            )
+                    ) && !self.escaping_vars.contains(name)
+                        && !self.boxed_vars.contains(name)
+                        && !self.captured_vars.contains_key(name)
+                        && let HirExpr::ArrayLiteral(elems) = lowered_init
+                        && !elems.is_empty()
+                        && elems.len() <= 256
+                    {
+                        let byte_size = (elems.len() as i32) * 8;
+                        let buf_slot = self.alloc_stack_slot(byte_size);
+                        let base_reg = self.func.alloc_vreg();
+                        let fp_reg = self.frame_pointer_reg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(base_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
+                        });
+                        self.emit(MachineInstruction::Sub {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(base_reg)),
+                            src: MachineOperand::Immediate((buf_slot + byte_size) as i64),
+                        });
+                        self.func.mark_noalias(base_reg);
+                        for (idx, elem_expr) in elems.iter().enumerate() {
+                            let val_reg = self.lower_expression(elem_expr);
+                            self.emit(MachineInstruction::Store {
+                                dst: MachineOperand::Memory {
+                                    base: MachineRegister::Virtual(base_reg),
+                                    offset: (idx as i32) * 8,
+                                    index: None,
+                                },
+                                src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
+                                size: 8,
+                            });
+                        }
+                        self.unboxed_raw_arrays.insert(name.clone());
+                        base_reg
+                    } else {
+                        self.lower_expression(lowered_init)
+                    };
                     let vreg = if strong_needs_clone {
                         self.emit_call_with_args("adesh_rt_arc_clone", &[vreg]);
                         let cloned = self.func.alloc_vreg();
@@ -9863,8 +9952,13 @@ impl<'a> FunctionLoweringContext<'a> {
                         dst: MachineOperand::Register(MachineRegister::Virtual(str_reg)),
                         src: MachineOperand::Symbol(sym_name),
                     });
-                    let val_handle = self.lower_to_handle(value);
-                    self.emit_call_with_args("aot_set_field_str", &[obj_reg, str_reg, val_handle]);
+                    if self.scalar_slot_size() == 8 && !self.is_bigint_expr(value) && matches!(self.infer_expr_type(value),Some(HirType::I64)) {
+                        let raw=self.lower_expression(value);
+                        self.emit_call_with_args("aot_set_field_i64", &[obj_reg,str_reg,raw]);
+                    } else {
+                        let val_handle=self.lower_to_handle(value);
+                        self.emit_call_with_args("aot_set_field_str", &[obj_reg,str_reg,val_handle]);
+                    }
                 }
                 HirExpr::Index(obj_expr, index_expr) => {
                     let borrowed_inner = match self.infer_expr_type(obj_expr) {
@@ -10383,7 +10477,13 @@ impl<'a> FunctionLoweringContext<'a> {
                         return;
                     }
                 }
-                let iter_handle = self.lower_to_handle(iter);
+                let raw_iter_handle = self.lower_to_handle(iter);
+                let iter_handle = self.func.alloc_vreg();
+                self.emit_call_with_args("aot_iter_items", &[raw_iter_handle]);
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(iter_handle)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
                 let iter_slot = self.alloc_stack_slot(8);
                 let iter_off = -(iter_slot + 8);
                 self.emit(MachineInstruction::Move {
@@ -10666,7 +10766,17 @@ impl<'a> FunctionLoweringContext<'a> {
                 let end_id = self.func.create_block(&end_lbl);
                 self.current_block_id = end_id;
             }
-            HirStmt::Extend { target, methods } => {
+            HirStmt::Extend {
+                target,
+                implements,
+                methods,
+            } => {
+                let clean_t = clean_type_name(target).to_string();
+                for iface in implements {
+                    let t_reg = self.lower_literal(&HirLiteral::String(clean_t.clone()));
+                    let i_reg = self.lower_literal(&HirLiteral::String(iface.clone()));
+                    self.emit_call_with_args("aot_register_interface", &[t_reg, i_reg]);
+                }
                 for m in methods {
                     let func = extend_method_function(target, m);
                     self.lower_nested_function(&func);
@@ -10961,6 +11071,34 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Immediate(*n as i64),
                         });
                     }
+                    HirLiteral::I128(n) => {
+                        let lo = (*n as u128) as i64;
+                        let hi = ((*n as u128) >> 64) as i64;
+                        let hi_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Immediate(lo),
+                        });
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(hi_reg)),
+                            src: MachineOperand::Immediate(hi),
+                        });
+                        self.i128_pairs.insert(out_reg, hi_reg);
+                    }
+                    HirLiteral::U128(n) => {
+                        let lo = *n as i64;
+                        let hi = (*n >> 64) as i64;
+                        let hi_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Immediate(lo),
+                        });
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(hi_reg)),
+                            src: MachineOperand::Immediate(hi),
+                        });
+                        self.i128_pairs.insert(out_reg, hi_reg);
+                    }
                     HirLiteral::Bool(b) => {
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -11052,6 +11190,12 @@ impl<'a> FunctionLoweringContext<'a> {
                         && matches!(local_ty, Some(HirType::I32 | HirType::U32))
                     {
                         self.func.set_vreg_width(out_reg, 4);
+                    }
+                    if matches!(
+                        local_ty,
+                        Some(HirType::Borrow(_, true)) | Some(HirType::BorrowMut(_))
+                    ) {
+                        self.func.mark_noalias(out_reg);
                     }
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -11377,6 +11521,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
+                self.func.mark_noalias(out_reg);
                 out_reg
             }
             HirExpr::StructLiteral(name, fields) => {
@@ -11492,6 +11637,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
+                self.func.mark_noalias(out_reg);
                 out_reg
             }
             HirExpr::TupleLiteral(elements) => {
@@ -11895,9 +12041,13 @@ impl<'a> FunctionLoweringContext<'a> {
                     src: MachineOperand::Symbol(sym_name),
                 });
 
-                let val_handle = self.lower_to_handle(val_expr);
-
-                self.emit_call_with_args("aot_set_field_str", &[target_reg, str_reg, val_handle]);
+                if self.scalar_slot_size() == 8 && !self.is_bigint_expr(val_expr) && matches!(self.infer_expr_type(val_expr),Some(HirType::I64)) {
+                    let raw=self.lower_expression(val_expr);
+                    self.emit_call_with_args("aot_set_field_i64", &[target_reg,str_reg,raw]);
+                } else {
+                    let val_handle=self.lower_to_handle(val_expr);
+                    self.emit_call_with_args("aot_set_field_str", &[target_reg,str_reg,val_handle]);
+                }
 
                 let out_reg = self.func.alloc_vreg();
                 self.emit(MachineInstruction::Move {
@@ -13167,7 +13317,10 @@ impl<'a> FunctionLoweringContext<'a> {
                                 | HirLiteral::U32(0)
                         )
                     );
-                let is_fp = l_is_fp || r_is_fp || rhs_is_zero_div;
+                let is_str_concat = matches!(op, BinOp::Add)
+                    && (matches!(self.infer_expr_type(lhs), Some(HirType::String))
+                        || matches!(self.infer_expr_type(rhs), Some(HirType::String)));
+                let is_fp = !is_str_concat && (l_is_fp || r_is_fp || rhs_is_zero_div);
 
                 if !is_fp && self.has_legalized_32bit() {
                     let lw = self.func.vreg_width(l_reg, 2);
@@ -13467,6 +13620,97 @@ impl<'a> FunctionLoweringContext<'a> {
                     return out_reg;
                 }
 
+                if !is_fp
+                    && (self.i128_pairs.contains_key(&l_reg)
+                        || self.i128_pairs.contains_key(&r_reg))
+                    && matches!(
+                        op,
+                        BinOp::Add | BinOp::Sub | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                    )
+                {
+                    let l_hi = self.i128_pairs.get(&l_reg).copied().unwrap_or_else(|| {
+                        let h = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                            src: MachineOperand::Immediate(0),
+                        });
+                        h
+                    });
+                    let r_hi = self.i128_pairs.get(&r_reg).copied().unwrap_or_else(|| {
+                        let h = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                            src: MachineOperand::Immediate(0),
+                        });
+                        h
+                    });
+                    let out_lo = self.func.alloc_vreg();
+                    let out_hi = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_lo)),
+                        src: MachineOperand::Register(MachineRegister::Virtual(l_reg)),
+                    });
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_hi)),
+                        src: MachineOperand::Register(MachineRegister::Virtual(l_hi)),
+                    });
+                    match op {
+                        BinOp::Add => {
+                            self.emit(MachineInstruction::Add {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_lo)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                            self.emit(MachineInstruction::AddWithCarry {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_hi)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_hi)),
+                            });
+                        }
+                        BinOp::Sub => {
+                            self.emit(MachineInstruction::Sub {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_lo)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                            self.emit(MachineInstruction::SubWithBorrow {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_hi)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_hi)),
+                            });
+                        }
+                        BinOp::BitAnd => {
+                            self.emit(MachineInstruction::And {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_lo)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                            self.emit(MachineInstruction::And {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_hi)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_hi)),
+                            });
+                        }
+                        BinOp::BitOr => {
+                            self.emit(MachineInstruction::Or {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_lo)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                            self.emit(MachineInstruction::Or {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_hi)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_hi)),
+                            });
+                        }
+                        BinOp::BitXor => {
+                            self.emit(MachineInstruction::Xor {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_lo)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                            self.emit(MachineInstruction::Xor {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_hi)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_hi)),
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                    self.i128_pairs.insert(out_lo, out_hi);
+                    return out_lo;
+                }
+
                 match op {
                     BinOp::Add => {
                         let l_ty = self.infer_expr_type(lhs);
@@ -13538,16 +13782,104 @@ impl<'a> FunctionLoweringContext<'a> {
                         }
                     }
                     BinOp::Sub => {
-                        self.emit(MachineInstruction::Sub {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                        });
+                        let l_ty = self.infer_expr_type(lhs);
+                        let r_ty = self.infer_expr_type(rhs);
+                        let is_num = |t: &Option<HirType>| {
+                            matches!(
+                                t,
+                                Some(
+                                    HirType::Int
+                                        | HirType::I64
+                                        | HirType::I32
+                                        | HirType::I16
+                                        | HirType::I8
+                                        | HirType::U64
+                                        | HirType::U32
+                                        | HirType::U16
+                                        | HirType::U8
+                                        | HirType::Float
+                                        | HirType::F64
+                                        | HirType::F32
+                                        | HirType::Bool
+                                        | HirType::Char
+                                )
+                            )
+                        };
+                        if is_num(&l_ty) || is_num(&r_ty)
+                            || !self.target.arch_descriptor().runtime_capabilities.allocation
+                        {
+                            self.emit(MachineInstruction::Sub {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                        } else {
+                            let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
+                            let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
+                            self.emit_call_with_args("aot_value_sub", &[l_h, r_h]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                            self.emit_call_with_args("aot_unbox", &[out_reg]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                        }
                     }
                     BinOp::Mul => {
-                        self.emit(MachineInstruction::Mul {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                        });
+                        let l_ty = self.infer_expr_type(lhs);
+                        let r_ty = self.infer_expr_type(rhs);
+                        let is_num = |t: &Option<HirType>| {
+                            matches!(
+                                t,
+                                Some(
+                                    HirType::Int
+                                        | HirType::I64
+                                        | HirType::I32
+                                        | HirType::I16
+                                        | HirType::I8
+                                        | HirType::U64
+                                        | HirType::U32
+                                        | HirType::U16
+                                        | HirType::U8
+                                        | HirType::Float
+                                        | HirType::F64
+                                        | HirType::F32
+                                        | HirType::Bool
+                                        | HirType::Char
+                                )
+                            )
+                        };
+                        if is_num(&l_ty) || is_num(&r_ty)
+                            || !self.target.arch_descriptor().runtime_capabilities.allocation
+                        {
+                            self.emit(MachineInstruction::Mul {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                            });
+                        } else {
+                            let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
+                            let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
+                            self.emit_call_with_args("aot_value_mul", &[l_h, r_h]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                            self.emit_call_with_args("aot_unbox", &[out_reg]);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    PhysicalRegister(0),
+                                )),
+                            });
+                        }
                     }
                     BinOp::Div => {
                         let unsigned_div = (self.is_expr_unsigned_int(lhs)
@@ -16388,15 +16720,35 @@ impl<'a> FunctionLoweringContext<'a> {
                         out_reg
                     }
                     HirType::U128 | HirType::I128 => {
-                        self.unsupported(format!(
-                            "128-bit integer cast (`{}`) is not supported without truncation in native register lowering",
-                            hir_variant_name(target_ty)
-                        ));
                         let out_reg = self.func.alloc_vreg();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Register(MachineRegister::Virtual(inner_reg)),
                         });
+                        let hi_reg = if let Some(&existing_hi) = self.i128_pairs.get(&inner_reg) {
+                            existing_hi
+                        } else {
+                            let h = self.func.alloc_vreg();
+                            if matches!(target_ty, HirType::I128) {
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(
+                                        out_reg,
+                                    )),
+                                });
+                                self.emit(MachineInstruction::Sar {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                                    src: MachineOperand::Immediate(63),
+                                });
+                            } else {
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(h)),
+                                    src: MachineOperand::Immediate(0),
+                                });
+                            }
+                            h
+                        };
+                        self.i128_pairs.insert(out_reg, hi_reg);
                         out_reg
                     }
                     HirType::Any
@@ -18057,7 +18409,15 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
     let mut rets = Vec::new();
     walk(body, &mut rets);
     let first = rets.first()?.clone()?;
-    if !matches!(first, HirType::Int | HirType::Bool | HirType::String) {
+    if !matches!(
+        first,
+        HirType::Int
+            | HirType::Bool
+            | HirType::String
+            | HirType::Float
+            | HirType::F64
+            | HirType::F32
+    ) {
         return None;
     }
     rets.iter()
@@ -18107,7 +18467,7 @@ fn collect_class_info(
                         .push(cls.name.clone());
                 }
             }
-            HirStmt::Extend { target, methods } => {
+            HirStmt::Extend { target, methods, .. } => {
                 // Use clean struct name for owner tracking to match method
                 // mangling.
                 let clean_target = clean_type_name(target);
@@ -18127,6 +18487,7 @@ fn collect_class_info(
 fn collect_stmt_signatures(
     stmts: &[HirStmt],
     sigs: &mut HashMap<String, (Vec<HirType>, Option<HirType>)>,
+    struct_fields: &HashMap<String, HashMap<String, HirType>>,
 ) {
     for s in stmts {
         match s {
@@ -18143,7 +18504,7 @@ fn collect_stmt_signatures(
                     .collect();
                 sigs.insert(name.clone(), (param_tys, sig_ret_type(ret_type, body)));
             }
-            HirStmt::Extend { target, methods } => {
+            HirStmt::Extend { target, methods, .. } => {
                 for m in methods {
                     let method = extend_method_function(target, m);
                     let param_tys: Vec<HirType> = method
@@ -18151,7 +18512,20 @@ fn collect_stmt_signatures(
                         .iter()
                         .map(|(_, ty, _)| ty.clone().unwrap_or(HirType::Int))
                         .collect();
-                    sigs.insert(method.name, (param_tys, sig_ret_type(&m.ret_type, &m.body)));
+                    let ret = sig_ret_type(&m.ret_type, &m.body).or_else(|| {
+                        let clean = clean_type_name(target);
+                        let fields = struct_fields.get(clean)?;
+                        m.body.iter().find_map(|st| match st {
+                            HirStmt::Return(Some(HirExpr::MemberAccess(recv, f)))
+                                if matches!(&**recv, HirExpr::This)
+                                    || matches!(&**recv, HirExpr::LoadVar(n) if n == "this") =>
+                            {
+                                fields.get(f).cloned()
+                            }
+                            _ => None,
+                        })
+                    });
+                    sigs.insert(method.name, (param_tys, ret));
                 }
             }
             HirStmt::ClassDef(cls) => {
@@ -18167,7 +18541,7 @@ fn collect_stmt_signatures(
                     );
                 }
             }
-            HirStmt::Block(inner) => collect_stmt_signatures(inner, sigs),
+            HirStmt::Block(inner) => collect_stmt_signatures(inner, sigs, struct_fields),
             _ => {}
         }
     }
@@ -19119,7 +19493,7 @@ fn collect_stmt_rest_functions(stmts: &[HirStmt], rest: &mut HashMap<String, usi
                     rest.insert(name.clone(), params.len() - 1);
                 }
             }
-            HirStmt::Extend { target, methods } => {
+            HirStmt::Extend { target, methods, .. } => {
                 for m in methods {
                     if let Some((last, _, _)) = m.params.last()
                         && last.starts_with("...")
@@ -19749,7 +20123,7 @@ fn lower_hir_module_internal(
     }
     // Nested function definitions (fn statements, extends, inline classes)
     // participate in the same signature map.
-    collect_stmt_signatures(&hir.statements, &mut fn_signatures);
+    collect_stmt_signatures(&hir.statements, &mut fn_signatures, &struct_fields);
 
     // Rest-parameter functions: name -> fixed (non-rest) param count. Call
     // sites pack extra arguments into a rest array matching the callee ABI.

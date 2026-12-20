@@ -354,6 +354,22 @@ pub(super) fn lower_stmt(
                         if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
                             func.set_var(name.clone(), updated_obj);
                         }
+                    } else if let HirExpr::MemberAccess(parent_expr, field_name) = root {
+                        let parent_val = lower_expr(lir, func, ctx, parent_expr)?;
+                        let key_val = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::ConstString(key_val, field_name.clone()),
+                        );
+                        let set_res = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                set_res,
+                                "set_field".to_string(),
+                                vec![parent_val, key_val, updated_obj],
+                            ),
+                        );
                     }
                 }
                 HirExpr::MemberAccess(obj, field) => {
@@ -1063,7 +1079,13 @@ pub(super) fn lower_stmt(
                 Ok(())
             } else {
                 // Standard path: iterate over array/collection
-                let iter_val = lower_expr(lir, func, ctx, iter)?;
+                let raw_iter_val = lower_expr(lir, func, ctx, iter)?;
+                let iter_val = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(iter_val, "__iter_items".to_string(), vec![raw_iter_val]),
+                );
+                ctx.value_types.insert(iter_val, LirType::Ptr);
 
                 let cond_block = func.create_block("forin_cond".to_string());
                 let body_block = func.create_block("forin_body".to_string());
@@ -1469,7 +1491,33 @@ pub(super) fn lower_stmt(
         }
 
         // Handle extend - add methods to an existing class
-        HirStmt::Extend { target, methods } => {
+        HirStmt::Extend {
+            target,
+            implements,
+            methods,
+        } => {
+            let clean_target_iface = clean_type_name(target).to_string();
+            for iface in implements {
+                let t_val = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstString(t_val, clean_target_iface.clone()),
+                );
+                let i_val = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstString(i_val, iface.clone()),
+                );
+                let reg_res = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(
+                        reg_res,
+                        "__register_interface".to_string(),
+                        vec![t_val, i_val],
+                    ),
+                );
+            }
             // Structs may not have a class object yet; ensure one exists so
             // `extend on Person { fn init() }` can register methods that
             // struct literals find via `__class__`.

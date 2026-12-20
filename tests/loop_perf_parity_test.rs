@@ -390,3 +390,66 @@ fn main() {
         "1024\n2047",
     );
 }
+
+#[test]
+fn div_mod_lea_and_conditional_select_parity() {
+    assert_all_three_engines(
+        r#"
+fn pick(a: i64, b: i64) -> i64 {
+    if (a > b) {
+        return a * 5 + 3;
+    }
+    return b * 9 - 1;
+}
+
+fn main() {
+    let sum = 0;
+    for (i in 1..25) {
+        let m3 = i * 3;
+        let m5 = i * 5;
+        let m9 = i * 9;
+        let d3 = m3 / 3;
+        let r7 = (m5 + m3) % 7;
+        sum = sum + pick(d3, r7);
+    }
+    print(sum);
+
+    // Non-power-of-two unsigned-style reductions
+    let acc = 0;
+    for (k in 0..100) {
+        acc = acc + (k / 10) + (k % 10);
+    }
+    print(acc);
+    return 0;
+}
+"#,
+        "1632\n900",
+    );
+}
+
+#[test]
+fn float_loop_promotion_and_raw_array_parity() {
+    assert_all_three_engines(
+        r#"
+fn main() {
+    // Float accumulator in register-promoted loop
+    let fsum = 0.0;
+    for (i in 0..100) {
+        fsum = fsum + (i * 0.5);
+    }
+    print(fsum);
+
+    // Non-escaping fixed-raw array indexing
+    let arr: [i64; 4; raw] = [10, 20, 30, 40];
+    let total = 0;
+    for (k in 0..4) {
+        arr[k] = arr[k] + k;
+        total = total + arr[k];
+    }
+    print(total);
+    return 0;
+}
+"#,
+        "2475\n106",
+    );
+}

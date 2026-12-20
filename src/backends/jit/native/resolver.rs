@@ -368,6 +368,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_print_f64 as *const u8,
         );
         symbols.insert(
+            "aot_math_f64".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_f64 as *const u8,
+        );
+        symbols.insert(
             "aot_print_bool".to_string(),
             crate::backends::aot::runtime_bridge::aot_print_bool as *const u8,
         );
@@ -530,6 +534,22 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_value_add as *const u8,
         );
         symbols.insert(
+            "aot_value_sub".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_sub as *const u8,
+        );
+        symbols.insert(
+            "aot_value_mul".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_mul as *const u8,
+        );
+        symbols.insert(
+            "aot_register_interface".to_string(),
+            crate::backends::aot::runtime_bridge::aot_register_interface as *const u8,
+        );
+        symbols.insert(
+            "aot_iter_items".to_string(),
+            crate::backends::aot::runtime_bridge::aot_iter_items as *const u8,
+        );
+        symbols.insert(
             "aot_bigint_from_str".to_string(),
             crate::backends::aot::runtime_bridge::aot_bigint_from_str as *const u8,
         );
@@ -568,6 +588,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_get_field".to_string(),
             crate::backends::aot::runtime_bridge::aot_get_field as *const u8,
+        );
+        symbols.insert(
+            "aot_set_field_i64".to_string(),
+            crate::backends::aot::runtime_bridge::aot_set_field_i64 as *const u8,
         );
         symbols.insert(
             "aot_set_field_str".to_string(),

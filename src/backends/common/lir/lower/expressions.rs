@@ -720,7 +720,8 @@ pub(super) fn lower_expr(
                     let is_string_or_unknown =
                         matches!(left.as_ref(), HirExpr::Literal(HirLiteral::String(_)))
                             || matches!(right.as_ref(), HirExpr::Literal(HirLiteral::String(_)))
-                            || matches!(left_type, LirType::Ptr);
+                            || matches!(left_type, LirType::Ptr)
+                            || matches!(right_type, LirType::Ptr);
 
                     if is_string_or_unknown {
                         // Use polymorphic str_concat builtin for string concatenation
@@ -729,7 +730,7 @@ pub(super) fn lower_expr(
                             ctx.current_block,
                             LirInst::CallBuiltin(
                                 result,
-                                "str_concat".to_string(),
+                                "add".to_string(),
                                 vec![left_val, right_val],
                             ),
                         );
@@ -748,6 +749,18 @@ pub(super) fn lower_expr(
                     return Ok(result);
                 }
                 BinOp::Sub => {
+                    if matches!(left_type, LirType::Ptr) || matches!(right_type, LirType::Ptr) {
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                result,
+                                "sub".to_string(),
+                                vec![left_val, right_val],
+                            ),
+                        );
+                        ctx.value_types.insert(result, LirType::Ptr);
+                        return Ok(result);
+                    }
                     let inst = if is_float {
                         LirInst::SubF64(result, left_val, right_val)
                     } else {
@@ -760,6 +773,18 @@ pub(super) fn lower_expr(
                     return Ok(result);
                 }
                 BinOp::Mul => {
+                    if matches!(left_type, LirType::Ptr) || matches!(right_type, LirType::Ptr) {
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                result,
+                                "mul".to_string(),
+                                vec![left_val, right_val],
+                            ),
+                        );
+                        ctx.value_types.insert(result, LirType::Ptr);
+                        return Ok(result);
+                    }
                     let inst = if is_float {
                         LirInst::MulF64(result, left_val, right_val)
                     } else {
@@ -833,6 +858,29 @@ pub(super) fn lower_expr(
                     let inst = LirInst::ModI64(result, left_val, right_val);
                     func.push_to_block(ctx.current_block, inst);
                     ctx.value_types.insert(result, LirType::I64);
+                    return Ok(result);
+                }
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne
+                    if matches!(left_type, LirType::Ptr) || matches!(right_type, LirType::Ptr) =>
+                {
+                    let bname = match op {
+                        BinOp::Lt => "lt",
+                        BinOp::Le => "le",
+                        BinOp::Gt => "gt",
+                        BinOp::Ge => "ge",
+                        BinOp::Eq => "eq",
+                        BinOp::Ne => "ne",
+                        _ => unreachable!(),
+                    };
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            result,
+                            bname.to_string(),
+                            vec![left_val, right_val],
+                        ),
+                    );
+                    ctx.value_types.insert(result, LirType::Bool);
                     return Ok(result);
                 }
                 BinOp::Lt => {
@@ -945,14 +993,29 @@ pub(super) fn lower_expr(
                 }
                 BinOp::Instanceof => {
                     // Check if value is instance of type/class
+                    let rhs_val = if let HirExpr::LoadVar(name) = right.as_ref() {
+                        if !lir.globals.contains_key(name) && func.get_var(name).is_none() {
+                            let s = func.alloc_value();
+                            func.push_to_block(
+                                ctx.current_block,
+                                LirInst::ConstString(s, name.clone()),
+                            );
+                            s
+                        } else {
+                            right_val
+                        }
+                    } else {
+                        right_val
+                    };
                     func.push_to_block(
                         ctx.current_block,
                         LirInst::CallBuiltin(
                             result,
                             "instanceof".to_string(),
-                            vec![left_val, right_val],
+                            vec![left_val, rhs_val],
                         ),
                     );
+                    ctx.value_types.insert(result, LirType::Bool);
                     return Ok(result);
                 }
                 BinOp::BitAnd => LirInst::BitAnd(result, left_val, right_val),
@@ -965,6 +1028,7 @@ pub(super) fn lower_expr(
                         ctx.current_block,
                         LirInst::CallBuiltin(result, "pow".to_string(), vec![left_val, right_val]),
                     );
+                    ctx.value_types.insert(result, LirType::Ptr);
                     return Ok(result);
                 }
             };
@@ -1738,6 +1802,7 @@ pub(super) fn lower_expr(
                         vec![target_val, index_val],
                     ),
                 );
+                ctx.value_types.insert(result, LirType::Ptr);
             }
             Ok(result)
         }
@@ -1834,31 +1899,7 @@ pub(super) fn lower_expr(
                 ctx.current_block,
                 LirInst::CallBuiltin(result, "get_field".to_string(), vec![target_val, field_val]),
             );
-
-            // Infer and track field type if known from struct definitions
-            crate::parsing::hir_lower::KNOWN_STRUCTS.with(|cell| {
-                let structs = cell.borrow();
-                for fields in structs.values() {
-                    if let Some((_, ty_str)) = fields.iter().find(|(name, _)| name == field) {
-                        let ty_lower = ty_str.to_ascii_lowercase();
-                        let lir_ty = match ty_lower.as_str() {
-                            "f64" | "float" => LirType::F64,
-                            "f32" => LirType::F32,
-                            "bool" => LirType::Bool,
-                            "i32" => LirType::I32,
-                            "i16" => LirType::I16,
-                            "i8" => LirType::I8,
-                            "u32" => LirType::U32,
-                            "u16" => LirType::U16,
-                            "u8" => LirType::U8,
-                            "string" => LirType::Ptr,
-                            _ => LirType::I64,
-                        };
-                        ctx.value_types.insert(result, lir_ty);
-                        break;
-                    }
-                }
-            });
+            ctx.value_types.insert(result, LirType::Ptr);
 
             Ok(result)
         }
@@ -2225,6 +2266,7 @@ pub(super) fn lower_expr(
                 ctx.current_block,
                 LirInst::CallBuiltin(result, "__call_method".to_string(), method_call_args),
             );
+            ctx.value_types.insert(result, LirType::Ptr);
             insert_exception_check(lir, func, ctx)?;
             // `jit_call_method` / `aot_call_method` already update the receiver
             // handle in place for mutating array methods while returning a

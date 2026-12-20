@@ -1135,6 +1135,15 @@ fn readable_cstr_prefix_len(ptr: *const u8) -> Option<usize> {
 ///
 /// See [`readable_cstr_prefix_len`] for the full `# Safety` / heuristic contract.
 pub fn try_cstr_abi_string(raw: u64) -> Option<String> {
+    with_checked_string(raw, str::to_owned)
+}
+
+/// Apply the same ABI checks as string conversion without allocating a copy.
+pub fn try_cstr_abi_len(raw: u64) -> Option<usize> {
+    with_checked_string(raw, str::len)
+}
+
+fn with_checked_string<T>(raw: u64, project: impl FnOnce(&str) -> T) -> Option<T> {
     let len = readable_cstr_prefix_len(raw as *const u8)?;
     if len == 0 {
         return None;
@@ -1147,7 +1156,7 @@ pub fn try_cstr_abi_string(raw: u64) -> Option<String> {
     if s.chars()
         .all(|c| !c.is_control() || c == '\n' || c == '\r' || c == '\t')
     {
-        Some(s.to_string())
+        Some(project(s))
     } else {
         None
     }
@@ -1858,24 +1867,45 @@ pub extern "C" fn aot_set_field_str(
         if field_ptr.is_null() || !is_readable_ptr_range(field_ptr as *const u8, 1) {
             return 0;
         }
-        let field_name = match unsafe { CStr::from_ptr(field_ptr).to_str() } {
-            Ok(s) => s.to_string(),
-            Err(_) => return 0,
+        let Ok(field) = (unsafe { CStr::from_ptr(field_ptr) }).to_str() else {
+            return 0;
         };
-        let value = unpack_aot_arg(val_handle);
-
-        if arc_set_object_field(obj_handle, &field_name, &value) {
-            return obj_handle;
-        }
-        match aot_get_value(obj_handle) {
-            Some(RuntimeValue::Object(mut obj)) => {
-                obj.insert(field_name, value);
-                aot_update_value(obj_handle, RuntimeValue::Object(obj));
-                obj_handle
-            }
-            _ => 0,
-        }
+        write_field(obj_handle, field, unpack_aot_arg(val_handle))
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const c_char, value: i64) -> u64 {
+    ffi_guard(0, || {
+        if ptr.is_null() || !is_readable_ptr_range(ptr.cast(), 1) {
+            return 0;
+        }
+        let Ok(field) = (unsafe { CStr::from_ptr(ptr) }).to_str() else {
+            return 0;
+        };
+        write_field(obj, field, RuntimeValue::Int(value))
+    })
+}
+
+fn write_field(handle: u64, field: &str, value: RuntimeValue) -> u64 {
+    if arc_set_object_field(handle, field, &value) {
+        return handle;
+    }
+    if !is_handle_tagged(handle) {
+        return 0;
+    }
+    let mut shard = lock_shard(handle);
+    let Some(RuntimeValue::Object(obj)) = shard.get_mut(&handle) else {
+        return 0;
+    };
+    let old = if let Some(slot) = obj.get_mut(field) {
+        Some(core::mem::replace(slot, value))
+    } else {
+        obj.insert(field.to_string(), value)
+    };
+    drop(shard);
+    drop(old);
+    handle
 }
 
 #[unsafe(no_mangle)]
@@ -1889,34 +1919,33 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
             Err(_) => return aot_store_value(RuntimeValue::Null),
         };
 
-        let resolved = aot_get_value(obj_handle)
-            .or_else(|| arc_get_runtime_value(obj_handle))
-            .unwrap_or(RuntimeValue::Null);
-        match resolved {
-            RuntimeValue::Object(obj) => {
-                let val = obj.get(field_name).cloned().unwrap_or(RuntimeValue::Null);
-                if matches!(val, RuntimeValue::Bool(_)) {
-                    aot_store_value(val)
-                } else {
-                    runtime_value_to_raw_or_handle(val)
-                }
+        // Project while borrowed. Release the lock before allocating a result handle.
+        let project = |v: &RuntimeValue| match v {
+            RuntimeValue::Object(obj) => obj.get(field_name).cloned().unwrap_or(RuntimeValue::Null),
+            RuntimeValue::Array(a) => match field_name {
+                "len" | "length" => RuntimeValue::Int(a.len() as i64),
+                "capacity" => RuntimeValue::Int(a.capacity() as i64),
+                _ => RuntimeValue::Null,
+            },
+            RuntimeValue::String(s) if matches!(field_name, "len" | "length") => {
+                RuntimeValue::Int(s.len() as i64)
             }
-            RuntimeValue::Array(arr) => {
-                let val = match field_name {
-                    "len" | "length" => RuntimeValue::Int(arr.len() as i64),
-                    "capacity" => RuntimeValue::Int(arr.capacity() as i64),
-                    _ => RuntimeValue::Null,
-                };
-                runtime_value_to_raw_or_handle(val)
-            }
-            RuntimeValue::String(s) => {
-                let val = match field_name {
-                    "len" | "length" => RuntimeValue::Int(s.len() as i64),
-                    _ => RuntimeValue::Null,
-                };
-                runtime_value_to_raw_or_handle(val)
-            }
-            _ => aot_store_value(RuntimeValue::Null),
+            _ => RuntimeValue::Null,
+        };
+        let value = if is_handle_tagged(obj_handle) {
+            lock_shard(obj_handle).get(&obj_handle).map(project)
+        } else if is_arc_handle(obj_handle) {
+            let map = get_arc_map();
+            map.get(&obj_handle)
+                .and_then(|b| b.value.lock().as_ref().map(project))
+        } else {
+            None
+        }
+        .unwrap_or(RuntimeValue::Null);
+        if matches!(value, RuntimeValue::Bool(_)) {
+            aot_store_value(value)
+        } else {
+            runtime_value_to_raw_or_handle(value)
         }
     })
 }
@@ -2891,7 +2920,10 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
     ffi_guard(0, || {
         // Fast path: check runtime handle table first so real handles never
         // trigger raw-pointer probing.
-        if let Some(val) = aot_get_value(handle) {
+        if handle == 0 { return 0; }
+        if is_handle_tagged(handle) {
+            let shard = lock_shard(handle);
+            let Some(val) = shard.get(&handle) else { return 0 };
             return match val {
                 RuntimeValue::Array(v) => v.len() as i64,
                 RuntimeValue::Tuple(v) => v.len() as i64,
@@ -2904,8 +2936,8 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
             };
         }
         // Raw C-string literal pointer check (safe page-mapped probe).
-        if let Some(s) = try_cstr_abi_string(handle) {
-            return s.len() as i64;
+        if let Some(len) = try_cstr_abi_len(handle) {
+            return len as i64;
         }
         // Raw typed-array pointer (`[len: i64, cap: i64, elems...]`), only when
         // 8-byte aligned and verified readable by the OS probe.
@@ -3325,7 +3357,11 @@ fn arc_set_object_field(handle: u64, field: &str, value: &RuntimeValue) -> bool 
     };
     let mut guard = block.value.lock();
     if let Some(RuntimeValue::Object(obj)) = guard.as_mut() {
-        let old = obj.insert(field.to_string(), value.clone());
+        let old = if let Some(slot) = obj.get_mut(field) {
+            Some(core::mem::replace(slot, value.clone()))
+        } else {
+            obj.insert(field.to_string(), value.clone())
+        };
         drop(guard);
         drop(map);
         drop(old);
@@ -4027,6 +4063,7 @@ pub extern "C" fn adesh_rt_scope_exit(scope_id: i64) -> i64 {
         let thread_id = thread_key();
         // Collect ALL popped tokens (the target scope plus any un-exited nested
         // inner scopes truncated along with it) so inner allocations never leak.
+        let empty = lock_tracked_allocations().is_empty();
         let popped_tokens: Vec<u64> = {
             let mut stacks = TRACKED_SCOPE_STACKS.lock();
             let Some(stack) = stacks.get_mut(&thread_id) else {
@@ -4034,6 +4071,12 @@ pub extern "C" fn adesh_rt_scope_exit(scope_id: i64) -> i64 {
             };
             let tokens =
                 if let Some(index) = stack.iter().rposition(|&(active, _)| active == scope_id) {
+                    // No allocation can be registered on this thread while exiting.
+                    if empty {
+                        stack.truncate(index);
+                        if stack.is_empty() { stacks.remove(&thread_id); }
+                        return 0;
+                    }
                     let collected: Vec<u64> = stack[index..].iter().map(|&(_, tok)| tok).collect();
                     stack.truncate(index);
                     collected

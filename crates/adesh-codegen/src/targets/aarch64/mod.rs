@@ -1003,6 +1003,23 @@ impl CodegenBackend for AArch64Backend {
                             | (d_reg as u32);
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
+                    MachineInstruction::UMulHigh { dst, src } => {
+                        let (d, s) = get_regs(dst, src);
+                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "umulh needs two general-purpose register operands",
+                            ));
+                        };
+                        // UMULH Xd, Xd, Xs
+                        let ins = 0x9BC07C00u32
+                            | ((s_reg as u32) << 16)
+                            | (31 << 10)
+                            | ((d_reg as u32) << 5)
+                            | (d_reg as u32);
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
                     MachineInstruction::Div { dst, src } => {
                         let (d, s) = get_regs(dst, src);
                         let (Some(d_reg), Some(s_reg)) = (d, s) else {
@@ -1120,6 +1137,24 @@ impl CodegenBackend for AArch64Backend {
                         // CSET Xd, cond aliases CSINC Xd, XZR, XZR, invert(cond).
                         let cond = Self::encode_cond(*cc) ^ 1;
                         let ins = 0x9A9F07E0u32 | (cond << 12) | (d_reg as u32);
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::CMov { dst, src, cc } => {
+                        let (d, s) = get_regs(dst, src);
+                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "cmov needs two general-purpose register operands",
+                            ));
+                        };
+                        // CSEL Xd, Xs, Xd, cond -> if cond { Xd = Xs } else { Xd = Xd }
+                        let cond = Self::encode_cond(*cc);
+                        let ins = 0x9A800000u32
+                            | ((d_reg as u32) << 16)
+                            | (cond << 12)
+                            | ((s_reg as u32) << 5)
+                            | (d_reg as u32);
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
                     MachineInstruction::Branch { target } => {

@@ -422,6 +422,11 @@ pub enum MachineInstruction {
         dst: MachineOperand,
         src: MachineOperand,
     },
+    /// Unsigned 64x64 -> 128 high-half multiply: `dst = ((dst as u128 * src as u128) >> 64) as u64`.
+    UMulHigh {
+        dst: MachineOperand,
+        src: MachineOperand,
+    },
     Div {
         dst: MachineOperand,
         src: MachineOperand,
@@ -482,6 +487,12 @@ pub enum MachineInstruction {
     },
     SetCc {
         dst: MachineOperand,
+        cc: ConditionCode,
+    },
+    /// Conditional register move: `if cc { dst = src }`.
+    CMov {
+        dst: MachineOperand,
+        src: MachineOperand,
         cc: ConditionCode,
     },
     Branch {
@@ -711,6 +722,7 @@ impl MachineInstruction {
             | MachineInstruction::Shr { dst, .. }
             | MachineInstruction::Sar { dst, .. }
             | MachineInstruction::SetCc { dst, .. }
+            | MachineInstruction::CMov { dst, .. }
             | MachineInstruction::Pop { dst }
             | MachineInstruction::FAdd { dst, .. }
             | MachineInstruction::FSub { dst, .. }
@@ -759,7 +771,8 @@ impl MachineInstruction {
             MachineInstruction::Div { dst, src: _ }
             | MachineInstruction::UDiv { dst, src: _ }
             | MachineInstruction::Mod { dst, src: _ }
-            | MachineInstruction::UMod { dst, src: _ } => {
+            | MachineInstruction::UMod { dst, src: _ }
+            | MachineInstruction::UMulHigh { dst, src: _ } => {
                 if let Some(r) = dst.register_def() {
                     defs.push(r);
                 }
@@ -825,6 +838,8 @@ impl MachineInstruction {
             | MachineInstruction::Sub { dst, src }
             | MachineInstruction::SubWithBorrow { dst, src }
             | MachineInstruction::Mul { dst, src }
+            | MachineInstruction::UMulHigh { dst, src }
+            | MachineInstruction::CMov { dst, src, .. }
             | MachineInstruction::Div { dst, src }
             | MachineInstruction::UDiv { dst, src }
             | MachineInstruction::Mod { dst, src }
@@ -976,6 +991,9 @@ pub struct MachineFunction {
     pub vreg_vector_types: std::collections::HashMap<VirtualRegister, crate::opt::VectorType>,
     /// Landing-pad block label -> EH kind (`Catch` or `Cleanup`).
     pub eh_landing_pads: std::collections::HashMap<String, MachineEhKind>,
+    /// Virtual registers proven to hold exclusive/non-aliasing base pointers
+    /// (e.g. from fresh local allocations or Adesh exclusive `&mut` borrows).
+    pub noalias_vregs: std::collections::BTreeSet<VirtualRegister>,
 }
 
 impl MachineFunction {
@@ -991,6 +1009,7 @@ impl MachineFunction {
             vreg_widths: std::collections::HashMap::new(),
             vreg_vector_types: std::collections::HashMap::new(),
             eh_landing_pads: std::collections::HashMap::new(),
+            noalias_vregs: std::collections::BTreeSet::new(),
         };
         func.blocks.push(MachineBlock::new(0, "entry"));
         func
@@ -1005,6 +1024,11 @@ impl MachineFunction {
             .get(&vreg)
             .copied()
             .unwrap_or(default_bytes)
+    }
+
+    /// Mark a virtual register as holding a non-aliasing base pointer.
+    pub fn mark_noalias(&mut self, vreg: VirtualRegister) {
+        self.noalias_vregs.insert(vreg);
     }
 
     pub fn alloc_vreg(&mut self) -> VirtualRegister {

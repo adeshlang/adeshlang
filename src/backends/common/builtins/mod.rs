@@ -64,8 +64,9 @@ use math::{
     runtime_ceil, runtime_cos, runtime_div, runtime_exp, runtime_floor, runtime_int_div,
     runtime_log, runtime_log2, runtime_log10, runtime_math_e, runtime_math_ln2, runtime_math_ln10,
     runtime_math_pi, runtime_math_random, runtime_math_random_int, runtime_math_random_range,
-    runtime_math_seed, runtime_math_sqrt2, runtime_math_tau, runtime_max, runtime_min, runtime_pow,
-    runtime_round, runtime_sign, runtime_sin, runtime_sqrt, runtime_tan, runtime_trunc,
+    runtime_math_seed, runtime_math_sqrt2, runtime_math_tau, runtime_max, runtime_min, runtime_mul,
+    runtime_pow, runtime_round, runtime_sign, runtime_sin, runtime_sqrt, runtime_sub, runtime_tan,
+    runtime_trunc,
 };
 
 // Import array builtin functions for registration
@@ -74,11 +75,11 @@ use arrays::{
     runtime_array_init, runtime_array_init_raw, runtime_array_last_index_of, runtime_array_max,
     runtime_array_min, runtime_capacity, runtime_clear, runtime_count, runtime_distinct,
     runtime_every, runtime_filter, runtime_find, runtime_find_index, runtime_first,
-    runtime_for_each, runtime_get_index, runtime_has_key, runtime_insert, runtime_last,
-    runtime_len, runtime_make_array, runtime_make_array_spread, runtime_map, runtime_metadata_size,
-    runtime_pop, runtime_push, runtime_range, runtime_reduce, runtime_remove, runtime_reverse,
-    runtime_set_index, runtime_shift, runtime_slice_array, runtime_some, runtime_sort,
-    runtime_spread, runtime_sum, runtime_to_set, runtime_to_tuple, runtime_unshift,
+    runtime_for_each, runtime_get_index, runtime_has_key, runtime_insert, runtime_iter_items,
+    runtime_last, runtime_len, runtime_make_array, runtime_make_array_spread, runtime_map,
+    runtime_metadata_size, runtime_pop, runtime_push, runtime_range, runtime_reduce, runtime_remove,
+    runtime_reverse, runtime_set_index, runtime_shift, runtime_slice_array, runtime_some,
+    runtime_sort, runtime_spread, runtime_sum, runtime_to_set, runtime_to_tuple, runtime_unshift,
 };
 
 // Import object builtin functions for registration
@@ -107,8 +108,9 @@ use datetime::{
 
 // Import comparison builtin functions for registration
 use comparison::{
-    runtime_eq, runtime_in, runtime_instanceof, runtime_ne, runtime_null_coalesce,
-    runtime_strict_eq, runtime_strict_ne,
+    runtime_eq, runtime_ge, runtime_gt, runtime_in, runtime_instanceof, runtime_le, runtime_lt,
+    runtime_ne, runtime_null_coalesce, runtime_register_interface, runtime_strict_eq,
+    runtime_strict_ne,
 };
 
 // Import collection builtin functions for registration
@@ -377,8 +379,7 @@ impl RuntimeValue {
                 itoa::Buffer::new().format(*n).to_string()
             }
             RuntimeValue::Float(n) => {
-                // Fast path for floats using ryu
-                ryu::Buffer::new().format(*n).to_string()
+                n.to_string()
             }
             RuntimeValue::Bool(b) => {
                 // Static strings - no allocation
@@ -404,8 +405,8 @@ impl RuntimeValue {
             RuntimeValue::I64(n) => itoa::Buffer::new().format(*n).to_string(),
             RuntimeValue::I128(n) => itoa::Buffer::new().format(*n).to_string(),
             // Fixed-width float types - use ryu
-            RuntimeValue::F32(n) => ryu::Buffer::new().format(*n).to_string(),
-            RuntimeValue::F64(n) => ryu::Buffer::new().format(*n).to_string(),
+            RuntimeValue::F32(n) => n.to_string(),
+            RuntimeValue::F64(n) => n.to_string(),
             RuntimeValue::Array(arr) => {
                 let items: Vec<String> = arr
                     .iter()
@@ -624,11 +625,17 @@ impl BuiltinRegistry {
         self.register("int_div", runtime_int_div);
         self.register("eq", runtime_eq);
         self.register("ne", runtime_ne);
+        self.register("lt", runtime_lt);
+        self.register("le", runtime_le);
+        self.register("gt", runtime_gt);
+        self.register("ge", runtime_ge);
         self.register("strict_eq", runtime_strict_eq);
         self.register("strict_ne", runtime_strict_ne);
         self.register("null_coalesce", runtime_null_coalesce);
         self.register("in", runtime_in);
         self.register("instanceof", runtime_instanceof);
+        self.register("__register_interface", runtime_register_interface);
+        self.register("__iter_items", runtime_iter_items);
         self.register("is_null", runtime_is_null);
 
         // Math - constants
@@ -749,6 +756,8 @@ impl BuiltinRegistry {
 
         // Polymorphic arithmetic (handles numbers and strings)
         self.register("add", runtime_add);
+        self.register("sub", runtime_sub);
+        self.register("mul", runtime_mul);
         self.register("div", runtime_div);
 
         // Utilities

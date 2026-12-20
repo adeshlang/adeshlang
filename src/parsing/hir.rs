@@ -343,6 +343,7 @@ pub enum HirStmt {
     /// Extend statement - adds methods to an existing class
     Extend {
         target: String,
+        implements: Vec<String>,
         methods: Vec<HirFunction>,
     },
     /// Import statement - import entire module as alias

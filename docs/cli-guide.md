@@ -26,7 +26,6 @@ Complete reference for the AdeshLang command-line interface.
   - [compile](#compile)
   - [compile-wasm](#compile-wasm)
   - [compile-native](#compile-native)
-  - [compile-native-rust](#compile-native-rust)
   - [compile-wasm-js](#compile-wasm-js)
   - [disassemble](#disassemble)
   - [docs](#docs)
@@ -482,31 +481,6 @@ adesh compile-native program.adesh program.exe
 ```
 
 **Note:** This uses the bundled native codegen backend (`codegen_backend = "adesh"` in `src/main.rs`) and the built-in `adeshlink` linker — no LLVM, Clang, or MSVC is required. External LLVM is only used when you explicitly opt in with `--external-linker` on the `build`/`compile-aot` path (which requires `--codegen=cranelift`).
-
----
-
-### compile-native-rust
-
-Compile a AdeshLang program to Rust source code, which can then be compiled with `rustc`.
-
-**Syntax:**
-```bash
-adesh compile-native-rust <input.adesh> <output.rs>
-```
-
-**Examples:**
-```bash
-# Transpile to Rust
-adesh compile-native-rust program.adesh program.rs
-
-# Compile the generated Rust code
-rustc program.rs -o program
-```
-
-**Use Cases:**
-- Interop with Rust ecosystems
-- Performance optimization
-- Debugging with Rust tools
 
 ---
 
@@ -1586,9 +1560,8 @@ adesh compile-wasm program.adesh program.wasm
 # Compile to WebAssembly + JS loader
 adesh compile-wasm-js program.adesh ./dist
 
-# Transpile to Rust
-adesh compile-native-rust program.adesh program.rs
-rustc program.rs -o program
+# Compile directly to a native executable
+adesh build program.adesh -o program
 ./program
 ```
 
@@ -1906,7 +1879,7 @@ print(fib(40));  // Computes quickly with caching
 
 ### Platform-Specific Notes
 
-- **Native compilation**: `adesh build` uses the bundled native toolchain (no LLVM, MSVC, or GCC required). The legacy `compile-native` command is implemented (see `compile-native` in `src/main.rs`: type check + ownership check, then the same native `adesh` codegen path as `build`) — `adesh compile-native <in> <out>` is equivalent to `adesh build <in> -o <out>`; use `compile-native-rust` to transpile to Rust source instead. The Cranelift AOT path can optionally delegate its final link to external LLVM with `--codegen=cranelift --external-linker`.
+- **Native compilation**: `adesh build` uses the bundled native toolchain (no LLVM, MSVC, or GCC required). The legacy `compile-native` command is implemented (see `compile-native` in `src/main.rs`: type check + ownership check, then the same native `adesh` codegen path as `build`), so `adesh compile-native <in> <out>` is equivalent to `adesh build <in> -o <out>`. The Cranelift AOT path can optionally delegate its final link to external LLVM with `--codegen=cranelift --external-linker`.
 - **WebAssembly**: Some language features may not be available in WASM output.
 
 ### Workarounds

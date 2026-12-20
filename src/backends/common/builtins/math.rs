@@ -338,6 +338,19 @@ pub(crate) fn runtime_add(args: &[RuntimeValue]) -> RuntimeValue {
     let left = &args[0];
     let right = &args[1];
 
+    let is_arrayish = |v: &RuntimeValue| {
+        matches!(
+            v,
+            RuntimeValue::Array(_)
+                | RuntimeValue::DynArray { .. }
+                | RuntimeValue::RawArray(_, _)
+                | RuntimeValue::Tuple(_)
+        )
+    };
+    if is_arrayish(left) || is_arrayish(right) {
+        return super::arrays::runtime_array_concat(args);
+    }
+
     // If either operand is a string, do string concatenation
     match (left, right) {
         (RuntimeValue::String(a), _) => RuntimeValue::String(format!("{}{}", a, right.as_string())),
@@ -368,6 +381,67 @@ pub(crate) fn runtime_add(args: &[RuntimeValue]) -> RuntimeValue {
             }
         }
     }
+}
+
+fn numeric_binop(
+    args: &[RuntimeValue],
+    int_op: fn(i64, i64) -> i64,
+    float_op: fn(f64, f64) -> f64,
+    bigint_op: fn(&BigInt, &BigInt) -> BigInt,
+) -> RuntimeValue {
+    if args.len() < 2 {
+        return RuntimeValue::Null;
+    }
+    let left = &args[0];
+    let right = &args[1];
+    match (left, right) {
+        (RuntimeValue::BigInt(a), RuntimeValue::BigInt(b)) => {
+            RuntimeValue::BigInt(bigint_op(a, b))
+        }
+        (RuntimeValue::BigInt(a), RuntimeValue::Int(b)) => {
+            RuntimeValue::BigInt(bigint_op(a, &BigInt::from(*b)))
+        }
+        (RuntimeValue::Int(a), RuntimeValue::BigInt(b)) => {
+            RuntimeValue::BigInt(bigint_op(&BigInt::from(*a), b))
+        }
+        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(int_op(*a, *b)),
+        (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::Float(float_op(*a, *b)),
+        (RuntimeValue::Int(a), RuntimeValue::Float(b)) => {
+            RuntimeValue::Float(float_op(*a as f64, *b))
+        }
+        (RuntimeValue::Float(a), RuntimeValue::Int(b)) => {
+            RuntimeValue::Float(float_op(*a, *b as f64))
+        }
+        _ => {
+            if matches!(
+                left,
+                RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_)
+            ) || matches!(
+                right,
+                RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_)
+            ) {
+                let a = left.as_float().unwrap_or(0.0);
+                let b = right.as_float().unwrap_or(0.0);
+                RuntimeValue::Float(float_op(a, b))
+            } else if let (Some(a), Some(b)) = (left.as_int(), right.as_int()) {
+                RuntimeValue::Int(int_op(a, b))
+            } else if let (Some(a), Some(b)) = (left.as_float(), right.as_float()) {
+                RuntimeValue::Float(float_op(a, b))
+            } else {
+                RuntimeValue::Null
+            }
+        }
+    }
+}
+
+/// Polymorphic subtraction
+pub(crate) fn runtime_sub(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_binop(args, i64::wrapping_sub, |a, b| a - b, |a, b| a - b)
+}
+
+/// Polymorphic multiplication
+pub(crate) fn runtime_mul(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_binop(args, i64::wrapping_mul, |a, b| a * b, |a, b| a * b)
 }
 
 /// Division operation (always returns float)

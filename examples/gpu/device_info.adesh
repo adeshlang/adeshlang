@@ -96,5 +96,3 @@ fn main() {
     print("");
     print("Device info complete!");
 }
-
-main();

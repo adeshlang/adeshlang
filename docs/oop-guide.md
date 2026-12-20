@@ -2713,7 +2713,7 @@ Legend: ✅ Full Support | ⚠️ Partial Support | ❌ Not Implemented
 - ❌ No devirtualization pass
 
 #### AOT (src/backends/aot/)
-- ✅ Transpiles classes to Rust structs
+- Uses direct native code generation, not Rust transpilation
 - ⚠️ Inheritance handling unclear
 - ⚠️ Dead code elimination not implemented for methods
 - ❌ No struct optimization

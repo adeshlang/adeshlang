@@ -406,6 +406,13 @@ impl FuncPrinter {
             }
             MachineInstruction::Test { lhs, rhs } => self.print_int_binop("test", lhs, rhs),
             MachineInstruction::Mul { dst, src } => self.print_int_binop("imul", dst, src),
+            MachineInstruction::UMulHigh { dst, src } => {
+                self.line(&format!(
+                    "umulh {}, {}",
+                    X86_64AsmPrinter::format_operand(dst),
+                    X86_64AsmPrinter::format_operand(src)
+                ));
+            }
             MachineInstruction::Div { dst, src } => self.print_divmod(dst, src, false, false),
             MachineInstruction::UDiv { dst, src } => self.print_divmod(dst, src, false, true),
             MachineInstruction::Mod { dst, src } => self.print_divmod(dst, src, true, false),
@@ -420,6 +427,14 @@ impl FuncPrinter {
             MachineInstruction::Shr { dst, src } => self.print_shift("shr", dst, src),
             MachineInstruction::Sar { dst, src } => self.print_shift("sar", dst, src),
             MachineInstruction::SetCc { dst, cc } => self.print_setcc(*cc, dst),
+            MachineInstruction::CMov { dst, src, cc } => {
+                self.line(&format!(
+                    "cmov{} {}, {}",
+                    X86_64AsmPrinter::cc_suffix(*cc),
+                    X86_64AsmPrinter::format_operand(dst),
+                    X86_64AsmPrinter::format_operand(src)
+                ));
+            }
             MachineInstruction::Branch { target } => {
                 self.line(&format!("jmp .L_{}", target));
             }

@@ -66,10 +66,22 @@ impl Env {
     /// Store a binding, recording its declaration order for scope teardown.
     /// Overwriting a live binding does not change its position.
     pub fn insert_value(&mut self, name: String, value: Value) -> Option<Value> {
-        if !self.values.contains_key(&name) {
-            self.binding_order.push(name.clone());
+        use std::collections::hash_map::Entry;
+        match self.values.entry(name) {
+            Entry::Occupied(mut slot) => Some(slot.insert(value)),
+            Entry::Vacant(slot) => {
+                self.binding_order.push(slot.key().clone());
+                slot.insert(value);
+                None
+            }
         }
-        self.values.insert(name, value)
+    }
+
+    /// Forget the previous iteration without accumulating stale drop-order keys.
+    pub(crate) fn clear_tail_bindings(&mut self) {
+        self.values.clear();
+        self.type_ann.clear();
+        self.binding_order.clear();
     }
 
     /// Reset the environment for reuse (scope recycling).

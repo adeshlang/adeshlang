@@ -954,6 +954,9 @@ pub(super) fn lower_hir_function(
         let mut inferred_type = None;
         let mut can_infer = true;
         for block in &func.blocks {
+            if block.label == "unhandled_exception_exit" {
+                continue;
+            }
             for inst in &block.instructions {
                 match inst {
                     LirInst::Return(Some(value)) => {

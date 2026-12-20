@@ -202,6 +202,7 @@ mod handle_slab_tests {
 thread_local! {
     static RUNTIME_VALUES: RefCell<HandleSlab> = RefCell::new(HandleSlab::new());
     static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
+    static JIT_BOOL_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static JIT_CLOSURES: RefCell<FastMap<u64, (String, Vec<u64>)>> = RefCell::new(FastMap::default());
     /// Imported stdlib/native module objects (`Value::Object` containing `NativeFn`s)
     /// that cannot be losslessly converted to `RuntimeValue`.
@@ -351,6 +352,12 @@ pub extern "C" fn jit_get_stdlib_module(name_ptr: u64) -> u64 {
 pub fn register_jit_function(name: String, ptr: usize) {
     JIT_FUNCTIONS.with(|funcs| {
         funcs.borrow_mut().insert(name, ptr);
+    });
+}
+
+pub fn register_jit_bool_function(name: String) {
+    JIT_BOOL_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name);
     });
 }
 
@@ -2793,6 +2800,52 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
     if updated { obj_handle } else { 0 }
 }
 
+// The compiler passes only a module-owned ConstString here. Avoid the
+// dynamic ABI's pointer lookup and reuse the object's existing key.
+unsafe extern "C" fn jit_set_literal_int(
+    obj: u64,
+    ptr: *const std::ffi::c_char,
+    value: i64,
+) -> u64 {
+    let field = unsafe { std::ffi::CStr::from_ptr(ptr) };
+    let Ok(name) = field.to_str() else { return 0 };
+    let val = RuntimeValue::Int(value);
+    if crate::execution::arc_bridge::arc_set_object_field(obj, name, &val) {
+        return obj;
+    }
+    with_value_mut(obj, |v| {
+        let RuntimeValue::Object(fields) = v else {
+            return 0;
+        };
+        if let Some(slot) = fields.get_mut(name) {
+            *slot = val;
+        } else {
+            fields.insert(name.to_owned(), val);
+        }
+        obj
+    })
+    .unwrap_or(0)
+}
+
+// Only emitted for a ConstString owned by the JIT module. Dynamic names
+// must continue through the checked handle/pointer resolver.
+unsafe extern "C" fn jit_get_literal_field(obj: u64, ptr: *const std::ffi::c_char) -> u64 {
+    if !JIT_NATIVE_MODULES.with(|m| m.borrow().contains_key(&obj)) {
+        let field = unsafe { std::ffi::CStr::from_ptr(ptr) };
+        if let Ok(name) = field.to_str() {
+            if let Some(Some(value)) = with_value_ref(obj, |v| match v {
+                RuntimeValue::Object(fields) => {
+                    Some(fields.get(name).cloned().unwrap_or(RuntimeValue::Null))
+                }
+                _ => None,
+            }) {
+                return runtime_value_to_raw_or_handle(value);
+            }
+        }
+    }
+    jit_get_field(obj, ptr as u64)
+}
+
 /// Get a field from an object and return it as a new runtime handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
@@ -3100,16 +3153,25 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
                     return Some(m);
                 }
             }
-            // Instance → struct tag (struct instances: `__struct: "Person"`)
-            if let Some(RuntimeValue::String(struct_name)) = map.get("__struct") {
-                // Try both the (possibly mangled) struct name and the clean
-                // name, since link_ast mangles imported struct names to
+            // Class object fallback for post-instantiation `extend on Class`
+            if let Some(RuntimeValue::String(cls_name)) = map.get("name") {
+                let mangled = format!("{}_{}", clean_type_name(cls_name), name);
+                if JIT_FUNCTIONS.with(|funcs| funcs.borrow().contains_key(&mangled)) {
+                    return Some(mangled);
+                }
+            }
+            // Instance → struct/enum tag (`__struct: "Person"`, `__enum: "Color"`)
+            if let Some(RuntimeValue::String(type_name)) =
+                map.get("__struct").or_else(|| map.get("__enum"))
+            {
+                // Try both the (possibly mangled) type name and the clean
+                // name, since link_ast mangles imported type names to
                 // __module_{id}_{name} but HirStmt::Extend may register
                 // methods under either name.
-                let mangled = format!("{}_{}", struct_name, name);
+                let mangled = format!("{}_{}", type_name, name);
                 let clean = format!(
                     "{}_{}",
-                    clean_type_name(struct_name),
+                    clean_type_name(type_name),
                     name
                 );
                 if mangled != clean {
@@ -4839,6 +4901,14 @@ pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
     {
         return len;
     }
+    // Literal string words need no owned RuntimeValue or UTF-8 copy.
+    if arr_handle > 0x10000 && !adesh_runtime::is_handle_tagged(arr_handle)
+        && !crate::execution::arc_bridge::is_arc_handle(arr_handle)
+    {
+        if let Some(len) = adesh_runtime::try_cstr_abi_len(arr_handle) {
+            return len as i64;
+        }
+    }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_len(&[arr]);
     match res {
@@ -4973,11 +5043,18 @@ pub extern "C" fn jit_call_method(
                         return Some(found);
                     }
                 }
-                // Struct instances carry `__struct: "Person"` (a string tag)
-                // instead of a `__class__` object; resolve via the same
-                // `{struct}_{method}` mangling `HirStmt::Extend` uses.
-                if let Some(RuntimeValue::String(struct_name)) = m.get("__struct") {
-                    let mangled = format!("{}_{}", struct_name, name);
+                if let Some(RuntimeValue::String(cls_name)) = m.get("name") {
+                    let mangled = format!("{}_{}", clean_type_name(cls_name), name);
+                    if JIT_FUNCTIONS.with(|funcs| funcs.borrow().contains_key(&mangled)) {
+                        return Some(mangled);
+                    }
+                }
+                // Struct/Enum instances carry `__struct` / `__enum` instead of
+                // a `__class__` object; resolve via `{type}_{method}` mangling.
+                if let Some(RuntimeValue::String(type_name)) =
+                    m.get("__struct").or_else(|| m.get("__enum"))
+                {
+                    let mangled = format!("{}_{}", type_name, name);
                     return Some(mangled);
                 }
                 if let Some(parent) = m.get("__parent__") {
@@ -4997,7 +5074,12 @@ pub extern "C" fn jit_call_method(
                 // raw integer, or handle) into a proper RuntimeValue handle so
                 // that `typeof`, comparisons, and downstream operations work
                 // identically to NativeFn methods.
-                let rv = unpack_jit_arg(raw_ret);
+                let is_bool = JIT_BOOL_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
+                let rv = if is_bool && !adesh_runtime::is_handle_tagged(raw_ret) {
+                    RuntimeValue::Bool(raw_ret != 0)
+                } else {
+                    unpack_jit_arg(raw_ret)
+                };
                 return store_value(rv);
             }
         }
@@ -5700,6 +5782,8 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_make_class_object", jit_make_class_object as *const u8),
         ("jit_set_class_name", jit_set_class_name as *const u8),
         ("jit_set_field", jit_set_field as *const u8),
+        ("jit_set_literal_int", jit_set_literal_int as *const u8),
+        ("jit_get_literal_field", jit_get_literal_field as *const u8),
         ("jit_get_field", jit_get_field as *const u8),
         ("jit_new_class", jit_new_class as *const u8),
         ("jit_new_class_arg", jit_new_class_arg as *const u8),

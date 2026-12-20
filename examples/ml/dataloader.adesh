@@ -76,4 +76,4 @@ fn main() {
     print("DataLoader demo complete!");
 }
 
-main();
+

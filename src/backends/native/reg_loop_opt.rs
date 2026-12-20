@@ -21,6 +21,14 @@ use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirStmt, HirType, UnaryOp}
 /// without triggering register-allocator spills.
 const MAX_PROMOTED_VARS: usize = 8;
 
+fn is_raw_float_size(ty: Option<&HirType>) -> Option<u8> {
+    match ty {
+        Some(HirType::Float | HirType::F64) => Some(8),
+        Some(HirType::F32) => Some(4),
+        _ => None,
+    }
+}
+
 fn is_raw_int_type(ty: Option<&HirType>) -> bool {
     matches!(
         ty,
@@ -61,6 +69,8 @@ struct Analyzer<'a, 'b> {
     written_vars: HashSet<String>,
     /// Induction variables introduced by `ForIn(Range)` inside the loop.
     loop_locals: HashSet<String>,
+    /// Float variables promoted into FP registers, mapped to byte width (4 or 8).
+    var_float_size: HashMap<String, u8>,
 }
 
 impl<'a, 'b> Analyzer<'a, 'b> {
@@ -70,6 +80,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             outer_vars: HashMap::new(),
             written_vars: HashSet::new(),
             loop_locals: HashSet::new(),
+            var_float_size: HashMap::new(),
         }
     }
 
@@ -86,7 +97,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         let Some(&(slot, ref ty)) = self.ctx.local_vars.get(name) else {
             return false;
         };
-        if !is_raw_int_type(ty.as_ref()) {
+        if let Some(fp_sz) = is_raw_float_size(ty.as_ref()) {
+            self.var_float_size.insert(name.to_string(), fp_sz);
+        } else if !is_raw_int_type(ty.as_ref()) {
             return false;
         }
         self.outer_vars.entry(name.to_string()).or_insert(slot);
@@ -99,36 +112,82 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         true
     }
 
+    fn expr_float_size(&self, expr: &HirExpr) -> Option<u8> {
+        match expr {
+            HirExpr::Literal(HirLiteral::Float(_) | HirLiteral::F64(_)) => Some(8),
+            HirExpr::Literal(HirLiteral::F32(_)) => Some(4),
+            HirExpr::LoadVar(name) => self.var_float_size.get(name).copied(),
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.expr_float_size(inner),
+            HirExpr::BinaryOp(lhs, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, rhs) => {
+                self.expr_float_size(lhs).or_else(|| self.expr_float_size(rhs))
+            }
+            _ => None,
+        }
+    }
+
     fn check_expr(&mut self, expr: &HirExpr) -> bool {
         match expr {
-            HirExpr::Literal(lit) => extract_int_lit(lit).is_some(),
+            HirExpr::Literal(lit) => {
+                extract_int_lit(lit).is_some()
+                    || matches!(
+                        lit,
+                        HirLiteral::Float(_) | HirLiteral::F64(_) | HirLiteral::F32(_)
+                    )
+            }
             HirExpr::LoadVar(name) => self.record_var(name, false),
-            HirExpr::UnaryOp(UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::Not, inner) => {
-                self.check_expr(inner)
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.check_expr(inner),
+            HirExpr::UnaryOp(UnaryOp::BitNot | UnaryOp::Not, inner) => {
+                self.check_expr(inner) && self.expr_float_size(inner).is_none()
             }
             HirExpr::BinaryOp(lhs, op, rhs) => {
-                matches!(
-                    op,
-                    BinOp::Add
-                        | BinOp::Sub
-                        | BinOp::Mul
-                        | BinOp::BitAnd
-                        | BinOp::BitOr
-                        | BinOp::BitXor
-                        | BinOp::ShiftLeft
-                        | BinOp::ShiftRight
-                        | BinOp::Eq
-                        | BinOp::StrictEq
-                        | BinOp::Ne
-                        | BinOp::StrictNe
-                        | BinOp::Lt
-                        | BinOp::Le
-                        | BinOp::Gt
-                        | BinOp::Ge
-                ) && self.check_expr(lhs)
-                    && self.check_expr(rhs)
+                if !self.check_expr(lhs) || !self.check_expr(rhs) {
+                    return false;
+                }
+                let is_fp = self.expr_float_size(lhs).is_some() || self.expr_float_size(rhs).is_some();
+                if is_fp {
+                    matches!(
+                        op,
+                        BinOp::Add
+                            | BinOp::Sub
+                            | BinOp::Mul
+                            | BinOp::Div
+                            | BinOp::Eq
+                            | BinOp::StrictEq
+                            | BinOp::Ne
+                            | BinOp::StrictNe
+                            | BinOp::Lt
+                            | BinOp::Le
+                            | BinOp::Gt
+                            | BinOp::Ge
+                    )
+                } else {
+                    matches!(
+                        op,
+                        BinOp::Add
+                            | BinOp::Sub
+                            | BinOp::Mul
+                            | BinOp::BitAnd
+                            | BinOp::BitOr
+                            | BinOp::BitXor
+                            | BinOp::ShiftLeft
+                            | BinOp::ShiftRight
+                            | BinOp::Eq
+                            | BinOp::StrictEq
+                            | BinOp::Ne
+                            | BinOp::StrictNe
+                            | BinOp::Lt
+                            | BinOp::Le
+                            | BinOp::Gt
+                            | BinOp::Ge
+                    )
+                }
             }
-            HirExpr::StoreVar(name, val) => self.record_var(name, true) && self.check_expr(val),
+            HirExpr::StoreVar(name, val) => {
+                self.record_var(name, true)
+                    && self.check_expr(val)
+                    && (self.var_float_size.contains_key(name)
+                        || self.expr_float_size(val).is_none())
+            }
             _ => false,
         }
     }
@@ -136,6 +195,24 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     fn check_stmt(&mut self, stmt: &HirStmt) -> bool {
         match stmt {
             HirStmt::Block(stmts) => stmts.iter().all(|s| self.check_stmt(s)),
+            HirStmt::Let {
+                name,
+                init: Some(value),
+                ..
+            } => {
+                if !self.ctx.local_vars.contains_key(name) {
+                    if self.ctx.captured_vars.contains_key(name)
+                        || self.ctx.boxed_vars.contains(name)
+                    {
+                        return false;
+                    }
+                    self.loop_locals.insert(name.clone());
+                    if self.outer_vars.len() + self.loop_locals.len() > MAX_PROMOTED_VARS {
+                        return false;
+                    }
+                }
+                self.record_var(name, true) && self.check_expr(value)
+            }
             HirStmt::Assign {
                 target: HirExpr::LoadVar(name),
                 value,
@@ -193,6 +270,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
 struct Emitter<'a, 'b> {
     ctx: &'a mut FunctionLoweringContext<'b>,
     regs: HashMap<String, VirtualRegister>,
+    var_float_size: HashMap<String, u8>,
     loops: Vec<(String, String)>, // (step_label, end_label)
 }
 
@@ -541,6 +619,111 @@ fn select_unroll_factor(
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
+    fn expr_float_size(&self, expr: &HirExpr) -> Option<u8> {
+        match expr {
+            HirExpr::Literal(HirLiteral::Float(_) | HirLiteral::F64(_)) => Some(8),
+            HirExpr::Literal(HirLiteral::F32(_)) => Some(4),
+            HirExpr::LoadVar(name) => self.var_float_size.get(name).copied(),
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.expr_float_size(inner),
+            HirExpr::BinaryOp(lhs, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, rhs) => {
+                self.expr_float_size(lhs).or_else(|| self.expr_float_size(rhs))
+            }
+            _ => None,
+        }
+    }
+
+    fn emit_float_expr(&mut self, expr: &HirExpr, size: u8) -> VirtualRegister {
+        match expr {
+            HirExpr::Literal(HirLiteral::Float(f) | HirLiteral::F64(f)) => {
+                let r = self.ctx.func.alloc_fp_vreg();
+                self.ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                    src: MachineOperand::FloatImmediate(*f),
+                });
+                r
+            }
+            HirExpr::Literal(HirLiteral::F32(f)) => {
+                let r = self.ctx.func.alloc_fp_vreg();
+                self.ctx.func.set_vreg_width(r, 4);
+                self.ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                    src: MachineOperand::Immediate(f.to_bits() as u32 as i64),
+                });
+                r
+            }
+            HirExpr::Literal(lit) => {
+                let val = extract_int_lit(lit).expect("checked int literal");
+                let r = self.ctx.func.alloc_fp_vreg();
+                if size == 4 {
+                    self.ctx.func.set_vreg_width(r, 4);
+                    self.ctx.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                        src: MachineOperand::Immediate((val as f32).to_bits() as u32 as i64),
+                    });
+                } else {
+                    self.ctx.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                        src: MachineOperand::FloatImmediate(val as f64),
+                    });
+                }
+                r
+            }
+            HirExpr::LoadVar(name) => {
+                let src = *self.regs.get(name).expect("checked var");
+                let r = self.ctx.func.alloc_fp_vreg();
+                if size == 4 {
+                    self.ctx.func.set_vreg_width(r, 4);
+                }
+                if self.var_float_size.contains_key(name) {
+                    self.ctx.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                        src: MachineOperand::Register(MachineRegister::Virtual(src)),
+                    });
+                } else {
+                    self.ctx.emit(MachineInstruction::FCvtIntToFloat {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                        src: MachineOperand::Register(MachineRegister::Virtual(src)),
+                        is_f64: size == 8,
+                        is_signed: true,
+                    });
+                }
+                r
+            }
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) => {
+                let s = self.emit_float_expr(inner, size);
+                let r = self.ctx.func.alloc_fp_vreg();
+                if size == 4 {
+                    self.ctx.func.set_vreg_width(r, 4);
+                }
+                self.ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(s)),
+                });
+                self.ctx.emit(MachineInstruction::FNeg {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(r)),
+                    size,
+                });
+                r
+            }
+            HirExpr::BinaryOp(lhs, op, rhs) => {
+                let l = self.emit_float_expr(lhs, size);
+                let r = self.emit_float_expr(rhs, size);
+                let dst = MachineOperand::Register(MachineRegister::Virtual(l));
+                let src = MachineOperand::Register(MachineRegister::Virtual(r));
+                let inst = match op {
+                    BinOp::Add => MachineInstruction::FAdd { dst, src, size },
+                    BinOp::Sub => MachineInstruction::FSub { dst, src, size },
+                    BinOp::Mul => MachineInstruction::FMul { dst, src, size },
+                    BinOp::Div => MachineInstruction::FDiv { dst, src, size },
+                    _ => unreachable!("checked float op"),
+                };
+                self.ctx.emit(inst);
+                l
+            }
+            _ => unreachable!("checked float expr"),
+        }
+    }
+
     fn emit_expr(&mut self, expr: &HirExpr) -> VirtualRegister {
         match expr {
             HirExpr::Literal(lit) => {
@@ -610,6 +793,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             HirExpr::BinaryOp(lhs, op, rhs) => {
                 if let Some(cc) = cmp_cc(*op) {
+                    if let Some(fp_sz) = self
+                        .expr_float_size(lhs)
+                        .or_else(|| self.expr_float_size(rhs))
+                    {
+                        let l = self.emit_float_expr(lhs, fp_sz);
+                        let r = self.emit_float_expr(rhs, fp_sz);
+                        let out = self.ctx.func.alloc_vreg();
+                        self.ctx.emit(MachineInstruction::FCmp {
+                            lhs: MachineOperand::Register(MachineRegister::Virtual(l)),
+                            rhs: MachineOperand::Register(MachineRegister::Virtual(r)),
+                            size: fp_sz,
+                        });
+                        self.ctx.emit(MachineInstruction::SetCc {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                            cc,
+                        });
+                        return out;
+                    }
                     let l = self.emit_readonly_reg(lhs);
                     let r_op = self.emit_rhs_op(rhs);
                     let out = self.ctx.func.alloc_vreg();
@@ -676,6 +877,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if let HirExpr::BinaryOp(lhs, op, rhs) = cond
             && let Some(cc) = cmp_cc(*op)
         {
+            if let Some(fp_sz) = self
+                .expr_float_size(lhs)
+                .or_else(|| self.expr_float_size(rhs))
+            {
+                let l = self.emit_float_expr(lhs, fp_sz);
+                let r = self.emit_float_expr(rhs, fp_sz);
+                self.ctx.emit(MachineInstruction::FCmp {
+                    lhs: MachineOperand::Register(MachineRegister::Virtual(l)),
+                    rhs: MachineOperand::Register(MachineRegister::Virtual(r)),
+                    size: fp_sz,
+                });
+                self.ctx.emit(MachineInstruction::BranchCc {
+                    cc,
+                    target: true_target.to_string(),
+                });
+                return;
+            }
             let l = self.emit_readonly_reg(lhs);
             let r_op = self.emit_rhs_op(rhs);
             self.ctx.emit(MachineInstruction::Compare {
@@ -754,6 +972,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if let HirExpr::BinaryOp(lhs, op, rhs) = cond
             && let Some(cc) = cmp_cc(*op)
         {
+            if let Some(fp_sz) = self
+                .expr_float_size(lhs)
+                .or_else(|| self.expr_float_size(rhs))
+            {
+                let l = self.emit_float_expr(lhs, fp_sz);
+                let r = self.emit_float_expr(rhs, fp_sz);
+                self.ctx.emit(MachineInstruction::FCmp {
+                    lhs: MachineOperand::Register(MachineRegister::Virtual(l)),
+                    rhs: MachineOperand::Register(MachineRegister::Virtual(r)),
+                    size: fp_sz,
+                });
+                self.ctx.emit(MachineInstruction::BranchCc {
+                    cc: invert_cc(cc),
+                    target: false_target.to_string(),
+                });
+                return;
+            }
             let l = self.emit_readonly_reg(lhs);
             let r_op = self.emit_rhs_op(rhs);
             self.ctx.emit(MachineInstruction::Compare {
@@ -778,6 +1013,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn emit_assign_into(&mut self, dst: VirtualRegister, value: &HirExpr) {
+        if self.ctx.func.vreg_class(dst) == adesh_codegen::machine_ir::RegisterClass::Float {
+            let fp_sz = self.ctx.func.vreg_width(dst, 8);
+            let r = self.emit_float_expr(value, fp_sz);
+            if r != dst {
+                self.ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(r)),
+                });
+            }
+            return;
+        }
         // Fast in-place update: `dst = dst op rhs` (or `dst = lhs op dst` for
         // commutative ops) directly in the promoted register!
         if let HirExpr::BinaryOp(lhs, op, rhs) = value
@@ -849,6 +1095,28 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 ..
             } => {
                 let dst = *self.regs.get(name).expect("checked var");
+                self.emit_assign_into(dst, value);
+            }
+            HirStmt::Let {
+                name,
+                init: Some(value),
+                ..
+            } => {
+                let dst = if let Some(&r) = self.regs.get(name) {
+                    r
+                } else if let Some(fp_sz) = self.expr_float_size(value) {
+                    let r = self.ctx.func.alloc_fp_vreg();
+                    if fp_sz == 4 {
+                        self.ctx.func.set_vreg_width(r, 4);
+                    }
+                    self.var_float_size.insert(name.clone(), fp_sz);
+                    self.regs.insert(name.clone(), r);
+                    r
+                } else {
+                    let r = self.ctx.func.alloc_vreg();
+                    self.regs.insert(name.clone(), r);
+                    r
+                };
                 self.emit_assign_into(dst, value);
             }
             HirStmt::Expr(HirExpr::StoreVar(name, value)) => {
@@ -980,7 +1248,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             src: MachineOperand::Register(MachineRegister::Virtual(s_val)),
         });
 
-        let reduction = detect_reduction(body, var);
+        let reduction = if self.var_float_size.is_empty() {
+            detect_reduction(body, var)
+        } else {
+            None
+        };
         let factor =
             select_unroll_factor(body, reduction.as_ref(), self.ctx.func.vreg_count as usize);
         let mut budget = 8usize;
@@ -1307,11 +1579,20 @@ pub fn try_emit_reg_promoted_for_range(
 
     let outer_vars = analyzer.outer_vars;
     let written_vars = analyzer.written_vars;
+    let var_float_size = analyzer.var_float_size;
 
     // Load promoted variables once before the loop.
     let mut regs = HashMap::new();
     for (name, &slot) in &outer_vars {
-        let r = ctx.func.alloc_vreg();
+        let r = if let Some(&fp_sz) = var_float_size.get(name) {
+            let fr = ctx.func.alloc_fp_vreg();
+            if fp_sz == 4 {
+                ctx.func.set_vreg_width(fr, 4);
+            }
+            fr
+        } else {
+            ctx.func.alloc_vreg()
+        };
         ctx.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(r)),
             src: MachineOperand::StackSlot(slot),
@@ -1322,6 +1603,7 @@ pub fn try_emit_reg_promoted_for_range(
     let mut emitter = Emitter {
         ctx,
         regs,
+        var_float_size,
         loops: Vec::new(),
     };
     emitter.emit_for_range(var, start, end, inclusive, body);
@@ -1353,10 +1635,19 @@ pub fn try_emit_reg_promoted_while(
 
     let outer_vars = analyzer.outer_vars;
     let written_vars = analyzer.written_vars;
+    let var_float_size = analyzer.var_float_size;
 
     let mut regs = HashMap::new();
     for (name, &slot) in &outer_vars {
-        let r = ctx.func.alloc_vreg();
+        let r = if let Some(&fp_sz) = var_float_size.get(name) {
+            let fr = ctx.func.alloc_fp_vreg();
+            if fp_sz == 4 {
+                ctx.func.set_vreg_width(fr, 4);
+            }
+            fr
+        } else {
+            ctx.func.alloc_vreg()
+        };
         ctx.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(r)),
             src: MachineOperand::StackSlot(slot),
@@ -1367,6 +1658,7 @@ pub fn try_emit_reg_promoted_while(
     let mut emitter = Emitter {
         ctx,
         regs,
+        var_float_size,
         loops: Vec::new(),
     };
     emitter.emit_stmt(&HirStmt::While {

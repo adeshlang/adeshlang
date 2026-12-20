@@ -114,11 +114,15 @@ pub fn select_preferred_i32_vector_type(features: &CpuFeatures) -> Option<Vector
 
 /// Select the executable vector type currently supported by host/target
 /// emitters:
-/// - 256-bit `v8i32` on AVX2 CPUs for Add/Sub/Mul/And/Or/Xor loops (`!is_float`).
+/// - 256-bit `v8i32` / `v8f32` on AVX2 CPUs.
 /// - 128-bit `v4i32` / `v4f32` on SSE2 / NEON CPUs.
 fn select_executable_vector_type(features: &CpuFeatures, is_float: bool) -> Option<VectorType> {
-    if !is_float && features.has_avx2 {
-        Some(VectorType::v8i32())
+    if features.has_avx2 {
+        Some(if is_float {
+            VectorType::v8f32()
+        } else {
+            VectorType::v8i32()
+        })
     } else if features.has_sse2 || features.has_neon {
         Some(if is_float {
             VectorType::v4f32()
@@ -863,10 +867,13 @@ fn match_canonical_array_loop(
 }
 
 /// Emit vectorized contiguous 32-bit array loop with exact scalar remainder cleanup.
+/// When `prove_noalias` is true (e.g. via `func.noalias_vregs` or `SharedLoopFacts`),
+/// the runtime alias overlap guard is elided for zero-overhead preheader entry.
 fn emit_vectorized_array_loop(
     func: &mut MachineFunction,
     shape: CanonicalArrayLoopShape,
     vec_type: VectorType,
+    prove_noalias: bool,
 ) {
     let lanes = i64::from(vec_type.lanes);
     let byte_stride = lanes * 4;
@@ -877,6 +884,16 @@ fn emit_vectorized_array_loop(
 
     let trip_reg = func.alloc_vreg();
     let vec_limit_reg = func.alloc_vreg();
+    let trip_bytes_reg = if !prove_noalias {
+        Some(func.alloc_vreg())
+    } else {
+        None
+    };
+    let alias_diff_reg = if !prove_noalias {
+        Some(func.alloc_vreg())
+    } else {
+        None
+    };
 
     if let Some(last) = func.blocks[shape.preheader_idx].instructions.last_mut() {
         *last = MachineInstruction::Branch {
@@ -906,6 +923,52 @@ fn emit_vectorized_array_loop(
         dst: MachineOperand::Register(MachineRegister::Virtual(trip_reg)),
         src: MachineOperand::Immediate(!(lanes - 1)),
     });
+    if let (Some(trip_bytes_reg), Some(alias_diff_reg)) = (trip_bytes_reg, alias_diff_reg) {
+        // Runtime alias overlap check:
+        //   trip_bytes = trip_reg * 4
+        //   if (dst - src) <u trip_bytes || (src - dst) <u trip_bytes -> scalar fallback.
+        // Overflow-free across the entire 64-bit address space for trip_bytes < 2^63.
+        pre_blk.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(trip_bytes_reg)),
+            src: MachineOperand::Register(MachineRegister::Virtual(trip_reg)),
+        });
+        pre_blk.push(MachineInstruction::Shl {
+            dst: MachineOperand::Register(MachineRegister::Virtual(trip_bytes_reg)),
+            src: MachineOperand::Immediate(2),
+        });
+        pre_blk.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(alias_diff_reg)),
+            src: MachineOperand::Register(MachineRegister::Virtual(shape.dst_ptr)),
+        });
+        pre_blk.push(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(alias_diff_reg)),
+            src: MachineOperand::Register(MachineRegister::Virtual(shape.src_ptr)),
+        });
+        pre_blk.push(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Virtual(alias_diff_reg)),
+            rhs: MachineOperand::Register(MachineRegister::Virtual(trip_bytes_reg)),
+        });
+        pre_blk.push(MachineInstruction::BranchCc {
+            cc: ConditionCode::Below,
+            target: scalar_guard_lbl.clone(),
+        });
+        pre_blk.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(alias_diff_reg)),
+            src: MachineOperand::Register(MachineRegister::Virtual(shape.src_ptr)),
+        });
+        pre_blk.push(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(alias_diff_reg)),
+            src: MachineOperand::Register(MachineRegister::Virtual(shape.dst_ptr)),
+        });
+        pre_blk.push(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Virtual(alias_diff_reg)),
+            rhs: MachineOperand::Register(MachineRegister::Virtual(trip_bytes_reg)),
+        });
+        pre_blk.push(MachineInstruction::BranchCc {
+            cc: ConditionCode::Below,
+            target: scalar_guard_lbl.clone(),
+        });
+    }
     pre_blk.push(MachineInstruction::Move {
         dst: MachineOperand::Register(MachineRegister::Virtual(vec_limit_reg)),
         src: MachineOperand::Register(MachineRegister::Virtual(shape.iv)),
@@ -1058,8 +1121,10 @@ impl MachinePass for AutoVectorizePass {
                                 );
                                 continue;
                             };
+                            let prove_noalias = func.noalias_vregs.contains(&shape.src_ptr)
+                                || func.noalias_vregs.contains(&shape.dst_ptr);
                             let emitted = shape.arith_insts.len() + 2; // VectorLoad + arith + VectorStore
-                            emit_vectorized_array_loop(func, shape, vec_ty);
+                            emit_vectorized_array_loop(func, shape, vec_ty, prove_noalias);
                             self.stats.loops_transformed += 1;
                             self.stats.scalar_remainder_count += 1;
                             self.stats.vector_instructions_emitted += emitted;
@@ -1071,6 +1136,25 @@ impl MachinePass for AutoVectorizePass {
                         Err(array_reason) => {
                             self.stats.record_rejection(array_reason.as_str());
                         }
+                    }
+                }
+                LoopVectorAnalysis::Rejected {
+                    header_block_id,
+                    reason: VectorizationRejectReason::MultiBlockBody,
+                } => {
+                    if let Some(vec_ty) =
+                        select_executable_vector_type(&self.cost_model.features, false)
+                        && try_vectorize_if_convertible_loop(func, header_block_id, vec_ty)
+                    {
+                        self.stats.loops_transformed += 1;
+                        self.stats.vector_instructions_emitted += 4;
+                        self.stats
+                            .selected_vector_types
+                            .push(format!("{:?}x{}", vec_ty.element_type, vec_ty.lanes));
+                        changed = true;
+                    } else {
+                        self.stats
+                            .record_rejection(VectorizationRejectReason::MultiBlockBody.as_str());
                     }
                 }
                 LoopVectorAnalysis::Rejected { reason, .. } => {
@@ -1386,6 +1470,118 @@ mod tests {
         let mut sse_pass = AutoVectorizePass::new(CpuFeatures::x86_64_baseline());
         assert!(sse_pass.run_on_function(&mut sse_func).unwrap());
         assert_eq!(sse_pass.stats().selected_vector_types, vec!["I32x4"]);
+
+        assert_eq!(
+            select_executable_vector_type(&CpuFeatures::x86_64_modern(), true),
+            Some(VectorType::v8f32())
+        );
+        assert_eq!(
+            select_executable_vector_type(&CpuFeatures::x86_64_baseline(), true),
+            Some(VectorType::v4f32())
+        );
+    }
+
+    #[test]
+    fn noalias_vregs_elides_runtime_overlap_guard_in_array_loop() {
+        let make_arr_loop = |mark_noalias: bool| {
+            let mut func = MachineFunction::new("arr_noalias");
+            let v_i = func.alloc_vreg();
+            let v_n = func.alloc_vreg();
+            let v_src = func.alloc_vreg();
+            let v_dst = func.alloc_vreg();
+            let v_val = func.alloc_fp_vreg();
+            let v_k = func.alloc_fp_vreg();
+            if mark_noalias {
+                func.mark_noalias(v_dst);
+            }
+
+            let entry = func.create_block("entry");
+            func.blocks[entry as usize].push(MachineInstruction::Branch {
+                target: "loop".to_string(),
+            });
+
+            let loop_id = func.create_block("loop");
+            let blk = &mut func.blocks[loop_id as usize];
+            blk.push(MachineInstruction::Load {
+                dst: MachineOperand::Register(MachineRegister::Virtual(v_val)),
+                src: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(v_src),
+                    offset: 0,
+                    index: None,
+                },
+                size: 4,
+            });
+            blk.push(MachineInstruction::Add {
+                dst: MachineOperand::Register(MachineRegister::Virtual(v_val)),
+                src: MachineOperand::Register(MachineRegister::Virtual(v_k)),
+            });
+            blk.push(MachineInstruction::Store {
+                dst: MachineOperand::Memory {
+                    base: MachineRegister::Virtual(v_dst),
+                    offset: 0,
+                    index: None,
+                },
+                src: MachineOperand::Register(MachineRegister::Virtual(v_val)),
+                size: 4,
+            });
+            blk.push(MachineInstruction::Add {
+                dst: MachineOperand::Register(MachineRegister::Virtual(v_src)),
+                src: MachineOperand::Immediate(4),
+            });
+            blk.push(MachineInstruction::Add {
+                dst: MachineOperand::Register(MachineRegister::Virtual(v_dst)),
+                src: MachineOperand::Immediate(4),
+            });
+            blk.push(MachineInstruction::Add {
+                dst: MachineOperand::Register(MachineRegister::Virtual(v_i)),
+                src: MachineOperand::Immediate(1),
+            });
+            blk.push(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(v_i)),
+                rhs: MachineOperand::Register(MachineRegister::Virtual(v_n)),
+            });
+            blk.push(MachineInstruction::BranchCc {
+                cc: ConditionCode::LessThan,
+                target: "loop".to_string(),
+            });
+            blk.push(MachineInstruction::Branch {
+                target: "exit".to_string(),
+            });
+            let exit_id = func.create_block("exit");
+            func.blocks[exit_id as usize].push(MachineInstruction::Return);
+            func.rebuild_cfg();
+            func
+        };
+
+        let mut unguarded = make_arr_loop(false);
+        let mut pass1 = AutoVectorizePass::new(CpuFeatures::x86_64_modern());
+        assert!(pass1.run_on_function(&mut unguarded).unwrap());
+        let pre1 = unguarded
+            .blocks
+            .iter()
+            .find(|b| b.label == "loop_vec_pre")
+            .unwrap();
+        assert!(
+            pre1.instructions
+                .iter()
+                .any(|i| matches!(i, MachineInstruction::BranchCc { cc: ConditionCode::Below, .. })),
+            "without noalias, preheader must emit runtime overlap guard"
+        );
+
+        let mut proven = make_arr_loop(true);
+        let mut pass2 = AutoVectorizePass::new(CpuFeatures::x86_64_modern());
+        assert!(pass2.run_on_function(&mut proven).unwrap());
+        let pre2 = proven
+            .blocks
+            .iter()
+            .find(|b| b.label == "loop_vec_pre")
+            .unwrap();
+        assert!(
+            !pre2.instructions
+                .iter()
+                .any(|i| matches!(i, MachineInstruction::BranchCc { cc: ConditionCode::Below, .. })),
+            "with noalias_vregs, preheader should elide runtime overlap guard"
+        );
     }
 
     #[test]
@@ -1726,6 +1922,162 @@ pub fn emit_masked_diamond_select(
         dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
         src: MachineOperand::Register(MachineRegister::Virtual(then_vreg)),
     });
+}
+
+/// Attempt to if-convert a pure 3- or 4-block diamond/triangle loop into
+/// branchless masked SIMD (`VectorCmp` + `VectorSelect`) when both arms are
+/// single side-effect-free arithmetic updates on the same accumulator register.
+fn try_vectorize_if_convertible_loop(
+    func: &mut MachineFunction,
+    header_block_id: u32,
+    vec_type: VectorType,
+) -> bool {
+    let dom = DominatorTree::compute(func);
+    let loop_info = LoopInfo::analyze(func, &dom);
+    let Some(nat_loop) = loop_info.loops.get(&header_block_id) else {
+        return false;
+    };
+    let mut block_ids: Vec<u32> = nat_loop.block_ids.iter().copied().collect();
+    block_ids.sort_unstable();
+    let Some(plan) = analyze_if_convertible_branch(func, &block_ids, header_block_id)
+    else {
+        return false;
+    };
+
+    let Some(header_idx) = func.blocks.iter().position(|b| b.id == plan.header_block_id) else {
+        return false;
+    };
+    let Some(then_idx) = func.blocks.iter().position(|b| b.id == plan.then_block_id) else {
+        return false;
+    };
+    let else_idx = plan
+        .else_block_id
+        .and_then(|id| func.blocks.iter().position(|b| b.id == id));
+
+    let h_insts = &func.blocks[header_idx].instructions;
+    if h_insts.len() < 3 {
+        return false;
+    }
+    let (lhs, rhs, cc) = match (&h_insts[h_insts.len() - 3], &h_insts[h_insts.len() - 2]) {
+        (
+            MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(lhs)),
+                rhs: MachineOperand::Register(MachineRegister::Virtual(rhs)),
+            },
+            MachineInstruction::BranchCc { cc, .. },
+        ) => (*lhs, *rhs, *cc),
+        _ => return false,
+    };
+
+    let t_insts = &func.blocks[then_idx].instructions;
+    if t_insts.len() != 2 {
+        return false;
+    }
+    let then_op = t_insts[0].clone();
+    let then_dst = match &then_op {
+        MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::Mul {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::And {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::Or {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::Xor {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        } => *d,
+        _ => return false,
+    };
+    if func.vreg_class(lhs) != RegisterClass::Float
+        || func.vreg_class(rhs) != RegisterClass::Float
+        || func.vreg_class(then_dst) != RegisterClass::Float
+    {
+        return false;
+    }
+
+    let else_op = if let Some(ei) = else_idx {
+        let e_insts = &func.blocks[ei].instructions;
+        if e_insts.len() != 2 {
+            return false;
+        }
+        let op = e_insts[0].clone();
+        let edst = match &op {
+            MachineInstruction::Add {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::Sub {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::Mul {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::And {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::Or {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::Xor {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            } => *d,
+            _ => return false,
+        };
+        if edst != then_dst {
+            return false;
+        }
+        Some(op)
+    } else {
+        None
+    };
+
+    let Some(merge_idx) = func.blocks.iter().position(|b| b.id == plan.merge_block_id) else {
+        return false;
+    };
+    let merge_lbl = func.blocks[merge_idx].label.clone();
+
+    // Flatten header -> masked select -> merge.
+    let h_len = func.blocks[header_idx].instructions.len();
+    func.blocks[header_idx].instructions.truncate(h_len - 3);
+    emit_masked_diamond_select(
+        func,
+        header_idx,
+        lhs,
+        rhs,
+        cc,
+        then_dst,
+        &then_op,
+        else_op.as_ref(),
+        vec_type,
+    );
+    func.blocks[header_idx]
+        .instructions
+        .push(MachineInstruction::Branch { target: merge_lbl });
+    func.blocks[then_idx].instructions.clear();
+    if let Some(ei) = else_idx {
+        func.blocks[ei].instructions.clear();
+    }
+    func.blocks.retain(|b| !b.instructions.is_empty());
+    func.rebuild_cfg();
+    true
 }
 
 /// Summary of a simple multi-block loop body analyzed for masked if-conversion.

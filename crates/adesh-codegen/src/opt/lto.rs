@@ -316,7 +316,7 @@ impl LtoEngine {
     /// return value flow through the *physical* argument/return registers of
     /// the calling convention, and the caller has already populated them before
     /// the call instruction.
-    fn inline_small_functions(module: &mut NativeModule, max_insts: usize) {
+    pub(crate) fn inline_small_functions(module: &mut NativeModule, max_insts: usize) {
         // Find inlinable candidates. The bodies are cloned so the module's
         // functions can be rewritten while the candidates are being consulted.
         let candidates: HashMap<String, MachineFunction> = module

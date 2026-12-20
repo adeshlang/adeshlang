@@ -960,6 +960,25 @@ pub(crate) fn runtime_slice_array(args: &[RuntimeValue]) -> RuntimeValue {
 }
 
 /// Concatenate arrays
+pub(crate) fn runtime_iter_items(args: &[RuntimeValue]) -> RuntimeValue {
+    let Some(val) = args.first() else {
+        return RuntimeValue::Array(vec![]);
+    };
+    match val {
+        RuntimeValue::Object(obj) => {
+            let keys: Vec<RuntimeValue> = obj
+                .keys()
+                .filter(|k| !k.starts_with("__"))
+                .cloned()
+                .map(RuntimeValue::String)
+                .collect();
+            RuntimeValue::Array(keys)
+        }
+        RuntimeValue::Set(set) => RuntimeValue::Array(set.iter().cloned().collect()),
+        other => other.clone(),
+    }
+}
+
 pub(crate) fn runtime_array_concat(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {
         return RuntimeValue::Array(vec![]);

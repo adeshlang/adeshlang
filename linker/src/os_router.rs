@@ -991,6 +991,8 @@ impl OsApiRouter {
         // an image the loader refuses to start (STATUS_ENTRYPOINT_NOT_FOUND).
         static UCRT_SET: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
             HashSet::from([
+                "cbrt",
+                "cbrtf",
                 "__acrt_iob_func",
                 "acrt_iob_func",
                 "__stdio_common_vfprintf",
@@ -1302,6 +1304,8 @@ impl OsApiRouter {
                 | "log2"
                 | "log10"
                 | "pow"
+                | "cbrt"
+                | "cbrtf"
                 | "sqrt"
                 | "hypot"
                 | "floor"
