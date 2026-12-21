@@ -158,6 +158,28 @@ impl OptimizationPipelineConfig {
         config
     }
 
+    /// Fast iterative-build policy. Safety verification remains enabled in
+    /// debug builds, while expensive global, loop, and vector analyses are
+    /// omitted.
+    pub fn for_fast_compile(target: &crate::target_spec::TargetSpec) -> Self {
+        let mut config = Self::for_target(target);
+        for pass in [
+            OptimizationPassKind::Sccp,
+            OptimizationPassKind::LoadStoreForwarding,
+            OptimizationPassKind::DeadStoreElimination,
+            OptimizationPassKind::LocalCse,
+            OptimizationPassKind::Gvn,
+            OptimizationPassKind::Licm,
+            OptimizationPassKind::InductionVariables,
+            OptimizationPassKind::ConditionalMove,
+            OptimizationPassKind::ArrayOptimization,
+            OptimizationPassKind::AutoVectorization,
+        ] {
+            config.disable(pass);
+        }
+        config
+    }
+
     pub fn is_enabled(&self, pass: OptimizationPassKind) -> bool {
         self.enabled_passes.contains(&pass)
     }
@@ -294,11 +316,9 @@ mod tests {
 impl OptimizationPipeline {
     pub fn new(opt_level: OptLevel) -> Self {
         let config = OptimizationPipelineConfig::default();
-        let level_u8 = match opt_level {
-            OptLevel::O0 => 0,
-            OptLevel::O1 => 1,
-            _ => 2,
-        };
+        // Preserve the complete policy through to the post-allocation
+        // peephole pass. Previously O3/Os/Oz were silently collapsed to O2.
+        let level_u8 = opt_level.peephole_level();
         Self {
             opt_level,
             config: config.clone(),
@@ -351,7 +371,15 @@ impl OptimizationPipeline {
         module: &mut NativeModule,
     ) -> Result<usize, CodegenError> {
         if self.opt_level.is_aggressive() && !self.opt_level.is_size_optimized() {
-            LtoEngine::inline_small_functions(module, 20);
+            // Keep inlining policy proportional to the requested optimization
+            // level.  The old fixed threshold made O3 effectively behave like
+            // O2 and left profitable tiny wrappers/cold-path helpers as calls.
+            // These limits are deliberately bounded: unbounded inlining can
+            // make compile time and instruction-cache pressure worse.
+            let inline_limit = self.opt_level.inline_instruction_budget();
+            if inline_limit != 0 {
+                LtoEngine::inline_small_functions(module, inline_limit);
+            }
         }
         let mut total_improvements = 0;
         let mut accumulated_vec = VectorizationStats::default();
@@ -583,7 +611,10 @@ impl OptimizationPipeline {
         if self.frame_opt.run_on_function(func)? {
             total += 1;
         }
-        if self.opt_level.is_aggressive() {
+        // Scheduling is primarily a throughput optimization and can introduce
+        // padding/alignment pressure. Size-oriented modes stop after compact
+        // peephole/frame cleanup.
+        if self.opt_level.is_aggressive() && !self.opt_level.is_size_optimized() {
             total += self.scheduler.schedule_function(func)?;
         }
 

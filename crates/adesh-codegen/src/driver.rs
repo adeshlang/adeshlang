@@ -6,6 +6,7 @@
 use crate::error::CodegenError;
 use crate::machine_ir::NativeModule;
 use crate::opt::{LtoConfig, LtoEngine, OptLevel};
+use crate::opt::MachineIRVerifier;
 use crate::target_spec::TargetSpec;
 use adesh_object::AdobObject;
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,7 @@ pub struct DriverConfig {
     pub target_spec: TargetSpec,
     pub opt_level: OptLevel,
     pub enable_lto: bool,
+    pub fast_compile: bool,
     pub lto_config: LtoConfig,
     pub enable_debug_info: bool,
     pub limits: CompilerResourceLimits,
@@ -104,6 +106,7 @@ impl DriverConfig {
             target_spec,
             opt_level: OptLevel::O2,
             enable_lto: false,
+            fast_compile: false,
             lto_config: LtoConfig::default(),
             enable_debug_info: false,
             limits: CompilerResourceLimits::default(),
@@ -114,11 +117,23 @@ impl DriverConfig {
 
     pub fn with_opt_level(mut self, opt_level: OptLevel) -> Self {
         self.opt_level = opt_level;
+        // Match whole-program inlining to the selected speed/size policy.
+        // This is set here (rather than at individual callers) so AOT, NJIT,
+        // and library users get identical behavior.
+        self.lto_config.max_inline_instructions = opt_level.inline_instruction_budget();
         self
     }
 
     pub fn with_lto(mut self, enable_lto: bool) -> Self {
         self.enable_lto = enable_lto;
+        self
+    }
+
+    pub fn with_fast_compile(mut self, fast_compile: bool) -> Self {
+        self.fast_compile = fast_compile;
+        if fast_compile {
+            self.enable_lto = false;
+        }
         self
     }
 
@@ -134,7 +149,11 @@ impl DriverConfig {
 
     /// Materialize the `OptimizationPipelineConfig` matching this driver config.
     pub fn pipeline_config(&self) -> crate::opt::OptimizationPipelineConfig {
-        crate::opt::OptimizationPipelineConfig::for_target(&self.target_spec)
+        if self.fast_compile {
+            crate::opt::OptimizationPipelineConfig::for_fast_compile(&self.target_spec)
+        } else {
+            crate::opt::OptimizationPipelineConfig::for_target(&self.target_spec)
+        }
     }
 }
 
@@ -163,6 +182,16 @@ impl CompilerDriver {
         // 1. Perform LTO when enabled. A single module still benefits:
         //    global dead-function elimination and inlining apply within it.
         if self.config.enable_lto && !modules.is_empty() {
+            // LTO rewrites whole-program Machine IR. Verify its input in debug
+            // builds (or when explicitly requested) so optimization never
+            // becomes a way around the compiler's safety invariants.
+            if cfg!(debug_assertions) || std::env::var_os("ADESH_VERIFY_IR").is_some() {
+                for module in &modules {
+                    for function in &module.functions {
+                        MachineIRVerifier::verify(function)?;
+                    }
+                }
+            }
             let mut lto_engine = LtoEngine::new(self.config.lto_config.clone());
             for module in &modules {
                 lto_engine.add_module(module);
@@ -170,12 +199,20 @@ impl CompilerDriver {
             let lto_report = lto_engine.optimize_modules(&mut modules)?;
             self.stats.lto_dead_functions_removed += lto_report.dead_functions_removed;
             self.stats.inlined_calls += lto_report.inlined_calls;
+            if cfg!(debug_assertions) || std::env::var_os("ADESH_VERIFY_IR").is_some() {
+                for module in &modules {
+                    for function in &module.functions {
+                        MachineIRVerifier::verify(function)?;
+                    }
+                }
+            }
         }
 
         // 2. Create native backend for the target
         let mut backend =
             crate::targets::create_backend(self.config.target_spec.descriptor.clone())?;
         backend.set_opt_level(self.config.opt_level);
+        backend.set_fast_compile(self.config.fast_compile);
         if let Some((config, profile)) = &self.config.pgo {
             backend.set_pgo(config.clone(), profile.clone())?;
         }

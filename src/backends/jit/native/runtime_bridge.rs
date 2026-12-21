@@ -203,6 +203,9 @@ thread_local! {
     static RUNTIME_VALUES: RefCell<HandleSlab> = RefCell::new(HandleSlab::new());
     static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
     static JIT_BOOL_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static JIT_F64_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static JIT_F32_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static JIT_VOID_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static JIT_CLOSURES: RefCell<FastMap<u64, (String, Vec<u64>)>> = RefCell::new(FastMap::default());
     /// Imported stdlib/native module objects (`Value::Object` containing `NativeFn`s)
     /// that cannot be losslessly converted to `RuntimeValue`.
@@ -357,6 +360,24 @@ pub fn register_jit_function(name: String, ptr: usize) {
 
 pub fn register_jit_bool_function(name: String) {
     JIT_BOOL_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name);
+    });
+}
+
+pub fn register_jit_f64_function(name: String) {
+    JIT_F64_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name);
+    });
+}
+
+pub fn register_jit_f32_function(name: String) {
+    JIT_F32_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name);
+    });
+}
+
+pub fn register_jit_void_function(name: String) {
+    JIT_VOID_FUNCTIONS.with(|funcs| {
         funcs.borrow_mut().insert(name);
     });
 }
@@ -1025,7 +1046,13 @@ fn push_elem_to_array(arr_handle: u64, elem: RuntimeValue) -> u64 {
 /// Push an integer value to an array
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_array_push_int(arr_handle: u64, value: i64) -> u64 {
-    push_elem_to_array(arr_handle, RuntimeValue::Int(value))
+    let raw = value as u64;
+    let elem = if raw >= HANDLE_TAG {
+        get_value(raw).unwrap_or(RuntimeValue::Int(value))
+    } else {
+        RuntimeValue::Int(value)
+    };
+    push_elem_to_array(arr_handle, elem)
 }
 
 /// Push an i8 value to an array
@@ -5067,6 +5094,27 @@ pub extern "C" fn jit_call_method(
         if let Some(mangled) = find_method_name(&obj, &method_name) {
             let func_ptr = JIT_FUNCTIONS.with(|funcs| *funcs.borrow().get(&mangled).unwrap_or(&0));
             if func_ptr != 0 {
+                let is_void = JIT_VOID_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
+                if is_void {
+                    let f_void: extern "C" fn(u64, u64, u64, u64, u64) =
+                        unsafe { std::mem::transmute(func_ptr) };
+                    f_void(obj_handle, a0, a1, a2, a3);
+                    return store_value(RuntimeValue::Null);
+                }
+                let is_f64 = JIT_F64_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
+                if is_f64 {
+                    let f_f64: extern "C" fn(u64, u64, u64, u64, u64) -> f64 =
+                        unsafe { std::mem::transmute(func_ptr) };
+                    let ret = f_f64(obj_handle, a0, a1, a2, a3);
+                    return store_value(RuntimeValue::Float(ret));
+                }
+                let is_f32 = JIT_F32_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
+                if is_f32 {
+                    let f_f32: extern "C" fn(u64, u64, u64, u64, u64) -> f32 =
+                        unsafe { std::mem::transmute(func_ptr) };
+                    let ret = f_f32(obj_handle, a0, a1, a2, a3);
+                    return store_value(RuntimeValue::Float(ret as f64));
+                }
                 let f: extern "C" fn(u64, u64, u64, u64, u64) -> u64 =
                     unsafe { std::mem::transmute(func_ptr) };
                 let raw_ret = f(obj_handle, a0, a1, a2, a3);

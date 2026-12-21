@@ -467,6 +467,9 @@ pub(crate) fn optimize(
             g.body = Arc::new(body);
         }
     }
+    if let Some(stmts) = out.as_mut() {
+        fold_projections(stmts);
+    }
     out
 }
 
@@ -930,4 +933,188 @@ fn invariant_exit(f: &Function) -> Option<Vec<Stmt>> {
         kind: S::Return(Some(exit.clone())),
         span: guard.span.clone(),
     }])
+}
+
+// Propagate constant arguments through single-return projections left after
+// recursion elimination. Reject unknown expressions rather than discarding
+// their evaluation, and never bypass parameter conversions that can fail.
+fn fold_projections(program: &mut [Stmt]) {
+    let mut candidates = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for statement in program.iter() {
+        match &statement.kind {
+            S::Function(f, _) => {
+                if f.name == "len" || !seen.insert(f.name.clone()) {
+                    return;
+                }
+                if f.ret_type.is_some()
+                    || f.is_async
+                    || f.is_unsafe
+                    || !f.decorators.is_empty()
+                    || !f.type_params.is_empty()
+                    || f.params
+                        .iter()
+                        .any(|(n, d, _)| n == "len" || d.is_some() || n.starts_with("..."))
+                {
+                    continue;
+                }
+                let [only] = f.body.as_slice() else { continue };
+                let Some(Expr {
+                    kind: E::Call(target, args, types),
+                    ..
+                }) = returned(only)
+                else {
+                    continue;
+                };
+                if !types.is_empty() || !matches!(&target.kind,E::Variable(n) if n=="len") {
+                    continue;
+                }
+                let [arg] = args.as_slice() else { continue };
+                let E::Variable(name) = &arg.kind else {
+                    continue;
+                };
+                if let Some(index) = f
+                    .params
+                    .iter()
+                    .position(|(n, _, ty)| n == name && ty.is_none())
+                {
+                    candidates.insert(f.name.clone(), (index, f.params.clone()));
+                }
+            }
+            S::Let(n, _, _, _, _, _) if n != "len" && seen.insert(n.clone()) => {}
+            S::Class(_, _) | S::Struct(_, _) => {}
+            _ => return,
+        }
+    }
+    for (callee, (index, params)) in candidates {
+        // Require a statically bound callee. Check both declaration and
+        // assignment sites before changing any calls in this module.
+        let blocked = |n: &str| n == callee || n == "len";
+        let mut changes = Vec::new();
+        let mut safe = true;
+        for (i, stmt) in program.iter().enumerate() {
+            let S::Function(f, _) = &stmt.kind else {
+                continue;
+            };
+            if f.params.iter().any(|(n, _, _)| blocked(n)) {
+                safe = false;
+                break;
+            }
+            let mut body = f.body.as_ref().clone();
+            let mut changed = false;
+            safe = visit_body(&mut body, &blocked, &mut |e| {
+                let E::Call(target, args, types) = &e.kind else {
+                    return;
+                };
+                if !types.is_empty()
+                    || !matches!(&target.kind,E::Variable(v) if v==&callee)
+                    || args.len() != params.len()
+                {
+                    return;
+                }
+                for (pos, (arg, (_, _, ty))) in args.iter().zip(&params).enumerate() {
+                    // A forwarded operand is still evaluated once at the call site.
+                    if pos == index && matches!(arg.kind, E::Variable(_)) {
+                        continue;
+                    }
+                    if !matches!(arg.kind, E::Literal(_)) {
+                        return;
+                    }
+                    match ty.as_deref() {
+                        None => {}
+                        Some("i64") if constant(arg).is_some() => {}
+                        _ => return,
+                    }
+                }
+                if matches!(args[index].kind, E::Variable(_)) {
+                    // Preserve dynamic dispatch for variables, including collections.
+                    let input = args[index].clone();
+                    let builtin = Expr {
+                        kind: E::Variable("len".into()),
+                        span: target.span.clone(),
+                    };
+                    e.kind = E::Call(Box::new(builtin), vec![input], vec![]);
+                    changed = true;
+                } else if let E::Literal(Value::Str(s)) = &args[index].kind {
+                    if !s.contains('\0') {
+                        changed = true;
+                        e.kind = E::Literal(Value::Number(s.len() as f64));
+                    }
+                }
+            });
+            if !safe {
+                break;
+            }
+            if changed {
+                changes.push((i, body));
+            }
+        }
+        if safe {
+            for (i, body) in changes {
+                if let S::Function(f, _) = &mut program[i].kind {
+                    f.body = Arc::new(body);
+                }
+            }
+        }
+    }
+}
+
+fn visit_body(
+    stmts: &mut [Stmt],
+    blocked: &impl Fn(&str) -> bool,
+    visit: &mut impl FnMut(&mut Expr),
+) -> bool {
+    fn expr(
+        e: &mut Expr,
+        blocked: &impl Fn(&str) -> bool,
+        visit: &mut impl FnMut(&mut Expr),
+    ) -> bool {
+        let safe = match &mut e.kind {
+            E::Literal(_) | E::Variable(_) => true,
+            E::Grouping(x) | E::Unary(_, x) | E::Get(x, _) => expr(x, blocked, visit),
+            E::Binary(a, _, b) | E::Index(a, b) | E::Logical(a, _, b) | E::Set(a, _, b) => {
+                expr(a, blocked, visit) && expr(b, blocked, visit)
+            }
+            E::Assign(name, x) => !blocked(name) && expr(x, blocked, visit),
+            E::AssignOp(a, _, b) => {
+                !matches!(&a.kind,E::Variable(n) if blocked(n))
+                    && expr(a, blocked, visit)
+                    && expr(b, blocked, visit)
+            }
+            E::Call(t, args, _) | E::New(t, args) => {
+                expr(t, blocked, visit) && args.iter_mut().all(|x| expr(x, blocked, visit))
+            }
+            _ => false,
+        };
+        if safe {
+            visit(e);
+        }
+        safe
+    }
+    fn stmt(
+        s: &mut Stmt,
+        blocked: &impl Fn(&str) -> bool,
+        visit: &mut impl FnMut(&mut Expr),
+    ) -> bool {
+        match &mut s.kind {
+            S::Block(b) => b.iter_mut().all(|s| stmt(s, blocked, visit)),
+            S::Let(n, v, _, _, _, _) => {
+                !blocked(n) && v.as_mut().is_none_or(|e| expr(e, blocked, visit))
+            }
+            S::Return(Some(e)) | S::ExprStmt(e) => expr(e, blocked, visit),
+            S::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                expr(cond, blocked, visit)
+                    && stmt(then_branch, blocked, visit)
+                    && else_branch.as_mut().is_none_or(|b| stmt(b, blocked, visit))
+            }
+            S::While { cond, body } => expr(cond, blocked, visit) && stmt(body, blocked, visit),
+            S::Continue | S::Break | S::Return(None) => true,
+            _ => false,
+        }
+    }
+    stmts.iter_mut().all(|s| stmt(s, blocked, visit))
 }

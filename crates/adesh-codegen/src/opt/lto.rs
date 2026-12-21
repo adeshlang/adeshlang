@@ -239,8 +239,11 @@ impl LtoEngine {
             Self::eliminate_dead_functions(module);
         }
 
-        // Pass 2: Cross-function Inlining
-        Self::inline_small_functions(module, config.max_inline_instructions);
+        // Pass 2: Cross-function Inlining. A zero budget is an explicit
+        // request to disable inlining (important for O0/size-oriented builds).
+        if config.max_inline_instructions != 0 {
+            Self::inline_small_functions(module, config.max_inline_instructions);
+        }
 
         // Pass 3: Post-inline Dead Function Elimination
         if config.enable_global_dce {

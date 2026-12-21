@@ -3830,6 +3830,7 @@ pub struct X86_64Backend {
     target: TargetDescriptor,
     capabilities: TargetCapabilities,
     pub opt_level: OptLevel,
+    pub fast_compile: bool,
     /// PGO configuration + optional profile (Phase 4, `--pgo`).
     pgo: Option<(PgoConfig, Option<ProfileData>)>,
 }
@@ -3841,6 +3842,7 @@ impl X86_64Backend {
             target,
             capabilities,
             opt_level: OptLevel::O2,
+            fast_compile: false,
             pgo: None,
         }
     }
@@ -4029,6 +4031,10 @@ impl CodegenBackend for X86_64Backend {
         self.opt_level = opt_level;
     }
 
+    fn set_fast_compile(&mut self, fast_compile: bool) {
+        self.fast_compile = fast_compile;
+    }
+
     fn set_pgo(
         &mut self,
         config: PgoConfig,
@@ -4045,7 +4051,16 @@ impl CodegenBackend for X86_64Backend {
         &mut self,
         mut lowered: NativeModule,
     ) -> Result<NativeModule, CodegenError> {
-        let mut pipeline = OptimizationPipeline::new(self.opt_level);
+        let pipeline_config = if self.fast_compile {
+            crate::opt::OptimizationPipelineConfig::for_fast_compile(
+                &crate::target_spec::TargetSpec::for_descriptor(self.target.clone()),
+            )
+        } else {
+            crate::opt::OptimizationPipelineConfig::for_target(
+                &crate::target_spec::TargetSpec::for_descriptor(self.target.clone()),
+            )
+        };
+        let mut pipeline = OptimizationPipeline::with_config(self.opt_level, pipeline_config);
         pipeline.optimize_module_pre_alloc(&mut lowered)?;
 
         // PGO (Phase 4): instrument for counter collection (`--pgo=generate`)

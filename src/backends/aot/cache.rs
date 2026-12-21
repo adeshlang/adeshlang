@@ -140,6 +140,16 @@ impl AotCompilationCache {
         self.cache_dir.join(format!("{}.meta.json", hash))
     }
 
+    fn cached_digest_path(&self, hash: &str) -> PathBuf {
+        self.cache_dir.join(format!("{}.obj.digest", hash))
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+
     /// Lookup cache for given source, options, and desired output path
     pub fn query(
         &self,
@@ -173,28 +183,32 @@ impl AotCompilationCache {
                 }
 
                 // If output file is missing or size mismatch, but cached object exists:
-                if cached_obj.exists() {
-                    if let Ok(obj_meta) = fs::metadata(&cached_obj) {
-                        if obj_meta.len() > 0 {
-                            return CacheLookupResult::ObjectHit {
-                                cached_obj_path: cached_obj,
-                                cache_hash: hash,
-                            };
-                        }
+                if let (Ok(obj_bytes), Ok(expected)) = (
+                    fs::read(&cached_obj),
+                    fs::read_to_string(self.cached_digest_path(&hash)),
+                ) {
+                    if !obj_bytes.is_empty() && Self::digest(&obj_bytes) == expected {
+                        return CacheLookupResult::ObjectHit {
+                            cached_obj_path: cached_obj,
+                            cache_hash: hash,
+                        };
                     }
                 }
             }
         }
 
-        // Even without metadata, check if cached object file alone exists
-        if cached_obj.exists() {
-            if let Ok(obj_meta) = fs::metadata(&cached_obj) {
-                if obj_meta.len() > 0 {
-                    return CacheLookupResult::ObjectHit {
-                        cached_obj_path: cached_obj,
-                        cache_hash: hash,
-                    };
-                }
+        // An object may be available before final-link metadata is written.
+        // The digest sidecar is required, so a partial or hand-created object
+        // is never accepted as a cache hit.
+        if let (Ok(obj_bytes), Ok(expected)) = (
+            fs::read(&cached_obj),
+            fs::read_to_string(self.cached_digest_path(&hash)),
+        ) {
+            if !obj_bytes.is_empty() && Self::digest(&obj_bytes) == expected {
+                return CacheLookupResult::ObjectHit {
+                    cached_obj_path: cached_obj,
+                    cache_hash: hash,
+                };
             }
         }
 
@@ -211,12 +225,37 @@ impl AotCompilationCache {
             .map_err(|e| format!("Failed to create cache directory: {}", e))?;
 
         let cached_obj = self.cached_obj_path(hash);
-        fs::write(&cached_obj, obj_bytes).map_err(|e| {
+        // Publish atomically so an interrupted build can never turn a valid
+        // cache key into a truncated native object.
+        let temp_obj = cached_obj.with_extension(format!(
+            "{}.{}.tmp",
+            std::process::id(),
+            "obj"
+        ));
+        fs::write(&temp_obj, obj_bytes).map_err(|e| {
             format!(
                 "Failed to write cached object file {}: {}",
-                cached_obj.display(),
+                temp_obj.display(),
                 e
             )
+        })?;
+        fs::rename(&temp_obj, &cached_obj).map_err(|e| {
+            format!(
+                "Failed to publish cached object file {}: {}",
+                cached_obj.display(), e
+            )
+        })?;
+        let digest_path = self.cached_digest_path(hash);
+        let temp_digest = digest_path.with_extension(format!(
+            "{}.{}.tmp",
+            std::process::id(),
+            "digest"
+        ));
+        fs::write(&temp_digest, Self::digest(obj_bytes)).map_err(|e| {
+            format!("Failed to write cached object digest {}: {}", temp_digest.display(), e)
+        })?;
+        fs::rename(temp_digest, digest_path).map_err(|e| {
+            format!("Failed to publish cached object digest: {}", e)
         })?;
 
         Ok(cached_obj)
@@ -259,7 +298,10 @@ impl AotCompilationCache {
 
         if let Ok(json_str) = serde_json::to_string_pretty(&meta) {
             let meta_path = self.cached_meta_path(hash);
-            let _ = fs::write(&meta_path, json_str);
+            let temp_meta = meta_path.with_extension("meta.json.tmp");
+            if fs::write(&temp_meta, json_str).is_ok() {
+                let _ = fs::rename(temp_meta, meta_path);
+            }
         }
 
         Ok(())
@@ -348,6 +390,26 @@ mod tests {
             _ => panic!("Expected ObjectHit"),
         }
 
+        let _ = cache.clear();
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn corrupted_cached_object_is_rejected() {
+        let temp_dir = std::env::temp_dir().join("adesh_test_cache_corrupt");
+        let cache = AotCompilationCache::new(Some(temp_dir.clone()), true);
+        let src = "let x = 100;";
+        let opt = AotOptions::default();
+        let out_path = temp_dir.join("test_out.exe");
+        let hash = AotCompilationCache::compute_hash(src, &opt, None);
+
+        cache.store_object(&hash, b"valid object").unwrap();
+        fs::write(cache.cached_obj_path(&hash), b"tampered object").unwrap();
+
+        assert!(matches!(
+            cache.query(src, &opt, &out_path, None),
+            CacheLookupResult::Miss { .. }
+        ));
         let _ = cache.clear();
         let _ = fs::remove_dir_all(&temp_dir);
     }

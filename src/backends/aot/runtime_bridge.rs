@@ -536,6 +536,22 @@ pub fn get_string_val(ptr_or_handle: u64) -> Option<String> {
     adesh_runtime::try_cstr_abi_string(ptr_or_handle)
 }
 
+fn try_unpack_packed_enum(raw: u64) -> Option<RuntimeValue> {
+    let enum_h = adesh_runtime::packed_enum_field(raw, "__enum")?;
+    let tag_h = adesh_runtime::packed_enum_field(raw, "tag")?;
+    let enum_name = adesh_runtime::get_string_val(enum_h).or_else(|| get_string_value(enum_h))?;
+    let tag_name = adesh_runtime::get_string_val(tag_h).or_else(|| get_string_value(tag_h))?;
+    let mut map = crate::utils::collections::FastMap::default();
+    map.insert("tag".to_string(), RuntimeValue::String(tag_name));
+    map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
+    if let Some(val_raw) = adesh_runtime::packed_enum_field(raw, "value") {
+        if val_raw != 0 {
+            map.insert("value".to_string(), unpack_aot_arg(val_raw));
+        }
+    }
+    Some(RuntimeValue::Object(map))
+}
+
 pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     // Real `null` is a tagged handle from `aot_make_null()`, not the raw word 0.
     // Treating 0 as Null broke `fn f(off) { … }` / `MemoryWriter.write(buf, 0, n)`
@@ -548,6 +564,9 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     }
     if raw == 0 {
         return RuntimeValue::Int(0);
+    }
+    if let Some(enum_obj) = try_unpack_packed_enum(raw) {
+        return enum_obj;
     }
     if crate::execution::arc_bridge::is_arc_handle(raw) {
         if let Ok(guard) = crate::execution::arc_bridge::arc_manager().lock() {
@@ -1041,7 +1060,9 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
         }
     };
     if let Some(enum_name_handle) = adesh_runtime::packed_enum_field(target, "__enum") {
-        if let Some(enum_name) = get_string_value(enum_name_handle) {
+        if let Some(enum_name) = adesh_runtime::get_string_val(enum_name_handle)
+            .or_else(|| get_string_value(enum_name_handle))
+        {
             if enum_name == class_name || aot_implements_interface(&enum_name, &class_name) {
                 return 1;
             }
@@ -2492,6 +2513,9 @@ pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
         return aot_store_value(RuntimeValue::Int(as_i));
     }
 
+    if let Some(enum_obj) = try_unpack_packed_enum(value) {
+        return aot_store_value(enum_obj);
+    }
     // Ambiguous ABI word: only box as a string when the CStr heuristic
     // accepts the pointer; otherwise keep it as an integer (no AV).
     if let Some(s) = adesh_runtime::try_cstr_abi_string(value) {
@@ -3890,6 +3914,31 @@ pub extern "C" fn aot_value_sub(left_handle: u64, right_handle: u64) -> u64 {
 
 pub extern "C" fn aot_value_mul(left_handle: u64, right_handle: u64) -> u64 {
     aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_mul, |a, b| a * b)
+}
+
+pub extern "C" fn aot_value_div(left_handle: u64, right_handle: u64) -> u64 {
+    let left = unpack_aot_arg(left_handle);
+    let right = unpack_aot_arg(right_handle);
+    let to_f64 = |v: &RuntimeValue| -> Option<f64> {
+        match v {
+            RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n as f64),
+            RuntimeValue::I32(n) => Some(*n as f64),
+            RuntimeValue::I16(n) => Some(*n as f64),
+            RuntimeValue::I8(n) => Some(*n as f64),
+            RuntimeValue::U64(n) => Some(*n as f64),
+            RuntimeValue::U32(n) => Some(*n as f64),
+            RuntimeValue::U16(n) => Some(*n as f64),
+            RuntimeValue::U8(n) => Some(*n as f64),
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
+            RuntimeValue::F32(f) => Some(*f as f64),
+            _ => None,
+        }
+    };
+    let res = match (to_f64(&left), to_f64(&right)) {
+        (Some(a), Some(b)) if b != 0.0 => RuntimeValue::F64(a / b),
+        _ => RuntimeValue::Null,
+    };
+    aot_store_value(res)
 }
 
 /// AOT string concatenation bridge

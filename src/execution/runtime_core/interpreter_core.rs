@@ -11786,9 +11786,24 @@ impl Interpreter {
                         _ => {}
                     },
                     (Value::U8(ln), Value::U8(rn)) => match op {
-                        TokenKind::Plus => return Ok(Value::U8(ln.wrapping_add(*rn))),
-                        TokenKind::Minus => return Ok(Value::U8(ln.wrapping_sub(*rn))),
-                        TokenKind::Star => return Ok(Value::U8(ln.wrapping_mul(*rn))),
+                        TokenKind::Plus => {
+                            if let Some(res) = ln.checked_add(*rn) {
+                                return Ok(Value::U8(res));
+                            }
+                            return Ok(Value::I64(*ln as i64 + *rn as i64));
+                        }
+                        TokenKind::Minus => {
+                            if let Some(res) = ln.checked_sub(*rn) {
+                                return Ok(Value::U8(res));
+                            }
+                            return Ok(Value::I64(*ln as i64 - *rn as i64));
+                        }
+                        TokenKind::Star => {
+                            if let Some(res) = ln.checked_mul(*rn) {
+                                return Ok(Value::U8(res));
+                            }
+                            return Ok(Value::I64(*ln as i64 * *rn as i64));
+                        }
                         TokenKind::Slash => return Ok(Value::U8(ln / rn)),
                         TokenKind::Percent => return Ok(Value::U8(ln % rn)),
                         TokenKind::Less => return Ok(Value::Bool(ln < rn)),
@@ -17837,39 +17852,6 @@ impl Interpreter {
         }
     }
 
-    // A direct length projection needs no user frame for a string. Resolve
-    // the native binding in the closure so a shadowing user function still
-    // takes the ordinary call path. Only skip infallible unused conversions.
-    fn string_length_projection(&mut self, u: &UserFn, args: &[Value]) -> Option<Result<Value, String>> {
-        let [stmt] = u.body.as_slice() else { return None };
-        let StmtKind::Return(Some(expr)) = &stmt.kind else { return None };
-        let ExprKind::Call(target, inputs, types) = &expr.kind else { return None };
-        let [input] = inputs.as_slice() else { return None };
-        let ExprKind::Variable(name) = &input.kind else { return None };
-        if !matches!(&target.kind, ExprKind::Variable(v) if v == "len")
-            || !types.is_empty() || u.is_async || u.is_unsafe || u.ret_type.is_some()
-            || !u.type_params.is_empty() || u.defining_class.is_some() || u.captured.is_some()
-            || args.len() != u.params.len() || u.name == "len"
-        {
-            return None;
-        }
-        let mut value = None;
-        for ((param, default, ty), arg) in u.params.iter().zip(args) {
-            if default.is_some() || param == "len" || param.starts_with("...") || param.starts_with('(') {
-                return None;
-            }
-            if param == name {
-                if ty.is_some() || !matches!(arg, Value::Str(_)) { return None; }
-                value = Some(arg);
-            } else if !matches!((ty.as_deref(), arg),
-                (None, _) | (Some("i64"), Value::I64(_) | Value::U8(_) | Value::U16(_) | Value::U32(_))) {
-                return None;
-            }
-        }
-        let (_, Value::Function(NativeFn(len))) = self.get_with_env(u.closure, "len")? else { return None };
-        Some(len(self, vec![value?.clone()]))
-    }
-
     /// Call a user function in the current interpreter context without creating a new Exec.
     /// This prevents O(n²) performance degradation when decorators are applied.
     /// Includes built-in tail-call optimization (TCO) trampoline: when the function body
@@ -17881,10 +17863,6 @@ impl Interpreter {
                 "call to unsafe function '{}' requires unsafe block",
                 u.name
             ));
-        }
-
-        if let Some(result) = self.string_length_projection(u, &args) {
-            return result;
         }
 
         if let Some(value) = self.recurrences

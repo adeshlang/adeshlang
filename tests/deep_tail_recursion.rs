@@ -113,6 +113,8 @@ fn main() {
     print(c.value);
     print(hop(64, 0));
     print(carry(16, "hello"));
+    let title = "café";
+    print(carry(12, title));
     print(side(10));
     print(counter);
     print(side(3));
@@ -146,7 +148,7 @@ fn main() {
             String::from_utf8_lossy(&output.stdout)
                 .replace("\r\n", "\n")
                 .trim(),
-            "hello\nright\n42\n55\n61\n61\n715\n5\n110\n10\n52\n13\n19\n5000050000\n720\n9227465\n46368\n0\n1\n1\n1\n29324\n29324\n387\n391\n397\n86\n68\n25002",
+            "hello\nright\n42\n55\n61\n61\n715\n5\n5\n110\n10\n52\n13\n19\n5000050000\n720\n9227465\n46368\n0\n1\n1\n1\n29324\n29324\n387\n391\n397\n86\n68\n25002",
             "{cmd:?}"
         );
     };

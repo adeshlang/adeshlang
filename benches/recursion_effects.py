@@ -94,5 +94,9 @@ if __name__ == "__main__":
                     samples[i].append(runners[i]())
             old, new = [list(map(statistics.median, zip(*rows))) for rows in samples]
             for name, a, b in zip(["object", "irregular", "string", "effects"], old, new):
-                print(backend, name, f"{a:.5f} -> {b:.5f} us ({a/b:.2f}x)", flush=True)
+                if b == 0:
+                    print(backend, name, f"{a:.5f} us -> below clock resolution", flush=True)
+                else:
+                    print(backend, name, f"{a:.5f} -> {b:.5f} us ({a/b:.2f}x)", flush=True)
+
 

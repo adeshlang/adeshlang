@@ -542,6 +542,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_value_mul as *const u8,
         );
         symbols.insert(
+            "aot_value_div".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_div as *const u8,
+        );
+        symbols.insert(
             "aot_register_interface".to_string(),
             crate::backends::aot::runtime_bridge::aot_register_interface as *const u8,
         );

@@ -19,6 +19,9 @@ pub trait CodegenBackend: Send + Sync {
     /// Set optimization level for the backend.
     fn set_opt_level(&mut self, _opt_level: OptLevel) {}
 
+    /// Select the low-latency optimization policy for iterative builds.
+    fn set_fast_compile(&mut self, _fast_compile: bool) {}
+
     /// Configure profile-guided optimization (instrumentation counters or
     /// profile consumption). Default: unsupported on this backend.
     fn set_pgo(

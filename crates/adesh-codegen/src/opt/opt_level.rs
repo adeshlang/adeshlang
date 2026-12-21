@@ -67,4 +67,53 @@ impl OptLevel {
             Self::Os | Self::Oz => 3,
         }
     }
+
+    pub fn inline_instruction_budget(&self) -> usize {
+        match self {
+            Self::O2 => 24,
+            Self::O3 => 80,
+            Self::O0 | Self::O1 | Self::Os | Self::Oz => 0,
+        }
+    }
+
+    pub fn peephole_level(&self) -> u8 {
+        match self {
+            Self::O0 => 0,
+            Self::O1 => 1,
+            Self::O2 => 2,
+            Self::O3 => 3,
+            Self::Os => 4,
+            Self::Oz => 5,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OptLevel;
+
+    #[test]
+    fn size_modes_disable_inlining() {
+        assert_eq!(OptLevel::O0.inline_instruction_budget(), 0);
+        assert_eq!(OptLevel::O1.inline_instruction_budget(), 0);
+        assert_eq!(OptLevel::Os.inline_instruction_budget(), 0);
+        assert_eq!(OptLevel::Oz.inline_instruction_budget(), 0);
+    }
+
+    #[test]
+    fn speed_modes_have_bounded_inlining() {
+        assert_eq!(OptLevel::O2.inline_instruction_budget(), 24);
+        assert_eq!(OptLevel::O3.inline_instruction_budget(), 80);
+        assert!(OptLevel::O3.inline_instruction_budget() > OptLevel::O2.inline_instruction_budget());
+    }
+
+    #[test]
+    fn peephole_policy_preserves_all_levels() {
+        assert_eq!(OptLevel::O0.peephole_level(), 0);
+        assert_eq!(OptLevel::O1.peephole_level(), 1);
+        assert_eq!(OptLevel::O2.peephole_level(), 2);
+        assert_eq!(OptLevel::O3.peephole_level(), 3);
+        assert_eq!(OptLevel::Os.peephole_level(), 4);
+        assert_eq!(OptLevel::Oz.peephole_level(), 5);
+    }
 }
