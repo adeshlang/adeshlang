@@ -191,7 +191,7 @@ target-lexicon = "0.13"
 wasmtime = "36.0.24"
 # Component Model encoding — pin to the wasm-tools line wasmtime 36 vendors (0.236).
 wasm-encoder = { version = "0.236.1", default-features = true }
-wit-parser = "0.236.1"
+wit-parser = "0.264.0"
 
 [target.'cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))'.dependencies]
 libffi = "5.3"
