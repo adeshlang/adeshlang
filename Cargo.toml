@@ -129,7 +129,7 @@ ecdsa = { version = "0.16", features = ["signing", "verifying", "der"] }
 subtle = "2.6"
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
 hex = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 x509-parser = "0.16"
 pem = "3.0"
 der = "0.7"
