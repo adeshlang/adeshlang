@@ -226,6 +226,96 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
     })
 }
 
+fn aot_numeric_operand(raw: u64) -> RuntimeValue {
+    if raw == 0 {
+        RuntimeValue::Int(0)
+    } else {
+        unpack_aot_arg(raw)
+    }
+}
+
+fn aot_value_numeric_binop(
+    left_handle: u64,
+    right_handle: u64,
+    int_op: fn(i64, i64) -> i64,
+    float_op: fn(f64, f64) -> f64,
+) -> u64 {
+    let left = aot_numeric_operand(left_handle);
+    let right = aot_numeric_operand(right_handle);
+    let as_int = |value: &RuntimeValue| -> Option<i64> {
+        match value {
+            RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n),
+            RuntimeValue::I32(n) => Some(i64::from(*n)),
+            RuntimeValue::I16(n) => Some(i64::from(*n)),
+            RuntimeValue::I8(n) => Some(i64::from(*n)),
+            RuntimeValue::U8(n) => Some(i64::from(*n)),
+            RuntimeValue::U16(n) => Some(i64::from(*n)),
+            RuntimeValue::U32(n) => Some(i64::from(*n)),
+            _ => None,
+        }
+    };
+    let as_float = |value: &RuntimeValue| -> Option<f64> {
+        match value {
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
+            RuntimeValue::F32(f) => Some(f64::from(*f)),
+            other => as_int(other).map(|n| n as f64),
+        }
+    };
+    let res = match (as_int(&left), as_int(&right)) {
+        (Some(a), Some(b)) => RuntimeValue::Int(int_op(a, b)),
+        _ => match (as_float(&left), as_float(&right)) {
+            (Some(a), Some(b)) => RuntimeValue::Float(float_op(a, b)),
+            _ => RuntimeValue::Null,
+        },
+    };
+    aot_store_value(res)
+}
+
+/// Dynamic `-` operator for untyped AOT numeric values.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_value_sub(left_handle: u64, right_handle: u64) -> u64 {
+    crate::ffi_guard(0, || {
+        aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_sub, |a, b| a - b)
+    })
+}
+
+/// Dynamic `*` operator for untyped AOT numeric values.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_value_mul(left_handle: u64, right_handle: u64) -> u64 {
+    crate::ffi_guard(0, || {
+        aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_mul, |a, b| a * b)
+    })
+}
+
+/// Dynamic `/` operator for untyped AOT numeric values.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_value_div(left_handle: u64, right_handle: u64) -> u64 {
+    crate::ffi_guard(0, || {
+        let left = aot_numeric_operand(left_handle);
+        let right = aot_numeric_operand(right_handle);
+        let as_float = |value: &RuntimeValue| -> Option<f64> {
+            match value {
+                RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n as f64),
+                RuntimeValue::I32(n) => Some(f64::from(*n)),
+                RuntimeValue::I16(n) => Some(f64::from(*n)),
+                RuntimeValue::I8(n) => Some(f64::from(*n)),
+                RuntimeValue::U64(n) => Some(*n as f64),
+                RuntimeValue::U32(n) => Some(f64::from(*n)),
+                RuntimeValue::U16(n) => Some(f64::from(*n)),
+                RuntimeValue::U8(n) => Some(f64::from(*n)),
+                RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
+                RuntimeValue::F32(f) => Some(f64::from(*f)),
+                _ => None,
+            }
+        };
+        let res = match (as_float(&left), as_float(&right)) {
+            (Some(a), Some(b)) if b != 0.0 => RuntimeValue::Float(a / b),
+            _ => RuntimeValue::Null,
+        };
+        aot_store_value(res)
+    })
+}
+
 /// Concatenate two string pointers / handles and return a null-terminated C string pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_string_concat_cstr(left: u64, right: u64) -> *mut std::os::raw::c_char {

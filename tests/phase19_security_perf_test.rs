@@ -267,7 +267,7 @@ fn phase19_11_concurrent_arc_and_weak_race_stress() {
         adesh_rt_arc_drop(arc_id);
         assert_eq!(adesh_rt_arc_strong_count(arc_id), 0);
         assert_eq!(adesh_rt_arc_weak_count(arc_id), 0);
-        assert_eq!(adesh_rt_arc_clone(arc_id), arc_id);
+        assert_eq!(adesh_rt_arc_clone(arc_id), 0);
         assert_eq!(adesh_rt_arc_strong_count(arc_id), 0);
         assert_eq!(adesh_rt_weak_upgrade(arc_id), 0);
     }

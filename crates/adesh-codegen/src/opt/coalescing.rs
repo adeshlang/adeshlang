@@ -119,6 +119,19 @@ impl MoveCoalescingPass {
         )
     }
 
+    fn find_root(
+        parent: &HashMap<VirtualRegister, VirtualRegister>,
+        mut vreg: VirtualRegister,
+    ) -> VirtualRegister {
+        while let Some(&next) = parent.get(&vreg) {
+            if next == vreg {
+                break;
+            }
+            vreg = next;
+        }
+        vreg
+    }
+
     fn overlaps_outside_copy(
         left: &crate::register_alloc::LiveRange,
         right: &crate::register_alloc::LiveRange,
@@ -143,12 +156,16 @@ impl MachinePass for MoveCoalescingPass {
         let liveness = LivenessAnalysis::compute(func);
         let intervals = liveness.build_live_ranges(func);
 
-        let mut interval_map = HashMap::new();
+        // Each merged class keeps the union of its members' live ranges.
+        // Checking only the immediate copy operands misses a source that was
+        // already coalesced with a value that is still live.
+        let mut parent: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+        let mut class_ranges: HashMap<VirtualRegister, crate::register_alloc::LiveRange> =
+            HashMap::new();
         for interval in &intervals {
-            interval_map.insert(interval.vreg, interval.clone());
+            parent.insert(interval.vreg, interval.vreg);
+            class_ranges.insert(interval.vreg, interval.clone());
         }
-
-        let mut merge_map: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
         let mut coalesced_count = 0;
 
         for block in &func.blocks {
@@ -159,26 +176,48 @@ impl MachinePass for MoveCoalescingPass {
                 } = inst
                     && dst_v != src_v
                 {
-                    let r1 = interval_map.get(dst_v);
-                    let r2 = interval_map.get(src_v);
-
                     let copy_position = liveness
                         .inst_index_map
                         .get(&(block.id, local_idx))
                         .copied()
                         .unwrap_or(usize::MAX);
-                    if let (Some(iv1), Some(iv2)) = (r1, r2)
-                        && iv1.class == iv2.class
-                        && !Self::overlaps_outside_copy(iv1, iv2, copy_position)
+                    let dst_root = Self::find_root(&parent, *dst_v);
+                    let src_root = Self::find_root(&parent, *src_v);
+                    if dst_root == src_root {
+                        continue;
+                    }
+                    let (Some(dst_range), Some(src_range)) =
+                        (class_ranges.get(&dst_root), class_ranges.get(&src_root))
+                    else {
+                        continue;
+                    };
+                    if dst_range.class == src_range.class
+                        && !Self::overlaps_outside_copy(dst_range, src_range, copy_position)
                         && !Self::has_unsupported_reference(func, *dst_v)
                         && !Self::has_unsupported_reference(func, *src_v)
+                        && !Self::has_unsupported_reference(func, dst_root)
+                        && !Self::has_unsupported_reference(func, src_root)
                     {
-                        // Safe to coalesce!
-                        let target_v = merge_map.get(src_v).copied().unwrap_or(*src_v);
-                        merge_map.insert(*dst_v, target_v);
+                        parent.insert(dst_root, src_root);
+                        if let Some(dst_range) = class_ranges.remove(&dst_root)
+                            && let Some(src_range) = class_ranges.get_mut(&src_root)
+                        {
+                            for segment in dst_range.segments {
+                                src_range.add_segment(segment.start, segment.end);
+                            }
+                        }
                         coalesced_count += 1;
                     }
                 }
+            }
+        }
+
+        let mut merge_map: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+        let roots: Vec<VirtualRegister> = parent.keys().copied().collect();
+        for vreg in roots {
+            let root = Self::find_root(&parent, vreg);
+            if root != vreg {
+                merge_map.insert(vreg, root);
             }
         }
 
@@ -406,5 +445,69 @@ mod tests {
                 src: MachineOperand::Register(MachineRegister::Virtual(_)),
             }
         )));
+    }
+
+    #[test]
+    fn refuses_to_coalesce_through_a_temporary_when_both_values_stay_live() {
+        // `next = left + right; right = left; left = next` keeps both inputs
+        // live across the additions. Coalescing `right` with a temporary copied
+        // from `left` must not merge `left` and `right`.
+        let mut func = MachineFunction::new("live_pair_coalescing");
+        let left = func.alloc_vreg();
+        let right = func.alloc_vreg();
+        let sum = func.alloc_vreg();
+        let copied = func.alloc_vreg();
+        let entry = func.entry_block_mut();
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(left)),
+            src: MachineOperand::Immediate(1),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(right)),
+            src: MachineOperand::Immediate(2),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(sum)),
+            src: MachineOperand::Register(MachineRegister::Virtual(left)),
+        });
+        entry.push(MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(sum)),
+            src: MachineOperand::Register(MachineRegister::Virtual(right)),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(copied)),
+            src: MachineOperand::Register(MachineRegister::Virtual(left)),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(right)),
+            src: MachineOperand::Register(MachineRegister::Virtual(copied)),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(left)),
+            src: MachineOperand::Register(MachineRegister::Virtual(sum)),
+        });
+        entry.push(MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(left)),
+            src: MachineOperand::Register(MachineRegister::Virtual(right)),
+        });
+        entry.push(MachineInstruction::Return);
+
+        let mut pass = MoveCoalescingPass::new();
+        let _ = pass.run_on_function(&mut func).unwrap();
+        let adds: Vec<_> = func.blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|inst| match inst {
+                MachineInstruction::Add {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(src)),
+                } => Some((*dst, *src)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            adds.iter().all(|(dst, src)| dst != src),
+            "coalescing merged two values that are live together: {adds:?}"
+        );
     }
 }

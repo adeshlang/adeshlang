@@ -1078,6 +1078,16 @@ impl NativeJitCompiler {
                     let expected_ty = ret_abi.value_type;
                     let actual_ty = builder.func.dfg.value_type(ret_val);
                     let final_val = if expected_ty == types::I64
+                        && matches!(value_types.get(value_id), Some(AotValueType::Handle))
+                        && matches!(
+                            func.ret_type,
+                            crate::backends::common::lir::LirType::I64
+                                | crate::backends::common::lir::LirType::I32
+                                | crate::backends::common::lir::LirType::I16
+                                | crate::backends::common::lir::LirType::I8
+                        ) {
+                        Self::call_runtime_fn_1(builder, module, "jit_unwrap_i64", ret_val)?
+                    } else if expected_ty == types::I64
                         && func.ret_type == crate::backends::common::lir::LirType::Ptr
                         && actual_ty.is_float()
                     {
@@ -5189,10 +5199,6 @@ impl NativeJitCompiler {
             None => false,
         };
 
-        let mut sig_i64 = module.make_signature();
-        sig_i64.call_conv = CallConv::triple_default(module.isa().triple());
-        sig_i64.params.push(AbiParam::new(types::I64));
-
         let mut sig_f64 = module.make_signature();
         sig_f64.call_conv = CallConv::triple_default(module.isa().triple());
         sig_f64.params.push(AbiParam::new(types::F64));
@@ -5219,10 +5225,9 @@ impl NativeJitCompiler {
         sig_file_f64.params.push(AbiParam::new(types::I64));
         sig_file_f64.params.push(AbiParam::new(types::F64));
 
-        let print_i64_id = module
-            .declare_function("print_i64", Linkage::Import, &sig_i64)
-            .map_err(|e| format!("Failed to declare print_i64: {}", e))?;
-        let print_i64_ref = module.declare_func_in_func(print_i64_id, builder.func);
+        // Integer prints go through `jit_print_i64`, which unboxes a tagged
+        // handle when the Cranelift value is still a boxed integer.
+        let print_newline = builder.ins().iconst(types::I64, 0);
 
         let mut sig_f32 = module.make_signature();
         sig_f32.call_conv = CallConv::triple_default(module.isa().triple());
@@ -5523,36 +5528,32 @@ impl NativeJitCompiler {
                     // Smaller unsigned integer types - zero extend to I64
                     AotValueType::U8 => {
                         let extended = Self::to_i64_unsigned(builder, val);
-                        builder.ins().call(print_i64_ref, &[extended]);
+                        Self::call_print_i64(builder, module, extended, print_newline)?;
                     }
                     AotValueType::U16 => {
                         let extended = Self::to_i64_unsigned(builder, val);
-                        builder.ins().call(print_i64_ref, &[extended]);
-                    }
-                    AotValueType::U16 => {
-                        let extended = Self::to_i64_unsigned(builder, val);
-                        builder.ins().call(print_i64_ref, &[extended]);
+                        Self::call_print_i64(builder, module, extended, print_newline)?;
                     }
                     AotValueType::U32 => {
                         let extended = Self::to_i64_unsigned(builder, val);
-                        builder.ins().call(print_i64_ref, &[extended]);
+                        Self::call_print_i64(builder, module, extended, print_newline)?;
                     }
                     // Smaller signed integer types - sign extend to I64
                     AotValueType::I8 => {
                         let extended = Self::to_i64_signed(builder, val);
-                        builder.ins().call(print_i64_ref, &[extended]);
+                        Self::call_print_i64(builder, module, extended, print_newline)?;
                     }
                     AotValueType::I16 => {
                         let extended = Self::to_i64_signed(builder, val);
-                        builder.ins().call(print_i64_ref, &[extended]);
+                        Self::call_print_i64(builder, module, extended, print_newline)?;
                     }
                     AotValueType::I32 => {
                         let extended = Self::to_i64_signed(builder, val);
-                        builder.ins().call(print_i64_ref, &[extended]);
+                        Self::call_print_i64(builder, module, extended, print_newline)?;
                     }
-                    // I64, U64, Int, and Unknown - pass directly (already 64-bit)
+                    // I64, U64, Int, Unknown, and mistyped boxed integers.
                     _ => {
-                        builder.ins().call(print_i64_ref, &[val]);
+                        Self::call_print_i64(builder, module, val, print_newline)?;
                     }
                 }
             }

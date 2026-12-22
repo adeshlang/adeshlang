@@ -478,6 +478,54 @@ impl super::CompileTimeMemorySafety {
         Ok(())
     }
 
+    /// Scalar parameters are copied. Untyped parameters stay copyable until a
+    /// non-copy binding gives them a concrete owning type: the recurrence
+    /// rewrite rebinds those scalars with `let $transfer = param` and then
+    /// reads the parameter again in the same step.
+    fn register_parameter(&mut self, name: &str, ty: Option<&HirType>) {
+        let is_copy = match ty {
+            None => true,
+            Some(ty) => Self::hir_type_is_copy(ty),
+        };
+        if let Some(ty) = ty {
+            self.var_types.insert(name.to_string(), ty.clone());
+        }
+        self.ownership_graph.insert(
+            name.to_string(),
+            OwnershipNode {
+                owner: name.to_string(),
+                owned_values: FastSet::default(),
+                state: OwnershipState::Owned,
+                location: self.get_source_location(0),
+                is_copy_type: is_copy,
+            },
+        );
+    }
+
+    fn hir_type_is_copy(ty: &HirType) -> bool {
+        matches!(
+            ty,
+            HirType::Int
+                | HirType::Float
+                | HirType::Bool
+                | HirType::Char
+                | HirType::I8
+                | HirType::I16
+                | HirType::I32
+                | HirType::I64
+                | HirType::I128
+                | HirType::U8
+                | HirType::U16
+                | HirType::U32
+                | HirType::U64
+                | HirType::U128
+                | HirType::F32
+                | HirType::F64
+                | HirType::Any
+                | HirType::Unknown
+        )
+    }
+
     /// Process function body for ownership tracking
     pub(super) fn process_function_ownership(
         &mut self,
@@ -488,16 +536,7 @@ impl super::CompileTimeMemorySafety {
         let saved_graph = self.ownership_graph.clone();
 
         for param in &func.params {
-            self.ownership_graph.insert(
-                param.0.clone(),
-                OwnershipNode {
-                    owner: param.0.clone(),
-                    owned_values: FastSet::default(),
-                    state: OwnershipState::Owned,
-                    location: self.get_source_location(0),
-                    is_copy_type: false,
-                },
-            );
+            self.register_parameter(&param.0, param.1.as_ref());
         }
 
         let mut scope_id = 0;
@@ -520,16 +559,7 @@ impl super::CompileTimeMemorySafety {
         for method in &class.methods {
             let saved_graph = self.ownership_graph.clone();
             for param in &method.params {
-                self.ownership_graph.insert(
-                    param.0.clone(),
-                    OwnershipNode {
-                        owner: param.0.clone(),
-                        owned_values: FastSet::default(),
-                        state: OwnershipState::Owned,
-                        location: self.get_source_location(0),
-                        is_copy_type: false,
-                    },
-                );
+                self.register_parameter(&param.0, param.1.as_ref());
             }
             let mut scope_id = 0;
             for stmt in method.body.iter() {
@@ -541,16 +571,7 @@ impl super::CompileTimeMemorySafety {
         for method in &class.static_methods {
             let saved_graph = self.ownership_graph.clone();
             for param in &method.params {
-                self.ownership_graph.insert(
-                    param.0.clone(),
-                    OwnershipNode {
-                        owner: param.0.clone(),
-                        owned_values: FastSet::default(),
-                        state: OwnershipState::Owned,
-                        location: self.get_source_location(0),
-                        is_copy_type: false,
-                    },
-                );
+                self.register_parameter(&param.0, param.1.as_ref());
             }
             let mut scope_id = 0;
             for stmt in method.body.iter() {

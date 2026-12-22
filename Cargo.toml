@@ -185,8 +185,8 @@ cranelift-object = "0.123"
 cranelift-jit = "0.123"
 cranelift-native = "0.123"
 target-lexicon = "0.13"
-# Stay on wasmtime 36.x; 36.0.24+ clears Dec 2026 Cranelift/WASI advisories.
-wasmtime = "36.0.24"
+# Stay on wasmtime 36.x; 36.0.25+ clears RUSTSEC-2026-0691 and RUSTSEC-2026-0693.
+wasmtime = "36.0.25"
 # Component Model encoding — pin to the wasm-tools line wasmtime 36 vendors (0.236).
 wasm-encoder = { version = "0.236.1", default-features = true }
 wit-parser = "0.236.1"

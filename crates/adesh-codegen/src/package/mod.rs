@@ -463,6 +463,7 @@ impl ModuleFingerprint {
     }
 
     /// Compute a fingerprint with explicit semantic stage contents.
+    #[allow(clippy::too_many_arguments)]
     pub fn compute_from_stages(
         module_name: &str,
         source: &str,
@@ -579,6 +580,11 @@ impl IncrementalCache {
     /// Number of fingerprints restored from disk or currently resident.
     pub fn len(&self) -> usize {
         self.fingerprints.len()
+    }
+
+    /// Returns true when no fingerprints are resident.
+    pub fn is_empty(&self) -> bool {
+        self.fingerprints.is_empty()
     }
 
     fn load(cache_dir: &Path) -> HashMap<String, ModuleFingerprint> {
