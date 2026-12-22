@@ -48,6 +48,11 @@ if [ "$1" -ge 1 ]; then
         echo "Note: AI neural models are not bundled in this package."
         echo "To download and set up the default local AI coder model (~275 MB), run: adesh ai setup"
     fi
+    if [ -f "/usr/lib/adeshlang/.agents/AGENTS.md" ]; then
+        echo "ADI knowledge bundled at /usr/lib/adeshlang/.agents"
+    else
+        echo "Warning: ADI knowledge tree (.agents) is missing from this package."
+    fi
     # Self-verify the bundled native toolchain (fast; no downloads).
     if [ -x /usr/lib/adeshlang/bin/adesh ]; then
         ADESH_HOME="/usr/lib/adeshlang" /usr/lib/adeshlang/bin/adesh toolchain check || true

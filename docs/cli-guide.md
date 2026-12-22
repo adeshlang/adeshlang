@@ -32,6 +32,7 @@ Complete reference for the AdeshLang command-line interface.
   - [init](#init)
   - [Legacy Commands](#legacy-commands)
   - [Other Accepted Commands](#other-accepted-commands)
+  - [Adesh Intelligence (`adesh ai`)](#adesh-intelligence-adesh-ai)
 - [Execution Backends](#execution-backends)
 - [Options](#options)
   - [Optimization Levels](#optimization-levels)
@@ -741,7 +742,7 @@ had no section in this guide:
 | `adesh pgo merge <profiles...> -o <out.json>` | Merges PGO profile files — `merge` is the only subcommand; anything else prints usage |
 | `adesh target list` / `adesh target info <triple>` | Lists supported cross-compilation targets / describes one |
 | `adesh editor [file]` | Launches the Adesh editor (see `docs/EDITOR.md`) |
-| `adesh ai <subcommand>` | Bundled AI assistant commands (see the Windows distribution section below) |
+| `adesh ai <subcommand>` | Optional Adesh Intelligence commands (see [Adesh Intelligence](#adesh-intelligence-adesh-ai)) |
 | `adesh crypto <subcommand>` | Cryptography utility CLI |
 | `adesh self-test` | Runs the compiler-ecosystem self-check |
 | `adesh bugreport` | Writes `adesh_bugreport.json` |
@@ -2668,16 +2669,110 @@ adesh toolchain expose --system
 ```
 
 ### 7. `adesh ai`
-Interface to the bundled AdeshLang AI model (`adesh-coder-0.5b`). Installers and portable archives ship the Q4_0 quantization (~275 MB) under `%ADESH_HOME%\ai\models\` together with the Ollama/OpenRouter deployment configs (`%ADESH_HOME%\ai\deploy\`), so the commands below work offline right after installation. Larger quantizations (Q8_0, F16) are opt-in downloads whose URLs and SHA-256 hashes are pinned in `ai\models\manifest.json`.
+See the full [Adesh Intelligence CLI guide](#adesh-intelligence-adesh-ai). Installers bundle:
+
+- `%ADESH_HOME%\.agents\` — official ADI knowledge notes
+- `%ADESH_HOME%\ai\models\` — optional bundled GGUF model (`adesh-coder-0.5b` Q4_0, ~275 MB) and `ai\deploy\` configs
 
 ```powershell
-adesh ai status      # show the active execution tiers (GGUF / PyTorch / Ollama)
-adesh ai generate "Create a binary search function"
-adesh ai explain examples\hello.adesh
-adesh ai fix broken.adesh
-adesh ai chat
-adesh ai setup       # fetch additional model quantizations
+adesh ai status
+adesh ai setup --provider ollama --base-url http://localhost:11434 --model llama3
+adesh ai diagnose broken.adesh
+adesh ai knowledge index
 ```
+
+## Adesh Intelligence (`adesh ai`)
+
+Adesh Intelligence (ADI) is the optional AI subsystem. Compilation, interpretation, NJIT, AOT, and WASM never initialize it. No API key is required for ordinary toolchain use.
+
+Full architecture notes live in [`ADI.md`](ADI.md). This section is the CLI reference.
+
+### Independence
+
+- `adesh check`, `adesh run`, and `adesh build` work with ADI unconfigured.
+- ADI is loaded only for `adesh ai`.
+- Local mode never falls back to a cloud provider.
+- Offline mode makes no network requests.
+
+### Bundled knowledge
+
+Every installer and portable archive copies the repository `.agents/` tree to `<ADESH_HOME>/.agents/`. ADI loads that tree together with project `.agents/` and `AGENTS.md` files. Compiler diagnostics remain the source of truth.
+
+```bash
+adesh ai knowledge status
+adesh ai knowledge index
+adesh ai knowledge search ownership
+adesh ai knowledge verify
+```
+
+### Setup and providers
+
+```bash
+adesh ai setup --provider ollama --base-url http://localhost:11434 --model llama3
+adesh ai setup --provider openai --api-key-env OPENAI_API_KEY --model gpt-4.1
+adesh ai setup --provider anthropic --api-key-env ANTHROPIC_API_KEY --model claude-sonnet-4-5
+adesh ai setup --provider gemini --api-key-env GEMINI_API_KEY --model gemini-2.0-flash
+adesh ai setup --provider local --type openai-compatible --base-url http://localhost:1234/v1 --model local-model
+```
+
+`adesh ai setup` without `--provider` still fetches additional GGUF quantizations for the legacy bundled model path.
+
+Configuration is stored in `~/.adesh/config/ai.toml`. Keys may come from environment variables or `~/.adesh/credentials/`. Keys are never printed.
+
+```bash
+adesh ai providers
+adesh ai models
+adesh ai use ollama
+adesh ai use-model llama3
+adesh ai current
+adesh ai mode coding
+```
+
+Modes: `auto`, `fast`, `balanced`, `reasoning`, `coding`, `local`, `offline`.
+
+### Everyday commands
+
+```bash
+adesh ai status
+adesh ai chat
+adesh ai generate "write a function that adds two integers"
+adesh ai explain examples/01_Basics/main.adesh
+adesh ai diagnose broken.adesh
+adesh ai fix broken.adesh
+adesh ai fix broken.adesh --apply --yes
+adesh ai review main.adesh
+adesh ai document main.adesh
+adesh ai optimize main.adesh
+adesh ai refactor main.adesh
+```
+
+`diagnose` runs the real compiler and prints structured diagnostics. `fix` proposes a patch and re-checks it. Writing the file requires `--apply --yes`.
+
+### Agents, memory, and project tools
+
+```bash
+adesh ai agent list
+adesh ai agent inspect debugger
+adesh ai agent run debugger "explain the last compiler error"
+adesh ai memory show
+adesh ai memory search ownership
+adesh ai project analyze
+adesh ai permissions show
+adesh ai security scan
+adesh ai workflow list
+adesh ai workflow run fix-compilation-errors broken.adesh
+adesh ai sessions list
+adesh ai audit
+adesh ai stats
+```
+
+Built-in agents: architect, syntax, compiler, debugger, memory-safety, async, performance, testing, security, documentation, project.
+
+### Legacy GGUF / Python commands
+
+When ADI is not configured, `status`, `generate`, `explain`, `fix`, and `chat` keep the previous bundled-model path. `download`, `update`, `train`, and `evaluate` still target that GGUF / Python workflow. Larger GGUF quantizations stay opt-in.
+
+Help: `adesh help ai`.
 
 ---
 

@@ -116,7 +116,7 @@ refuses OS networking with structured diagnostics. See
   Emacs and Sublime ([`als-vscode/`](als-vscode/), [`als-neovim/`](als-neovim/),
   [`als-helix/`](als-helix/), [`als-emacs/`](als-emacs/),
   [`als-sublime/`](als-sublime/)).
-- **Built-in AI** — `adesh ai`, an offline bundled model for code assistance.
+- **Built-in AI** — `adesh ai`, optional Adesh Intelligence plus the offline bundled model. Installers ship the official `.agents/` knowledge tree.
 - **Web editor** — the engine compiles to `wasm32-unknown-unknown`
   (`-p adesh-wasm`) and is deployed by the `Web Editor WASM Build` workflow to the
   standalone [`adeshlang/web-editor`](https://github.com/adeshlang/web-editor) repo.
@@ -136,6 +136,7 @@ documentation hub of this repository:
 - 🔌 [**FFI Guide**](docs/ffi-guide.md)
 - 📦 [**ADL Package Manager & Ecosystem**](docs/ECOSYSTEM_AND_ADL.md)
 - 🎨 [**Adesh Editor**](docs/EDITOR.md)
+- 🤖 [**Adesh Intelligence**](docs/ADI.md)
 - 🤖 [**AdeshLang AI Model**](docs/AI_MODEL_GUIDE.md)
 - 🐳 [**Docker & Containerization Guide**](docs/DOCKER_GUIDE.md)
 - 🛠️ [**Native Toolchain Status**](CURRENT_STATE.md) — canonical, honest status
@@ -154,7 +155,7 @@ Installers are currently produced for **Windows** (setup EXE + portable ZIP) and
 adesh doctor                                  # verify the installation
 adesh gpu-check                               # native toolchain report (zero external deps)
 adesh toolchain --external install llvm       # OPTIONAL: external LLVM for --external-linker
-adesh ai status                               # bundled offline AI model
+adesh ai status                               # ADI and bundled offline AI model
 ```
 
 Select a runtime explicitly with `--backend`:

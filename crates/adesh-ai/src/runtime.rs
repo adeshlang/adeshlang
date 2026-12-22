@@ -79,14 +79,12 @@ impl AdiRuntime {
         if let Some(agent_id) = agent_id
             && let Some(agent) = find_agent(agent_id)
         {
-            let agent_path = self
-                .project_root
-                .join(".agents")
-                .join(&agent.instruction_file);
+            let agent_path =
+                knowledge::resolve_agent_instruction(&self.project_root, &agent.instruction_file);
             let extra = knowledge::load_instructions(
                 &self.project_root,
                 &self.project_root,
-                Some(&agent_path),
+                agent_path.as_deref(),
             )?;
             system = agent_system_prompt(&agent, &extra);
         }

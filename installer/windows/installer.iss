@@ -75,12 +75,14 @@ Name: "python"; Description: "Install Python 3.12 (optional; only for AI model t
 ;         DLL and its import library, plus lib\<triple>\ per-target runtime
 ;         archives so a cross build from an install resolves without a checkout
 ;   std\  standard library sources
-;   ai\   bundled AI model + deployment configs
+;   ai\       bundled AI model + deployment configs
+;   .agents\  bundled ADI knowledge notes
 Source: "..\..\dist\windows-x86_64\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\dist\windows-x86_64\lib\*"; DestDir: "{app}\lib"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\..\dist\windows-x86_64\std\*"; DestDir: "{app}\std"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\dist\windows-x86_64\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\dist\windows-x86_64\ai\*"; DestDir: "{app}\ai"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "..\..\dist\windows-x86_64\.agents\*"; DestDir: "{app}\.agents"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Pinned manifest for the OPT-IN external LLVM bridge
 ; (`adesh toolchain --external install`). Not used by the native pipeline.
 Source: "..\manifests\toolchain-manifest.json"; DestDir: "{app}\config"; Flags: ignoreversion
@@ -631,6 +633,13 @@ begin
         '═══════════════════════════════════════════════════════' + #13#10 +
         ' • Bundled AI neural coder model is configured.' + #13#10 +
         ' • Generate code with: adesh ai generate "prompt"' + #13#10 + #13#10;
+    end;
+
+    if FileExists(ExpandConstant('{app}\.agents\AGENTS.md')) then
+    begin
+      FinishText := FinishText +
+        ' • ADI knowledge bundled under {app}\.agents' + #13#10 +
+        ' • Configure a provider: adesh ai setup --provider ollama --model llama3' + #13#10 + #13#10;
     end;
 
     FinishText := FinishText +

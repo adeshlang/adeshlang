@@ -479,7 +479,7 @@ fn cmd_knowledge(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             Ok(())
         }
         "verify" => {
-            let missing = knowledge::verify_examples_exist(&runtime.project_root);
+            let missing = knowledge::missing_knowledge_files(&runtime.project_root);
             if missing.is_empty() {
                 println!("knowledge roots look present");
             } else {
@@ -495,6 +495,13 @@ fn cmd_knowledge(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             println!("instruction files: {}", files.len());
             for file in files {
                 println!("  {}", file.display());
+            }
+            println!(
+                "knowledge roots: {}",
+                knowledge::knowledge_roots(&runtime.project_root, repo_root().as_deref()).len()
+            );
+            for root in knowledge::knowledge_roots(&runtime.project_root, repo_root().as_deref()) {
+                println!("  {}", root.display());
             }
             Ok(())
         }
@@ -717,13 +724,33 @@ async fn cmd_workflow(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             Ok(())
         }
         "inspect" => {
-            println!("fix-compilation-errors: diagnose -> retrieve -> propose patch -> recompile");
+            let name = rest
+                .get(1)
+                .map(|s| s.as_str())
+                .unwrap_or("fix-compilation-errors");
+            match name {
+                "fix-compilation-errors" => {
+                    println!(
+                        "fix-compilation-errors: diagnose -> retrieve -> propose patch -> recompile"
+                    );
+                }
+                "create-project" => {
+                    println!("create-project: list the current project layout");
+                }
+                "security-review" => {
+                    println!(
+                        "security-review: deterministic source scan plus compiler diagnostics"
+                    );
+                }
+                other => return Err(AiError::msg(format!("unknown workflow `{other}`"))),
+            }
             Ok(())
         }
         "run" => {
             let name = rest.get(1).map(|s| s.as_str()).unwrap_or("");
             match name {
                 "security-review" => cmd_security(runtime, &["scan".into()]),
+                "create-project" => cmd_project(runtime, &["analyze".into()]),
                 "fix-compilation-errors" => {
                     let path = rest.get(2).ok_or_else(|| {
                         AiError::msg("usage: adesh ai workflow run fix-compilation-errors <file>")
@@ -756,8 +783,26 @@ async fn cmd_agent(runtime: &AdiRuntime, rest: &[String], model: Option<&str>) -
             Ok(())
         }
         "validate" => {
-            println!("{} built-in agents registered", builtin_agents().len());
-            Ok(())
+            let mut missing = 0;
+            for agent in builtin_agents() {
+                if knowledge::resolve_agent_instruction(
+                    &runtime.project_root,
+                    &agent.instruction_file,
+                )
+                .is_none()
+                {
+                    println!("missing instruction file for {}", agent.id);
+                    missing += 1;
+                }
+            }
+            if missing == 0 {
+                println!("{} built-in agents registered", builtin_agents().len());
+                Ok(())
+            } else {
+                Err(AiError::msg(format!(
+                    "{missing} agent instruction file(s) missing"
+                )))
+            }
         }
         "create" => Err(AiError::msg(
             "custom agent creation is stored under ~/.adesh/agents; provide a JSON AgentSpec file",
@@ -844,13 +889,15 @@ fn positional(args: &[String]) -> Vec<String> {
 }
 
 fn repo_root() -> Option<PathBuf> {
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        if dir.join(".agents").exists() || dir.join("Cargo.toml").exists() {
-            return Some(dir);
+    knowledge::install_home().or_else(|| {
+        let mut dir = std::env::current_dir().ok()?;
+        loop {
+            if dir.join(".agents").exists() || dir.join("docs").exists() {
+                return Some(dir);
+            }
+            if !dir.pop() {
+                return None;
+            }
         }
-        if !dir.pop() {
-            return None;
-        }
-    }
+    })
 }

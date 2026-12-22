@@ -104,11 +104,18 @@ python3 -m ai.inference fix broken.adesh
 python3 -m ai.inference chat
 
 # Native AdeshLang CLI
+# Optional multi-provider ADI: see docs/ADI.md and docs/cli-guide.md
+adesh ai setup --provider ollama --model llama3
+adesh ai diagnose main.adesh
 adesh ai generate "Create a counter class"
 adesh ai explain main.adesh
 adesh ai fix broken.adesh
 adesh ai chat
 ```
+
+Installers also bundle the official ADI knowledge tree at `<ADESH_HOME>/.agents/`.
+The commands above keep the legacy bundled-model path until a provider is configured.
+
 
 ---
 

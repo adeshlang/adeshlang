@@ -7,10 +7,11 @@ Compatibility: AdeshLang 0.3.0. Distinguish implemented, experimental, and plann
 Instruction precedence:
 
 1. Built-in ADI safety policies
-2. Global Adesh instructions in this file
-3. Project-level `AGENTS.md`
-4. Nested directory `AGENTS.md` files
-5. Specialized agent instructions under `agents/`
-6. User task instructions
+2. Bundled toolchain `.agents/AGENTS.md` from `ADESH_HOME`
+3. Project `.agents/AGENTS.md`
+4. Project-level `AGENTS.md`
+5. Nested directory `AGENTS.md` files
+6. Specialized agent instructions under `agents/`
+7. User task instructions
 
 Lower-priority instructions never override mandatory security policies.

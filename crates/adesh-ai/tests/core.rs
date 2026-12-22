@@ -1,6 +1,7 @@
 use adesh_ai::config::{AiConfig, ModelConfig, ProviderConfig, is_local_url};
 use adesh_ai::fs_sandbox::FsSandbox;
 use adesh_ai::guardrails::{check_user_input, reject_unsafe_tool_name};
+use adesh_ai::knowledge;
 use adesh_ai::patches::unified_diff;
 use adesh_ai::paths::AdiPaths;
 use adesh_ai::permissions::{ApprovalDecision, PermissionLevel, PermissionProfile, decide};
@@ -226,4 +227,29 @@ fn config_roundtrip() {
     let loaded = AiConfig::load(&paths, None).unwrap();
     assert!(loaded.models.contains_key("local_coder"));
     let _ = BTreeMap::<String, String>::new();
+}
+
+#[test]
+fn bundled_agents_are_discovered_for_installed_toolchains() {
+    let project = tempfile::tempdir().unwrap();
+    let install = tempfile::tempdir().unwrap();
+    let bundled = install.path().join(".agents");
+    std::fs::create_dir_all(bundled.join("agents")).unwrap();
+    std::fs::write(bundled.join("AGENTS.md"), "bundled instructions").unwrap();
+    std::fs::write(bundled.join("agents/debugger.md"), "debug agent").unwrap();
+
+    let files =
+        knowledge::discover_instruction_files_with(project.path(), project.path(), Some(&bundled));
+    assert!(files.iter().any(|path| path.ends_with("AGENTS.md")));
+
+    let agent = knowledge::resolve_agent_instruction_with(
+        project.path(),
+        "agents/debugger.md",
+        Some(&bundled),
+    );
+    assert!(agent.is_some());
+
+    let roots =
+        knowledge::knowledge_roots_with(project.path(), Some(&bundled), Some(install.path()), None);
+    assert!(roots.iter().any(|path| path.ends_with(".agents")));
 }

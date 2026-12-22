@@ -24,6 +24,7 @@ under `dist/` (gitignored). The two machine-readable configuration anchors are:
 | `licenses/` | `LICENSE` + `THIRD_PARTY_LICENSES/` | Legal texts |
 | `ai/models/adesh-coder-0.5b-q4_0.gguf` (~275 MB) | local `ai/models/` or HuggingFace (per manifest) | Bundled AI model |
 | `ai/models/manifest.json`, `ai/deploy/ollama/Modelfile`, `ai/deploy/openrouter/config.json` | `ai/models`, `ai/deploy` | AI model manifest + Ollama/OpenRouter server configs |
+| `.agents/` | repository `.agents/` | Official ADI knowledge notes used by `adesh ai` |
 
 The LLVM/MLIR toolchain is **never bundled**. Installers download it at install
 time from the official llvm-project releases (SHA-256 verified against the
@@ -31,9 +32,13 @@ toolchain manifest) and place it **inside the AdeshLang installation** under
 `<install-dir>\toolchain\llvm` — never directly into `C:\Program Files\LLVM` —
 and register it system-wide. If the machine already has an LLVM toolchain
 (any version), nothing is downloaded: the existing one is reused and exposed.
-Uninstalling AdeshLang removes the whole toolchain with it. The AI model Q4_0
-quantization **is bundled**, so `adesh ai` works offline immediately after
-install; larger quantizations (Q8_0, F16) are opt-in via `adesh ai setup`.
+Uninstalling AdeshLang removes the whole toolchain with it. The ADI knowledge
+tree **is bundled** at `.agents/`, even when `-SkipAiModel` /
+`ADESH_SKIP_AI_MODEL=1` omits the GGUF model. The AI model Q4_0 quantization
+**is bundled** by default, so the legacy `adesh ai` model path works offline
+immediately after install; larger quantizations (Q8_0, F16) are opt-in via
+`adesh ai setup`. Multi-provider ADI is configured separately with
+`adesh ai setup --provider ...`.
 
 ---
 
@@ -106,7 +111,7 @@ What it does, in order:
    **`-p adesh-runtime`** (the native runtime static library that must exist to
    be staged), the monitor CLIs/TUI, and `als` / `adesh-editor` if their crates
    are present
-2. Stages `dist\windows-x86_64\{bin,lib,include,std,config,licenses,ai}\`.
+2. Stages `dist\windows-x86_64\{bin,lib,include,std,config,licenses,ai,.agents}\`.
    Library staging needs the `-Path "$dir\*"` wildcard form of `Get-ChildItem` —
    `-Include` on a plain directory path matches nothing, and the distribution
    then ships no library payload at all. The runtime archive is additionally

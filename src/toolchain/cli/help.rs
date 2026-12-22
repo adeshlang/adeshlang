@@ -318,7 +318,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "ai",
         aliases: &[],
-        summary: "AI assistant (explain, fix, generate, chat)",
+        summary: "Optional Adesh Intelligence and bundled AI assistant",
         group: Group::Observe,
     },
     // Legacy
@@ -1601,6 +1601,9 @@ fn ai_help() -> String {
 
 Adesh Intelligence (ADI) is optional. Ordinary compilation never requires
 an API key, network access, or AI configuration.
+
+Installers bundle the official knowledge tree at <ADESH_HOME>/.agents.
+`adesh ai knowledge index` reads that tree together with project notes.
 
 ADI COMMANDS:
     setup                 Configure a provider (`--provider`, `--model`, `--base-url`)

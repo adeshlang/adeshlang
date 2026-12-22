@@ -295,6 +295,20 @@ else
     cp "$root/ai/deploy/openrouter/config.json" "$stage/ai/deploy/openrouter/config.json"
 fi
 
+# ---------------------------------------------------------------------------
+# ADI knowledge: bundle the official `.agents/` tree so installed toolchains
+# can ground `adesh ai` without a source checkout. This is independent of the
+# optional GGUF model payload.
+# ---------------------------------------------------------------------------
+if [[ ! -f "$root/.agents/AGENTS.md" ]]; then
+  echo "error: .agents/AGENTS.md is missing; ADI knowledge cannot be bundled." >&2
+  exit 1
+fi
+rm -rf "$stage/.agents"
+mkdir -p "$stage/.agents"
+cp -a "$root/.agents/." "$stage/.agents/"
+echo "Bundled ADI knowledge tree (.agents/)."
+
 # Enforce standard directory, binary, and file permissions
 find "$stage" -type d -exec chmod 0755 {} +
 find "$stage" -type f -exec chmod 0644 {} +

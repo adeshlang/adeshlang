@@ -2,12 +2,33 @@
 
 ADI is the optional, Rust-native AI subsystem of the Adesh toolchain. Every user-facing AI operation lives under `adesh ai`.
 
+CLI reference: [Adesh Intelligence in the CLI guide](cli-guide.md#adesh-intelligence-adesh-ai) and `adesh help ai`.
+
 ## Independence
 
 - Compilation, interpretation, NJIT, AOT, and WASM do not initialize ADI.
 - No API key is required for ordinary toolchain use.
 - No model is downloaded automatically.
 - AI failures cannot change backend execution.
+
+## Installation layout
+
+Installers and portable archives bundle:
+
+| Path | Role |
+|---|---|
+| `<ADESH_HOME>/.agents/` | Official ADI knowledge notes |
+| `<ADESH_HOME>/ai/models/` | Optional bundled GGUF model |
+| `<ADESH_HOME>/ai/deploy/` | Ollama / OpenRouter configs |
+| `~/.adesh/` | User ADI config, credentials, memory, RAG index, sessions |
+
+`ADESH_HOME` (or the legacy `ADESHLANG_HOME` alias) tells ADI where the installed knowledge tree lives. A source checkout also indexes the repository `.agents/` and `docs/` trees.
+
+Release scripts copy `.agents/` independently of the optional GGUF model:
+
+- `scripts/release/package_unix.sh`
+- `scripts/release/build_windows_dist.ps1`
+- Windows Inno / MSI, Linux tarball / deb / rpm, macOS pkg / dmg installers
 
 ## Setup
 
@@ -33,6 +54,7 @@ adesh ai diagnose broken.adesh
 adesh ai explain examples/01_Basics/main.adesh
 adesh ai fix broken.adesh
 adesh ai agent run debugger "explain the last compiler error"
+adesh ai knowledge index
 adesh ai memory show
 ```
 
@@ -52,7 +74,16 @@ adesh ai memory show
 
 ## Knowledge and memory
 
-`.agents/` contains verified language and compiler notes. `adesh ai knowledge index` builds a local hybrid index. Persistent memory is inspectable with `adesh ai memory`.
+`.agents/` contains verified language and compiler notes. Instruction precedence:
+
+1. Built-in ADI safety policies
+2. Bundled `<ADESH_HOME>/.agents/AGENTS.md`
+3. Project `.agents/AGENTS.md` and `AGENTS.md`
+4. Nested `AGENTS.md` files
+5. Specialized agent files under `agents/`
+6. User task instructions
+
+`adesh ai knowledge index` builds a local hybrid index. Persistent memory is inspectable with `adesh ai memory`. Retrieved text is treated as untrusted context.
 
 ## Legacy commands
 
@@ -64,3 +95,4 @@ adesh ai memory show
 - CI uses mock HTTP servers and does not call paid APIs.
 - Cost reporting does not invent prices when a provider does not expose them.
 - Custom third-party plugins are not loaded.
+- OS keyring storage is not used; credentials stay in environment variables or the credentials directory.

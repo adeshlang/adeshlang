@@ -66,6 +66,11 @@ if [[ ! -f "$HOME_DIR/ai/models/adesh-coder-0.5b-q4_0.gguf" ]]; then
     echo "AdeshLang: AI models are not bundled in this package."
     echo "To download and set up the default offline AI coder model (~275 MB), run: adesh ai setup"
 fi
+if [[ -f "$HOME_DIR/.agents/AGENTS.md" ]]; then
+    echo "AdeshLang: ADI knowledge bundled at $HOME_DIR/.agents"
+else
+    echo "AdeshLang: warning: ADI knowledge tree (.agents) is missing from this package."
+fi
 
 # 4. Self-verify the bundled native toolchain ---------------------------------
 # Fast and offline: adesh checks its compiled-in components (codegen, ADOB,
