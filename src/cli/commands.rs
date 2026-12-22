@@ -188,14 +188,40 @@ fn resolve_python_binary() -> Option<PathBuf> {
     None
 }
 
-/// Execute Adesh AI commands (`adesh ai info|status|setup|train|evaluate|generate|explain|fix|chat`)
+/// Execute Adesh AI commands. ADI (`adesh ai providers|models|...`) is handled
+/// by the Rust intelligence subsystem. Legacy GGUF/Python commands remain
+/// available when ADI is not configured.
 pub fn execute_ai_command(args: &[String]) {
     let native_engine = crate::cli::native_engine::NativeAIEngine::new();
+    let configured = crate::cli::adi::adi_configured();
+
+    let setup_for_adi = args.first().map(|s| s.as_str()) == Some("setup")
+        && args.iter().any(|a| {
+            a == "--provider" || a == "--base-url" || a == "--api-key-env" || a == "--type"
+        });
+
+    if adesh_ai::is_adi_command(args)
+        || setup_for_adi
+        || adesh_ai::should_use_adi_for_legacy(args, configured)
+        || (args.is_empty() && configured)
+    {
+        if args.first().map(|s| s.as_str()) == Some("status") {
+            println!("{}", native_engine.get_status_report());
+            println!();
+        }
+        let code = crate::cli::adi::execute_adi_command(args);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
+    }
 
     // Check if status is requested
     if args.first().map(|s| s.as_str()) == Some("status") && args.len() == 1 {
         let report = native_engine.get_status_report();
         println!("{}", report);
+        println!("\nADI is not configured. Run `adesh ai setup --provider ollama --model <name>`");
+        println!("or `adesh help ai` for the intelligence subsystem.");
         return;
     }
 

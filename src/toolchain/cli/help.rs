@@ -1599,29 +1599,48 @@ fn ai_help() -> String {
     let body = r#"USAGE:
     adesh ai <SUBCOMMAND> [ARGS]
 
-SUBCOMMANDS:
-    status                Show the native AI engine status report
-    setup, download       Install/download AI model files
-    update                Update AI model files
-    train                 Train a model (requires Python 3)
-    evaluate              Evaluate a model (requires Python 3)
-    generate <prompt>     Generate Adesh code from a prompt
-    explain <code>        Explain code
-    fix <code>            Suggest fixes
+Adesh Intelligence (ADI) is optional. Ordinary compilation never requires
+an API key, network access, or AI configuration.
+
+ADI COMMANDS:
+    setup                 Configure a provider (`--provider`, `--model`, `--base-url`)
+    status                Show native engine and ADI status
+    providers             List, add, remove, or test providers
+    models                List, discover, add, or remove models
+    use / use-model       Switch provider or model alias
+    current               Show the active provider, model, and mode
+    mode                  Show or set auto|fast|balanced|reasoning|coding|local|offline
     chat                  Interactive assistant
+    generate <prompt>     Generate Adesh code
+    explain <file>        Explain source using compiler-grounded context
+    diagnose <file>       Run the real compiler and print structured diagnostics
+    fix <file>            Propose a compiler-checked patch (`--apply --yes` to write)
+    review / optimize / refactor / document
+    knowledge             index|update|search|verify|status
+    rag                   index|search|status|rebuild
+    memory                show|search|inspect|edit|delete|rebuild|stats
+    agent                 list|inspect|run|validate
+    project               analyze|understand|map|plan
+    permissions           show|set
+    security scan         Deterministic source scan plus compiler diagnostics
+    audit / stats / usage / cost
+    sessions              list|show|resume|delete
+    workflow              list|inspect|run
 
-Without a subcommand, the AI inference entry point runs.
+LEGACY MODEL COMMANDS:
+    download, update      Bundled GGUF model files
+    train, evaluate       Require Python 3
 
-PYTHON REQUIREMENTS:
-    Training and evaluation require a functional Python 3 installation
-    (ADESH_PYTHON or PYTHON, a local/ADESH_HOME .venv, the py launcher, or
-    python on PATH). Generation falls back to the native in-process engine.
+Local mode never falls back to a cloud provider. Offline mode makes no
+network requests. Mutating filesystem operations require --yes.
 
 EXAMPLES:
-    adesh ai status
-    adesh ai generate "sort a list of integers"
-    adesh ai explain program.adesh
-    adesh ai setup"#;
+    adesh ai setup --provider ollama --base-url http://localhost:11434 --model llama3
+    adesh ai setup --provider openai --api-key-env OPENAI_API_KEY --model gpt-4.1
+    adesh ai mode coding
+    adesh ai diagnose broken.adesh
+    adesh ai generate "write a function that adds two integers"
+    adesh ai memory show"#;
     page("ai", "AI assistant", body)
 }
 
