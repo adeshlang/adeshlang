@@ -44,3 +44,7 @@ calls; it does not provide the previously listed direct OS mappings for every
 feature. For example, the native literal-output path uses Win32 calls on
 Windows and POSIX `write` on non-Windows targets. Do not infer implemented
 thread, timer, network, dynamic-library, or WASI support from this table.
+
+## Runtime ABI v2 development
+
+The runtime provides a partial v2 contract and handle table. Existing engines continue using legacy paths. See [implementation status](docs/runtime-abi-v2/IMPLEMENTATION_STATUS.md) for verification and pending work.

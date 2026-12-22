@@ -1162,6 +1162,23 @@ impl RiscVBackend {
                             ));
                         }
                     }
+                    MachineInstruction::UMulHigh { dst, src } => {
+                        let (d, s) = (get_gpr(dst), get_gpr(src));
+                        if let (Some(d_reg), Some(s_reg)) = (d, s) {
+                            // mulhu rd, rd, rs2
+                            let ins = 0x02003033u32
+                                | ((s_reg as u32) << 20)
+                                | ((d_reg as u32) << 15)
+                                | ((d_reg as u32) << 7);
+                            code.extend_from_slice(&ins.to_le_bytes());
+                        } else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "umulh needs two general-purpose register operands",
+                            ));
+                        }
+                    }
                     MachineInstruction::Mod { dst, src } => {
                         let (d, s) = (get_gpr(dst), get_gpr(src));
                         if let (Some(d_reg), Some(s_reg)) = (d, s) {
@@ -1780,6 +1797,15 @@ impl RiscVBackend {
                     }
                     MachineInstruction::VectorMul { dst, src, .. } => {
                         self.vector_arith(func, inst, dst, src, 0x92002057u32, &mut code)?;
+                    }
+                    MachineInstruction::VectorAnd { dst, src, .. } => {
+                        self.vector_arith(func, inst, dst, src, 0x26000057u32, &mut code)?;
+                    }
+                    MachineInstruction::VectorOr { dst, src, .. } => {
+                        self.vector_arith(func, inst, dst, src, 0x2A000057u32, &mut code)?;
+                    }
+                    MachineInstruction::VectorXor { dst, src, .. } => {
+                        self.vector_arith(func, inst, dst, src, 0x2E000057u32, &mut code)?;
                     }
                     MachineInstruction::VectorMin { dst, src, .. } => {
                         self.vector_arith(func, inst, dst, src, 0x12000057u32, &mut code)?;

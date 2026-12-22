@@ -6,6 +6,45 @@
 
 use super::RuntimeValue;
 
+fn numeric_cmp(
+    args: &[RuntimeValue],
+    int_cmp: fn(i64, i64) -> bool,
+    float_cmp: fn(f64, f64) -> bool,
+    str_cmp: fn(&str, &str) -> bool,
+) -> RuntimeValue {
+    if args.len() < 2 {
+        return RuntimeValue::Bool(false);
+    }
+    let res = match (&args[0], &args[1]) {
+        (RuntimeValue::String(a), RuntimeValue::String(b)) => str_cmp(a, b),
+        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => int_cmp(*a, *b),
+        _ => match (args[0].as_float(), args[1].as_float()) {
+            (Some(a), Some(b)) => float_cmp(a, b),
+            _ => match (args[0].as_int(), args[1].as_int()) {
+                (Some(a), Some(b)) => int_cmp(a, b),
+                _ => false,
+            },
+        },
+    };
+    RuntimeValue::Bool(res)
+}
+
+pub(crate) fn runtime_lt(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_cmp(args, |a, b| a < b, |a, b| a < b, |a, b| a < b)
+}
+
+pub(crate) fn runtime_le(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_cmp(args, |a, b| a <= b, |a, b| a <= b, |a, b| a <= b)
+}
+
+pub(crate) fn runtime_gt(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_cmp(args, |a, b| a > b, |a, b| a > b, |a, b| a > b)
+}
+
+pub(crate) fn runtime_ge(args: &[RuntimeValue]) -> RuntimeValue {
+    numeric_cmp(args, |a, b| a >= b, |a, b| a >= b, |a, b| a >= b)
+}
+
 /// Loose equality operator (==).
 ///
 /// Compares two values with type coercion where reasonable.
@@ -14,21 +53,7 @@ pub(crate) fn runtime_eq(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(false);
     }
-    // Loose equality: coerces types where reasonable
-    let result = match (&args[0], &args[1]) {
-        (RuntimeValue::Bool(a), RuntimeValue::Bool(b)) => *a == *b,
-        (RuntimeValue::String(a), RuntimeValue::String(b)) => a == b,
-        (RuntimeValue::Null, RuntimeValue::Null) => true,
-        (RuntimeValue::BigInt(a), RuntimeValue::BigInt(b)) => a == b,
-        _ => {
-            // For numeric types, try to compare as floats for maximum compatibility
-            if let (Some(a), Some(b)) = (args[0].as_float(), args[1].as_float()) {
-                a == b
-            } else {
-                false // Different types that can't be coerced = not equal
-            }
-        }
-    };
+    let result = runtime_values_equal(&args[0], &args[1]);
     RuntimeValue::Bool(result)
 }
 
@@ -39,21 +64,7 @@ pub(crate) fn runtime_ne(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(true);
     }
-    // Loose inequality: coerces types where reasonable
-    let result = match (&args[0], &args[1]) {
-        (RuntimeValue::Bool(a), RuntimeValue::Bool(b)) => *a != *b,
-        (RuntimeValue::String(a), RuntimeValue::String(b)) => a != b,
-        (RuntimeValue::Null, RuntimeValue::Null) => false,
-        (RuntimeValue::BigInt(a), RuntimeValue::BigInt(b)) => a != b,
-        _ => {
-            // For numeric types, try to compare as floats for maximum compatibility
-            if let (Some(a), Some(b)) = (args[0].as_float(), args[1].as_float()) {
-                a != b
-            } else {
-                true // Different types that can't be coerced = not equal
-            }
-        }
-    };
+    let result = !runtime_values_equal(&args[0], &args[1]);
     RuntimeValue::Bool(result)
 }
 
@@ -64,15 +75,7 @@ pub(crate) fn runtime_strict_eq(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(false);
     }
-    // Strict equality: both type and value must match
-    let result = match (&args[0], &args[1]) {
-        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => a == b,
-        (RuntimeValue::Float(a), RuntimeValue::Float(b)) => a == b,
-        (RuntimeValue::Bool(a), RuntimeValue::Bool(b)) => a == b,
-        (RuntimeValue::String(a), RuntimeValue::String(b)) => a == b,
-        (RuntimeValue::Null, RuntimeValue::Null) => true,
-        _ => false, // Different types = not strictly equal
-    };
+    let result = runtime_values_strict_equal(&args[0], &args[1]);
     RuntimeValue::Bool(result)
 }
 
@@ -83,15 +86,7 @@ pub(crate) fn runtime_strict_ne(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(true);
     }
-    // Strict inequality: type or value differs
-    let result = match (&args[0], &args[1]) {
-        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => a != b,
-        (RuntimeValue::Float(a), RuntimeValue::Float(b)) => a != b,
-        (RuntimeValue::Bool(a), RuntimeValue::Bool(b)) => a != b,
-        (RuntimeValue::String(a), RuntimeValue::String(b)) => a != b,
-        (RuntimeValue::Null, RuntimeValue::Null) => false,
-        _ => true, // Different types = strictly not equal
-    };
+    let result = !runtime_values_strict_equal(&args[0], &args[1]);
     RuntimeValue::Bool(result)
 }
 
@@ -164,12 +159,33 @@ pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
         (RuntimeValue::Bool(x), RuntimeValue::Bool(y)) => x == y,
         (RuntimeValue::String(x), RuntimeValue::String(y)) => x == y,
         (RuntimeValue::Null, RuntimeValue::Null) => true,
+        (RuntimeValue::Char(x), RuntimeValue::Char(y)) => x == y,
+        (RuntimeValue::BigInt(x), RuntimeValue::BigInt(y)) => x == y,
+        (RuntimeValue::Array(x), RuntimeValue::Array(y))
+        | (RuntimeValue::Tuple(x), RuntimeValue::Tuple(y))
+        | (RuntimeValue::RawArray(_, x), RuntimeValue::RawArray(_, y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| runtime_values_equal(a, b))
+        }
+        (RuntimeValue::DynArray { data: x, .. }, RuntimeValue::DynArray { data: y, .. }) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| runtime_values_equal(a, b))
+        }
+        (RuntimeValue::Object(x), RuntimeValue::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|b| runtime_values_equal(v, b)))
+        }
+        (RuntimeValue::Set(x), RuntimeValue::Set(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|a| y.iter().any(|b| runtime_values_equal(a, b)))
+        }
         _ => false,
     }
 }
 
 fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
     Some(match v {
+        RuntimeValue::Bool(b) => u8::from(*b) as f64,
         RuntimeValue::Int(n) | RuntimeValue::I64(n) => *n as f64,
         RuntimeValue::Float(n) | RuntimeValue::F64(n) => *n,
         RuntimeValue::F32(n) => *n as f64,
@@ -183,6 +199,85 @@ fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
         RuntimeValue::U64(n) => *n as f64,
         RuntimeValue::U128(n) => *n as f64,
         _ => return None,
+    })
+}
+
+pub(crate) fn is_identity_value(v: &RuntimeValue) -> bool {
+    matches!(
+        v,
+        RuntimeValue::Array(_)
+            | RuntimeValue::DynArray { .. }
+            | RuntimeValue::RawArray(_, _)
+            | RuntimeValue::Tuple(_)
+            | RuntimeValue::Set(_)
+            | RuntimeValue::Object(_)
+            | RuntimeValue::Function(_)
+    )
+}
+
+pub(crate) fn runtime_values_strict_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
+    fn inferred(value: &RuntimeValue) -> Option<RuntimeValue> {
+        match value {
+            RuntimeValue::Int(n) => Some(if *n >= 0 {
+                if *n <= u8::MAX as i64 {
+                    RuntimeValue::U8(*n as u8)
+                } else if *n <= u16::MAX as i64 {
+                    RuntimeValue::U16(*n as u16)
+                } else if *n <= u32::MAX as i64 {
+                    RuntimeValue::U32(*n as u32)
+                } else {
+                    RuntimeValue::U64(*n as u64)
+                }
+            } else if *n >= i8::MIN as i64 {
+                RuntimeValue::I8(*n as i8)
+            } else if *n >= i16::MIN as i64 {
+                RuntimeValue::I16(*n as i16)
+            } else if *n >= i32::MIN as i64 {
+                RuntimeValue::I32(*n as i32)
+            } else {
+                RuntimeValue::I64(*n)
+            }),
+            RuntimeValue::Float(n) => Some(RuntimeValue::F64(*n)),
+            _ => None,
+        }
+    }
+    // Int uses full-width registers for arithmetic but exposes an inferred type.
+    let inferred_a = inferred(a);
+    let inferred_b = inferred(b);
+    let a = inferred_a.as_ref().unwrap_or(a);
+    let b = inferred_b.as_ref().unwrap_or(b);
+    // Containers require their original handle identity, not cloned payloads.
+    if is_identity_value(a) || is_identity_value(b) {
+        return std::ptr::eq(a, b);
+    }
+    std::mem::discriminant(a) == std::mem::discriminant(b) && a == b
+}
+
+thread_local! {
+    static EXTEND_INTERFACES: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub(crate) fn runtime_register_interface(args: &[RuntimeValue]) -> RuntimeValue {
+    if args.len() >= 2 {
+        if let (RuntimeValue::String(target), RuntimeValue::String(iface)) = (&args[0], &args[1]) {
+            EXTEND_INTERFACES.with(|map| {
+                let mut m = map.borrow_mut();
+                let entry = m.entry(target.clone()).or_default();
+                if !entry.contains(iface) {
+                    entry.push(iface.clone());
+                }
+            });
+        }
+    }
+    RuntimeValue::Null
+}
+
+fn implements_interface(type_name: &str, iface_name: &str) -> bool {
+    EXTEND_INTERFACES.with(|map| {
+        map.borrow()
+            .get(type_name)
+            .map_or(false, |list| list.iter().any(|i| i == iface_name))
     })
 }
 
@@ -204,7 +299,12 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
     // For class instances (Object with __class__), compare the constructor
     // object or function. A string on the right is not a class constructor.
     if let RuntimeValue::Object(obj) = instance {
-        if let Some(class_value) = obj.get("__class__").or_else(|| obj.get("__class")) {
+        if let Some(class_value) = obj
+            .get("__class__")
+            .or_else(|| obj.get("__class"))
+            .or_else(|| obj.get("__struct"))
+            .or_else(|| obj.get("__enum"))
+        {
             let class_name = match class_value {
                 RuntimeValue::String(name) => Some(name.as_str()),
                 RuntimeValue::Object(class_obj) => class_obj.get("name").and_then(|value| {
@@ -219,18 +319,26 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
             if let Some(class_name) = class_name {
                 if let RuntimeValue::Object(type_obj) = type_check {
                     if let Some(RuntimeValue::String(type_name)) = type_obj.get("name") {
-                        return RuntimeValue::Bool(class_name == type_name);
+                        return RuntimeValue::Bool(
+                            class_name == type_name || implements_interface(class_name, type_name),
+                        );
                     }
                 }
                 if let RuntimeValue::Function(func_info) = type_check {
                     if func_info.name == "Error" && class_name == "UserError" {
                         return RuntimeValue::Bool(true);
                     }
-                    return RuntimeValue::Bool(func_info.name == class_name);
+                    return RuntimeValue::Bool(
+                        func_info.name == class_name
+                            || implements_interface(class_name, &func_info.name),
+                    );
                 }
                 // Matches the interpreter: `obj instanceof "ClassName"` compares by name.
                 if let RuntimeValue::String(type_name) = type_check {
-                    return RuntimeValue::Bool(class_name == type_name.as_str());
+                    return RuntimeValue::Bool(
+                        class_name == type_name.as_str()
+                            || implements_interface(class_name, type_name.as_str()),
+                    );
                 }
             }
         }

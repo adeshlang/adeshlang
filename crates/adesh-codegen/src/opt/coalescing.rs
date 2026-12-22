@@ -101,6 +101,21 @@ impl MoveCoalescingPass {
                 | MachineInstruction::SetCc { .. }
                 | MachineInstruction::Push { .. }
                 | MachineInstruction::Pop { .. }
+                | MachineInstruction::VectorAdd { .. }
+                | MachineInstruction::VectorSub { .. }
+                | MachineInstruction::VectorMul { .. }
+                | MachineInstruction::VectorDiv { .. }
+                | MachineInstruction::VectorAnd { .. }
+                | MachineInstruction::VectorOr { .. }
+                | MachineInstruction::VectorXor { .. }
+                | MachineInstruction::VectorLoad { .. }
+                | MachineInstruction::VectorStore { .. }
+                | MachineInstruction::VectorBroadcast { .. }
+                | MachineInstruction::VectorReduceAdd { .. }
+                | MachineInstruction::AtomicLoad { .. }
+                | MachineInstruction::AtomicStore { .. }
+                | MachineInstruction::AtomicFetchAdd { .. }
+                | MachineInstruction::AtomicExchange { .. }
         )
     }
 
@@ -187,16 +202,43 @@ impl MachinePass for MoveCoalescingPass {
                 }
 
                 // Rewrite virtual registers in operands
-                let rewrite_op = |op: &mut MachineOperand| {
-                    if let MachineOperand::Register(MachineRegister::Virtual(v)) = op
-                        && let Some(&merged) = merge_map.get(v)
-                    {
-                        *v = merged;
+                let rewrite_op = |op: &mut MachineOperand| match op {
+                    MachineOperand::Register(MachineRegister::Virtual(v)) => {
+                        if let Some(&merged) = merge_map.get(v) {
+                            *v = merged;
+                        }
                     }
+                    MachineOperand::Memory { base, index, .. } => {
+                        if let MachineRegister::Virtual(v) = base
+                            && let Some(&merged) = merge_map.get(v)
+                        {
+                            *base = MachineRegister::Virtual(merged);
+                        }
+                        if let Some((index_reg, _)) = index
+                            && let MachineRegister::Virtual(v) = index_reg
+                            && let Some(&merged) = merge_map.get(v)
+                        {
+                            *index_reg = MachineRegister::Virtual(merged);
+                        }
+                    }
+                    _ => {}
                 };
 
                 match inst {
                     MachineInstruction::Move { dst, src } => {
+                        rewrite_op(dst);
+                        rewrite_op(src);
+                    }
+                    MachineInstruction::Load { dst, src, .. }
+                    | MachineInstruction::Store { dst, src, .. }
+                    | MachineInstruction::VectorLoad { dst, src, .. }
+                    | MachineInstruction::VectorStore { dst, src, .. }
+                    | MachineInstruction::VectorBroadcast { dst, src, .. }
+                    | MachineInstruction::VectorReduceAdd { dst, src, .. }
+                    | MachineInstruction::AtomicLoad { dst, src, .. }
+                    | MachineInstruction::AtomicStore { dst, src, .. }
+                    | MachineInstruction::AtomicFetchAdd { dst, src, .. }
+                    | MachineInstruction::AtomicExchange { dst, src, .. } => {
                         rewrite_op(dst);
                         rewrite_op(src);
                     }
@@ -219,6 +261,28 @@ impl MachinePass for MoveCoalescingPass {
                     | MachineInstruction::FDiv { dst, src, .. } => {
                         rewrite_op(dst);
                         rewrite_op(src);
+                    }
+                    MachineInstruction::VectorAdd { dst, src, .. }
+                    | MachineInstruction::VectorSub { dst, src, .. }
+                    | MachineInstruction::VectorMul { dst, src, .. }
+                    | MachineInstruction::VectorDiv { dst, src, .. }
+                    | MachineInstruction::VectorAnd { dst, src, .. }
+                    | MachineInstruction::VectorOr { dst, src, .. }
+                    | MachineInstruction::VectorXor { dst, src, .. }
+                    | MachineInstruction::VectorShuffle { dst, src, .. }
+                    | MachineInstruction::VectorMin { dst, src, .. }
+                    | MachineInstruction::VectorMax { dst, src, .. }
+                    | MachineInstruction::VectorCmp { dst, src, .. }
+                    | MachineInstruction::VectorBlend { dst, src, .. }
+                    | MachineInstruction::VectorShiftLeft { dst, src, .. }
+                    | MachineInstruction::VectorShiftRight { dst, src, .. } => {
+                        rewrite_op(dst);
+                        rewrite_op(src);
+                    }
+                    MachineInstruction::VectorSelect { dst, src, mask, .. } => {
+                        rewrite_op(dst);
+                        rewrite_op(src);
+                        rewrite_op(mask);
                     }
                     MachineInstruction::Compare { lhs, rhs }
                     | MachineInstruction::Test { lhs, rhs }

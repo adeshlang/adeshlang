@@ -653,3 +653,30 @@ pub fn end_region(name: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_alloc_uses_element_width_for_indexing() {
+        let ptr = alloc_typed(4, 2).expect("allocate two u16 elements");
+        assert_eq!(size_of(ptr), Some(4));
+        assert_eq!(elem_size_of_ptr(ptr).unwrap(), 2);
+        store_typed(ptr, 0, &513i16.to_le_bytes()).unwrap();
+        store_typed(ptr, 1, &1025i16.to_le_bytes()).unwrap();
+        assert_eq!(load_typed(ptr, 0).unwrap(), 513i16.to_le_bytes());
+        assert_eq!(load_typed(ptr, 1).unwrap(), 1025i16.to_le_bytes());
+        assert!(load_typed(ptr, 2).is_err());
+        free(ptr).unwrap();
+    }
+
+    #[test]
+    fn untyped_alloc_remains_byte_width() {
+        let ptr = alloc(2).expect("allocate two bytes");
+        assert_eq!(elem_size_of_ptr(ptr).unwrap(), 1);
+        store_u8(ptr, 0, 255).unwrap();
+        assert_eq!(load_u8(ptr, 0).unwrap(), 255);
+        free(ptr).unwrap();
+    }
+}

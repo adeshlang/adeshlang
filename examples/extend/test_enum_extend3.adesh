@@ -16,5 +16,5 @@ extend DirectionTest on Direction {
 
 let d = Direction.North();
 print("tag:", d.tag);
-let result = OK(d.opposite());
+let result = d.opposite();
 print("result:", result);

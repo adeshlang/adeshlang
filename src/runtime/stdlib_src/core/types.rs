@@ -69,7 +69,11 @@ fn builtin_type(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
         Value::BigInt(_) => "bigint",
         Value::Char(_) => "char",
         Value::Str(_) => "string",
-        Value::Array(_) => "array",
+        Value::Array(values) => {
+            return Ok(Value::Str(
+                crate::parsing::ast::DynamicArray::inferred_type_name(values),
+            ));
+        }
         Value::RawArray(elem_type, _) => return Ok(Value::Str(format!("[{};raw]", elem_type))),
         Value::DynArray(da) => return Ok(Value::Str(format!("[{}]", da.concrete_type))),
         Value::Tuple(_) => "tuple",

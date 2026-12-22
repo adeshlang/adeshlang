@@ -422,6 +422,11 @@ pub enum MachineInstruction {
         dst: MachineOperand,
         src: MachineOperand,
     },
+    /// Unsigned 64x64 -> 128 high-half multiply: `dst = ((dst as u128 * src as u128) >> 64) as u64`.
+    UMulHigh {
+        dst: MachineOperand,
+        src: MachineOperand,
+    },
     Div {
         dst: MachineOperand,
         src: MachineOperand,
@@ -482,6 +487,12 @@ pub enum MachineInstruction {
     },
     SetCc {
         dst: MachineOperand,
+        cc: ConditionCode,
+    },
+    /// Conditional register move: `if cc { dst = src }`.
+    CMov {
+        dst: MachineOperand,
+        src: MachineOperand,
         cc: ConditionCode,
     },
     Branch {
@@ -637,6 +648,13 @@ pub enum MachineInstruction {
         mask: u8,
         vec_type: crate::opt::VectorType,
     },
+    /// Lane-wise register-mask select: `dst = mask ? dst : src`.
+    VectorSelect {
+        dst: MachineOperand,
+        src: MachineOperand,
+        mask: MachineOperand,
+        vec_type: crate::opt::VectorType,
+    },
     VectorShiftLeft {
         dst: MachineOperand,
         src: MachineOperand,
@@ -704,6 +722,7 @@ impl MachineInstruction {
             | MachineInstruction::Shr { dst, .. }
             | MachineInstruction::Sar { dst, .. }
             | MachineInstruction::SetCc { dst, .. }
+            | MachineInstruction::CMov { dst, .. }
             | MachineInstruction::Pop { dst }
             | MachineInstruction::FAdd { dst, .. }
             | MachineInstruction::FSub { dst, .. }
@@ -728,6 +747,7 @@ impl MachineInstruction {
             | MachineInstruction::VectorMax { dst, .. }
             | MachineInstruction::VectorCmp { dst, .. }
             | MachineInstruction::VectorBlend { dst, .. }
+            | MachineInstruction::VectorSelect { dst, .. }
             | MachineInstruction::VectorShiftLeft { dst, .. }
             | MachineInstruction::VectorShiftRight { dst, .. }
             | MachineInstruction::AtomicLoad { dst, .. }
@@ -751,7 +771,8 @@ impl MachineInstruction {
             MachineInstruction::Div { dst, src: _ }
             | MachineInstruction::UDiv { dst, src: _ }
             | MachineInstruction::Mod { dst, src: _ }
-            | MachineInstruction::UMod { dst, src: _ } => {
+            | MachineInstruction::UMod { dst, src: _ }
+            | MachineInstruction::UMulHigh { dst, src: _ } => {
                 if let Some(r) = dst.register_def() {
                     defs.push(r);
                 }
@@ -817,6 +838,8 @@ impl MachineInstruction {
             | MachineInstruction::Sub { dst, src }
             | MachineInstruction::SubWithBorrow { dst, src }
             | MachineInstruction::Mul { dst, src }
+            | MachineInstruction::UMulHigh { dst, src }
+            | MachineInstruction::CMov { dst, src, .. }
             | MachineInstruction::Div { dst, src }
             | MachineInstruction::UDiv { dst, src }
             | MachineInstruction::Mod { dst, src }
@@ -849,6 +872,11 @@ impl MachineInstruction {
             | MachineInstruction::AtomicExchange { dst, src, .. } => {
                 add_op(dst);
                 add_op(src);
+            }
+            MachineInstruction::VectorSelect { dst, src, mask, .. } => {
+                add_op(dst);
+                add_op(src);
+                add_op(mask);
             }
             MachineInstruction::AtomicCompareExchange {
                 dst,
@@ -954,8 +982,16 @@ pub struct MachineFunction {
     pub vreg_count: u32,
     pub vreg_classes: std::collections::HashMap<VirtualRegister, RegisterClass>,
     pub vreg_widths: std::collections::HashMap<VirtualRegister, u8>,
+    /// Optional first-class vector type metadata for virtual registers.
+    /// Scalar lowering may omit this metadata; vector-producing lowering must
+    /// use it so legality checks can distinguish a 128-bit value from a scalar
+    /// floating-point value in the same register class.
+    pub vreg_vector_types: std::collections::HashMap<VirtualRegister, crate::opt::VectorType>,
     /// Landing-pad block label -> EH kind (`Catch` or `Cleanup`).
     pub eh_landing_pads: std::collections::HashMap<String, MachineEhKind>,
+    /// Virtual registers proven to hold exclusive/non-aliasing base pointers
+    /// (e.g. from fresh local allocations or Adesh exclusive `&mut` borrows).
+    pub noalias_vregs: std::collections::BTreeSet<VirtualRegister>,
 }
 
 impl MachineFunction {
@@ -969,7 +1005,9 @@ impl MachineFunction {
             vreg_count: 0,
             vreg_classes: std::collections::HashMap::new(),
             vreg_widths: std::collections::HashMap::new(),
+            vreg_vector_types: std::collections::HashMap::new(),
             eh_landing_pads: std::collections::HashMap::new(),
+            noalias_vregs: std::collections::BTreeSet::new(),
         };
         func.blocks.push(MachineBlock::new(0, "entry"));
         func
@@ -986,6 +1024,11 @@ impl MachineFunction {
             .unwrap_or(default_bytes)
     }
 
+    /// Mark a virtual register as holding a non-aliasing base pointer.
+    pub fn mark_noalias(&mut self, vreg: VirtualRegister) {
+        self.noalias_vregs.insert(vreg);
+    }
+
     pub fn alloc_vreg(&mut self) -> VirtualRegister {
         self.alloc_vreg_with_class(RegisterClass::Gpr)
     }
@@ -994,6 +1037,31 @@ impl MachineFunction {
         let reg = self.alloc_vreg_with_class(RegisterClass::Float);
         self.vreg_widths.insert(reg, 8);
         reg
+    }
+
+    /// Allocate a vector virtual register and record its lane type and width.
+    pub fn alloc_vector_vreg(&mut self, vec_type: crate::opt::VectorType) -> VirtualRegister {
+        let reg = self.alloc_vreg_with_class(RegisterClass::Float);
+        let width = u8::try_from(vec_type.total_bytes())
+            .expect("Machine IR vector widths must fit in u8 metadata");
+        self.vreg_widths.insert(reg, width);
+        self.vreg_vector_types.insert(reg, vec_type);
+        reg
+    }
+
+    pub fn set_vreg_vector_type(
+        &mut self,
+        vreg: VirtualRegister,
+        vec_type: crate::opt::VectorType,
+    ) {
+        let width = u8::try_from(vec_type.total_bytes())
+            .expect("Machine IR vector widths must fit in u8 metadata");
+        self.vreg_widths.insert(vreg, width);
+        self.vreg_vector_types.insert(vreg, vec_type);
+    }
+
+    pub fn vreg_vector_type(&self, vreg: VirtualRegister) -> Option<crate::opt::VectorType> {
+        self.vreg_vector_types.get(&vreg).copied()
     }
 
     pub fn alloc_vreg_with_class(&mut self, class: RegisterClass) -> VirtualRegister {

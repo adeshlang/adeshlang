@@ -69,6 +69,8 @@ pub struct ScopedDrops {
     pub moved_fields: std::collections::HashMap<String, HashSet<String>>,
     /// Local → class/struct type name for typed residual field drops.
     pub local_types: std::collections::HashMap<String, String>,
+    /// First scope abandoned by a throw caught in this function.
+    pub try_scope_depths: Vec<usize>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -206,6 +208,7 @@ impl DropPlanner {
             drops_by_scope: vec![Vec::new()],
             moved_fields: std::collections::HashMap::new(),
             local_types: std::collections::HashMap::new(),
+            try_scope_depths: Vec::new(),
         };
         let mut loop_frames = Vec::new();
 
@@ -359,6 +362,7 @@ impl DropPlanner {
                 else_branch,
             } => {
                 self.visit_expr_moves(&loc, cond, scopes, plan);
+                let entry = scopes.clone();
                 scopes.drops_by_scope.push(Vec::new());
                 self.plan_stmt(
                     format!("{loc}.then"),
@@ -369,18 +373,34 @@ impl DropPlanner {
                 );
                 if let Some(locals) = scopes.drops_by_scope.pop() {
                     for v in locals.into_iter().rev() {
-                        self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
+                        self.push_local_drop(
+                            &v,
+                            &format!("{loc}.then.exit"),
+                            DropReason::ScopeExit,
+                            scopes,
+                            plan,
+                        );
                     }
                 }
+                // Each arm starts with the same ownership state. A return or
+                // throw in one arm must not consume the other arm's owners.
+                *scopes = entry.clone();
                 if let Some(else_b) = else_branch {
                     scopes.drops_by_scope.push(Vec::new());
                     self.plan_stmt(format!("{loc}.else"), else_b, scopes, loop_frames, plan);
                     if let Some(locals) = scopes.drops_by_scope.pop() {
                         for v in locals.into_iter().rev() {
-                            self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
+                            self.push_local_drop(
+                                &v,
+                                &format!("{loc}.else.exit"),
+                                DropReason::ScopeExit,
+                                scopes,
+                                plan,
+                            );
                         }
                     }
                 }
+                *scopes = entry;
             }
             HirStmt::While { cond, body } => {
                 self.visit_expr_moves(&loc, cond, scopes, plan);
@@ -428,6 +448,8 @@ impl DropPlanner {
                 ..
             } => {
                 // Handle try block
+                let entry = scopes.clone();
+                scopes.try_scope_depths.push(scopes.drops_by_scope.len());
                 scopes.drops_by_scope.push(Vec::new());
                 self.plan_stmt(format!("{loc}.try"), try_block, scopes, loop_frames, plan);
                 if let Some(locals) = scopes.drops_by_scope.pop() {
@@ -435,6 +457,7 @@ impl DropPlanner {
                         self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                     }
                 }
+                *scopes = entry.clone();
                 // Handle catch block
                 scopes.drops_by_scope.push(Vec::new());
                 self.plan_stmt(
@@ -449,6 +472,7 @@ impl DropPlanner {
                         self.push_local_drop(&v, &loc, DropReason::ScopeExit, scopes, plan);
                     }
                 }
+                *scopes = entry;
             }
             HirStmt::Region { body, .. } => {
                 scopes.drops_by_scope.push(Vec::new());
@@ -462,14 +486,22 @@ impl DropPlanner {
             HirStmt::Unsafe(inner) => {
                 self.plan_stmt(format!("{loc}.unsafe"), inner, scopes, loop_frames, plan);
             }
-            HirStmt::Return(_) => {
+            HirStmt::Return(expr) => {
+                if let Some(expr) = expr {
+                    self.visit_expr_moves(&loc, expr, scopes, plan);
+                }
                 self.emit_all_scope_drops(&loc, DropReason::Return, scopes, plan);
             }
             HirStmt::Throw(expr) => {
                 self.visit_expr_moves(&loc, expr, scopes, plan);
                 // Throw unwinds through open scopes; plan LIFO drops for every
                 // local that was successfully bound (partial-init prefix stays).
-                self.emit_all_scope_drops(&loc, DropReason::Throw, scopes, plan);
+                let first = scopes.try_scope_depths.last().copied().unwrap_or(0);
+                for scope_locals in scopes.drops_by_scope[first..].iter().rev() {
+                    for var in scope_locals.iter().rev() {
+                        self.push_local_drop(var, &loc, DropReason::Throw, scopes, plan);
+                    }
+                }
             }
             HirStmt::Break => {
                 self.emit_loop_local_drops(&loc, DropReason::Break, scopes, loop_frames, plan);
@@ -484,20 +516,18 @@ impl DropPlanner {
         }
     }
 
-    /// Drain every open scope in LIFO order (function-wide exits: return/throw).
+    /// Record cleanup on this exit edge without consuming other paths' state.
     fn emit_all_scope_drops(
         &self,
         loc: &str,
         reason: DropReason,
-        scopes: &mut ScopedDrops,
+        scopes: &ScopedDrops,
         plan: &mut DropPlan,
     ) {
-        let mut drained: Vec<String> = Vec::new();
-        for scope_locals in scopes.drops_by_scope.iter_mut().rev() {
-            drained.extend(std::mem::take(scope_locals).into_iter().rev());
-        }
-        for v in drained {
-            self.push_local_drop(&v, loc, reason, scopes, plan);
+        for scope_locals in scopes.drops_by_scope.iter().rev() {
+            for v in scope_locals.iter().rev() {
+                self.push_local_drop(v, loc, reason, scopes, plan);
+            }
         }
     }
 
@@ -541,6 +571,7 @@ impl DropPlanner {
                     drops_by_scope: vec![Vec::new()],
                     moved_fields: std::collections::HashMap::new(),
                     local_types: std::collections::HashMap::new(),
+                    try_scope_depths: Vec::new(),
                 };
                 let mut nested_loops = Vec::new();
                 let mut body_plan = DropPlan::default();
@@ -597,70 +628,97 @@ impl DropPlanner {
             }
             _ => {
                 // Fall through to general expression visitation
-                self.visit_expr_generic(expr, scopes);
+                self.visit_expr_generic(loc, expr, scopes, plan);
             }
         }
     }
 
     /// General expression visitation for nested structure traversal
-    fn visit_expr_generic(&self, expr: &HirExpr, scopes: &mut ScopedDrops) {
+    fn visit_expr_generic(
+        &self,
+        loc: &str,
+        expr: &HirExpr,
+        scopes: &mut ScopedDrops,
+        plan: &mut DropPlan,
+    ) {
         match expr {
             HirExpr::BinaryOp(l, _, r) => {
-                self.visit_expr_generic(l, scopes);
-                self.visit_expr_generic(r, scopes);
+                self.visit_expr_moves(loc, l, scopes, plan);
+                self.visit_expr_moves(loc, r, scopes, plan);
             }
             HirExpr::UnaryOp(_, e)
             | HirExpr::Await(e)
             | HirExpr::Spawn(e)
             | HirExpr::BorrowImmut(e)
             | HirExpr::BorrowMut(e)
+            | HirExpr::Borrow(e, _)
             | HirExpr::Deref(e)
+            | HirExpr::Move(e)
+            | HirExpr::Cast(e, _)
+            | HirExpr::Free(e)
+            | HirExpr::Alloc(_, e)
+            | HirExpr::Update(e, _, _)
+            | HirExpr::StoreVar(_, e)
+            | HirExpr::AssignTuple(_, e)
+            | HirExpr::AssignObject(_, e)
             | HirExpr::NonNull(e)
             | HirExpr::Share(e)
             | HirExpr::Downgrade(e) => {
-                self.visit_expr_generic(e, scopes);
+                self.visit_expr_moves(loc, e, scopes, plan);
             }
             HirExpr::ArrayLiteral(items)
             | HirExpr::SetLiteral(items)
-            | HirExpr::TupleLiteral(items) => {
+            | HirExpr::TupleLiteral(items)
+            | HirExpr::NewInstance(_, items) => {
                 for it in items {
-                    self.visit_expr_generic(it, scopes);
+                    self.visit_expr_moves(loc, it, scopes, plan);
+                }
+            }
+            HirExpr::ObjectLiteral(fields) | HirExpr::StructLiteral(_, fields) => {
+                for (_, value) in fields {
+                    self.visit_expr_moves(loc, value, scopes, plan);
+                }
+            }
+            HirExpr::Match(subject, arms) => {
+                self.visit_expr_moves(loc, subject, scopes, plan);
+                for (_, body) in arms {
+                    self.visit_expr_moves(loc, body, scopes, plan);
                 }
             }
             HirExpr::DictLiteral(kvs) => {
                 for (k, v) in kvs {
-                    self.visit_expr_generic(k, scopes);
-                    self.visit_expr_generic(v, scopes);
+                    self.visit_expr_moves(loc, k, scopes, plan);
+                    self.visit_expr_moves(loc, v, scopes, plan);
                 }
             }
             HirExpr::Index(a, b) => {
-                self.visit_expr_generic(a, scopes);
-                self.visit_expr_generic(b, scopes);
+                self.visit_expr_moves(loc, a, scopes, plan);
+                self.visit_expr_moves(loc, b, scopes, plan);
             }
             HirExpr::MemberAccess(a, _) => {
-                self.visit_expr_generic(a, scopes);
+                self.visit_expr_moves(loc, a, scopes, plan);
             }
             HirExpr::SetMember(a, _, b) => {
-                self.visit_expr_generic(a, scopes);
-                self.visit_expr_generic(b, scopes);
+                self.visit_expr_moves(loc, a, scopes, plan);
+                self.visit_expr_moves(loc, b, scopes, plan);
             }
             HirExpr::Conditional(a, b, c) => {
-                self.visit_expr_generic(a, scopes);
-                self.visit_expr_generic(b, scopes);
-                self.visit_expr_generic(c, scopes);
+                self.visit_expr_moves(loc, a, scopes, plan);
+                self.visit_expr_moves(loc, b, scopes, plan);
+                self.visit_expr_moves(loc, c, scopes, plan);
             }
             HirExpr::Range(a, b, _) => {
-                self.visit_expr_generic(a, scopes);
-                self.visit_expr_generic(b, scopes);
+                self.visit_expr_moves(loc, a, scopes, plan);
+                self.visit_expr_moves(loc, b, scopes, plan);
             }
             HirExpr::Spread(a) => {
-                self.visit_expr_generic(a, scopes);
+                self.visit_expr_moves(loc, a, scopes, plan);
             }
             HirExpr::OptionalGet(a, _) => {
-                self.visit_expr_generic(a, scopes);
+                self.visit_expr_moves(loc, a, scopes, plan);
             }
             HirExpr::Format(a, _) => {
-                self.visit_expr_generic(a, scopes);
+                self.visit_expr_moves(loc, a, scopes, plan);
             }
             _ => {}
         }
@@ -691,6 +749,50 @@ impl DropPlanner {
 mod tests {
     use super::*;
     use crate::parsing::hir::{HirExpr, HirFunction, HirLiteral, HirStmt};
+
+    #[test]
+    fn conditional_exit_preserves_other_paths_cleanup() {
+        let planner = DropPlanner::new();
+        let mut scopes = ScopedDrops {
+            drops_by_scope: vec![vec!["outer".into()]],
+            ..ScopedDrops::default()
+        };
+        let mut plan = DropPlan::default();
+        let branch = HirStmt::If {
+            cond: HirExpr::Literal(HirLiteral::Bool(true)),
+            then_branch: Box::new(HirStmt::Return(None)),
+            else_branch: Some(Box::new(HirStmt::Throw(HirExpr::Literal(HirLiteral::Int(
+                1,
+            ))))),
+        };
+        planner.plan_stmt(
+            "if".into(),
+            &branch,
+            &mut scopes,
+            &mut Vec::new(),
+            &mut plan,
+        );
+        planner.plan_stmt(
+            "after".into(),
+            &HirStmt::Return(None),
+            &mut scopes,
+            &mut Vec::new(),
+            &mut plan,
+        );
+        for (location, reason) in [
+            ("if.then", DropReason::Return),
+            ("if.else", DropReason::Throw),
+            ("after", DropReason::Return),
+        ] {
+            assert_eq!(
+                plan.events
+                    .iter()
+                    .filter(|e| e.var == "outer" && e.location == location && e.reason == reason)
+                    .count(),
+                1
+            );
+        }
+    }
 
     #[test]
     fn planner_smoke() {

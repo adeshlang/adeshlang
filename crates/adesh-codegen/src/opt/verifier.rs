@@ -9,6 +9,7 @@ use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, MoveLocation,
     RegisterClass,
 };
+use crate::opt::VectorType;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -17,10 +18,6 @@ pub struct MachineIRVerifier;
 impl MachineIRVerifier {
     /// Verify all structural and semantic invariants of a MachineFunction.
     pub fn verify(func: &MachineFunction) -> Result<(), CodegenError> {
-        if func.blocks.is_empty() {
-            return Ok(());
-        }
-
         // 0. Verify vreg metadata tables
         for (&vreg, &width) in &func.vreg_widths {
             if vreg.0 >= func.vreg_count {
@@ -32,7 +29,7 @@ impl MachineIRVerifier {
                     ),
                 ));
             }
-            if !matches!(width, 1 | 2 | 4 | 8 | 16) {
+            if !matches!(width, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
                 return Err(CodegenError::new(
                     "verifier",
                     format!(
@@ -52,6 +49,49 @@ impl MachineIRVerifier {
                     ),
                 ));
             }
+        }
+        for (&vreg, vec_type) in &func.vreg_vector_types {
+            if vreg.0 >= func.vreg_count {
+                return Err(CodegenError::new(
+                    "verifier",
+                    format!(
+                        "vreg_vector_types contains out-of-range v{} in '{}'",
+                        vreg.0, func.name
+                    ),
+                ));
+            }
+            if func.vreg_class(vreg) != RegisterClass::Float {
+                return Err(CodegenError::new(
+                    "verifier",
+                    format!(
+                        "Vector v{} is not in the Float register class in '{}'",
+                        vreg.0, func.name
+                    ),
+                ));
+            }
+            Self::verify_vector_type(vec_type, func)?;
+            let expected_width = u8::try_from(vec_type.total_bytes()).map_err(|_| {
+                CodegenError::new(
+                    "verifier",
+                    format!(
+                        "Vector width does not fit metadata for v{} in '{}'",
+                        vreg.0, func.name
+                    ),
+                )
+            })?;
+            if func.vreg_width(vreg, expected_width) != expected_width {
+                return Err(CodegenError::new(
+                    "verifier",
+                    format!(
+                        "Vector metadata width mismatch for v{} in '{}'",
+                        vreg.0, func.name
+                    ),
+                ));
+            }
+        }
+
+        if func.blocks.is_empty() {
+            return Ok(());
         }
 
         let mut block_ids = HashSet::new();
@@ -232,7 +272,9 @@ impl MachineIRVerifier {
                     Self::verify_move_location(&mv.src, func)?;
                 }
             }
-            MachineInstruction::Move { dst, src } => {
+            MachineInstruction::Move { dst, src }
+            | MachineInstruction::CMov { dst, src, .. }
+            | MachineInstruction::UMulHigh { dst, src } => {
                 Self::verify_writable_dst(dst, func)?;
                 Self::verify_operand(src, func)?;
             }
@@ -398,26 +440,88 @@ impl MachineIRVerifier {
                 Self::verify_operand(expected, func)?;
                 Self::verify_operand(desired, func)?;
             }
-            MachineInstruction::VectorAdd { dst, src, .. }
-            | MachineInstruction::VectorSub { dst, src, .. }
-            | MachineInstruction::VectorMul { dst, src, .. }
-            | MachineInstruction::VectorDiv { dst, src, .. }
-            | MachineInstruction::VectorAnd { dst, src, .. }
-            | MachineInstruction::VectorOr { dst, src, .. }
-            | MachineInstruction::VectorXor { dst, src, .. }
-            | MachineInstruction::VectorLoad { dst, src, .. }
-            | MachineInstruction::VectorStore { dst, src, .. }
-            | MachineInstruction::VectorBroadcast { dst, src, .. }
-            | MachineInstruction::VectorShuffle { dst, src, .. }
-            | MachineInstruction::VectorReduceAdd { dst, src, .. }
-            | MachineInstruction::VectorMin { dst, src, .. }
-            | MachineInstruction::VectorMax { dst, src, .. }
-            | MachineInstruction::VectorCmp { dst, src, .. }
-            | MachineInstruction::VectorBlend { dst, src, .. }
-            | MachineInstruction::VectorShiftLeft { dst, src, .. }
-            | MachineInstruction::VectorShiftRight { dst, src, .. } => {
-                Self::verify_writable_dst(dst, func)?;
+            MachineInstruction::VectorAdd { dst, src, vec_type }
+            | MachineInstruction::VectorSub { dst, src, vec_type }
+            | MachineInstruction::VectorMul { dst, src, vec_type }
+            | MachineInstruction::VectorDiv { dst, src, vec_type }
+            | MachineInstruction::VectorAnd { dst, src, vec_type }
+            | MachineInstruction::VectorOr { dst, src, vec_type }
+            | MachineInstruction::VectorXor { dst, src, vec_type }
+            | MachineInstruction::VectorShuffle {
+                dst, src, vec_type, ..
+            }
+            | MachineInstruction::VectorMin { dst, src, vec_type }
+            | MachineInstruction::VectorMax { dst, src, vec_type }
+            | MachineInstruction::VectorCmp {
+                dst, src, vec_type, ..
+            }
+            | MachineInstruction::VectorBlend {
+                dst, src, vec_type, ..
+            }
+            | MachineInstruction::VectorShiftLeft {
+                dst, src, vec_type, ..
+            }
+            | MachineInstruction::VectorShiftRight {
+                dst, src, vec_type, ..
+            } => {
+                Self::verify_vector_type(vec_type, func)?;
+                Self::verify_vector_value(dst, vec_type, func, "vector destination")?;
+                Self::verify_vector_value(src, vec_type, func, "vector source")?;
+            }
+            MachineInstruction::VectorSelect {
+                dst,
+                src,
+                mask,
+                vec_type,
+            } => {
+                Self::verify_vector_type(vec_type, func)?;
+                Self::verify_vector_value(dst, vec_type, func, "vector destination")?;
+                Self::verify_vector_value(src, vec_type, func, "vector source")?;
+                Self::verify_vector_value(mask, vec_type, func, "vector mask")?;
+            }
+            MachineInstruction::VectorLoad { dst, src, vec_type } => {
+                Self::verify_vector_type(vec_type, func)?;
+                Self::verify_vector_value(dst, vec_type, func, "vector load destination")?;
                 Self::verify_operand(src, func)?;
+                if !matches!(
+                    src,
+                    MachineOperand::Memory { .. } | MachineOperand::StackSlot(_)
+                ) {
+                    return Err(CodegenError::new(
+                        "verifier",
+                        format!(
+                            "VectorLoad source must be a memory operand in '{}'",
+                            func.name
+                        ),
+                    ));
+                }
+            }
+            MachineInstruction::VectorStore { dst, src, vec_type } => {
+                Self::verify_vector_type(vec_type, func)?;
+                Self::verify_operand(dst, func)?;
+                Self::verify_vector_value(src, vec_type, func, "vector store source")?;
+                if !matches!(
+                    dst,
+                    MachineOperand::Memory { .. } | MachineOperand::StackSlot(_)
+                ) {
+                    return Err(CodegenError::new(
+                        "verifier",
+                        format!(
+                            "VectorStore destination must be a memory operand in '{}'",
+                            func.name
+                        ),
+                    ));
+                }
+            }
+            MachineInstruction::VectorBroadcast { dst, src, vec_type } => {
+                Self::verify_vector_type(vec_type, func)?;
+                Self::verify_vector_value(dst, vec_type, func, "vector broadcast destination")?;
+                Self::verify_operand(src, func)?;
+            }
+            MachineInstruction::VectorReduceAdd { dst, src, vec_type } => {
+                Self::verify_vector_type(vec_type, func)?;
+                Self::verify_operand(dst, func)?;
+                Self::verify_vector_value(src, vec_type, func, "vector reduction source")?;
             }
             MachineInstruction::Custom { name, operands } => {
                 if name.is_empty() {
@@ -467,6 +571,82 @@ impl MachineIRVerifier {
                     format!(
                         "Register class mismatch for {} (v{}): expected {:?}, found {:?} in '{}'",
                         role, v.0, expected, actual, func.name
+                    ),
+                ));
+            }
+        } else if let MachineOperand::Register(MachineRegister::Physical(p)) = op {
+            let actual = if expected == RegisterClass::Float && (32..64).contains(&p.0) {
+                // AArch64 (V0..=V31) and RISC-V (F0..=F31) encode FP/SIMD physical regs as 32..=63.
+                RegisterClass::Float
+            } else {
+                p.class()
+            };
+            if actual != expected {
+                return Err(CodegenError::new(
+                    "verifier",
+                    format!(
+                        "Physical register class mismatch for {} (r{}): expected {:?}, found {:?} in '{}'",
+                        role, p.0, expected, actual, func.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_vector_type(
+        vec_type: &VectorType,
+        func: &MachineFunction,
+    ) -> Result<(), CodegenError> {
+        let bytes = vec_type.total_bytes();
+        if vec_type.lanes == 0 || !matches!(bytes, 8 | 16 | 32 | 64) {
+            return Err(CodegenError::new(
+                "verifier",
+                format!(
+                    "Unsupported vector shape {:?} ({} bytes) in '{}'",
+                    vec_type, bytes, func.name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_vector_value(
+        op: &MachineOperand,
+        vec_type: &VectorType,
+        func: &MachineFunction,
+        role: &str,
+    ) -> Result<(), CodegenError> {
+        Self::verify_writable_dst(op, func)?;
+        Self::verify_vreg_class(op, RegisterClass::Float, func, role)?;
+
+        if let MachineOperand::Register(MachineRegister::Virtual(v)) = op {
+            // Older lowering stages did not record vector width metadata.  If
+            // metadata is present, however, it must agree with the operation.
+            if let Some(width) = func.vreg_widths.get(v)
+                && *width >= 16
+                && usize::from(*width) != vec_type.total_bytes()
+            {
+                return Err(CodegenError::new(
+                    "verifier",
+                    format!(
+                        "Vector width mismatch for {} v{}: metadata={} bytes, operation={} bytes in '{}'",
+                        role,
+                        v.0,
+                        width,
+                        vec_type.total_bytes(),
+                        func.name
+                    ),
+                ));
+            }
+            if let Some(actual_type) = func.vreg_vector_type(*v)
+                && actual_type != *vec_type
+            {
+                return Err(CodegenError::new(
+                    "verifier",
+                    format!(
+                        "Vector type mismatch for {} v{}: metadata={:?}, operation={:?} in '{}'",
+                        role, v.0, actual_type, vec_type, func.name
                     ),
                 ));
             }
@@ -711,5 +891,56 @@ mod tests {
                 operands: vec![],
             });
         assert!(MachineIRVerifier::verify(&bad_custom).is_err());
+    }
+
+    #[test]
+    fn validates_vector_shape_memory_operands_and_width_metadata() {
+        let mut valid = MachineFunction::new("valid_vector");
+        let dst = valid.alloc_fp_vreg();
+        let src = valid.alloc_fp_vreg();
+        valid.set_vreg_width(dst, 16);
+        valid.set_vreg_width(src, 16);
+        valid.entry_block_mut().push(MachineInstruction::VectorAdd {
+            dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+            src: MachineOperand::Register(MachineRegister::Virtual(src)),
+            vec_type: VectorType::v4f32(),
+        });
+        valid.entry_block_mut().push(MachineInstruction::Return);
+        assert!(MachineIRVerifier::verify(&valid).is_ok());
+
+        let mut bad_width = valid.clone();
+        bad_width.name = "bad_vector_width".into();
+        bad_width.set_vreg_width(src, 32);
+        assert!(MachineIRVerifier::verify(&bad_width).is_err());
+
+        let mut bad_load = MachineFunction::new("bad_vector_load");
+        let load_dst = bad_load.alloc_fp_vreg();
+        bad_load
+            .entry_block_mut()
+            .push(MachineInstruction::VectorLoad {
+                dst: MachineOperand::Register(MachineRegister::Virtual(load_dst)),
+                src: MachineOperand::Immediate(0),
+                vec_type: VectorType::v4f32(),
+            });
+        assert!(MachineIRVerifier::verify(&bad_load).is_err());
+    }
+
+    #[test]
+    fn vector_allocator_records_first_class_type_metadata() {
+        let mut func = MachineFunction::new("vector_metadata");
+        let dst = func.alloc_vector_vreg(VectorType::v8i32());
+        let src = func.alloc_vector_vreg(VectorType::v8i32());
+        func.entry_block_mut().push(MachineInstruction::VectorAdd {
+            dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+            src: MachineOperand::Register(MachineRegister::Virtual(src)),
+            vec_type: VectorType::v8i32(),
+        });
+        func.entry_block_mut().push(MachineInstruction::Return);
+        assert_eq!(func.vreg_width(dst, 0), 32);
+        assert_eq!(func.vreg_vector_type(dst), Some(VectorType::v8i32()));
+        assert!(MachineIRVerifier::verify(&func).is_ok());
+
+        func.set_vreg_vector_type(src, VectorType::v4i32());
+        assert!(MachineIRVerifier::verify(&func).is_err());
     }
 }

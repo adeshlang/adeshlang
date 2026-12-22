@@ -1040,16 +1040,28 @@ pub(in crate::execution::runtime_core) fn infer_numeric_type(v: Value) -> Value 
     };
 
     // Check if it's an integer (no fractional part)
-    let is_integer = n.fract().abs() < 1e-12;
+    let is_integer = n.is_finite() && n.fract() == 0.0;
 
     if is_integer {
         let i = n as i128;
-        if i >= i64::MIN as i128 && i <= i64::MAX as i128 {
-            I64(i as i64)
+        if i >= 0 && i <= u8::MAX as i128 {
+            U8(i as u8)
+        } else if i >= 0 && i <= u16::MAX as i128 {
+            U16(i as u16)
+        } else if i >= 0 && i <= u32::MAX as i128 {
+            U32(i as u32)
         } else if i >= 0 && i <= u64::MAX as i128 {
             U64(i as u64)
         } else if i >= 0 {
-            U128(i as u128)
+            U128(n as u128)
+        } else if i >= i8::MIN as i128 {
+            I8(i as i8)
+        } else if i >= i16::MIN as i128 {
+            I16(i as i16)
+        } else if i >= i32::MIN as i128 {
+            I32(i as i32)
+        } else if i >= i64::MIN as i128 {
+            I64(i as i64)
         } else {
             I128(i)
         }

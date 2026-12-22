@@ -10,6 +10,7 @@ use crate::parsing::ast::{BuiltinEnv, NativeFn, UserFn, Value};
 use crate::runtime::stdlib_src::http::errors::{HttpError, HttpErrorKind};
 use crate::utils::collections::FastMap;
 use once_cell::sync::Lazy;
+use std::borrow::Cow;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -144,9 +145,13 @@ fn build_websocket_module_object_legacy() -> Value {
             let kind = args
                 .first()
                 .and_then(val_as_str)
-                .unwrap_or("Error")
+                .unwrap_or(Cow::Borrowed("Error"))
                 .to_string();
-            let message = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let message = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             let cause = args.get(2).cloned().unwrap_or(Value::Null);
             Ok(error_object(&kind, &message, cause))
         }))),
@@ -195,7 +200,7 @@ fn build_websocket_module_object_legacy() -> Value {
                 .first()
                 .and_then(val_as_str)
                 .ok_or_else(|| "computeAcceptKey requires a client key".to_string())?;
-            Ok(Value::Str(calculate_websocket_accept(key)))
+            Ok(Value::Str(calculate_websocket_accept(&key)))
         }))),
     );
     map.insert(
@@ -215,7 +220,10 @@ fn build_websocket_module_object_legacy() -> Value {
     map.insert(
         "joinRoom".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let room = args.first().and_then(val_as_str).unwrap_or("default");
+            let room = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("default"));
             let id = args.get(1).and_then(val_as_u64).unwrap_or(0);
             let mut rooms = ROOMS.lock().unwrap();
             rooms.entry(room.to_string()).or_default().push(id);
@@ -225,10 +233,13 @@ fn build_websocket_module_object_legacy() -> Value {
     map.insert(
         "leaveRoom".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let room = args.first().and_then(val_as_str).unwrap_or("default");
+            let room = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("default"));
             let id = args.get(1).and_then(val_as_u64).unwrap_or(0);
             let mut rooms = ROOMS.lock().unwrap();
-            if let Some(list) = rooms.get_mut(room) {
+            if let Some(list) = rooms.get_mut(room.as_ref()) {
                 list.retain(|&x| x != id);
             }
             Ok(Value::Bool(true))
@@ -237,17 +248,23 @@ fn build_websocket_module_object_legacy() -> Value {
     map.insert(
         "broadcastRoom".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let room = args.first().and_then(val_as_str).unwrap_or("default");
-            let msg = args.get(1).and_then(val_as_str).unwrap_or("");
+            let room = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("default"));
+            let msg = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let ids = {
                 let rooms = ROOMS.lock().unwrap();
-                rooms.get(room).cloned().unwrap_or_default()
+                rooms.get(room.as_ref()).cloned().unwrap_or_default()
             };
             let mut count = 0;
             for id in ids {
                 if let Some(entry_arc) = CONNECTIONS.lock().unwrap().get(&id).cloned() {
                     let mut entry = entry_arc.lock().unwrap();
-                    if entry.session.send_text(msg).is_ok() {
+                    if entry.session.send_text(&msg).is_ok() {
                         count += 1;
                     }
                 }
@@ -258,19 +275,25 @@ fn build_websocket_module_object_legacy() -> Value {
     map.insert(
         "broadcastRoomExcept".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let room = args.first().and_then(val_as_str).unwrap_or("default");
+            let room = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("default"));
             let except_id = args.get(1).and_then(val_as_u64).unwrap_or(0);
-            let msg = args.get(2).and_then(val_as_str).unwrap_or("");
+            let msg = args
+                .get(2)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let ids = {
                 let rooms = ROOMS.lock().unwrap();
-                rooms.get(room).cloned().unwrap_or_default()
+                rooms.get(room.as_ref()).cloned().unwrap_or_default()
             };
             let mut count = 0;
             for id in ids {
                 if id != except_id {
                     if let Some(entry_arc) = CONNECTIONS.lock().unwrap().get(&id).cloned() {
                         let mut entry = entry_arc.lock().unwrap();
-                        if entry.session.send_text(msg).is_ok() {
+                        if entry.session.send_text(&msg).is_ok() {
                             count += 1;
                         }
                     }
@@ -289,7 +312,7 @@ fn builtin_connect(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value,
         .and_then(val_as_str)
         .ok_or_else(|| "WebSocket.connect requires a ws:// or wss:// URI".to_string())?;
     let options = parse_client_options(args.get(1));
-    match connect_uri(uri, &options) {
+    match connect_uri(&uri, &options) {
         Ok(session) => Ok(connection_object(register_session(session))),
         Err(err) => Ok(http_to_ws_error(&err)),
     }
@@ -400,7 +423,7 @@ fn connection_object(id: u64) -> Value {
                 .first()
                 .and_then(val_as_str)
                 .ok_or_else(|| "sendText requires a string".to_string())?;
-            with_conn(id, |entry| match entry.session.send_text(text) {
+            with_conn(id, |entry| match entry.session.send_text(&text) {
                 Ok(()) => Ok(Value::Null),
                 Err(err) => Ok(http_to_ws_error(&err)),
             })
@@ -460,8 +483,11 @@ fn connection_object(id: u64) -> Value {
         "close".to_string(),
         Value::Function(NativeFn(Arc::new(move |_, args| {
             let code = args.first().and_then(val_as_u16).unwrap_or(1000);
-            let reason = args.get(1).and_then(val_as_str).unwrap_or("");
-            with_conn(id, |entry| match entry.session.close(code, reason) {
+            let reason = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
+            with_conn(id, |entry| match entry.session.close(code, &reason) {
                 Ok(()) => Ok(Value::Null),
                 Err(err) => Ok(http_to_ws_error(&err)),
             })
@@ -553,7 +579,11 @@ fn connection_object(id: u64) -> Value {
         "closeAsync".to_string(),
         Value::Function(NativeFn(Arc::new(move |env, args| {
             let code = args.first().and_then(val_as_u16).unwrap_or(1000);
-            let reason = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let reason = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             spawn_promise_work(env, move || {
                 let res_val = with_conn(id, |entry| match entry.session.close(code, &reason) {
                     Ok(()) => Ok(Value::Null),
@@ -698,7 +728,7 @@ fn pending_connection_object(socket: Value, options: WsClientOptions) -> Value {
                 .first()
                 .and_then(val_as_str)
                 .ok_or_else(|| "sendText requires a string".to_string())?;
-            with_conn(id, |entry| match entry.session.send_text(text) {
+            with_conn(id, |entry| match entry.session.send_text(&text) {
                 Ok(()) => Ok(Value::Null),
                 Err(err) => Ok(http_to_ws_error(&err)),
             })
@@ -745,8 +775,11 @@ fn pending_connection_object(socket: Value, options: WsClientOptions) -> Value {
                 .map_err(|_| "WebSocket connection lock poisoned")?
                 .ok_or_else(|| "WebSocket handshake has not completed".to_string())?;
             let code = args.first().and_then(val_as_u16).unwrap_or(1000);
-            let reason = args.get(1).and_then(val_as_str).unwrap_or("");
-            with_conn(id, |entry| match entry.session.close(code, reason) {
+            let reason = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
+            with_conn(id, |entry| match entry.session.close(code, &reason) {
                 Ok(()) => Ok(Value::Null),
                 Err(err) => Ok(http_to_ws_error(&err)),
             })
@@ -813,7 +846,11 @@ fn pending_connection_object(socket: Value, options: WsClientOptions) -> Value {
         Value::Function(NativeFn(Arc::new(move |env, args| {
             let sid_clone = sid.clone();
             let code = args.first().and_then(val_as_u16).unwrap_or(1000);
-            let reason = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let reason = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             spawn_promise_work(env, move || {
                 let id = get_pending_sid(&sid_clone)?;
                 let res_val = with_conn(id, |entry| match entry.session.close(code, &reason) {
@@ -833,7 +870,7 @@ fn pending_connection_object(socket: Value, options: WsClientOptions) -> Value {
             let url = url_from_handshake_arg(args.first())?;
             let key = args.get(1).and_then(val_as_str);
             let io = extract_io(&socket_ref)?;
-            match handshake_existing(io, &url, key, options_ref.as_ref()) {
+            match handshake_existing(io, &url, key.as_deref(), options_ref.as_ref()) {
                 Ok(session) => {
                     let id = register_session(session);
                     *sid.lock()
@@ -1238,7 +1275,7 @@ fn validate_and_serialize_dto(
                     Value::Object(m) => m
                         .get("message")
                         .and_then(val_as_str)
-                        .unwrap_or("Validation failed")
+                        .unwrap_or(Cow::Borrowed("Validation failed"))
                         .to_string(),
                     _ => "Validation failed".to_string(),
                 };
@@ -1321,12 +1358,18 @@ fn url_from_handshake_arg(arg: Option<&Value>) -> Result<String, String> {
             if let Some(Value::Str(s)) = map.get("href") {
                 return Ok(s.clone());
             }
-            let scheme = map.get("scheme").and_then(val_as_str).unwrap_or("ws");
+            let scheme = map
+                .get("scheme")
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("ws"));
             let host = map
                 .get("host")
                 .and_then(val_as_str)
                 .ok_or_else(|| "URL object missing host".to_string())?;
-            let path = map.get("path").and_then(val_as_str).unwrap_or("/");
+            let path = map
+                .get("path")
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("/"));
             let mut uri = format!("{scheme}://{host}");
             if let Some(port) = map.get("port").and_then(val_as_u16) {
                 uri.push(':');
@@ -1335,7 +1378,7 @@ fn url_from_handshake_arg(arg: Option<&Value>) -> Result<String, String> {
             if !path.starts_with('/') {
                 uri.push('/');
             }
-            uri.push_str(path);
+            uri.push_str(&path);
             Ok(uri)
         }
         _ => Err("performClientHandshake requires a URL object or string".to_string()),
@@ -1383,7 +1426,7 @@ fn message_from_ctor(args: Vec<Value>) -> Value {
     let ty = args
         .first()
         .and_then(val_as_str)
-        .unwrap_or("text")
+        .unwrap_or(Cow::Borrowed("text"))
         .to_string();
     let payload = args.get(1).cloned().unwrap_or(Value::Null);
     let close_code = args.get(2).cloned().unwrap_or(Value::Null);
@@ -1840,11 +1883,11 @@ fn value_to_bytes(val: &Value) -> Result<Vec<u8>, String> {
     }
 }
 
-fn val_as_str(v: &Value) -> Option<&str> {
+fn val_as_str(v: &Value) -> Option<Cow<'_, str>> {
     match v {
-        Value::Str(s) => Some(s.as_str()),
+        Value::Str(s) => Some(Cow::Borrowed(s.as_str())),
         Value::Ref(inner, _) => val_as_str(inner),
-        Value::Share(sr) => unsafe { val_as_str(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_str(&sr.snapshot()).map(|value| Cow::Owned(value.into_owned())),
         _ => None,
     }
 }
@@ -1865,7 +1908,7 @@ fn val_as_string_list(v: &Value) -> Option<Vec<String>> {
                 .collect(),
         ),
         Value::Ref(inner, _) => val_as_string_list(inner),
-        Value::Share(sr) => unsafe { val_as_string_list(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_string_list(&sr.snapshot()),
         _ => None,
     }
 }
@@ -1874,7 +1917,7 @@ fn val_as_bool(v: &Value) -> Option<bool> {
     match v {
         Value::Bool(b) => Some(*b),
         Value::Ref(inner, _) => val_as_bool(inner),
-        Value::Share(sr) => unsafe { val_as_bool(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_bool(&sr.snapshot()),
         _ => None,
     }
 }
@@ -1884,7 +1927,7 @@ fn val_truthy(v: &Value) -> bool {
         Value::Bool(b) => *b,
         Value::Null => false,
         Value::Ref(inner, _) => val_truthy(inner),
-        Value::Share(sr) => unsafe { val_truthy(&(*sr.ptr).value) },
+        Value::Share(sr) => val_truthy(&sr.snapshot()),
         _ => true,
     }
 }
@@ -1903,7 +1946,7 @@ fn val_as_i64(v: &Value) -> Option<i64> {
         Value::U16(n) => Some(*n as i64),
         Value::U8(n) => Some(*n as i64),
         Value::Ref(inner, _) => val_as_i64(inner),
-        Value::Share(sr) => unsafe { val_as_i64(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_i64(&sr.snapshot()),
         _ => None,
     }
 }
@@ -1920,7 +1963,7 @@ fn val_as_u8(v: &Value) -> Option<u8> {
         Value::I32(n) => Some(*n as u8),
         Value::U32(n) => Some(*n as u8),
         Value::Ref(inner, _) => val_as_u8(inner),
-        Value::Share(sr) => unsafe { val_as_u8(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_u8(&sr.snapshot()),
         _ => None,
     }
 }
@@ -1931,7 +1974,7 @@ fn val_as_u64(v: &Value) -> Option<u64> {
         Value::I64(n) if *n >= 0 => Some(*n as u64),
         Value::Number(n) if *n >= 0.0 => Some(*n as u64),
         Value::Ref(inner, _) => val_as_u64(inner),
-        Value::Share(sr) => unsafe { val_as_u64(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_u64(&sr.snapshot()),
         _ => None,
     }
 }

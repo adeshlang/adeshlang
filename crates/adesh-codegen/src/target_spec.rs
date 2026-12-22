@@ -3,6 +3,7 @@
 //! Encapsulates architecture, OS, ABI, pointer width, endianness, calling convention,
 //! stack alignment, object format, and code models to avoid scattered target checks across the backend.
 
+use crate::opt::CpuFeatures;
 use adesh_object::{
     Architecture, ArchitectureDescriptor, DataLayoutSpec, EmbeddedArchitecture,
     ExecutableFormatKind, MemoryModelKind, OperatingSystem, RuntimeProfile, TargetDescriptor,
@@ -76,6 +77,56 @@ pub struct TargetSpec {
     pub relocation_model: RelocationModel,
     pub code_model: CodeModel,
     pub features: TargetFeatures,
+}
+
+/// The target-facing portion of the native compiler contract.
+///
+/// `TargetSpec` describes object formats and ABI policy. `TargetDescription`
+/// adds the information needed by Machine IR legality, cost, and allocation
+/// passes without making those passes depend on a concrete encoder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetDescription {
+    pub triple: String,
+    pub architecture: String,
+    pub abi: TargetAbi,
+    pub pointer_width_bits: u8,
+    pub stack_alignment_bytes: usize,
+    pub register_width_bits: u16,
+    pub gpr_count: u16,
+    pub float_register_count: u16,
+    pub vector_width_bits: Vec<u16>,
+    pub scalable_vectors: bool,
+    pub cpu_features: CpuFeatures,
+    pub instruction_costs: InstructionCostModel,
+}
+
+/// Conservative target-independent costs used by profitability analyses.
+/// These are relative costs, not claims about a specific microarchitecture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionCostModel {
+    pub integer_add: u16,
+    pub integer_mul: u16,
+    pub integer_div: u16,
+    pub load: u16,
+    pub store: u16,
+    pub branch: u16,
+    pub call: u16,
+    pub vector_setup: u16,
+}
+
+impl Default for InstructionCostModel {
+    fn default() -> Self {
+        Self {
+            integer_add: 1,
+            integer_mul: 3,
+            integer_div: 12,
+            load: 2,
+            store: 2,
+            branch: 2,
+            call: 8,
+            vector_setup: 2,
+        }
+    }
 }
 
 impl TargetSpec {
@@ -168,6 +219,116 @@ impl TargetSpec {
         Self::for_descriptor(TargetDescriptor::host())
     }
 
+    /// Resolve the explicitly requested ISA features into the conservative
+    /// feature profile used by target-independent optimization passes.
+    pub fn cpu_features(&self) -> CpuFeatures {
+        let mut features = match self.architecture {
+            Architecture::X86 | Architecture::X86_64 => CpuFeatures::x86_64_baseline(),
+            Architecture::AArch64 => CpuFeatures::aarch64_neon(),
+            Architecture::RiscV32 | Architecture::RiscV64 => CpuFeatures::default(),
+            _ => CpuFeatures::default(),
+        };
+
+        let explicit = |names: &[&str]| {
+            self.features
+                .features
+                .iter()
+                .find(|feature| {
+                    names
+                        .iter()
+                        .any(|name| feature.name.eq_ignore_ascii_case(name))
+                })
+                .map(|feature| feature.enabled)
+        };
+
+        if let Some(enabled) = explicit(&["sse2"]) {
+            features.has_sse2 = enabled;
+        }
+        if let Some(enabled) = explicit(&["sse4.2", "sse42"]) {
+            features.has_sse42 = enabled;
+        }
+        if let Some(enabled) = explicit(&["avx"]) {
+            features.has_avx = enabled;
+        }
+        if let Some(enabled) = explicit(&["avx2"]) {
+            features.has_avx2 = enabled;
+        }
+        if let Some(enabled) = explicit(&["avx512f", "avx512"]) {
+            features.has_avx512 = enabled;
+        }
+        if let Some(enabled) = explicit(&["neon", "asimd"]) {
+            features.has_neon = enabled;
+        }
+        if let Some(enabled) = explicit(&["rvv", "v"]) {
+            features.has_rvv = enabled;
+        }
+
+        // ISA extensions have architectural prerequisites. Normalize only
+        // upward so a target cannot accidentally select AVX2 without AVX or
+        // AVX-512 without its lower-width vector baseline.
+        if features.has_avx512 {
+            features.has_avx2 = true;
+            features.has_avx = true;
+            features.has_sse2 = true;
+        } else if features.has_avx2 {
+            features.has_avx = true;
+            features.has_sse2 = true;
+        }
+        if features.has_sse42 {
+            features.has_sse2 = true;
+        }
+
+        features
+    }
+
+    /// Materialize the immutable target description consumed by optimization,
+    /// instruction selection, and register-allocation policy.
+    pub fn description(&self) -> TargetDescription {
+        let cpu_features = self.cpu_features();
+        let (vector_width_bits, scalable_vectors) = match self.architecture {
+            Architecture::X86 | Architecture::X86_64 => {
+                let mut widths = Vec::new();
+                if cpu_features.has_sse2 {
+                    widths.push(128);
+                }
+                if cpu_features.has_avx2 {
+                    widths.push(256);
+                }
+                if cpu_features.has_avx512 {
+                    widths.push(512);
+                }
+                (widths, false)
+            }
+            Architecture::AArch64 if cpu_features.has_neon => (vec![128], false),
+            Architecture::RiscV32 | Architecture::RiscV64 if cpu_features.has_rvv => {
+                (vec![128], true)
+            }
+            _ => (Vec::new(), false),
+        };
+
+        let float_register_count = match self.architecture {
+            Architecture::X86 | Architecture::X86_64 => 16,
+            Architecture::AArch64 => 32,
+            Architecture::RiscV32 | Architecture::RiscV64 => 32,
+            _ => 0,
+        };
+
+        TargetDescription {
+            triple: self.descriptor.triple_string(),
+            architecture: self.arch_descriptor.architecture_id.to_string(),
+            abi: self.abi,
+            pointer_width_bits: self.pointer_width_bits,
+            stack_alignment_bytes: self.stack_alignment_bytes,
+            register_width_bits: self.arch_descriptor.register_width_bits,
+            gpr_count: self.arch_descriptor.gpr_count as u16,
+            float_register_count,
+            vector_width_bits,
+            scalable_vectors,
+            cpu_features,
+            instruction_costs: InstructionCostModel::default(),
+        }
+    }
+
     /// Convenience constructor for x86-64 Windows MSVC.
     pub fn x86_64_windows() -> Self {
         let desc = TargetDescriptor::from_triple("x86_64-pc-windows-msvc")
@@ -217,5 +378,66 @@ impl TargetSpec {
     #[inline]
     pub fn shadow_space_bytes(&self) -> usize {
         if self.abi == TargetAbi::Win64 { 32 } else { 0 }
+    }
+}
+
+impl TargetDescription {
+    pub fn for_descriptor(descriptor: TargetDescriptor) -> Self {
+        TargetSpec::for_descriptor(descriptor).description()
+    }
+
+    pub fn host() -> Self {
+        TargetSpec::host().description()
+    }
+
+    pub fn supports_vector_bits(&self, bits: u16) -> bool {
+        self.vector_width_bits.contains(&bits)
+            || (self.scalable_vectors
+                && bits <= self.vector_width_bits.iter().copied().max().unwrap_or(0))
+    }
+
+    pub fn max_vector_bits(&self) -> u16 {
+        self.vector_width_bits.iter().copied().max().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x86_target_description_is_conservative_by_default() {
+        let description = TargetSpec::x86_64_linux().description();
+        assert_eq!(description.pointer_width_bits, 64);
+        assert_eq!(description.gpr_count, 16);
+        assert!(description.cpu_features.has_sse2);
+        assert!(description.supports_vector_bits(128));
+        assert!(!description.supports_vector_bits(512));
+    }
+
+    #[test]
+    fn explicit_x86_features_expand_vector_capabilities() {
+        let mut descriptor =
+            TargetDescriptor::from_triple("x86_64-unknown-linux-gnu").expect("valid x86-64 target");
+        descriptor.features.enable("avx2");
+        let description = TargetSpec::for_descriptor(descriptor).description();
+
+        assert!(description.cpu_features.has_avx);
+        assert!(description.cpu_features.has_avx2);
+        assert!(description.supports_vector_bits(128));
+        assert!(description.supports_vector_bits(256));
+        assert!(!description.supports_vector_bits(512));
+    }
+
+    #[test]
+    fn target_description_keeps_rvv_scalable() {
+        let mut descriptor = TargetDescriptor::from_triple("riscv64gc-unknown-linux-gnu")
+            .expect("valid riscv64 target");
+        descriptor.features.enable("rvv");
+        let description = TargetDescription::for_descriptor(descriptor);
+
+        assert!(description.scalable_vectors);
+        assert!(description.supports_vector_bits(128));
+        assert!(description.supports_vector_bits(64));
     }
 }

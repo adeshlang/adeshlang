@@ -53,7 +53,7 @@ impl Exec {
             ExprKind::Unary(op, r) => self.eval_unary(op, r),
 
             // Calls
-            ExprKind::Call(callee, args, _type_args) => self.eval_call(callee, args),
+            ExprKind::Call(callee, args, type_args) => self.eval_call(callee, args, type_args),
             ExprKind::New(ctor, args) => self.eval_new(ctor, args),
 
             // Member Access

@@ -44,11 +44,13 @@ const INDEX_MASK: u64 = 0xFFFF_FFFF;
 const HANDLE_DOMAIN_MASK: u64 = 0x3000_0000_0000_0000;
 const HANDLE_DOMAIN: u64 = 0x0000_0000_0000_0000;
 
+#[derive(Clone)]
 struct HandleSlot {
     generation: u32,
     value: Option<RuntimeValue>,
 }
 
+#[derive(Clone)]
 struct HandleSlab {
     slots: Vec<HandleSlot>,
     free_list: Vec<u32>,
@@ -57,7 +59,7 @@ struct HandleSlab {
 impl HandleSlab {
     fn new() -> Self {
         Self {
-            slots: Vec::with_capacity(256),
+            slots: Vec::new(),
             free_list: Vec::new(),
         }
     }
@@ -89,7 +91,12 @@ impl HandleSlab {
             slot.value = Some(value);
             Self::encode(idx, slot.generation)
         } else {
-            let idx = self.slots.len() as u32;
+            let Ok(idx) = u32::try_from(self.slots.len()) else {
+                return 0;
+            };
+            if self.slots.try_reserve(1).is_err() {
+                return 0;
+            }
             let generation = 1u32;
             self.slots.push(HandleSlot {
                 generation,
@@ -132,7 +139,7 @@ impl HandleSlab {
                 // this slot is retired permanently, so an ancient handle can
                 // never become valid again. Retirement costs one slot only
                 // after 2^28 lifetimes of that slot.
-                if slot.generation < GEN_MASK as u32 {
+                if slot.generation < GEN_MASK as u32 && self.free_list.try_reserve(1).is_ok() {
                     slot.generation += 1;
                     self.free_list.push(idx as u32);
                 }
@@ -195,6 +202,10 @@ mod handle_slab_tests {
 thread_local! {
     static RUNTIME_VALUES: RefCell<HandleSlab> = RefCell::new(HandleSlab::new());
     static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
+    static JIT_BOOL_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static JIT_F64_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static JIT_F32_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static JIT_VOID_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static JIT_CLOSURES: RefCell<FastMap<u64, (String, Vec<u64>)>> = RefCell::new(FastMap::default());
     /// Imported stdlib/native module objects (`Value::Object` containing `NativeFn`s)
     /// that cannot be losslessly converted to `RuntimeValue`.
@@ -347,6 +358,30 @@ pub fn register_jit_function(name: String, ptr: usize) {
     });
 }
 
+pub fn register_jit_bool_function(name: String) {
+    JIT_BOOL_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name);
+    });
+}
+
+pub fn register_jit_f64_function(name: String) {
+    JIT_F64_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name);
+    });
+}
+
+pub fn register_jit_f32_function(name: String) {
+    JIT_F32_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name);
+    });
+}
+
+pub fn register_jit_void_function(name: String) {
+    JIT_VOID_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name);
+    });
+}
+
 pub const HANDLE_TAG: u64 = adesh_runtime::HANDLE_TAG;
 
 #[inline]
@@ -442,6 +477,88 @@ fn resolve_jit_callback_ptr(raw: u64) -> Option<usize> {
         .filter(|p| *p != 0)
 }
 
+#[derive(Clone)]
+struct JitCallbackState {
+    values: HandleSlab,
+    functions: FastMap<String, usize>,
+    closures: FastMap<u64, (String, Vec<u64>)>,
+    modules: FastMap<u64, crate::parsing::ast::Value>,
+    module_handles: FastMap<String, u64>,
+    exception: Option<RuntimeValue>,
+}
+
+impl JitCallbackState {
+    fn capture() -> Self {
+        Self {
+            values: RUNTIME_VALUES.with(|v| v.borrow().clone()),
+            functions: JIT_FUNCTIONS.with(|v| v.borrow().clone()),
+            closures: JIT_CLOSURES.with(|v| v.borrow().clone()),
+            modules: JIT_NATIVE_MODULES.with(|v| v.borrow().clone()),
+            module_handles: STDLIB_MODULE_HANDLES.with(|v| v.borrow().clone()),
+            exception: None,
+        }
+    }
+
+    fn swap_with_thread(&mut self) {
+        RUNTIME_VALUES.with(|v| std::mem::swap(&mut self.values, &mut v.borrow_mut()));
+        JIT_FUNCTIONS.with(|v| std::mem::swap(&mut self.functions, &mut v.borrow_mut()));
+        JIT_CLOSURES.with(|v| std::mem::swap(&mut self.closures, &mut v.borrow_mut()));
+        JIT_NATIVE_MODULES.with(|v| std::mem::swap(&mut self.modules, &mut v.borrow_mut()));
+        STDLIB_MODULE_HANDLES
+            .with(|v| std::mem::swap(&mut self.module_handles, &mut v.borrow_mut()));
+        CURRENT_EXCEPTION.with(|v| std::mem::swap(&mut self.exception, &mut v.borrow_mut()));
+    }
+}
+
+struct JitCallbackGuard(JitCallbackState);
+
+impl JitCallbackGuard {
+    fn enter(state: &JitCallbackState) -> Self {
+        let mut saved = state.clone();
+        saved.swap_with_thread();
+        Self(saved)
+    }
+}
+
+impl Drop for JitCallbackGuard {
+    fn drop(&mut self) {
+        self.0.swap_with_thread();
+    }
+}
+
+fn jit_handle_to_ast_arg(raw: u64) -> crate::parsing::ast::Value {
+    use crate::parsing::ast::{NativeFn, Value};
+    if resolve_jit_callback_ptr(raw).is_some() {
+        let owner = std::thread::current().id();
+        let state = JitCallbackState::capture();
+        let function_name = get_string_val(raw).and_then(|name| std::ffi::CString::new(name).ok());
+        return Value::Function(NativeFn(std::sync::Arc::new(move |_env, args| {
+            // JIT handles and closure lookup tables are thread-local. Workers
+            // need the originating handle domain, and must restore their own
+            // state after converting the result back to an owned AST value.
+            let _worker_state =
+                (std::thread::current().id() != owner).then(|| JitCallbackGuard::enter(&state));
+            let handles: Vec<_> = args
+                .iter()
+                .map(|arg| store_value(ast_value_to_runtime_value(arg)))
+                .collect();
+            let callee = function_name
+                .as_ref()
+                .map_or(raw, |name| name.as_ptr() as u64);
+            let result = jit_call_closure(callee, handles.as_ptr(), handles.len());
+            if let Some(error) = CURRENT_EXCEPTION.with(|v| v.borrow_mut().take()) {
+                return Err(value_to_simple_string(&error));
+            }
+            Ok(runtime_value_to_ast_value(&unpack_jit_arg(result)))
+        })));
+    }
+    match unpack_jit_arg(raw) {
+        RuntimeValue::Int(i) | RuntimeValue::I64(i) => Value::I64(i),
+        RuntimeValue::U64(u) => Value::U64(u),
+        other => runtime_value_to_ast_value(&other),
+    }
+}
+
 fn jit_as_i64(val: &RuntimeValue) -> Option<i64> {
     match val {
         RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n),
@@ -465,6 +582,11 @@ fn jit_as_i64(val: &RuntimeValue) -> Option<i64> {
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_wrap_i64(value: i64) -> u64 {
     store_value(RuntimeValue::Int(value))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_wrap_fixed_i64(value: i64) -> u64 {
+    store_value(RuntimeValue::I64(value))
 }
 
 /// Create a RuntimeValue handle from an i8
@@ -697,6 +819,112 @@ pub extern "C" fn jit_wrap_str(ptr: i64) -> u64 {
     }
 }
 
+fn runtime_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
+    use num_bigint::BigInt;
+    match val {
+        RuntimeValue::BigInt(bi) => bi,
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => BigInt::from(n),
+        RuntimeValue::I8(n) => BigInt::from(n),
+        RuntimeValue::I16(n) => BigInt::from(n),
+        RuntimeValue::I32(n) => BigInt::from(n),
+        RuntimeValue::I128(n) => BigInt::from(n),
+        RuntimeValue::U8(n) => BigInt::from(n),
+        RuntimeValue::U16(n) => BigInt::from(n),
+        RuntimeValue::U32(n) => BigInt::from(n),
+        RuntimeValue::U64(n) => BigInt::from(n),
+        RuntimeValue::U128(n) => BigInt::from(n),
+        RuntimeValue::Bool(b) => BigInt::from(if b { 1i64 } else { 0i64 }),
+        _ => BigInt::from(0i64),
+    }
+}
+
+/// Construct an arbitrary-precision `RuntimeValue::BigInt` handle from a
+/// NUL-terminated decimal string pointer (or existing string handle).
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_from_str(ptr: i64) -> u64 {
+    let s = if ptr == 0 {
+        None
+    } else {
+        let u_ptr = ptr as u64;
+        if u_ptr >= HANDLE_TAG {
+            get_string_val(u_ptr)
+        } else {
+            unsafe {
+                std::ffi::CStr::from_ptr(ptr as *const c_char)
+                    .to_str()
+                    .ok()
+                    .map(|s| s.to_string())
+            }
+        }
+    };
+    let bi = s
+        .and_then(|text| text.trim().parse::<num_bigint::BigInt>().ok())
+        .unwrap_or_else(|| num_bigint::BigInt::from(0i64));
+    store_value(RuntimeValue::BigInt(bi))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_add(lhs: u64, rhs: u64) -> u64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    store_value(RuntimeValue::BigInt(a + b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_sub(lhs: u64, rhs: u64) -> u64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    store_value(RuntimeValue::BigInt(a - b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_mul(lhs: u64, rhs: u64) -> u64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    store_value(RuntimeValue::BigInt(a * b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_div(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt division by zero");
+        std::process::exit(1);
+    }
+    store_value(RuntimeValue::BigInt(a / b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_mod(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt modulo by zero");
+        std::process::exit(1);
+    }
+    store_value(RuntimeValue::BigInt(a % b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_neg(val: u64) -> u64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(val));
+    store_value(RuntimeValue::BigInt(-a))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_bigint_cmp(lhs: u64, rhs: u64) -> i64 {
+    let a = runtime_value_to_bigint(unpack_jit_arg(lhs));
+    let b = runtime_value_to_bigint(unpack_jit_arg(rhs));
+    match a.cmp(&b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
 /// Convert a string handle/pointer to a RuntimeValue::Char (first character)
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_char_from_str(handle_or_ptr: i64) -> u64 {
@@ -821,7 +1049,13 @@ fn push_elem_to_array(arr_handle: u64, elem: RuntimeValue) -> u64 {
 /// Push an integer value to an array
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_array_push_int(arr_handle: u64, value: i64) -> u64 {
-    push_elem_to_array(arr_handle, RuntimeValue::Int(value))
+    let raw = value as u64;
+    let elem = if raw >= HANDLE_TAG {
+        get_value(raw).unwrap_or(RuntimeValue::Int(value))
+    } else {
+        RuntimeValue::Int(value)
+    };
+    push_elem_to_array(arr_handle, elem)
 }
 
 /// Push an i8 value to an array
@@ -2596,6 +2830,52 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
     if updated { obj_handle } else { 0 }
 }
 
+// The compiler passes only a module-owned ConstString here. Avoid the
+// dynamic ABI's pointer lookup and reuse the object's existing key.
+unsafe extern "C" fn jit_set_literal_int(
+    obj: u64,
+    ptr: *const std::ffi::c_char,
+    value: i64,
+) -> u64 {
+    let field = unsafe { std::ffi::CStr::from_ptr(ptr) };
+    let Ok(name) = field.to_str() else { return 0 };
+    let val = RuntimeValue::Int(value);
+    if crate::execution::arc_bridge::arc_set_object_field(obj, name, &val) {
+        return obj;
+    }
+    with_value_mut(obj, |v| {
+        let RuntimeValue::Object(fields) = v else {
+            return 0;
+        };
+        if let Some(slot) = fields.get_mut(name) {
+            *slot = val;
+        } else {
+            fields.insert(name.to_owned(), val);
+        }
+        obj
+    })
+    .unwrap_or(0)
+}
+
+// Only emitted for a ConstString owned by the JIT module. Dynamic names
+// must continue through the checked handle/pointer resolver.
+unsafe extern "C" fn jit_get_literal_field(obj: u64, ptr: *const std::ffi::c_char) -> u64 {
+    if !JIT_NATIVE_MODULES.with(|m| m.borrow().contains_key(&obj)) {
+        let field = unsafe { std::ffi::CStr::from_ptr(ptr) };
+        if let Ok(name) = field.to_str() {
+            if let Some(Some(value)) = with_value_ref(obj, |v| match v {
+                RuntimeValue::Object(fields) => {
+                    Some(fields.get(name).cloned().unwrap_or(RuntimeValue::Null))
+                }
+                _ => None,
+            }) {
+                return runtime_value_to_raw_or_handle(value);
+            }
+        }
+    }
+    jit_get_field(obj, ptr as u64)
+}
+
 /// Get a field from an object and return it as a new runtime handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
@@ -2903,18 +3183,23 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
                     return Some(m);
                 }
             }
-            // Instance → struct tag (struct instances: `__struct: "Person"`)
-            if let Some(RuntimeValue::String(struct_name)) = map.get("__struct") {
-                // Try both the (possibly mangled) struct name and the clean
-                // name, since link_ast mangles imported struct names to
+            // Class object fallback for post-instantiation `extend on Class`
+            if let Some(RuntimeValue::String(cls_name)) = map.get("name") {
+                let mangled = format!("{}_{}", clean_type_name(cls_name), name);
+                if JIT_FUNCTIONS.with(|funcs| funcs.borrow().contains_key(&mangled)) {
+                    return Some(mangled);
+                }
+            }
+            // Instance → struct/enum tag (`__struct: "Person"`, `__enum: "Color"`)
+            if let Some(RuntimeValue::String(type_name)) =
+                map.get("__struct").or_else(|| map.get("__enum"))
+            {
+                // Try both the (possibly mangled) type name and the clean
+                // name, since link_ast mangles imported type names to
                 // __module_{id}_{name} but HirStmt::Extend may register
                 // methods under either name.
-                let mangled = format!("{}_{}", struct_name, name);
-                let clean = format!(
-                    "{}_{}",
-                    clean_type_name(struct_name),
-                    name
-                );
+                let mangled = format!("{}_{}", type_name, name);
+                let clean = format!("{}_{}", clean_type_name(type_name), name);
                 if mangled != clean {
                     return Some(mangled);
                 }
@@ -3906,6 +4191,20 @@ pub extern "C" fn jit_value_eq(a: u64, b: u64) -> i64 {
     crate::backends::common::builtins::comparison::runtime_values_equal(&va, &vb) as i64
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_value_strict_eq(a: u64, b: u64) -> i64 {
+    use crate::backends::common::builtins::comparison::{
+        is_identity_value, runtime_values_strict_equal,
+    };
+    let va = unpack_jit_arg(a);
+    let vb = unpack_jit_arg(b);
+    if is_identity_value(&va) || is_identity_value(&vb) {
+        (a == b) as i64
+    } else {
+        runtime_values_strict_equal(&va, &vb) as i64
+    }
+}
+
 /// jit_str_eq(a, b) - Check string equality (handles vs pointers)
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_str_eq(a: u64, b: u64) -> i64 {
@@ -4628,6 +4927,15 @@ pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
     {
         return len;
     }
+    // Literal string words need no owned RuntimeValue or UTF-8 copy.
+    if arr_handle > 0x10000
+        && !adesh_runtime::is_handle_tagged(arr_handle)
+        && !crate::execution::arc_bridge::is_arc_handle(arr_handle)
+    {
+        if let Some(len) = adesh_runtime::try_cstr_abi_len(arr_handle) {
+            return len as i64;
+        }
+    }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_len(&[arr]);
     match res {
@@ -4708,16 +5016,10 @@ pub extern "C" fn jit_call_method(
         let count = (argc as usize).min(4);
         let mut ast_args = Vec::with_capacity(count);
         for &arg_handle in &raw_args[..count] {
-            let rv = unpack_jit_arg(arg_handle);
             // Match `aot_std_call`: untyped Int must stay width-64 (I64/Number),
             // not shrink via `infer_int_value_type` (204 → U8 breaks rotate /
             // leading_zeros / bit_test on the `std` bit-intrinsic module).
-            let ast = match rv {
-                RuntimeValue::Int(i) | RuntimeValue::I64(i) => crate::parsing::ast::Value::I64(i),
-                RuntimeValue::U64(u) => crate::parsing::ast::Value::U64(u),
-                other => runtime_value_to_ast_value(&other),
-            };
-            ast_args.push(ast);
+            ast_args.push(jit_handle_to_ast_arg(arg_handle));
         }
         let mut env = crate::parsing::ast::NoopEnv;
         match f(&mut env, ast_args) {
@@ -4768,11 +5070,18 @@ pub extern "C" fn jit_call_method(
                         return Some(found);
                     }
                 }
-                // Struct instances carry `__struct: "Person"` (a string tag)
-                // instead of a `__class__` object; resolve via the same
-                // `{struct}_{method}` mangling `HirStmt::Extend` uses.
-                if let Some(RuntimeValue::String(struct_name)) = m.get("__struct") {
-                    let mangled = format!("{}_{}", struct_name, name);
+                if let Some(RuntimeValue::String(cls_name)) = m.get("name") {
+                    let mangled = format!("{}_{}", clean_type_name(cls_name), name);
+                    if JIT_FUNCTIONS.with(|funcs| funcs.borrow().contains_key(&mangled)) {
+                        return Some(mangled);
+                    }
+                }
+                // Struct/Enum instances carry `__struct` / `__enum` instead of
+                // a `__class__` object; resolve via `{type}_{method}` mangling.
+                if let Some(RuntimeValue::String(type_name)) =
+                    m.get("__struct").or_else(|| m.get("__enum"))
+                {
+                    let mangled = format!("{}_{}", type_name, name);
                     return Some(mangled);
                 }
                 if let Some(parent) = m.get("__parent__") {
@@ -4785,6 +5094,27 @@ pub extern "C" fn jit_call_method(
         if let Some(mangled) = find_method_name(&obj, &method_name) {
             let func_ptr = JIT_FUNCTIONS.with(|funcs| *funcs.borrow().get(&mangled).unwrap_or(&0));
             if func_ptr != 0 {
+                let is_void = JIT_VOID_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
+                if is_void {
+                    let f_void: extern "C" fn(u64, u64, u64, u64, u64) =
+                        unsafe { std::mem::transmute(func_ptr) };
+                    f_void(obj_handle, a0, a1, a2, a3);
+                    return store_value(RuntimeValue::Null);
+                }
+                let is_f64 = JIT_F64_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
+                if is_f64 {
+                    let f_f64: extern "C" fn(u64, u64, u64, u64, u64) -> f64 =
+                        unsafe { std::mem::transmute(func_ptr) };
+                    let ret = f_f64(obj_handle, a0, a1, a2, a3);
+                    return store_value(RuntimeValue::Float(ret));
+                }
+                let is_f32 = JIT_F32_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
+                if is_f32 {
+                    let f_f32: extern "C" fn(u64, u64, u64, u64, u64) -> f32 =
+                        unsafe { std::mem::transmute(func_ptr) };
+                    let ret = f_f32(obj_handle, a0, a1, a2, a3);
+                    return store_value(RuntimeValue::Float(ret as f64));
+                }
                 let f: extern "C" fn(u64, u64, u64, u64, u64) -> u64 =
                     unsafe { std::mem::transmute(func_ptr) };
                 let raw_ret = f(obj_handle, a0, a1, a2, a3);
@@ -4792,7 +5122,12 @@ pub extern "C" fn jit_call_method(
                 // raw integer, or handle) into a proper RuntimeValue handle so
                 // that `typeof`, comparisons, and downstream operations work
                 // identically to NativeFn methods.
-                let rv = unpack_jit_arg(raw_ret);
+                let is_bool = JIT_BOOL_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
+                let rv = if is_bool && !adesh_runtime::is_handle_tagged(raw_ret) {
+                    RuntimeValue::Bool(raw_ret != 0)
+                } else {
+                    unpack_jit_arg(raw_ret)
+                };
                 return store_value(rv);
             }
         }
@@ -5248,8 +5583,11 @@ pub extern "C" fn jit_call_builtin(
                     return store_value(RuntimeValue::I64(result as i64));
                 }
                 if let Some(stdlib_fn) = with_stdlib_registry(|reg| reg.get(&name)) {
-                    let ast_args: Vec<crate::parsing::ast::Value> =
-                        args.iter().map(runtime_value_to_ast_value).collect();
+                    let ast_args: Vec<crate::parsing::ast::Value> = raw_args[..count]
+                        .iter()
+                        .copied()
+                        .map(jit_handle_to_ast_arg)
+                        .collect();
                     let mut env = crate::parsing::ast::NoopEnv;
                     match stdlib_fn(&mut env, ast_args) {
                         Ok(ret_val) => return store_prebound_value(&ret_val),
@@ -5316,14 +5654,16 @@ pub extern "C" fn jit_call_builtin(
                     if let Some(init) = factory {
                         match init(&mut env, vec![]) {
                             Ok(crate::parsing::ast::Value::Object(map)) => {
-                                if let Some(
-                                    crate::parsing::ast::Value::Function(
-                                        crate::parsing::ast::NativeFn(native),
-                                    ),
-                                ) = map.get(method)
+                                if let Some(crate::parsing::ast::Value::Function(
+                                    crate::parsing::ast::NativeFn(native),
+                                )) = map.get(method)
                                 {
-                                    let ast_args: Vec<crate::parsing::ast::Value> =
-                                        args.iter().map(runtime_value_to_ast_value).collect();
+                                    let ast_args: Vec<crate::parsing::ast::Value> = raw_args
+                                        [..count]
+                                        .iter()
+                                        .copied()
+                                        .map(jit_handle_to_ast_arg)
+                                        .collect();
                                     match native(&mut env, ast_args) {
                                         Ok(ret_val) => return store_prebound_value(&ret_val),
                                         Err(e) => {
@@ -5336,9 +5676,7 @@ pub extern "C" fn jit_call_builtin(
                             Ok(_) | Err(_) => {}
                         }
                     }
-                    set_pending_exception(format!(
-                        "unsupported stdlib builtin '{name}'"
-                    ));
+                    set_pending_exception(format!("unsupported stdlib builtin '{name}'"));
                     return store_value(RuntimeValue::Null);
                 }
                 set_pending_exception(format!(
@@ -5399,6 +5737,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_int_sizeof", jit_int_sizeof as *const u8),
         ("jit_unbox_f64", jit_unbox_f64 as *const u8),
         ("jit_wrap_i64", jit_wrap_i64 as *const u8),
+        ("jit_wrap_fixed_i64", jit_wrap_fixed_i64 as *const u8),
         ("jit_wrap_i8", jit_wrap_i8 as *const u8),
         ("jit_wrap_i16", jit_wrap_i16 as *const u8),
         ("jit_wrap_i32", jit_wrap_i32 as *const u8),
@@ -5494,6 +5833,8 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_make_class_object", jit_make_class_object as *const u8),
         ("jit_set_class_name", jit_set_class_name as *const u8),
         ("jit_set_field", jit_set_field as *const u8),
+        ("jit_set_literal_int", jit_set_literal_int as *const u8),
+        ("jit_get_literal_field", jit_get_literal_field as *const u8),
         ("jit_get_field", jit_get_field as *const u8),
         ("jit_new_class", jit_new_class as *const u8),
         ("jit_new_class_arg", jit_new_class_arg as *const u8),
@@ -5506,6 +5847,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_args_index_of", jit_args_index_of as *const u8),
         ("jit_str_eq", jit_str_eq as *const u8),
         ("jit_value_eq", jit_value_eq as *const u8),
+        ("jit_value_strict_eq", jit_value_strict_eq as *const u8),
         ("jit_str_concat_typed", jit_str_concat_typed as *const u8),
         ("jit_to_string_typed", jit_to_string_typed as *const u8),
         ("jit_format_value", jit_format_value as *const u8),
@@ -5557,6 +5899,14 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_unwrap_i64", jit_unwrap_i64 as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
         ("jit_unwrap_f64", jit_unwrap_f64 as *const u8),
+        ("jit_bigint_from_str", jit_bigint_from_str as *const u8),
+        ("jit_bigint_add", jit_bigint_add as *const u8),
+        ("jit_bigint_sub", jit_bigint_sub as *const u8),
+        ("jit_bigint_mul", jit_bigint_mul as *const u8),
+        ("jit_bigint_div", jit_bigint_div as *const u8),
+        ("jit_bigint_mod", jit_bigint_mod as *const u8),
+        ("jit_bigint_neg", jit_bigint_neg as *const u8),
+        ("jit_bigint_cmp", jit_bigint_cmp as *const u8),
         ("jit_first", jit_first as *const u8),
         ("jit_last", jit_last as *const u8),
         ("jit_len", jit_len as *const u8),
@@ -5584,3 +5934,6 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ),
     ]
 }
+
+/// Native JIT and AOT share the same v2 value adapters.
+pub use crate::backends::aot::runtime_bridge::{decode_v2, encode_v2};

@@ -34,6 +34,9 @@ fn vector_operands_mut(
         | MachineInstruction::VectorBlend {
             dst, src, vec_type, ..
         }
+        | MachineInstruction::VectorSelect {
+            dst, src, vec_type, ..
+        }
         | MachineInstruction::VectorShiftLeft {
             dst, src, vec_type, ..
         }
@@ -624,6 +627,8 @@ pub struct AllocationResult {
     pub spill_map: HashMap<VirtualRegister, i32>,
     pub spill_size_map: HashMap<VirtualRegister, u8>,
     pub total_spill_bytes: u32,
+    pub vector_spills: usize,
+    pub scalar_spills: usize,
     pub used_callee_saved: HashSet<PhysicalRegister>,
 }
 
@@ -943,6 +948,44 @@ impl<'a> SpillRewriter<'a> {
             inst,
             MachineInstruction::VectorStore { .. } | MachineInstruction::Store { .. }
         );
+        if let MachineInstruction::VectorSelect {
+            mut dst,
+            mut src,
+            mut mask,
+            vec_type,
+        } = inst
+        {
+            let dst_spill = self.get_spill(&dst);
+            let src_spill = self.get_spill(&src);
+            let mask_spill = self.get_spill(&mask);
+            // Fail loudly rather than silently clobbering `fp_s2` if both `src`
+            // and `mask` are simultaneously spilled on a 2-scratch target.
+            assert!(
+                !(src_spill.is_some() && mask_spill.is_some()),
+                "VectorSelect simultaneous src+mask spill requires a 3rd FP scratch register"
+            );
+            self.reload_value(&mut src, gpr_s2, fp_s2, out);
+            self.reload_value(&mut mask, gpr_s2, fp_s2, out);
+            self.reload_value(&mut dst, gpr_s1, fp_s1, out);
+            out.push(MachineInstruction::VectorSelect {
+                dst,
+                src,
+                mask,
+                vec_type,
+            });
+            if let Some((slot, size, class)) = dst_spill {
+                out.push(MachineInstruction::Store {
+                    dst: Self::stack_op(slot),
+                    src: Self::phys_op(if class == RegisterClass::Float {
+                        fp_s1
+                    } else {
+                        gpr_s1
+                    }),
+                    size,
+                });
+            }
+            return;
+        }
         if let Some((dst, src, _)) = vector_operands_mut(&mut inst) {
             let dst_spill = self.get_spill(dst);
             self.reload_value(src, gpr_s2, fp_s2, out);
@@ -2109,8 +2152,19 @@ impl<'a> LinearScanAllocator<'a> {
             let expired = active.partition_point(|act| act.end() <= cutoff);
             active.drain(..expired);
 
-            let used_phys: HashSet<PhysicalRegister> =
-                active.iter().filter_map(|act| act.assigned_reg).collect();
+            // A range can span a branch where it is entirely dead. Reserve a
+            // register only for actual segment intersections, including future
+            // segments. Evicting one occupant must free the whole register.
+            let mut used_phys = HashSet::new();
+            let mut shared = HashSet::new();
+            for live in &active {
+                if let Some(reg) = live.assigned_reg
+                    && current.overlaps(live)
+                    && !used_phys.insert(reg)
+                {
+                    shared.insert(reg);
+                }
+            }
 
             // Exact instruction-level liveness distinguishes arguments that
             // die at the call from values that must survive its clobbers.
@@ -2191,15 +2245,10 @@ impl<'a> LinearScanAllocator<'a> {
                                     })
                                 })
                         } else {
-                            let caller_saved: Vec<PhysicalRegister> = allocatable
+                            allocatable
                                 .iter()
                                 .copied()
-                                .filter(|r| !callee_set.contains(r))
-                                .collect();
-                            caller_saved
-                                .iter()
-                                .copied()
-                                .find(|r| !used_phys.contains(r))
+                                .find(|r| !callee_set.contains(r) && !used_phys.contains(r))
                                 .or_else(|| {
                                     callee_saved
                                         .iter()
@@ -2258,7 +2307,8 @@ impl<'a> LinearScanAllocator<'a> {
                         .filter(|(_, active_range)| current.overlaps(active_range))
                         .filter_map(|(idx, active_range)| {
                             let reg = active_range.assigned_reg?;
-                            if !current_reg_allowed(reg)
+                            if shared.contains(&reg)
+                                || !current_reg_allowed(reg)
                                 || !allowed_for_interval(reg)
                                 || matches!(active_range.constraint, RegisterConstraint::Fixed(_))
                             {
@@ -2269,7 +2319,9 @@ impl<'a> LinearScanAllocator<'a> {
                                 current.start(),
                                 &position_weights,
                             );
-                            (priority.0 < current_priority.0)
+                            (priority.0 < current_priority.0
+                                || (priority.0 == current_priority.0
+                                    && priority.1 > current_priority.1))
                                 .then_some((idx, priority.0, priority.1))
                         })
                         .min_by_key(|(_, score, next_use)| (*score, std::cmp::Reverse(*next_use)))
@@ -2439,11 +2491,22 @@ impl<'a> LinearScanAllocator<'a> {
             self.reg_file,
         )?;
 
+        let mut vector_spills = 0usize;
+        let mut scalar_spills = 0usize;
+        for vreg in spill_map.keys() {
+            if func.vreg_vector_types.contains_key(vreg) {
+                vector_spills += 1;
+            } else {
+                scalar_spills += 1;
+            }
+        }
         Ok(AllocationResult {
             vreg_map,
             spill_map,
             spill_size_map,
             total_spill_bytes,
+            vector_spills,
+            scalar_spills,
             used_callee_saved,
         })
     }
@@ -2890,7 +2953,8 @@ impl<'a> LinearScanAllocator<'a> {
             let Some(&(start, end)) = liveness.block_ranges.get(&block.id) else {
                 continue;
             };
-            let multiplier = 10u32.pow(loop_depth.get(&block.id).copied().unwrap_or(0));
+            let depth = loop_depth.get(&block.id).copied().unwrap_or(0).min(9);
+            let multiplier = 10u32.saturating_pow(depth);
             for weight in weights.iter_mut().take(end).skip(start) {
                 *weight = multiplier;
             }
@@ -2922,8 +2986,20 @@ impl<'a> LinearScanAllocator<'a> {
             .filter(|&use_pos| use_pos >= position)
             .map(|use_pos| position_weights.get(use_pos).copied().unwrap_or(1) as u128)
             .sum();
+        // Vector/FP spills are ~2x costlier to reload/writeback than scalar GPRs.
+        let class_factor: u128 = if interval.class == RegisterClass::Float {
+            2
+        } else {
+            1
+        };
         let distance = next_use.saturating_sub(position).max(1) as u128;
-        (weighted_uses.saturating_mul(1_000_000) / distance, next_use)
+        (
+            weighted_uses
+                .saturating_mul(class_factor)
+                .saturating_mul(1_000_000)
+                / distance,
+            next_use,
+        )
     }
 }
 
@@ -3364,6 +3440,37 @@ mod tests {
             .expect("the conservative retry should spill after reserved-register rejection");
         assert!(allocation.vreg_map.is_empty());
         assert!(allocation.spill_map.contains_key(&value));
+    }
+
+    #[test]
+    fn reuse_registers_between_disjoint_definitions() {
+        let file = X86_64RegisterFile::sysv();
+        let mut func = MachineFunction::new("disjoint_definitions");
+        let pressure = file.allocatable_for_class(RegisterClass::Gpr).len();
+        let outer: Vec<_> = (0..pressure).map(|_| func.alloc_vreg()).collect();
+        let inner: Vec<_> = (0..pressure).map(|_| func.alloc_vreg()).collect();
+        let entry = func.entry_block_mut();
+        for group in [&outer, &inner, &outer] {
+            for &v in group {
+                entry.push(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(v)),
+                    src: MachineOperand::Immediate(7),
+                });
+            }
+            for &v in group {
+                entry.push(MachineInstruction::Compare {
+                    lhs: MachineOperand::Register(MachineRegister::Virtual(v)),
+                    rhs: MachineOperand::Immediate(0),
+                });
+            }
+        }
+        entry.push(MachineInstruction::Return);
+        let result = LinearScanAllocator::new(&file).allocate(&mut func).unwrap();
+        eprintln!(
+            "GPRs={pressure} spills={} bytes={}",
+            result.scalar_spills, result.total_spill_bytes
+        );
+        assert_eq!(result.scalar_spills, 0);
     }
 
     #[test]

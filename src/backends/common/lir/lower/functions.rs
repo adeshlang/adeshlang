@@ -4,7 +4,7 @@
 //! and lambda capture analysis.
 
 use super::super::{LirFunction, LirInst, LirModule, LirType};
-use super::core::{LowerCtx, has_return, is_block_terminated};
+use super::core::{LowerCtx, is_block_terminated};
 use super::expressions::lower_expr;
 use super::memory::{emit_all_defers, emit_defers_until_depth, record_var_kind};
 use super::statements::lower_stmt;
@@ -947,10 +947,6 @@ pub(super) fn lower_hir_function(
         let loc = format!("fn.{}", idx);
         lower_stmt(lir, &mut func, &mut ctx, stmt, &loc, drop_plan)?;
     }
-    if !super::core::is_block_terminated(&func, ctx.current_block) {
-        super::memory::emit_drops_for_location(&mut func, &mut ctx, drop_plan, "fn.exit");
-    }
-
     // Untyped functions still need an ABI return type that distinguishes
     // runtime handles (arrays/objects) from unboxed integers. Infer it when
     // every explicit return has a known, matching LIR type.
@@ -958,6 +954,9 @@ pub(super) fn lower_hir_function(
         let mut inferred_type = None;
         let mut can_infer = true;
         for block in &func.blocks {
+            if block.label == "unhandled_exception_exit" {
+                continue;
+            }
             for inst in &block.instructions {
                 match inst {
                     LirInst::Return(Some(value)) => {
@@ -987,12 +986,13 @@ pub(super) fn lower_hir_function(
     // Only emit if the current block is not already terminated (avoids dead code).
     if !is_block_terminated(&func, ctx.current_block) {
         emit_all_defers(lir, &mut func, &mut ctx, "fn.end", drop_plan)?;
+        super::memory::emit_drops_for_location(&mut func, &mut ctx, drop_plan, "fn.exit");
     }
     // Clear all defer scopes to release memory (scopes are no longer needed)
     ctx.defer_scopes.clear();
 
-    // Add return at the end if not already present
-    if !has_return(&func) {
+    // An early return on another branch does not terminate this path.
+    if !is_block_terminated(&func, ctx.current_block) {
         func.push_to_block(ctx.current_block, LirInst::Return(None));
     }
 
@@ -1060,8 +1060,15 @@ pub(super) fn lower_class_def(
             None, // No default value
         ));
 
+        let is_ctor = matches!(method.name.as_str(), "__ctor__" | "constructor" | "init")
+            || method.name == class.name;
         for (pname, ptype) in &method.params {
-            fn_params.push((pname.clone(), ptype.clone(), None));
+            let eff_ty = if is_ctor && ptype.is_none() {
+                Some(HirType::Any)
+            } else {
+                ptype.clone()
+            };
+            fn_params.push((pname.clone(), eff_ty, None));
         }
 
         let hir_func = HirFunction {

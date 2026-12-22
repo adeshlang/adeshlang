@@ -207,6 +207,8 @@ impl DeadCodeElimination {
             | MachineInstruction::Sub { dst, src }
             | MachineInstruction::SubWithBorrow { dst, src }
             | MachineInstruction::Mul { dst, src }
+            | MachineInstruction::UMulHigh { dst, src }
+            | MachineInstruction::CMov { dst, src, .. }
             | MachineInstruction::Div { dst, src }
             | MachineInstruction::UDiv { dst, src }
             | MachineInstruction::Mod { dst, src }
@@ -235,6 +237,7 @@ impl DeadCodeElimination {
             | MachineInstruction::VectorMax { dst, src, .. }
             | MachineInstruction::VectorCmp { dst, src, .. }
             | MachineInstruction::VectorBlend { dst, src, .. }
+            | MachineInstruction::VectorSelect { dst, src, .. }
             | MachineInstruction::VectorShiftLeft { dst, src, .. }
             | MachineInstruction::VectorShiftRight { dst, src, .. }
             | MachineInstruction::VectorStore { dst, src, .. }

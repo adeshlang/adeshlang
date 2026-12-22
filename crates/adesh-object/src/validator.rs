@@ -155,6 +155,7 @@ impl AdobValidator {
     /// Validate relocations: in-bounds offset within section, valid target symbol.
     pub fn validate_relocations(obj: &AdobObject) -> AdobResult<()> {
         let sym_count = obj.symbols.len() as u32;
+        let sym_names: HashSet<&str> = obj.symbols.iter().map(|s| s.name.as_str()).collect();
 
         for sec in &obj.sections {
             let sec_size = sec.data.len() as u64;
@@ -175,10 +176,27 @@ impl AdobValidator {
                     ).with_section(&sec.name));
                 }
 
-                // Check symbol reference
-                if reloc.symbol >= sym_count
-                    && !obj.symbols.iter().any(|s| s.name == reloc.symbol_name)
-                {
+                // Check symbol reference in O(1) and verify non-zero index/name consistency.
+                // Index 0 is used across codegen emitters as a sentinel for name-addressed
+                // external relocations (`symbol_name` carries the target).
+                if reloc.symbol < sym_count {
+                    let sym = &obj.symbols[reloc.symbol as usize];
+                    if reloc.symbol != 0
+                        && !reloc.symbol_name.is_empty()
+                        && sym.name != reloc.symbol_name
+                        && !sym_names.contains(reloc.symbol_name.as_str())
+                    {
+                        return Err(AdobError::new(
+                            AdobErrorCode::RelocationTargetNotFound,
+                            format!(
+                                "Relocation at offset 0x{:X} has symbol index {} (`{}`) that does not match target `{}` in section `{}`",
+                                reloc.offset, reloc.symbol, sym.name, reloc.symbol_name, sec.name
+                            ),
+                        )
+                        .with_section(&sec.name)
+                        .with_symbol(&reloc.symbol_name));
+                    }
+                } else if !sym_names.contains(reloc.symbol_name.as_str()) {
                     return Err(AdobError::new(
                         AdobErrorCode::RelocationTargetNotFound,
                         format!(

@@ -42,7 +42,6 @@ pub use aot::linker as linker_driver;
 #[cfg(not(target_arch = "wasm32"))]
 pub use aot::memory as aot_memory;
 
-pub use common::backend;
 pub use common::builtins;
 pub use common::concurrency;
 pub use common::escape as escape_analysis;

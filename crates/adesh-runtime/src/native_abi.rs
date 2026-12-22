@@ -603,16 +603,6 @@ pub extern "C" fn aot_assert_eq(left_handle: u64, right_handle: u64, msg_handle:
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cbrt(x: f64) -> f64 {
-    x.cbrt()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cbrtf(x: f32) -> f32 {
-    x.cbrt()
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_assert_ne(left_handle: u64, right_handle: u64, msg_handle: u64) -> i64 {
     let left = crate::aot_get_value(left_handle).unwrap_or_else(|| unpack_aot_arg(left_handle));
     let right = crate::aot_get_value(right_handle).unwrap_or_else(|| unpack_aot_arg(right_handle));

@@ -34,11 +34,11 @@ fn main() {
     
     // Medium values (slow without memoization)
     benchmark(30);
-    // benchmark(35);
+    benchmark(35);
     
     // Large values (requires memoization)
     // benchmark(40);
-    // benchmark(45);
+    benchmark(45);
     // benchmark(50);
     // benchmark(60);
     // benchmark(70);

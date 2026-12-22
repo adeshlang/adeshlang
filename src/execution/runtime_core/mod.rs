@@ -26,5 +26,6 @@ pub mod interpreter_impl;
 mod interpreter_core;
 pub use interpreter_core::*;
 
+pub mod fast_int_loop;
 pub mod fast_print;
 pub mod stdio;

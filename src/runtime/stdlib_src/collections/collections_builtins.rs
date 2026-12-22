@@ -157,27 +157,15 @@ fn get_generic_type_context() -> std::vec::Vec<String> {
 fn unwrap_ref_val(val: Value) -> Value {
     match val {
         Value::Ref(inner, _) => unwrap_ref_val(*inner),
-        Value::Share(sr) => unsafe { unwrap_ref_val((*sr.ptr).value.clone()) },
+        Value::Share(sr) => unwrap_ref_val(sr.snapshot()),
         other => other,
     }
 }
 
-fn unwrap_ref<'a>(mut v: &'a Value) -> &'a Value {
-    loop {
-        match v {
-            Value::Ref(inner, _) => v = inner.as_ref(),
-            Value::Share(sr) => unsafe { v = &(*sr.ptr).value },
-            _ => return v,
-        }
-    }
-}
-
 fn extract_array(val: &Value) -> Option<std::vec::Vec<Value>> {
-    match unwrap_ref(val) {
-        Value::Array(arr) => Some(arr.clone()),
-        Value::RawArray(_, arr) => Some(arr.clone()),
-        Value::DynArray(da) => Some(da.data.clone()),
-        Value::Tuple(tup) => Some(tup.clone()),
+    match unwrap_ref_val(val.clone()) {
+        Value::Array(arr) | Value::RawArray(_, arr) | Value::Tuple(arr) => Some(arr),
+        Value::DynArray(da) => Some(da.data),
         _ => None,
     }
 }

@@ -118,8 +118,8 @@ impl SourceLocation {
     ) -> Self {
         Self {
             file: file.into(),
-            line,
-            column,
+            line: line.max(1),
+            column: column.max(1),
             context: context.into(),
         }
     }
@@ -154,7 +154,7 @@ pub struct BorrowLocation {
 impl CompileTimeMemoryError {
     /// Convert to structured `LangError` for unified presentation
     pub fn to_lang_error(&self) -> LangError {
-        match self {
+        let mut diagnostic = match self {
             CompileTimeMemoryError::UseAfterMove {
                 variable,
                 moved_at,
@@ -466,12 +466,103 @@ impl CompileTimeMemoryError {
                 "implement cleanup for `{}` or allocate it in a `region` / RAII scope",
                 type_name
             )),
+        };
+        diagnostic.line = diagnostic.line.max(1);
+        diagnostic.col = diagnostic.col.max(1);
+        diagnostic.end_line = diagnostic.end_line.max(diagnostic.line);
+        diagnostic.end_col = diagnostic.end_col.max(diagnostic.col);
+        for related in &mut diagnostic.related {
+            related.line = related.line.max(1);
+            related.col = related.col.max(1);
         }
+        diagnostic
     }
 
     /// Format error with rich, clickable diagnostics
     pub fn format_error(&self) -> String {
         self.to_lang_error().to_string()
+    }
+
+    /// Refine HIR diagnostic locations using unambiguous source tokens. The
+    /// HIR currently omits expression spans, so ambiguous cases remain advisory.
+    pub(super) fn format_error_with_tokens(
+        &self,
+        tokens: &[crate::parsing::lexer::Token],
+    ) -> String {
+        use crate::parsing::ast::TokenKind;
+        let mut diagnostic = self.to_lang_error();
+        let (variable, is_move, double_free) = match self {
+            Self::UseAfterMove { variable, .. } => (variable, true, false),
+            Self::UseAfterFree { variable, .. } => (variable, false, false),
+            Self::DoubleFree { variable, .. } => (variable, false, true),
+            _ => {
+                return diagnostic.push_note("Exact source spans are unavailable for this HIR diagnostic. Reported locations are advisory.").to_string();
+            }
+        };
+        let instances: Vec<_> = tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(index, token)| {
+                (token.kind == TokenKind::Identifier && token.lexeme == *variable).then_some(index)
+            })
+            .collect();
+        let transfers: Vec<_> = instances
+            .iter()
+            .copied()
+            .filter(|&index| {
+                if is_move {
+                    index >= 2
+                        && tokens[index - 1].kind == TokenKind::Equal
+                        && tokens
+                            .get(index + 1)
+                            .is_some_and(|t| t.kind == TokenKind::Semicolon)
+                        && tokens[index - 2].lexeme != *variable
+                } else {
+                    index >= 2
+                        && tokens[index - 1].kind == TokenKind::LeftParen
+                        && tokens[index - 2].kind == TokenKind::Free
+                        && tokens
+                            .get(index + 1)
+                            .is_some_and(|t| t.kind == TokenKind::RightParen)
+                }
+            })
+            .collect();
+        let pair = if double_free {
+            if let [first, second] = transfers.as_slice() {
+                Some((*first, *second))
+            } else {
+                None
+            }
+        } else if let [first] = transfers.as_slice() {
+            let later: Vec<_> = instances
+                .into_iter()
+                .filter(|index| index > first)
+                .collect();
+            if let [used] = later.as_slice() {
+                Some((*first, *used))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((first, second)) = pair {
+            let origin = &tokens[first];
+            let use_site = &tokens[second];
+            diagnostic.line = use_site.line;
+            diagnostic.col = use_site.col;
+            diagnostic.end_line = use_site.line;
+            diagnostic.end_col = use_site.col + variable.chars().count();
+            diagnostic.line_text = use_site.line_text.clone();
+            if let Some(related) = diagnostic.related.first_mut() {
+                related.line = origin.line;
+                related.col = origin.col;
+                related.line_text = origin.line_text.clone();
+            }
+        } else {
+            diagnostic = diagnostic.push_note("Exact source spans are unavailable for this HIR diagnostic. Reported locations are advisory.");
+        }
+        diagnostic.to_string()
     }
 }
 
@@ -526,5 +617,23 @@ mod tests {
         assert!(clean.contains("app.adesh:4:11") || clean.contains("app.adesh:4:"));
         assert!(clean.contains("moved"));
         assert!(clean.contains("share") || clean.contains("help:"));
+    }
+
+    #[test]
+    fn memory_error_locations_are_one_based_even_for_missing_spans() {
+        let missing = SourceLocation {
+            file: "app.adesh".into(),
+            line: 0,
+            column: 0,
+            context: String::new(),
+        };
+        let error = CompileTimeMemoryError::DoubleFree {
+            variable: "resource".into(),
+            first_free: missing.clone(),
+            second_free: missing,
+        }
+        .to_lang_error();
+        assert_eq!((error.line, error.col), (1, 1));
+        assert_eq!((error.related[0].line, error.related[0].col), (1, 1));
     }
 }

@@ -35,7 +35,9 @@ pub struct LtoConfig {
 impl Default for LtoConfig {
     fn default() -> Self {
         Self {
-            mode: LtoMode::Full,
+            // ThinLTO is the default latency/quality balance. FullLTO is
+            // available through an explicit driver configuration method.
+            mode: LtoMode::Thin,
             max_inline_instructions: 20,
             enable_global_dce: true,
             enable_devirtualization: true,
@@ -239,8 +241,11 @@ impl LtoEngine {
             Self::eliminate_dead_functions(module);
         }
 
-        // Pass 2: Cross-function Inlining
-        Self::inline_small_functions(module, config.max_inline_instructions);
+        // Pass 2: Cross-function Inlining. A zero budget is an explicit
+        // request to disable inlining (important for O0/size-oriented builds).
+        if config.max_inline_instructions != 0 {
+            Self::inline_small_functions(module, config.max_inline_instructions);
+        }
 
         // Pass 3: Post-inline Dead Function Elimination
         if config.enable_global_dce {
@@ -316,7 +321,7 @@ impl LtoEngine {
     /// return value flow through the *physical* argument/return registers of
     /// the calling convention, and the caller has already populated them before
     /// the call instruction.
-    fn inline_small_functions(module: &mut NativeModule, max_insts: usize) {
+    pub(crate) fn inline_small_functions(module: &mut NativeModule, max_insts: usize) {
         // Find inlinable candidates. The bodies are cloned so the module's
         // functions can be rewritten while the candidates are being consulted.
         let candidates: HashMap<String, MachineFunction> = module

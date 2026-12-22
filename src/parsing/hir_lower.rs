@@ -110,6 +110,8 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
 
     let mut module = HirModule::new();
 
+    let optimized = super::recurrence::optimize(stmts, None);
+    let stmts = optimized.as_deref().unwrap_or(stmts);
     for stmt in stmts {
         match lower_stmt(stmt, include_tests)? {
             LoweredStmt::Stmt(s) => module.statements.push(s),
@@ -128,8 +130,156 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
     // need the binding in HIR) shares one semantic: `name` holds the wrapped
     // callable, `__decorated_original_name` is the undecorated body.
     rewrite_runtime_decorators(&mut module);
+    validate_extend_stmts(stmts, &mut module);
 
     Ok(module)
+}
+
+fn validate_extend_stmts(stmts: &[Stmt], module: &mut HirModule) {
+    use std::collections::HashSet;
+    let mut no_extend_types: HashSet<String> = HashSet::new();
+    let mut interfaces: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+    let mut existing_methods: HashMap<String, HashMap<String, usize>> = HashMap::new();
+
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::Class(c, _) | StmtKind::ExportDefaultClass(c) => {
+                if super::ast::has_no_extend_attr(&c.decorators) {
+                    no_extend_types.insert(c.name.clone());
+                }
+                let map = existing_methods.entry(c.name.clone()).or_default();
+                for m in &c.methods {
+                    map.insert(m.name.clone(), m.params.len());
+                }
+            }
+            StmtKind::Struct(s, _) => {
+                if super::ast::has_no_extend_attr(&s.decorators) {
+                    no_extend_types.insert(s.name.clone());
+                }
+            }
+            StmtKind::Enum(e, _) => {
+                if super::ast::has_no_extend_attr(&e.decorators) {
+                    no_extend_types.insert(e.name.clone());
+                }
+            }
+            StmtKind::Interface(i, _) => {
+                if super::ast::has_no_extend_attr(&i.decorators) {
+                    no_extend_types.insert(i.name.clone());
+                }
+                let reqs = i
+                    .methods
+                    .iter()
+                    .map(|m| (m.name.clone(), m.params.len()))
+                    .collect();
+                interfaces.insert(i.name.clone(), reqs);
+            }
+            _ => {}
+        }
+    }
+
+    fn rewrite_stmt(
+        stmt: &mut HirStmt,
+        no_extend_types: &HashSet<String>,
+        interfaces: &HashMap<String, Vec<(String, usize)>>,
+        existing_methods: &HashMap<String, HashMap<String, usize>>,
+    ) {
+        match stmt {
+            HirStmt::Extend {
+                target,
+                implements,
+                methods,
+            } => {
+                if no_extend_types.contains(target) {
+                    *stmt = HirStmt::Throw(HirExpr::Literal(HirLiteral::String(format!(
+                        "Cannot extend '{}': type is marked with #[no_extend]",
+                        target
+                    ))));
+                    return;
+                }
+                for iface_name in implements.iter() {
+                    let Some(reqs) = interfaces.get(iface_name) else {
+                        *stmt = HirStmt::Throw(HirExpr::Literal(HirLiteral::String(format!(
+                            "Interface '{}' not found",
+                            iface_name
+                        ))));
+                        return;
+                    };
+                    for (req_name, req_arity) in reqs {
+                        let found_in_ext = methods.iter().find(|m| m.name == *req_name);
+                        let found_in_existing = existing_methods
+                            .get(target)
+                            .and_then(|m| m.get(req_name).copied());
+                        if let Some(ext_m) = found_in_ext {
+                            if ext_m.params.len() != *req_arity {
+                                *stmt = HirStmt::Throw(HirExpr::Literal(HirLiteral::String(
+                                    format!(
+                                        "Method '{}' on '{}' does not match signature of interface '{}' (expected {} parameters, got {})",
+                                        req_name,
+                                        target,
+                                        iface_name,
+                                        req_arity,
+                                        ext_m.params.len()
+                                    ),
+                                )));
+                                return;
+                            }
+                        } else if let Some(existing_len) = found_in_existing {
+                            if existing_len != *req_arity {
+                                *stmt = HirStmt::Throw(HirExpr::Literal(HirLiteral::String(
+                                    format!(
+                                        "Method '{}' on '{}' does not match signature of interface '{}' (expected {} parameters, got {})",
+                                        req_name, target, iface_name, req_arity, existing_len
+                                    ),
+                                )));
+                                return;
+                            }
+                        } else {
+                            *stmt = HirStmt::Throw(HirExpr::Literal(HirLiteral::String(format!(
+                                "Target '{}' does not implement required interface method '{}' from interface '{}'",
+                                target, req_name, iface_name
+                            ))));
+                            return;
+                        }
+                    }
+                }
+            }
+            HirStmt::Block(stmts) => {
+                for s in stmts {
+                    rewrite_stmt(s, no_extend_types, interfaces, existing_methods);
+                }
+            }
+            HirStmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                rewrite_stmt(then_branch, no_extend_types, interfaces, existing_methods);
+                if let Some(eb) = else_branch {
+                    rewrite_stmt(eb, no_extend_types, interfaces, existing_methods);
+                }
+            }
+            HirStmt::While { body, .. }
+            | HirStmt::ForIn { body, .. }
+            | HirStmt::Region { body, .. }
+            | HirStmt::Defer(body)
+            | HirStmt::Unsafe(body) => {
+                rewrite_stmt(body, no_extend_types, interfaces, existing_methods);
+            }
+            HirStmt::TryCatch {
+                try_block,
+                catch_block,
+                ..
+            } => {
+                rewrite_stmt(try_block, no_extend_types, interfaces, existing_methods);
+                rewrite_stmt(catch_block, no_extend_types, interfaces, existing_methods);
+            }
+            _ => {}
+        }
+    }
+
+    for stmt in &mut module.statements {
+        rewrite_stmt(stmt, &no_extend_types, &interfaces, &existing_methods);
+    }
 }
 
 /// Rewrite decorated `HirFunction`s into mangled originals + binding statements.
@@ -654,11 +804,12 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
         })),
 
         // Handle extend statement
-        StmtKind::Extend(_name, target, _implements, methods, _export) => {
+        StmtKind::Extend(_name, target, implements, methods, _export) => {
             let hir_methods: Result<Vec<HirFunction>, String> =
                 methods.iter().map(|m| lower_function(m)).collect();
             Ok(LoweredStmt::Stmt(HirStmt::Extend {
                 target: target.clone(),
+                implements: implements.clone(),
                 methods: hir_methods?,
             }))
         }
@@ -904,6 +1055,150 @@ fn function_type_from_annotation(func: &Function, annotation: &str) -> HirType {
     type_from_annotation(erased.trim())
 }
 
+/// Turn scalar self recursion into ordinary control flow before backend selection.
+/// Only accept decision trees with explicit exits. A fallthrough path would
+/// otherwise silently start another iteration, and cleanup needs a real frame.
+fn loopify_self_calls(func: &Function, body: &mut Vec<HirStmt>) {
+    if func.is_async
+        || !func.decorators.is_empty()
+        || !func.type_params.is_empty()
+        || !matches!(func.ret_type.as_deref(), Some("int" | "i64"))
+        || func.params.iter().any(|(name, default, ty)| {
+            default.is_some()
+                || name == &func.name
+                || name.starts_with("...")
+                || ty != &func.ret_type
+        })
+    {
+        return;
+    }
+
+    fn scalar(expr: &HirExpr, f: &Function) -> bool {
+        match expr {
+            HirExpr::Literal(HirLiteral::Int(_) | HirLiteral::I64(_)) => true,
+            HirExpr::LoadVar(name) => f.params.iter().any(|p| &p.0 == name),
+            HirExpr::BinaryOp(
+                a,
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Mod
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor,
+                b,
+            ) => scalar(a, f) && scalar(b, f),
+            _ => false,
+        }
+    }
+
+    // None rejects the whole function. Some(true) means all paths exit.
+    fn check(stmt: &HirStmt, f: &Function, found: &mut bool) -> Option<bool> {
+        match stmt {
+            HirStmt::Block(stmts) => {
+                let mut exits = false;
+                for s in stmts {
+                    exits |= check(s, f, found)?;
+                }
+                Some(exits)
+            }
+            HirStmt::If {
+                cond:
+                    HirExpr::BinaryOp(
+                        a,
+                        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,
+                        b,
+                    ),
+                then_branch,
+                else_branch,
+            } if scalar(a, f) && scalar(b, f) => {
+                let yes = check(then_branch, f, found)?;
+                let no = match else_branch {
+                    Some(s) => check(s, f, found)?,
+                    None => false,
+                };
+                Some(yes && no)
+            }
+            HirStmt::Return(Some(HirExpr::Call(target, args, types)))
+                if matches!(target.as_ref(), HirExpr::LoadVar(n) if n == &f.name)
+                    && types.is_empty()
+                    && args.len() == f.params.len()
+                    && args.iter().all(|a| scalar(a, f)) =>
+            {
+                *found = true;
+                Some(true)
+            }
+            HirStmt::Return(Some(e)) if scalar(e, f) => Some(true),
+            _ => None,
+        }
+    }
+
+    fn rewrite(stmt: &mut HirStmt, f: &Function) {
+        match stmt {
+            HirStmt::Block(stmts) => {
+                for s in stmts {
+                    rewrite(s, f);
+                }
+            }
+            HirStmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                rewrite(then_branch, f);
+                if let Some(s) = else_branch {
+                    rewrite(s, f);
+                }
+            }
+            HirStmt::Return(Some(HirExpr::Call(_, args, _))) => {
+                // Stage every argument before overwriting any parameter (swaps).
+                let mut steps = Vec::new();
+                let mut stores = Vec::new();
+                for (i, (arg, (param, _, _))) in args.drain(..).zip(&f.params).enumerate() {
+                    if matches!(&arg, HirExpr::LoadVar(n) if n == param) {
+                        continue;
+                    }
+                    let name = format!("$tail{i}");
+                    steps.push(HirStmt::Let {
+                        name: name.clone(),
+                        init: Some(arg),
+                        ty: None,
+                        is_const: false,
+                        is_borrowed: None,
+                        is_atomic: false,
+                    });
+                    stores.push(HirStmt::Assign {
+                        target: HirExpr::LoadVar(param.clone()),
+                        value: HirExpr::LoadVar(name),
+                        is_move: false,
+                    });
+                }
+                steps.extend(stores);
+                steps.push(HirStmt::Continue);
+                *stmt = HirStmt::Block(steps);
+            }
+            _ => {}
+        }
+    }
+
+    let mut found = false;
+    let mut exits = false;
+    for stmt in body.iter() {
+        let Some(exit) = check(stmt, func, &mut found) else {
+            return;
+        };
+        exits |= exit;
+    }
+    if found && exits {
+        let mut block = HirStmt::Block(std::mem::take(body));
+        rewrite(&mut block, func);
+        body.push(HirStmt::While {
+            cond: HirExpr::Literal(HirLiteral::Bool(true)),
+            body: Box::new(block),
+        });
+    }
+}
+
 fn lower_function_with_export(func: &Function, is_exported: bool) -> Result<HirFunction, String> {
     // For function bodies, always include all code (not top-level)
     let include_tests = true;
@@ -957,6 +1252,8 @@ fn lower_function_with_export(func: &Function, is_exported: bool) -> Result<HirF
             LoweredStmt::Skip => {} // Won't happen since include_tests=true
         }
     }
+
+    loopify_self_calls(func, &mut body_stmts);
 
     // Lower decorators
     let decorators: Result<Vec<_>, _> = func.decorators.iter().map(lower_expr).collect();
@@ -1207,6 +1504,20 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
                 if fn_name == "__free" && args.len() == 1 {
                     let hir_ptr = lower_expr(&args[0])?;
                     return Ok(HirExpr::Free(Box::new(hir_ptr)));
+                }
+
+                // `alloc<T>(count)` is element-count based.  Preserve the
+                // type argument as the dedicated HIR allocation node so LIR
+                // and AOT/JIT lowering can retain the element width.  The
+                // untyped `alloc(count)` form intentionally remains a raw
+                // byte allocation for compatibility.
+                if fn_name == "__alloc"
+                    && (args.len() == 1 || args.len() == 2)
+                    && type_args.len() == 1
+                {
+                    let elem_type = type_from_annotation(&type_args[0]);
+                    let count = lower_expr(&args[0])?;
+                    return Ok(HirExpr::Alloc(Box::new(elem_type), Box::new(count)));
                 }
 
                 // If calling a known function with default parameter values, pad missing arguments

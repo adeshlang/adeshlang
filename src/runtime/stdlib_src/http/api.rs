@@ -2,6 +2,7 @@
 use crate::parsing::ast::{NativeFn, UserFn, Value};
 use crate::runtime::stdlib_src::registry::BuiltinRegistry;
 use crate::utils::collections::FastMap;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::body::Body;
@@ -392,32 +393,44 @@ pub fn build_method_object() -> Value {
     map.insert(
         "isSafe".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let m_str = args.first().and_then(val_as_str).unwrap_or("GET");
-            let m = HttpMethod::parse(m_str).map_err(|e| e.to_string())?;
+            let m_str = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("GET"));
+            let m = HttpMethod::parse(&m_str).map_err(|e| e.to_string())?;
             Ok(Value::Bool(m.is_safe()))
         }))),
     );
     map.insert(
         "isIdempotent".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let m_str = args.first().and_then(val_as_str).unwrap_or("GET");
-            let m = HttpMethod::parse(m_str).map_err(|e| e.to_string())?;
+            let m_str = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("GET"));
+            let m = HttpMethod::parse(&m_str).map_err(|e| e.to_string())?;
             Ok(Value::Bool(m.is_idempotent()))
         }))),
     );
     map.insert(
         "isCacheable".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let m_str = args.first().and_then(val_as_str).unwrap_or("GET");
-            let m = HttpMethod::parse(m_str).map_err(|e| e.to_string())?;
+            let m_str = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("GET"));
+            let m = HttpMethod::parse(&m_str).map_err(|e| e.to_string())?;
             Ok(Value::Bool(m.is_cacheable()))
         }))),
     );
     map.insert(
         "isStandard".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let m_str = args.first().and_then(val_as_str).unwrap_or("GET");
-            let m = HttpMethod::parse(m_str).map_err(|e| e.to_string())?;
+            let m_str = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("GET"));
+            let m = HttpMethod::parse(&m_str).map_err(|e| e.to_string())?;
             Ok(Value::Bool(m.is_standard()))
         }))),
     );
@@ -441,7 +454,7 @@ fn build_method_registry_object() -> Value {
             let body_allowed = args.get(4).and_then(val_as_bool).unwrap_or(true);
 
             HttpMethodRegistry::global()
-                .register(name, safe, idempotent, cacheable, body_allowed)
+                .register(&name, safe, idempotent, cacheable, body_allowed)
                 .map_err(|e| e.to_string())?;
 
             Ok(Value::Bool(true))
@@ -455,7 +468,7 @@ fn build_method_registry_object() -> Value {
                 .first()
                 .and_then(val_as_str)
                 .ok_or("Method name required")?;
-            if let Some(props) = HttpMethodRegistry::global().lookup(name) {
+            if let Some(props) = HttpMethodRegistry::global().lookup(&name) {
                 let mut out = FastMap::default();
                 out.insert("name".to_string(), Value::Str(name.to_ascii_uppercase()));
                 out.insert("safe".to_string(), Value::Bool(props.safe));
@@ -476,7 +489,7 @@ fn build_method_registry_object() -> Value {
                 .first()
                 .and_then(val_as_str)
                 .ok_or("Method name required")?;
-            Ok(Value::Bool(HttpMethodRegistry::global().exists(name)))
+            Ok(Value::Bool(HttpMethodRegistry::global().exists(&name)))
         }))),
     );
 
@@ -530,10 +543,13 @@ fn build_http_module_object_legacy() -> Value {
         "post".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let client = HttpClient::shared();
             let mut req = Request::post(url).map_err(|e| e.to_string())?;
-            req.body = Body::from_string(body_str);
+            req.body = Body::from_string(&*body_str);
             let _ = req.headers.set_content_length(body_str.len() as u64);
             let resp = client.send(req).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
@@ -544,10 +560,13 @@ fn build_http_module_object_legacy() -> Value {
         "put".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let client = HttpClient::shared();
             let mut req = Request::put(url).map_err(|e| e.to_string())?;
-            req.body = Body::from_string(body_str);
+            req.body = Body::from_string(&*body_str);
             let _ = req.headers.set_content_length(body_str.len() as u64);
             let resp = client.send(req).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
@@ -569,10 +588,13 @@ fn build_http_module_object_legacy() -> Value {
         "patch".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let client = HttpClient::shared();
             let mut req = Request::patch(url).map_err(|e| e.to_string())?;
-            req.body = Body::from_string(body_str);
+            req.body = Body::from_string(&*body_str);
             let _ = req.headers.set_content_length(body_str.len() as u64);
             let resp = client.send(req).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
@@ -605,10 +627,13 @@ fn build_http_module_object_legacy() -> Value {
         "query".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let client = HttpClient::shared();
             let mut req = Request::query(url).map_err(|e| e.to_string())?;
-            req.body = Body::from_string(body_str);
+            req.body = Body::from_string(&*body_str);
             let _ = req.headers.set_content_length(body_str.len() as u64);
             let resp = client.send(req).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
@@ -636,7 +661,11 @@ fn build_http_module_object_legacy() -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             let client = HttpClient::shared();
             let chunks = Arc::new(std::sync::Mutex::new(Some(body_str.into_bytes())));
             let chunks_clone = chunks.clone();
@@ -684,11 +713,14 @@ fn build_http_module_object_legacy() -> Value {
                 .and_then(val_as_str)
                 .ok_or("Method name required")?;
             let url = args.get(1).and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(2).and_then(val_as_str).unwrap_or("");
-            let method = HttpMethod::parse(method_str).map_err(|e| e.to_string())?;
+            let body_str = args
+                .get(2)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let method = HttpMethod::parse(&method_str).map_err(|e| e.to_string())?;
             let client = HttpClient::shared();
-            let mut req = Request::new(method, Uri::parse(url).map_err(|e| e.to_string())?);
-            req.body = Body::from_string(body_str);
+            let mut req = Request::new(method, Uri::parse(&url).map_err(|e| e.to_string())?);
+            req.body = Body::from_string(&*body_str);
             let _ = req.headers.set_content_length(body_str.len() as u64);
             let resp = client.send(req).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
@@ -721,7 +753,11 @@ fn build_http_module_object_legacy() -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             spawn_promise_work(env, move || {
                 let client = HttpClient::shared();
                 let mut req = Request::post(&url).map_err(|e| e.to_string())?;
@@ -741,7 +777,11 @@ fn build_http_module_object_legacy() -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             spawn_promise_work(env, move || {
                 let client = HttpClient::shared();
                 let mut req = Request::put(&url).map_err(|e| e.to_string())?;
@@ -783,7 +823,11 @@ fn build_http_module_object_legacy() -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             spawn_promise_work(env, move || {
                 let client = HttpClient::shared();
                 let mut req = Request::patch(&url).map_err(|e| e.to_string())?;
@@ -837,7 +881,11 @@ fn build_http_module_object_legacy() -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             spawn_promise_work(env, move || {
                 let client = HttpClient::shared();
                 let resp = client.query(&url, &body_str).map_err(|e| e.to_string())?;
@@ -869,7 +917,7 @@ fn build_http_module_object_legacy() -> Value {
             let url = args
                 .first()
                 .and_then(val_as_str)
-                .unwrap_or("http://127.0.0.1")
+                .unwrap_or(Cow::Borrowed("http://127.0.0.1"))
                 .to_string();
             spawn_promise_work(env, move || {
                 let client = HttpClient::shared();
@@ -886,7 +934,7 @@ fn build_http_module_object_legacy() -> Value {
             let host = args
                 .first()
                 .and_then(val_as_str)
-                .unwrap_or("127.0.0.1")
+                .unwrap_or(Cow::Borrowed("127.0.0.1"))
                 .to_string();
             spawn_promise_work(env, move || {
                 use std::net::ToSocketAddrs;
@@ -911,7 +959,7 @@ fn build_http_module_object_legacy() -> Value {
             let host = args
                 .first()
                 .and_then(val_as_str)
-                .unwrap_or("127.0.0.1")
+                .unwrap_or(Cow::Borrowed("127.0.0.1"))
                 .to_string();
             spawn_promise_work(env, move || {
                 use std::net::ToSocketAddrs;
@@ -1004,7 +1052,7 @@ fn build_http_module_object_legacy() -> Value {
         "explain".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let u = Uri::parse(url).map_err(|e| e.to_string())?;
+            let u = Uri::parse(&url).map_err(|e| e.to_string())?;
             let is_https = u.is_https();
             let is_ipv6 = u.host.as_deref().map_or(false, |h| h.starts_with('['));
             let port = u.effective_port() as i64;
@@ -1042,7 +1090,7 @@ fn build_http_module_object_legacy() -> Value {
             let addr = args
                 .first()
                 .and_then(val_as_str)
-                .unwrap_or("127.0.0.1:8080");
+                .unwrap_or(Cow::Borrowed("127.0.0.1:8080"));
             let router_id = if let Some(Value::Object(map)) = args.get(1) {
                 if let Some(Value::Str(id)) = map.get("_router_id") {
                     Some(id.clone())
@@ -1056,7 +1104,7 @@ fn build_http_module_object_legacy() -> Value {
                 .as_deref()
                 .and_then(|id| get_registered_router(id))
                 .unwrap_or_else(Router::new);
-            let server = HttpServer::bind(addr, router).map_err(|e| e.to_string())?;
+            let server = HttpServer::bind(&addr, router).map_err(|e| e.to_string())?;
             Ok(build_server_object(server, router_id))
         }))),
     );
@@ -1369,11 +1417,14 @@ fn build_http_module_object_legacy() -> Value {
                     _ => None,
                 })
                 .unwrap_or(500);
-            let title = args.get(1).and_then(val_as_str).unwrap_or("Error");
+            let title = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("Error"));
             let detail = args
                 .get(2)
                 .and_then(val_as_str)
-                .unwrap_or("An error occurred");
+                .unwrap_or(Cow::Borrowed("An error occurred"));
             let json_str = format!(
                 "{{\"type\":\"about:blank\",\"title\":\"{}\",\"status\":{},\"detail\":\"{}\"}}",
                 title, code, detail
@@ -1444,7 +1495,7 @@ fn build_http_module_object_legacy() -> Value {
             let url = args
                 .first()
                 .and_then(val_as_str)
-                .unwrap_or("https://localhost");
+                .unwrap_or(Cow::Borrowed("https://localhost"));
             let mut sec_map = FastMap::default();
             sec_map.insert("url".to_string(), Value::Str(url.to_string()));
             sec_map.insert("tls".to_string(), Value::Str("TLS 1.3".to_string()));
@@ -1460,7 +1511,7 @@ fn build_http_module_object_legacy() -> Value {
             let url = args
                 .first()
                 .and_then(val_as_str)
-                .unwrap_or("http://localhost");
+                .unwrap_or(Cow::Borrowed("http://localhost"));
             let mut disc_map = FastMap::default();
             disc_map.insert("url".to_string(), Value::Str(url.to_string()));
             disc_map.insert("http1".to_string(), Value::Bool(true));
@@ -1701,9 +1752,12 @@ fn build_client_object(client: HttpClient) -> Value {
         "post".to_string(),
         Value::Function(NativeFn(Arc::new(move |_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let mut req = Request::post(url).map_err(|e| e.to_string())?;
-            req.body = Body::from_string(body_str);
+            req.body = Body::from_string(&*body_str);
             let _ = req.headers.set_content_length(body_str.len() as u64);
             let resp = c_post.send(req).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
@@ -1719,7 +1773,11 @@ fn build_client_object(client: HttpClient) -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             let client = c_post_async.clone();
             spawn_promise_work(env, move || {
                 let mut req = Request::post(&url).map_err(|e| e.to_string())?;
@@ -1736,8 +1794,11 @@ fn build_client_object(client: HttpClient) -> Value {
         "query".to_string(),
         Value::Function(NativeFn(Arc::new(move |_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
-            let resp = c_query.query(url, body_str).map_err(|e| e.to_string())?;
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let resp = c_query.query(&url, &body_str).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
         }))),
     );
@@ -1751,7 +1812,11 @@ fn build_client_object(client: HttpClient) -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             let client = c_query_async.clone();
             spawn_promise_work(env, move || {
                 let resp = client.query(&url, &body_str).map_err(|e| e.to_string())?;
@@ -1768,7 +1833,7 @@ fn build_client_object(client: HttpClient) -> Value {
             let value = args.get(1).ok_or("JSON value required")?;
             let json = adesh_val_to_serde_json(value).map_err(|e| e.to_string())?;
             let resp = c_query_json
-                .query_json(url, &json)
+                .query_json(&url, &json)
                 .map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
         }))),
@@ -1783,7 +1848,11 @@ fn build_client_object(client: HttpClient) -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             let chunks = Arc::new(std::sync::Mutex::new(Some(body_str.into_bytes())));
             let chunks_clone = chunks.clone();
             let resp = c_query_stream
@@ -1805,9 +1874,12 @@ fn build_client_object(client: HttpClient) -> Value {
         "put".to_string(),
         Value::Function(NativeFn(Arc::new(move |_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let mut req = Request::put(url).map_err(|e| e.to_string())?;
-            req.body = Body::from_string(body_str);
+            req.body = Body::from_string(&*body_str);
             let _ = req.headers.set_content_length(body_str.len() as u64);
             let resp = c_put.send(req).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
@@ -1823,7 +1895,11 @@ fn build_client_object(client: HttpClient) -> Value {
                 .and_then(val_as_str)
                 .ok_or("URL required")?
                 .to_string();
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("").to_string();
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""))
+                .to_string();
             let client = c_put_async.clone();
             spawn_promise_work(env, move || {
                 let mut req = Request::put(&url).map_err(|e| e.to_string())?;
@@ -1878,7 +1954,7 @@ fn build_client_object(client: HttpClient) -> Value {
             let url = args
                 .first()
                 .and_then(val_as_str)
-                .unwrap_or("http://127.0.0.1")
+                .unwrap_or(Cow::Borrowed("http://127.0.0.1"))
                 .to_string();
             spawn_promise_work(env, move || {
                 let req = Request::get(&url).map_err(|e| e.to_string())?;
@@ -1893,9 +1969,12 @@ fn build_client_object(client: HttpClient) -> Value {
         "patch".to_string(),
         Value::Function(NativeFn(Arc::new(move |_, args| {
             let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-            let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
+            let body_str = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed(""));
             let mut req = Request::patch(url).map_err(|e| e.to_string())?;
-            req.body = Body::from_string(body_str);
+            req.body = Body::from_string(&*body_str);
             let _ = req.headers.set_content_length(body_str.len() as u64);
             let resp = c_patch.send(req).map_err(|e| e.to_string())?;
             Ok(build_response_val(resp))
@@ -2254,7 +2333,11 @@ fn build_router_object() -> Value {
             let r = router.clone();
             let method_str = $method_str;
             Value::Function(NativeFn(Arc::new(move |_, args| {
-                let path = args.first().and_then(val_as_str).unwrap_or("/").to_string();
+                let path = args
+                    .first()
+                    .and_then(val_as_str)
+                    .unwrap_or(Cow::Borrowed("/"))
+                    .to_string();
                 let cb = args.get(1).cloned();
 
                 // Store callback in CALLBACK_REGISTRY so server.listen() can call it
@@ -2404,11 +2487,11 @@ fn extract_status_code(args: &[Value]) -> Result<u16, String> {
     }
 }
 
-fn val_as_str(v: &Value) -> Option<&str> {
+fn val_as_str(v: &Value) -> Option<Cow<'_, str>> {
     match v {
-        Value::Str(s) => Some(s.as_str()),
+        Value::Str(s) => Some(Cow::Borrowed(s.as_str())),
         Value::Ref(inner, _) => val_as_str(inner),
-        Value::Share(sr) => unsafe { val_as_str(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_str(&sr.snapshot()).map(|value| Cow::Owned(value.into_owned())),
         _ => None,
     }
 }
@@ -2427,7 +2510,7 @@ fn val_as_f64(v: &Value) -> Option<f64> {
         Value::U16(n) => Some(*n as f64),
         Value::U8(n) => Some(*n as f64),
         Value::Ref(inner, _) => val_as_f64(inner),
-        Value::Share(sr) => unsafe { val_as_f64(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_f64(&sr.snapshot()),
         _ => None,
     }
 }
@@ -2448,7 +2531,7 @@ fn val_as_string_list(v: &Value) -> Option<Vec<String>> {
                 .collect(),
         ),
         Value::Ref(inner, _) => val_as_string_list(inner),
-        Value::Share(sr) => unsafe { val_as_string_list(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_string_list(&sr.snapshot()),
         _ => None,
     }
 }
@@ -2457,7 +2540,7 @@ fn val_as_bool(v: &Value) -> Option<bool> {
     match v {
         Value::Bool(b) => Some(*b),
         Value::Ref(inner, _) => val_as_bool(inner),
-        Value::Share(sr) => unsafe { val_as_bool(&(*sr.ptr).value) },
+        Value::Share(sr) => val_as_bool(&sr.snapshot()),
         _ => None,
     }
 }
@@ -2528,7 +2611,7 @@ pub fn adesh_val_to_serde_json(v: &Value) -> Result<serde_json::Value, String> {
             Ok(serde_json::Value::Object(out))
         }
         Value::Ref(inner, _) => adesh_val_to_serde_json(inner),
-        Value::Share(sr) => unsafe { adesh_val_to_serde_json(&(*sr.ptr).value) },
+        Value::Share(sr) => adesh_val_to_serde_json(&sr.snapshot()),
         _ => Err("Value is not JSON-serializable".to_string()),
     }
 }
@@ -2573,10 +2656,13 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
     });
     registry.register("HTTP.post", cat, "Send HTTP POST request", |_, args| {
         let url = args.first().and_then(val_as_str).ok_or("URL required")?;
-        let body_str = args.get(1).and_then(val_as_str).unwrap_or("");
+        let body_str = args
+            .get(1)
+            .and_then(val_as_str)
+            .unwrap_or(Cow::Borrowed(""));
         let client = HttpClient::new();
         let mut req = Request::post(url).map_err(|e| e.to_string())?;
-        req.body = Body::from_string(body_str);
+        req.body = Body::from_string(&*body_str);
         let _ = req.headers.set_content_length(body_str.len() as u64);
         let resp = client.send(req).map_err(|e| e.to_string())?;
         Ok(build_response_val(resp))
@@ -2613,8 +2699,11 @@ pub fn parse_field_spec(field_name: &str, field_val: &Value) -> FieldSpec {
             FieldSpec::new(field_name, ft)
         }
         Value::Object(m) => {
-            let t_str = m.get("type").and_then(val_as_str).unwrap_or("string");
-            let mut ft = parse_type_str(t_str);
+            let t_str = m
+                .get("type")
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("string"));
+            let mut ft = parse_type_str(&t_str);
             if let Some(enum_val) = m.get("enum") {
                 if let Some(variants) = val_as_string_list(enum_val) {
                     ft = FieldType::Enum(variants);
@@ -2692,10 +2781,13 @@ pub fn build_dto_object() -> Value {
     map.insert(
         "define".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let name = args.first().and_then(val_as_str).unwrap_or("DTO");
+            let name = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("DTO"));
             let fields_obj = args.get(1).ok_or("DTO fields object required")?;
 
-            let mut schema = Schema::new(name);
+            let mut schema = Schema::new(&*name);
             if let Value::Object(fields_map) = fields_obj {
                 for (fname, fval) in fields_map.iter() {
                     schema.add_field(parse_field_spec(fname, fval));
@@ -2747,18 +2839,24 @@ pub fn build_schema_object() -> Value {
     map.insert(
         "define".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let name = args.first().and_then(val_as_str).unwrap_or("Schema");
+            let name = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("Schema"));
             let fields_obj = args.get(1).ok_or("Schema fields object required")?;
-            let mode_str = args.get(2).and_then(val_as_str).unwrap_or("Strict");
+            let mode_str = args
+                .get(2)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("Strict"));
             let allow_coercion = args.get(3).and_then(val_as_bool).unwrap_or(false);
 
             let mode = match mode_str {
-                "StripUnknown" => DTOMode::StripUnknown,
-                "Passthrough" => DTOMode::Passthrough,
+                Cow::Borrowed("StripUnknown") => DTOMode::StripUnknown,
+                Cow::Borrowed("Passthrough") => DTOMode::Passthrough,
                 _ => DTOMode::Strict,
             };
 
-            let mut schema = Schema::new(name)
+            let mut schema = Schema::new(&*name)
                 .with_mode(mode)
                 .with_coercion(allow_coercion);
             if let Value::Object(fields_map) = fields_obj {
@@ -2793,9 +2891,15 @@ pub fn build_openapi_object() -> Value {
     map.insert(
         "generate".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let title = args.first().and_then(val_as_str).unwrap_or("AdeshLang API");
-            let version = args.get(1).and_then(val_as_str).unwrap_or("1.0.0");
-            let spec = OpenAPIGenerator::generate_openapi_spec(title, version, vec![]);
+            let title = args
+                .first()
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("AdeshLang API"));
+            let version = args
+                .get(1)
+                .and_then(val_as_str)
+                .unwrap_or(Cow::Borrowed("1.0.0"));
+            let spec = OpenAPIGenerator::generate_openapi_spec(&title, &version, vec![]);
             Ok(spec)
         }))),
     );

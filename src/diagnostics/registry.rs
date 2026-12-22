@@ -930,9 +930,15 @@ mod tests {
                     diag.code
                 );
             } else {
+                let valid_adesh_code = diag.code.strip_prefix("AD").is_some_and(|digits| {
+                    digits.len() == 4 && digits.bytes().all(|c| c.is_ascii_digit())
+                });
+                let valid_memory_code = diag.code.strip_prefix("MEM-E").is_some_and(|digits| {
+                    digits.len() == 3 && digits.bytes().all(|c| c.is_ascii_digit())
+                });
                 assert!(
-                    diag.code.starts_with("AD") && diag.code.len() == 6,
-                    "Adesh-specific code must be formatted as AD####: {}",
+                    valid_adesh_code || valid_memory_code,
+                    "Adesh-specific code must be formatted as AD#### or MEM-E###: {}",
                     diag.code
                 );
             }

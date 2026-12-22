@@ -1,0 +1,103 @@
+// Native optimization workload.
+//
+// This example is intentionally deterministic: it prints checksums instead
+// of timing values so the same source can be compared on the interpreter,
+// Cranelift NJIT, and Adesh Native NJIT. Use --profile or the benchmark
+// harness for timing.
+//
+// Workloads represented here:
+//   1. reduction loop              - induction/reduction recognition
+//   2. repeated affine expression  - CSE/GVN and strength reduction
+//   3. branchy raw loop            - fail-closed loop handling
+//   4. while loop                  - counted-loop canonicalization guards
+//   5. nested raw loop             - loop/dependence analysis pressure
+//   6. separated accumulators      - conservative memory/alias facts
+
+fn main() {
+    let n = 250000;
+
+    // 1. Integer reduction with an induction variable.
+    let reduction = 0;
+    for (i in 0..n) {
+        reduction = reduction + i;
+    }
+    print("reduction", reduction);
+
+    // 2. The affine value is deliberately written twice. The native
+    // optimizer can reuse common arithmetic and lower x * 4 efficiently.
+    let affine = 0;
+    for (i in 0..n) {
+        let scaled = i * 4;
+        let left = scaled + 13;
+        let right = scaled + 13;
+        affine = affine + ((left + right) ^ (i & 7));
+    }
+    print("affine_cse", affine);
+
+    // 3. A branch and bitwise mixing keep this loop non-foldable.
+    let branch = 0;
+    for (i in 0..n) {
+        if ((i & 1) == 0) {
+            branch = branch + (i ^ 7);
+        } else {
+            branch = branch - (i & 31);
+        }
+    }
+    print("branch_raw", branch);
+
+    // 4. A while loop with a masked induction value.
+    let while_acc = 0;
+    let j = 0;
+    while (j < n) {
+        while_acc = while_acc + (j & 15);
+        j = j + 1;
+    }
+    print("while_mask", while_acc);
+
+    // 5. Nested loops provide a small dependence-analysis workload without
+    // making the debug benchmark impractically long.
+    let nested = 0;
+    for (a in 0..400) {
+        for (b in 0..400) {
+            nested = nested + ((a ^ b) & 3);
+        }
+    }
+    print("nested_raw", nested);
+
+    // 6. Separate scalar slots are updated under mutually exclusive paths.
+    // This gives alias/dependence analysis useful memory effects while
+    // remaining valid on every execution engine.
+    let bucket0 = 0;
+    let bucket1 = 0;
+    let bucket2 = 0;
+    let bucket3 = 0;
+    for (k in 0..n) {
+        if ((k & 3) == 0) {
+            bucket0 = bucket0 + k;
+        } else if ((k & 3) == 1) {
+            bucket1 = bucket1 + k;
+        } else if ((k & 3) == 2) {
+            bucket2 = bucket2 + k;
+        } else {
+            bucket3 = bucket3 + k;
+        }
+    }
+    print("bucket_sum", bucket0 + bucket1 + bucket2 + bucket3);
+
+    // 7. Clearly vectorizable loop (exact multiple of 4: 250000 % 4 == 0).
+    let vec_exact = 0;
+    for (i in 0..n) {
+        vec_exact = vec_exact + ((i * 2) ^ (i & 3));
+    }
+    print("vec_exact", vec_exact);
+
+    // 8. Same loop with a scalar remainder (250003 % 4 == 3).
+    let n_rem = n + 3;
+    let vec_rem = 0;
+    for (i in 0..n_rem) {
+        vec_rem = vec_rem + ((i * 2) ^ (i & 3));
+    }
+    print("vec_rem", vec_rem);
+
+    return 0;
+}

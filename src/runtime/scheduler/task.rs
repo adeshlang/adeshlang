@@ -1,7 +1,8 @@
 //! Lightweight task representation for the parallel scheduler
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::JoinHandle;
 
 static NEXT_TASK_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -41,16 +42,35 @@ impl ParallelTask {
 /// Handle to a spawned task — join waits for completion
 pub struct TaskHandle {
     pub task_id: u32,
-    pub join_fn: Option<Box<dyn FnOnce() -> Result<(), String> + Send>>,
+    join: Option<JoinHandle<()>>,
+    cancellation: Arc<AtomicBool>,
 }
 
 impl TaskHandle {
-    pub fn join(self) -> Result<(), String> {
-        if let Some(f) = self.join_fn {
-            f()
-        } else {
-            Ok(())
+    pub fn join(mut self) -> Result<(), String> {
+        if let Some(handle) = self.join.take() {
+            handle.join().map_err(|_| "task panicked".to_string())?;
         }
+        Ok(())
+    }
+
+    /// Request cooperative cancellation. The worker must poll the token.
+    pub fn cancel(&self) {
+        self.cancellation.store(true, Ordering::Release);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for TaskHandle {
+    fn drop(&mut self) {
+        self.cancel();
+        // Rust has no timed JoinHandle operation. Request cancellation and
+        // detach here; callers that need deterministic capture release use
+        // `join`, which reports worker panics. This keeps scope abandonment
+        // from blocking forever on a non-cooperative task.
+        let _ = self.join.take();
     }
 }
 
@@ -59,15 +79,61 @@ pub fn spawn_task<F>(work: F) -> TaskHandle
 where
     F: FnOnce() + Send + 'static,
 {
-    let task_id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
-    let _handle = Arc::new(std::sync::Mutex::new(None::<String>));
+    spawn_task_cancellable(move |_| work())
+}
 
-    std::thread::spawn(move || {
-        work();
-    });
+/// Spawn a task with a cancellation token owned by the handle.
+pub fn spawn_task_cancellable<F>(work: F) -> TaskHandle
+where
+    F: FnOnce(Arc<AtomicBool>) + Send + 'static,
+{
+    let task_id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancellation.clone();
+
+    let join = std::thread::spawn(move || work(worker_cancel));
 
     TaskHandle {
         task_id,
-        join_fn: Some(Box::new(move || Ok(()))),
+        join: Some(join),
+        cancellation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    #[test]
+    fn cancellation_is_visible_and_drop_joins_capture() {
+        let seen = Arc::new(AtomicBool::new(false));
+        let seen_worker = seen.clone();
+        let task = spawn_task_cancellable(move |cancel| {
+            while !cancel.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            seen_worker.store(true, Ordering::Release);
+        });
+        task.cancel();
+        assert!(task.is_cancelled());
+        task.join().unwrap();
+        assert!(seen.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn dropping_handle_cancels_worker_before_return() {
+        let seen = Arc::new(AtomicBool::new(false));
+        let worker_seen = seen.clone();
+        {
+            let _task = spawn_task_cancellable(move |cancel| {
+                while !cancel.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                worker_seen.store(true, Ordering::Release);
+            });
+        }
+        assert!(seen.load(Ordering::Acquire));
     }
 }

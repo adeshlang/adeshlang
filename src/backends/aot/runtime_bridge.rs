@@ -56,7 +56,7 @@ struct AotHandleSlab {
 impl AotHandleSlab {
     fn new() -> Self {
         Self {
-            slots: Vec::with_capacity(256),
+            slots: Vec::new(),
             free_list: Vec::new(),
         }
     }
@@ -91,7 +91,12 @@ impl AotHandleSlab {
             slot.value = Some(value);
             Self::encode(idx, slot.generation)
         } else {
-            let idx = self.slots.len() as u32;
+            let Ok(idx) = u32::try_from(self.slots.len()) else {
+                return 0;
+            };
+            if self.slots.try_reserve(1).is_err() {
+                return 0;
+            }
             let generation = 1u32;
             self.slots.push(AotHandleSlot {
                 generation,
@@ -132,7 +137,7 @@ impl AotHandleSlab {
             if val.is_some() {
                 // Retire the slot at generation exhaustion instead of
                 // wrapping and potentially making a stale handle valid again.
-                if slot.generation < AOT_GEN_MASK as u32 {
+                if slot.generation < AOT_GEN_MASK as u32 && self.free_list.try_reserve(1).is_ok() {
                     slot.generation += 1;
                     self.free_list.push(idx as u32);
                 }
@@ -531,6 +536,22 @@ pub fn get_string_val(ptr_or_handle: u64) -> Option<String> {
     adesh_runtime::try_cstr_abi_string(ptr_or_handle)
 }
 
+fn try_unpack_packed_enum(raw: u64) -> Option<RuntimeValue> {
+    let enum_h = adesh_runtime::packed_enum_field(raw, "__enum")?;
+    let tag_h = adesh_runtime::packed_enum_field(raw, "tag")?;
+    let enum_name = adesh_runtime::get_string_val(enum_h).or_else(|| get_string_value(enum_h))?;
+    let tag_name = adesh_runtime::get_string_val(tag_h).or_else(|| get_string_value(tag_h))?;
+    let mut map = crate::utils::collections::FastMap::default();
+    map.insert("tag".to_string(), RuntimeValue::String(tag_name));
+    map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
+    if let Some(val_raw) = adesh_runtime::packed_enum_field(raw, "value") {
+        if val_raw != 0 {
+            map.insert("value".to_string(), unpack_aot_arg(val_raw));
+        }
+    }
+    Some(RuntimeValue::Object(map))
+}
+
 pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     // Real `null` is a tagged handle from `aot_make_null()`, not the raw word 0.
     // Treating 0 as Null broke `fn f(off) { … }` / `MemoryWriter.write(buf, 0, n)`
@@ -543,6 +564,9 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     }
     if raw == 0 {
         return RuntimeValue::Int(0);
+    }
+    if let Some(enum_obj) = try_unpack_packed_enum(raw) {
+        return enum_obj;
     }
     if crate::execution::arc_bridge::is_arc_handle(raw) {
         if let Ok(guard) = crate::execution::arc_bridge::arc_manager().lock() {
@@ -901,6 +925,38 @@ pub extern "C" fn aot_set_field_str(
     obj_handle
 }
 
+pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const std::ffi::c_char, value: i64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(obj) {
+        return adesh_runtime::aot_set_field_i64(obj, ptr, value);
+    }
+    if ptr.is_null() {
+        return 0;
+    }
+    let Ok(name) = (unsafe { std::ffi::CStr::from_ptr(ptr) }).to_str() else {
+        return 0;
+    };
+    let val = RuntimeValue::I64(value);
+    if crate::execution::arc_bridge::arc_set_object_field(obj, name, &val) {
+        return obj;
+    }
+    aot_with_value_mut(obj, |v| {
+        if let RuntimeValue::Object(fields) = v {
+            if let Some(slot) = fields.get_mut(name) {
+                *slot = val;
+            } else {
+                fields.insert(name.to_owned(), val);
+            }
+        }
+    });
+    AOT_FIELD_HANDLES.with(|fh| {
+        let mut fh = fh.borrow_mut();
+        if !fh.is_empty() {
+            fh.remove(&(obj, name.to_owned()));
+        }
+    });
+    obj
+}
+
 pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const std::ffi::c_char) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
         return adesh_runtime::aot_get_field_str(obj_handle, field_ptr);
@@ -915,6 +971,25 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const std::ffi:
 
     if let Some(value) = adesh_runtime::packed_enum_field(obj_handle, field_name) {
         return value;
+    }
+
+    // Avoid interning a field-name handle and cloning the entire object.
+    if !AOT_COLLECTION_INSTANCES.with(|m| m.borrow().contains_key(&obj_handle)) {
+        if let Some(Some(value)) = aot_with_value_ref(obj_handle, |v| match v {
+            RuntimeValue::Object(fields) => Some(
+                fields
+                    .get(field_name)
+                    .cloned()
+                    .unwrap_or(RuntimeValue::Null),
+            ),
+            _ => None,
+        }) {
+            return if is_container_runtime_value(&value) {
+                field_container_handle(obj_handle, field_name, value)
+            } else {
+                runtime_value_to_raw_or_handle(value)
+            };
+        }
     }
 
     // Delegate to the handle-based getter so string/array/tuple `.len`/`.length`
@@ -938,6 +1013,33 @@ pub extern "C" fn aot_set_class_tag(obj_handle: u64, cls_val: u64) -> u64 {
     obj_handle
 }
 
+thread_local! {
+    static AOT_EXTEND_INTERFACES: RefCell<std::collections::HashMap<String, Vec<String>>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+pub extern "C" fn aot_register_interface(target_val: u64, iface_val: u64) -> u64 {
+    if let (Some(target), Some(iface)) = (get_string_value(target_val), get_string_value(iface_val))
+    {
+        AOT_EXTEND_INTERFACES.with(|map| {
+            let mut m = map.borrow_mut();
+            let entry = m.entry(target).or_default();
+            if !entry.contains(&iface) {
+                entry.push(iface);
+            }
+        });
+    }
+    0
+}
+
+fn aot_implements_interface(type_name: &str, iface_name: &str) -> bool {
+    AOT_EXTEND_INTERFACES.with(|map| {
+        map.borrow()
+            .get(type_name)
+            .map_or(false, |list| list.iter().any(|i| i == iface_name))
+    })
+}
+
 pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
     let class_name = match get_string_value(class_val) {
         Some(s) => s,
@@ -957,6 +1059,15 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
             }
         }
     };
+    if let Some(enum_name_handle) = adesh_runtime::packed_enum_field(target, "__enum") {
+        if let Some(enum_name) = adesh_runtime::get_string_val(enum_name_handle)
+            .or_else(|| get_string_value(enum_name_handle))
+        {
+            if enum_name == class_name || aot_implements_interface(&enum_name, &class_name) {
+                return 1;
+            }
+        }
+    }
     let target_val = match aot_get_value(target) {
         Some(v) => v,
         None => unpack_aot_arg(target),
@@ -966,6 +1077,7 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
             let mut current = obj
                 .get("__class")
                 .or_else(|| obj.get("__struct"))
+                .or_else(|| obj.get("__enum"))
                 .and_then(|v| match v {
                     RuntimeValue::String(s) => Some(s.clone()),
                     _ => None,
@@ -973,7 +1085,7 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
             // Walk the inheritance registry filled by `aot_register_class`.
             let mut depth = 0;
             while let Some(name) = current {
-                if name == class_name {
+                if name == class_name || aot_implements_interface(&name, &class_name) {
                     return 1;
                 }
                 depth += 1;
@@ -985,6 +1097,48 @@ pub extern "C" fn aot_instanceof(target: u64, class_val: u64) -> i64 {
             0
         }
         _ => 0,
+    }
+}
+
+pub extern "C" fn aot_iter_items(iter_handle: u64) -> u64 {
+    if let Some(rv) = aot_get_value(iter_handle) {
+        match rv {
+            RuntimeValue::Object(obj) => {
+                let keys: Vec<RuntimeValue> = obj
+                    .keys()
+                    .filter(|k| !k.starts_with("__"))
+                    .cloned()
+                    .map(RuntimeValue::String)
+                    .collect();
+                return aot_store_value(RuntimeValue::Array(keys));
+            }
+            RuntimeValue::Set(set) => {
+                let vals: Vec<RuntimeValue> = set.into_iter().collect();
+                return aot_store_value(RuntimeValue::Array(vals));
+            }
+            _ => {}
+        }
+    }
+    iter_handle
+}
+
+pub extern "C" fn aot_spread(handle: u64) -> u64 {
+    let value = aot_get_value(handle).unwrap_or_else(|| unpack_aot_arg(handle));
+    aot_store_value(crate::backends::common::builtins::arrays::runtime_spread(
+        &[value],
+    ))
+}
+
+pub extern "C" fn aot_value_strict_eq(h1: u64, h2: u64) -> i64 {
+    use crate::backends::common::builtins::comparison::{
+        is_identity_value, runtime_values_strict_equal,
+    };
+    let v1 = aot_get_value(h1).unwrap_or_else(|| unpack_aot_arg(h1));
+    let v2 = aot_get_value(h2).unwrap_or_else(|| unpack_aot_arg(h2));
+    if is_identity_value(&v1) || is_identity_value(&v2) {
+        (h1 == h2) as i64
+    } else {
+        runtime_values_strict_equal(&v1, &v2) as i64
     }
 }
 
@@ -1475,6 +1629,10 @@ pub extern "C" fn adesh_std_math_module() -> u64 {
     aot_stdlib_ns_module("Math")
 }
 
+pub extern "C" fn adesh_std_simd_module() -> u64 {
+    aot_stdlib_ns_module("Simd")
+}
+
 pub extern "C" fn adesh_std_cmath_module() -> u64 {
     aot_stdlib_ns_module("cmath")
 }
@@ -1601,10 +1759,31 @@ unsafe fn invoke_closure_0(cb_ptr: u64) -> u64 {
         }
         ret
     }
-    #[cfg(not(all(target_arch = "x86_64", not(target_os = "windows"))))]
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     {
-        let _ = code_ptr;
-        0
+        // Win64 callees may use the 32-byte shadow space above the return address.
+        let ret: u64;
+        unsafe {
+            std::arch::asm!(
+                "push r15",
+                "mov r15, rsp",
+                "and rsp, -16",
+                "sub rsp, 32",
+                "call rax",
+                "mov rsp, r15",
+                "pop r15",
+                in("rax") code_ptr,
+                in("r10") cb_ptr,
+                lateout("rax") ret,
+                clobber_abi("C"),
+            );
+        }
+        ret
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let func: extern "C" fn() -> u64 = unsafe { std::mem::transmute(code_ptr) };
+        func()
     }
 }
 
@@ -2120,6 +2299,15 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
     }) {
         return len;
     }
+    // Literal string words need no owned RuntimeValue or UTF-8 copy.
+    if handle > 0x10000
+        && !adesh_runtime::is_handle_tagged(handle)
+        && !crate::execution::arc_bridge::is_arc_handle(handle)
+    {
+        if let Some(len) = adesh_runtime::try_cstr_abi_len(handle) {
+            return len as i64;
+        }
+    }
     let val = unpack_aot_arg(handle);
     match val {
         RuntimeValue::Array(v) => v.len() as i64,
@@ -2328,6 +2516,9 @@ pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
         return aot_store_value(RuntimeValue::Int(as_i));
     }
 
+    if let Some(enum_obj) = try_unpack_packed_enum(value) {
+        return aot_store_value(enum_obj);
+    }
     // Ambiguous ABI word: only box as a string when the CStr heuristic
     // accepts the pointer; otherwise keep it as an integer (no AV).
     if let Some(s) = adesh_runtime::try_cstr_abi_string(value) {
@@ -2530,6 +2721,18 @@ pub extern "C" fn aot_print_i32(value: i32, newline: i64) -> u64 {
 
 /// Print an i64 integer with optional newline
 pub extern "C" fn aot_print_i64(value: i64, newline: i64) -> u64 {
+    if adesh_runtime::is_handle_tagged(value as u64)
+        && let Some(rv) = aot_get_value(value as u64)
+    {
+        let s = rv.as_string();
+        if newline != 0 {
+            println!("{}", s);
+        } else {
+            print!("{}", s);
+        }
+        let _ = std::io::stdout().flush();
+        return 0;
+    }
     if newline != 0 {
         println!("{}", value);
     } else {
@@ -2595,6 +2798,28 @@ pub extern "C" fn aot_print_f32(value: f32, newline: i64) -> u64 {
 }
 
 /// Print an f64 float with optional newline
+pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
+    match op {
+        1 => x.sin(),
+        2 => x.cos(),
+        3 => x.tan(),
+        4 => x.asin(),
+        5 => x.acos(),
+        6 => x.atan(),
+        7 => x.sqrt(),
+        8 => x.exp(),
+        9 => x.ln(),
+        10 => x.log10(),
+        11 => x.abs(),
+        12 => x.floor(),
+        13 => x.ceil(),
+        14 => x.round(),
+        15 => x.atan2(y),
+        16 => x.powf(y),
+        _ => 0.0,
+    }
+}
+
 pub extern "C" fn aot_print_f64(value: f64, newline: i64) -> u64 {
     if newline != 0 {
         println!("{}", value);
@@ -3512,6 +3737,103 @@ pub extern "C" fn aot_input_method(
     aot_store_value(res)
 }
 
+fn aot_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
+    use num_bigint::BigInt;
+    match val {
+        RuntimeValue::BigInt(bi) => bi,
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => BigInt::from(n),
+        RuntimeValue::I8(n) => BigInt::from(n),
+        RuntimeValue::I16(n) => BigInt::from(n),
+        RuntimeValue::I32(n) => BigInt::from(n),
+        RuntimeValue::I128(n) => BigInt::from(n),
+        RuntimeValue::U8(n) => BigInt::from(n),
+        RuntimeValue::U16(n) => BigInt::from(n),
+        RuntimeValue::U32(n) => BigInt::from(n),
+        RuntimeValue::U64(n) => BigInt::from(n),
+        RuntimeValue::U128(n) => BigInt::from(n),
+        RuntimeValue::Bool(b) => BigInt::from(if b { 1i64 } else { 0i64 }),
+        _ => BigInt::from(0i64),
+    }
+}
+
+/// Construct an arbitrary-precision `RuntimeValue::BigInt` handle from a
+/// NUL-terminated decimal string pointer.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_from_str(ptr: *const c_char) -> u64 {
+    let bi = if ptr.is_null() {
+        num_bigint::BigInt::from(0i64)
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<num_bigint::BigInt>().ok())
+            .unwrap_or_else(|| num_bigint::BigInt::from(0i64))
+    };
+    aot_store_value(RuntimeValue::BigInt(bi))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_add(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a + b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_sub(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a - b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_mul(lhs: u64, rhs: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    aot_store_value(RuntimeValue::BigInt(a * b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_div(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt division by zero");
+        std::process::exit(1);
+    }
+    aot_store_value(RuntimeValue::BigInt(a / b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_mod(lhs: u64, rhs: u64) -> u64 {
+    use num_traits::Zero;
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    if b.is_zero() {
+        eprintln!("Runtime error: BigInt modulo by zero");
+        std::process::exit(1);
+    }
+    aot_store_value(RuntimeValue::BigInt(a % b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_neg(val: u64) -> u64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(val));
+    aot_store_value(RuntimeValue::BigInt(-a))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_cmp(lhs: u64, rhs: u64) -> i64 {
+    let a = aot_value_to_bigint(unpack_aot_arg(lhs));
+    let b = aot_value_to_bigint(unpack_aot_arg(rhs));
+    match a.cmp(&b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
+}
+
 /// Dynamic `+`: numeric add or string concat (matches interpreter `runtime_add`).
 pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
     let left = unpack_aot_arg(left_handle);
@@ -3546,7 +3868,7 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
             RuntimeValue::String(format!("{}{}", a, val_to_str(&right)))
         }
         (_, RuntimeValue::String(b)) => RuntimeValue::String(format!("{}{}", val_to_str(&left), b)),
-        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(a + b),
+        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(a.wrapping_add(*b)),
         (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::F64(a + b),
         (RuntimeValue::F64(a), RuntimeValue::F64(b)) => RuntimeValue::F64(a + b),
         (RuntimeValue::Float(a), RuntimeValue::F64(b))
@@ -3556,6 +3878,68 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
         (RuntimeValue::Float(a), RuntimeValue::Int(b))
         | (RuntimeValue::F64(a), RuntimeValue::Int(b)) => RuntimeValue::F64(a + *b as f64),
         _ => RuntimeValue::String(format!("{}{}", val_to_str(&left), val_to_str(&right))),
+    };
+    aot_store_value(res)
+}
+
+fn aot_value_numeric_binop(
+    left_handle: u64,
+    right_handle: u64,
+    int_op: fn(i64, i64) -> i64,
+    float_op: fn(f64, f64) -> f64,
+) -> u64 {
+    let left = unpack_aot_arg(left_handle);
+    let right = unpack_aot_arg(right_handle);
+    let to_f64 = |rv: &RuntimeValue| -> Option<f64> {
+        match rv {
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
+            RuntimeValue::F32(f) => Some(*f as f64),
+            RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n as f64),
+            RuntimeValue::I32(n) => Some(*n as f64),
+            RuntimeValue::U32(n) => Some(*n as f64),
+            RuntimeValue::U64(n) => Some(*n as f64),
+            _ => None,
+        }
+    };
+    let res = match (&left, &right) {
+        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(int_op(*a, *b)),
+        _ => match (to_f64(&left), to_f64(&right)) {
+            (Some(a), Some(b)) => RuntimeValue::F64(float_op(a, b)),
+            _ => RuntimeValue::Null,
+        },
+    };
+    aot_store_value(res)
+}
+
+pub extern "C" fn aot_value_sub(left_handle: u64, right_handle: u64) -> u64 {
+    aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_sub, |a, b| a - b)
+}
+
+pub extern "C" fn aot_value_mul(left_handle: u64, right_handle: u64) -> u64 {
+    aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_mul, |a, b| a * b)
+}
+
+pub extern "C" fn aot_value_div(left_handle: u64, right_handle: u64) -> u64 {
+    let left = unpack_aot_arg(left_handle);
+    let right = unpack_aot_arg(right_handle);
+    let to_f64 = |v: &RuntimeValue| -> Option<f64> {
+        match v {
+            RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n as f64),
+            RuntimeValue::I32(n) => Some(*n as f64),
+            RuntimeValue::I16(n) => Some(*n as f64),
+            RuntimeValue::I8(n) => Some(*n as f64),
+            RuntimeValue::U64(n) => Some(*n as f64),
+            RuntimeValue::U32(n) => Some(*n as f64),
+            RuntimeValue::U16(n) => Some(*n as f64),
+            RuntimeValue::U8(n) => Some(*n as f64),
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
+            RuntimeValue::F32(f) => Some(*f as f64),
+            _ => None,
+        }
+    };
+    let res = match (to_f64(&left), to_f64(&right)) {
+        (Some(a), Some(b)) if b != 0.0 => RuntimeValue::F64(a / b),
+        _ => RuntimeValue::Null,
     };
     aot_store_value(res)
 }
@@ -4224,4 +4608,77 @@ pub unsafe extern "C" fn aot_promise_from_executor(cb_ptr: u64) -> u64 {
         other => aot_store_value(other) as i64,
     };
     adesh_runtime::adesh_async_future_ready(bits) as u64
+}
+
+/// Convert a supported native bridge value into an owned v2 wire value.
+/// Unsupported values are rejected before the legacy conversion can erase them.
+pub fn encode_v2(
+    value: &RuntimeValue,
+) -> Result<adesh_runtime::abi_v2::Value, adesh_runtime::abi_v2::Status> {
+    use adesh_runtime::abi_v2::Status;
+    fn check(value: &RuntimeValue, depth: usize) -> Result<(), Status> {
+        if depth > 128 {
+            return Err(Status::Unsupported);
+        }
+        match value {
+            RuntimeValue::Null
+            | RuntimeValue::Bool(_)
+            | RuntimeValue::Int(_)
+            | RuntimeValue::Float(_)
+            | RuntimeValue::String(_) => Ok(()),
+            RuntimeValue::Array(v) | RuntimeValue::Tuple(v) => {
+                for item in v {
+                    check(item, depth + 1)?;
+                }
+                Ok(())
+            }
+            RuntimeValue::Object(v) => {
+                for item in v.values() {
+                    check(item, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => Err(Status::Unsupported),
+        }
+    }
+    check(value, 0)?;
+    adesh_runtime::abi_v2::encode(bridge_rv_to_adesh_rv(value))
+}
+
+/// Borrow a v2 wire value and copy it into the native bridge representation.
+pub fn decode_v2(
+    value: adesh_runtime::abi_v2::Value,
+) -> Result<RuntimeValue, adesh_runtime::abi_v2::Status> {
+    use adesh_runtime::RuntimeValue as R;
+    use adesh_runtime::abi_v2::Status;
+    fn check(value: &R, depth: usize) -> Result<(), Status> {
+        if depth > 128 {
+            return Err(Status::Unsupported);
+        }
+        match value {
+            R::Null
+            | R::Bool(_)
+            | R::Int(_)
+            | R::I64(_)
+            | R::Float(_)
+            | R::F64(_)
+            | R::String(_) => Ok(()),
+            R::Array(v) | R::Tuple(v) => {
+                for item in v {
+                    check(item, depth + 1)?;
+                }
+                Ok(())
+            }
+            R::Object(v) => {
+                for item in v.values() {
+                    check(item, depth + 1)?;
+                }
+                Ok(())
+            }
+            _ => Err(Status::Unsupported),
+        }
+    }
+    let value = adesh_runtime::abi_v2::decode(value)?;
+    check(&value, 0)?;
+    Ok(adesh_rv_to_bridge_rv(&value))
 }

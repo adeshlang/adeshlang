@@ -201,6 +201,18 @@ pub fn run_with_native_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Re
                     if parsed.config.profile {
                         eprintln!("\n⚡ Native JIT Compilation: {:?}", stats.compile_time);
                         eprintln!("🚀 Direct Native CPU Execution: {:?}", stats.exec_time);
+                        let feat = adesh_codegen::opt::CpuFeatures::detect_host();
+                        eprintln!(
+                            "🧩 Host SIMD: sse2={} avx2={} avx512={} neon={} rvv={}",
+                            feat.has_sse2,
+                            feat.has_avx2,
+                            feat.has_avx512,
+                            feat.has_neon,
+                            feat.has_rvv
+                        );
+                        if let Some(vs) = adesh_codegen::opt::last_vectorization_stats() {
+                            eprintln!("📊 {}", vs.summary_line());
+                        }
                     }
                     Ok(())
                 }
@@ -228,6 +240,14 @@ pub fn run_with_native_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Re
             if parsed.config.profile {
                 eprintln!("\n⚡ Native JIT Compilation: {:?}", stats.compile_time);
                 eprintln!("🚀 Direct Native CPU Execution: {:?}", stats.exec_time);
+                let feat = adesh_codegen::opt::CpuFeatures::detect_host();
+                eprintln!(
+                    "🧩 Host SIMD: sse2={} avx2={} avx512={} neon={} rvv={}",
+                    feat.has_sse2, feat.has_avx2, feat.has_avx512, feat.has_neon, feat.has_rvv
+                );
+                if let Some(vs) = adesh_codegen::opt::last_vectorization_stats() {
+                    eprintln!("📊 {}", vs.summary_line());
+                }
             }
             Ok(())
         }

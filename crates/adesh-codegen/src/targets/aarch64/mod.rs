@@ -1003,6 +1003,23 @@ impl CodegenBackend for AArch64Backend {
                             | (d_reg as u32);
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
+                    MachineInstruction::UMulHigh { dst, src } => {
+                        let (d, s) = get_regs(dst, src);
+                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "umulh needs two general-purpose register operands",
+                            ));
+                        };
+                        // UMULH Xd, Xd, Xs
+                        let ins = 0x9BC07C00u32
+                            | ((s_reg as u32) << 16)
+                            | (31 << 10)
+                            | ((d_reg as u32) << 5)
+                            | (d_reg as u32);
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
                     MachineInstruction::Div { dst, src } => {
                         let (d, s) = get_regs(dst, src);
                         let (Some(d_reg), Some(s_reg)) = (d, s) else {
@@ -1120,6 +1137,24 @@ impl CodegenBackend for AArch64Backend {
                         // CSET Xd, cond aliases CSINC Xd, XZR, XZR, invert(cond).
                         let cond = Self::encode_cond(*cc) ^ 1;
                         let ins = 0x9A9F07E0u32 | (cond << 12) | (d_reg as u32);
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::CMov { dst, src, cc } => {
+                        let (d, s) = get_regs(dst, src);
+                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "cmov needs two general-purpose register operands",
+                            ));
+                        };
+                        // CSEL Xd, Xs, Xd, cond -> if cond { Xd = Xs } else { Xd = Xd }
+                        let cond = Self::encode_cond(*cc);
+                        let ins = 0x9A800000u32
+                            | ((d_reg as u32) << 16)
+                            | (cond << 12)
+                            | ((s_reg as u32) << 5)
+                            | (d_reg as u32);
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
                     MachineInstruction::Branch { target } => {
@@ -1308,6 +1343,158 @@ impl CodegenBackend for AArch64Backend {
                             ));
                         };
                         let ins = opcode | (vs << 16) | (vd << 5) | vd;
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::VectorAnd { dst, src, .. } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_fp_reg(dst), get_fp_reg(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be V registers",
+                            ));
+                        };
+                        let vd = (d_reg - 32) as u32;
+                        let vs = (s_reg - 32) as u32;
+                        let ins = 0x4E201C00u32 | (vs << 16) | (vd << 5) | vd; // AND Vd.16B, Vd.16B, Vs.16B
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::VectorOr { dst, src, .. } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_fp_reg(dst), get_fp_reg(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be V registers",
+                            ));
+                        };
+                        let vd = (d_reg - 32) as u32;
+                        let vs = (s_reg - 32) as u32;
+                        let ins = 0x4EA01C00u32 | (vs << 16) | (vd << 5) | vd; // ORR Vd.16B, Vd.16B, Vs.16B
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::VectorXor { dst, src, .. } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_fp_reg(dst), get_fp_reg(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be V registers",
+                            ));
+                        };
+                        let vd = (d_reg - 32) as u32;
+                        let vs = (s_reg - 32) as u32;
+                        let ins = 0x6E201C00u32 | (vs << 16) | (vd << 5) | vd; // EOR Vd.16B, Vd.16B, Vs.16B
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::VectorBroadcast { dst, src, .. } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_fp_reg(dst), get_fp_reg(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be V registers",
+                            ));
+                        };
+                        let vd = (d_reg - 32) as u32;
+                        let vn = (s_reg - 32) as u32;
+                        let ins = 0x4E040400u32 | (vn << 5) | vd; // DUP Vd.4S, Vn.S[0]
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::VectorReduceAdd { dst, src, vec_type } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_fp_reg(dst), get_fp_reg(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be V registers",
+                            ));
+                        };
+                        if *vec_type != crate::opt::VectorType::v4i32() {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector reduce add supports only v4i32 on aarch64",
+                            ));
+                        }
+                        let vd = (d_reg - 32) as u32;
+                        let vn = (s_reg - 32) as u32;
+                        let ins = 0x4EB1B800u32 | (vn << 5) | vd; // ADDV Sd, Vn.4S
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::VectorLoad { dst, src, .. } => {
+                        let Some(d_reg) = get_fp_reg(dst) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector load dst must be a V register",
+                            ));
+                        };
+                        let MachineOperand::Memory {
+                            base,
+                            offset,
+                            index: None,
+                            ..
+                        } = src
+                        else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector load requires base+offset memory operand without index",
+                            ));
+                        };
+                        let Some(rn) = get_gpr(&MachineOperand::Register(*base)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector load base must be a GPR",
+                            ));
+                        };
+                        if *offset < 0 || (*offset % 16) != 0 || *offset > 65520 {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector load offset must be 16-byte aligned in 0..=65520",
+                            ));
+                        }
+                        let imm12 = (*offset as u32) / 16;
+                        let vt = (d_reg - 32) as u32;
+                        let ins = 0x3DC00000u32 | (imm12 << 10) | ((rn as u32) << 5) | vt; // LDR Qt, [Xn, #imm]
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::VectorStore { dst, src, .. } => {
+                        let Some(s_reg) = get_fp_reg(src) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector store src must be a V register",
+                            ));
+                        };
+                        let MachineOperand::Memory {
+                            base,
+                            offset,
+                            index: None,
+                            ..
+                        } = dst
+                        else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector store requires base+offset memory operand without index",
+                            ));
+                        };
+                        let Some(rn) = get_gpr(&MachineOperand::Register(*base)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector store base must be a GPR",
+                            ));
+                        };
+                        if *offset < 0 || (*offset % 16) != 0 || *offset > 65520 {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "vector store offset must be 16-byte aligned in 0..=65520",
+                            ));
+                        }
+                        let imm12 = (*offset as u32) / 16;
+                        let vt = (s_reg - 32) as u32;
+                        let ins = 0x3D800000u32 | (imm12 << 10) | ((rn as u32) << 5) | vt; // STR Qt, [Xn, #imm]
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
                     MachineInstruction::VectorMin { dst, src, .. } => {
@@ -1504,15 +1691,9 @@ impl CodegenBackend for AArch64Backend {
                     | MachineInstruction::FCvtFloatToInt { .. }
                     | MachineInstruction::FCvtFloatToFloat { .. }
                     | MachineInstruction::VectorDiv { .. }
-                    | MachineInstruction::VectorAnd { .. }
-                    | MachineInstruction::VectorOr { .. }
-                    | MachineInstruction::VectorXor { .. }
-                    | MachineInstruction::VectorLoad { .. }
-                    | MachineInstruction::VectorStore { .. }
-                    | MachineInstruction::VectorBroadcast { .. }
                     | MachineInstruction::VectorShuffle { .. }
-                    | MachineInstruction::VectorReduceAdd { .. }
                     | MachineInstruction::VectorBlend { .. }
+                    | MachineInstruction::VectorSelect { .. }
                     | MachineInstruction::AtomicLoad { .. }
                     | MachineInstruction::AtomicStore { .. } => {
                         return Err(self.unsupported(

@@ -75,7 +75,7 @@ pub fn define_at(envs: &mut Vec<Env>, env: usize, name: String, v: Value, ann: O
     let is_copy = is_copy_value(&v);
 
     // OPTIMIZATION: Move v instead of clone
-    envs[env].values.insert(name.clone(), v);
+    envs[env].insert_value(name.clone(), v);
 
     // Remove from consts (implied mutable), avoids allocation for 'false'
     envs[env].consts.remove(&name);
@@ -114,7 +114,7 @@ pub fn define_at_const(
 ) {
     let is_copy = is_copy_value(&v);
 
-    envs[env].values.insert(name.clone(), v);
+    envs[env].insert_value(name.clone(), v);
 
     if is_const {
         envs[env].consts.insert(name.clone(), true);
@@ -163,6 +163,7 @@ pub fn get_fast(envs: &mut Vec<Env>, env: usize, name: &str) -> Option<Value> {
 /// Resolve the value and ownership state in one traversal. Ownership lookup
 /// intentionally follows the same scope chain independently of value lookup.
 #[inline]
+#[allow(clippy::result_unit_err)]
 pub fn get_checked(envs: &[Env], env: usize, name: &str) -> Result<Option<Value>, ()> {
     let mut current = Some(env);
     let mut value = None;

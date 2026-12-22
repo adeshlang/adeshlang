@@ -311,6 +311,7 @@ pub fn equals(a: &Value, b: &Value) -> bool {
     // Helper to extract numeric value as f64 for comparison
     fn as_f64_opt(v: &Value) -> Option<f64> {
         match v {
+            Bool(b) => Some(u8::from(*b) as f64),
             Number(n) => Some(*n),
             I8(n) => Some(*n as f64),
             I16(n) => Some(*n as f64),
@@ -378,15 +379,68 @@ pub fn equals(a: &Value, b: &Value) -> bool {
                 .all(|(k, v)| y.get(k).map_or(false, |yv| equals(v, yv)))
         }
         (Complex(ar, ai), Complex(br, bi)) => (ar - br).abs() < 1e-12 && (ai - bi).abs() < 1e-12,
-        (Share(x), Share(y)) => x.ptr == y.ptr,
-        (Weak(x), Weak(y)) => x.ptr == y.ptr,
+        (Share(x), Share(y)) => x.ptr_eq(y),
+        (Weak(x), Weak(y)) => x.ptr_eq(y),
         _ => false,
+    }
+}
+
+pub(in crate::execution::runtime_core) fn strict_equals_operands(
+    envs: &[super::interpreter::Env],
+    env: usize,
+    left: &crate::parsing::ast::Expr,
+    right: &crate::parsing::ast::Expr,
+    a: &Value,
+    b: &Value,
+) -> bool {
+    use crate::parsing::ast::ExprKind;
+    fn binding<'a>(
+        envs: &'a [super::interpreter::Env],
+        mut env: usize,
+        expr: &crate::parsing::ast::Expr,
+    ) -> Option<&'a Value> {
+        let name = match &expr.kind {
+            ExprKind::Variable(name) => name,
+            ExprKind::Grouping(inner) => return binding(envs, env, inner),
+            _ => return None,
+        };
+        loop {
+            let scope = envs.get(env)?;
+            if let Some(value) = scope.values.get(name) {
+                return Some(value);
+            }
+            env = scope.enclosing?;
+        }
+    }
+    // Variable reads clone owned containers; compare their stored identity instead.
+    match (binding(envs, env, left), binding(envs, env, right)) {
+        (Some(a), Some(b)) => strict_equals(a, b),
+        _ => strict_equals(a, b),
     }
 }
 
 pub fn strict_equals(a: &Value, b: &Value) -> bool {
     use crate::parsing::ast::Value::*;
+    if matches!(a, Number(_)) || matches!(b, Number(_)) {
+        let a = super::interpreter::type_checking::infer_numeric_type(a.clone());
+        let b = super::interpreter::type_checking::infer_numeric_type(b.clone());
+        if !matches!(a, Number(_)) && !matches!(b, Number(_)) {
+            return strict_equals(&a, &b);
+        }
+    }
     match (a, b) {
+        (I8(x), I8(y)) => x == y,
+        (I16(x), I16(y)) => x == y,
+        (I32(x), I32(y)) => x == y,
+        (I64(x), I64(y)) => x == y,
+        (I128(x), I128(y)) => x == y,
+        (U8(x), U8(y)) => x == y,
+        (U16(x), U16(y)) => x == y,
+        (U32(x), U32(y)) => x == y,
+        (U64(x), U64(y)) => x == y,
+        (U128(x), U128(y)) => x == y,
+        (F32(x), F32(y)) => x == y,
+        (F64(x), F64(y)) => x == y,
         (Number(x), Number(y)) => (x - y).abs() < 1e-12,
         (BigInt(x), BigInt(y)) => x == y,
         (Bool(x), Bool(y)) => x == y,
@@ -394,6 +448,8 @@ pub fn strict_equals(a: &Value, b: &Value) -> bool {
         (Str(x), Str(y)) => x == y,
         (Null, Null) => true,
         (Array(x), Array(y)) => std::ptr::eq(x, y),
+        (DynArray(x), DynArray(y)) => std::ptr::eq(x.as_ref(), y.as_ref()),
+        (RawArray(_, x), RawArray(_, y)) => std::ptr::eq(x, y),
         (Tuple(x), Tuple(y)) => std::ptr::eq(x, y),
         (Set(x), Set(y)) => std::ptr::eq(x, y),
         (Object(x), Object(y)) => std::sync::Arc::ptr_eq(x, y),
@@ -404,8 +460,8 @@ pub fn strict_equals(a: &Value, b: &Value) -> bool {
         (Function(_), Function(_)) => false,
         (UserFunction(_), UserFunction(_)) => false,
         (BoundMethod(_, _), BoundMethod(_, _)) => false,
-        (Share(x), Share(y)) => x.ptr == y.ptr,
-        (Weak(x), Weak(y)) => x.ptr == y.ptr,
+        (Share(x), Share(y)) => x.ptr_eq(y),
+        (Weak(x), Weak(y)) => x.ptr_eq(y),
         _ => false,
     }
 }

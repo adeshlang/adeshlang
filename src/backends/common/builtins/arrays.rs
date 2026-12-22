@@ -960,6 +960,25 @@ pub(crate) fn runtime_slice_array(args: &[RuntimeValue]) -> RuntimeValue {
 }
 
 /// Concatenate arrays
+pub(crate) fn runtime_iter_items(args: &[RuntimeValue]) -> RuntimeValue {
+    let Some(val) = args.first() else {
+        return RuntimeValue::Array(vec![]);
+    };
+    match val {
+        RuntimeValue::Object(obj) => {
+            let keys: Vec<RuntimeValue> = obj
+                .keys()
+                .filter(|k| !k.starts_with("__"))
+                .cloned()
+                .map(RuntimeValue::String)
+                .collect();
+            RuntimeValue::Array(keys)
+        }
+        RuntimeValue::Set(set) => RuntimeValue::Array(set.to_vec()),
+        other => other.clone(),
+    }
+}
+
 pub(crate) fn runtime_array_concat(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {
         return RuntimeValue::Array(vec![]);
@@ -1423,8 +1442,12 @@ pub(crate) fn runtime_make_array_spread(args: &[RuntimeValue]) -> RuntimeValue {
 
 /// Create range array: range(start, end, step_or_inclusive?)
 pub(crate) fn runtime_range(args: &[RuntimeValue]) -> RuntimeValue {
-    let start = args.first().and_then(|v| v.as_int()).unwrap_or(0);
-    let end = args.get(1).and_then(|v| v.as_int()).unwrap_or(0);
+    let first = args.first().and_then(|v| v.as_int()).unwrap_or(0);
+    let (start, end) = if args.len() == 1 {
+        (0, first)
+    } else {
+        (first, args.get(1).and_then(|v| v.as_int()).unwrap_or(0))
+    };
     let (step, inclusive) = match args.get(2) {
         Some(RuntimeValue::Bool(b)) => (1, *b),
         Some(RuntimeValue::Int(s)) => (*s, false),

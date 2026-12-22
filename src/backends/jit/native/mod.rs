@@ -135,15 +135,19 @@ fn compiler_exe_stamp() -> u64 {
     static STAMP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *STAMP.get_or_init(|| {
         let mut hasher = rustc_hash::FxHasher::default();
-        "adesh_njit_stamp_v2_content".hash(&mut hasher);
+        "adesh_njit_stamp_v3_meta".hash(&mut hasher);
         "AJIT0003".hash(&mut hasher);
         env!("CARGO_PKG_VERSION").hash(&mut hasher);
         if let Ok(exe) = std::env::current_exe() {
-            if let Ok(bytes) = std::fs::read(&exe) {
-                blake3::hash(&bytes).as_bytes().hash(&mut hasher);
-            } else if let Ok(meta) = std::fs::metadata(&exe) {
-                // Fallback if the binary cannot be read (e.g. special mounts).
+            exe.hash(&mut hasher);
+            if let Ok(meta) = std::fs::metadata(&exe) {
                 meta.len().hash(&mut hasher);
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                        dur.as_secs().hash(&mut hasher);
+                        dur.subsec_nanos().hash(&mut hasher);
+                    }
+                }
             }
         }
         hasher.finish()

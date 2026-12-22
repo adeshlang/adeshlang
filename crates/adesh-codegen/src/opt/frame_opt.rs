@@ -135,6 +135,8 @@ impl FrameUsage {
             | MachineInstruction::Sub { dst, src }
             | MachineInstruction::SubWithBorrow { dst, src }
             | MachineInstruction::Mul { dst, src }
+            | MachineInstruction::UMulHigh { dst, src }
+            | MachineInstruction::CMov { dst, src, .. }
             | MachineInstruction::Div { dst, src }
             | MachineInstruction::UDiv { dst, src }
             | MachineInstruction::Mod { dst, src }
@@ -171,6 +173,7 @@ impl FrameUsage {
             | MachineInstruction::VectorMax { dst, src, .. }
             | MachineInstruction::VectorCmp { dst, src, .. }
             | MachineInstruction::VectorBlend { dst, src, .. }
+            | MachineInstruction::VectorSelect { dst, src, .. }
             | MachineInstruction::VectorShiftLeft { dst, src, .. }
             | MachineInstruction::VectorShiftRight { dst, src, .. }
             | MachineInstruction::AtomicLoad { dst, src, .. }
