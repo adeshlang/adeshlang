@@ -320,6 +320,10 @@ pub struct Interpreter {
     /// function in tail position, so they need this to stay within a 16MB stack.
     proper_tail_calls: bool,
     tail_callee: Option<UserFn>,
+    /// Active `try` blocks. A proper tail call inside `try` would leave the
+    /// handler before the callee runs, so a throw from that callee would miss
+    /// the `catch`.
+    try_block_depth: usize,
     recurrences: HashMap<usize, crate::parsing::recurrence::Plan>,
 }
 
@@ -2560,6 +2564,7 @@ impl Interpreter {
             tco_args: Vec::new(),
             proper_tail_calls: false,
             tail_callee: None,
+            try_block_depth: 0,
             recurrences: HashMap::default(),
         };
         i.install_builtins();
@@ -8991,7 +8996,7 @@ impl Interpreter {
                                 }
                                 return Ok(Flow::TailCall(av));
                             }
-                            if !spread && self.proper_tail_calls {
+                            if !spread && self.proper_tail_calls && self.try_block_depth == 0 {
                                 if let Some(Value::UserFunction(uf)) = self.get_fast(env, name) {
                                     if !uf.is_async {
                                         let mut av = Vec::with_capacity(call_args.len());
@@ -11243,7 +11248,10 @@ impl Interpreter {
                 err_name,
                 catch_block,
             } => {
-                match self.exec_stmt(try_block, env, loader, module_id) {
+                self.try_block_depth = self.try_block_depth.saturating_add(1);
+                let try_result = self.exec_stmt(try_block, env, loader, module_id);
+                self.try_block_depth = self.try_block_depth.saturating_sub(1);
+                match try_result {
                     Ok(v) => Ok(v),
                     Err(e) => {
                         let catch_env = push_env(&mut self.envs, Some(env));
