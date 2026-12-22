@@ -4916,9 +4916,9 @@ mod tests {
         .expect("v4i32 <= encodes");
         let has_sse_op = |buf: &[u8], op: u8| {
             buf.windows(3).any(|w| w == [0x66, 0x0F, op])
-                || buf
-                    .windows(4)
-                    .any(|w| w[0] == 0x66 && (0x40..=0x4F).contains(&w[1]) && w[2] == 0x0F && w[3] == op)
+                || buf.windows(4).any(|w| {
+                    w[0] == 0x66 && (0x40..=0x4F).contains(&w[1]) && w[2] == 0x0F && w[3] == op
+                })
         };
         assert!(
             has_sse_op(&ctx.enc.buffer, 0x66),
@@ -5012,9 +5012,9 @@ mod tests {
         .expect("v2f64 reduce encodes");
         let has_sse_op = |buf: &[u8], op: u8| {
             buf.windows(3).any(|w| w == [0x66, 0x0F, op])
-                || buf
-                    .windows(4)
-                    .any(|w| w[0] == 0x66 && (0x40..=0x4F).contains(&w[1]) && w[2] == 0x0F && w[3] == op)
+                || buf.windows(4).any(|w| {
+                    w[0] == 0x66 && (0x40..=0x4F).contains(&w[1]) && w[2] == 0x0F && w[3] == op
+                })
         };
         assert!(
             has_sse_op(&ctx.enc.buffer, 0xC6),
@@ -5138,9 +5138,6 @@ mod tests {
             "sysv64",
         )
         .expect("umul_high encodes");
-        assert_eq!(
-            ctx.enc.buffer,
-            vec![0x48, 0xF7, 0xE1, 0x48, 0x89, 0xD0]
-        );
+        assert_eq!(ctx.enc.buffer, vec![0x48, 0xF7, 0xE1, 0x48, 0x89, 0xD0]);
     }
 }

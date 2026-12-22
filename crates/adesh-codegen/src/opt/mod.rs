@@ -153,9 +153,10 @@ impl Default for OptimizationPipelineConfig {
 
 impl OptimizationPipelineConfig {
     pub fn for_target(target: &crate::target_spec::TargetSpec) -> Self {
-        let mut config = Self::default();
-        config.vector_features = target.cpu_features();
-        config
+        Self {
+            vector_features: target.cpu_features(),
+            ..Self::default()
+        }
     }
 
     /// Fast iterative-build policy. Safety verification remains enabled in
@@ -256,6 +257,7 @@ pub struct OptimizationPipeline {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 

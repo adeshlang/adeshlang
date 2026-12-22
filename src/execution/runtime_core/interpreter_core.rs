@@ -796,12 +796,16 @@ fn apply_accumulated_op_preserving_type(
         Some(Value::U16(x)) => {
             let widened = *x as i64;
             let res = int_op!(&widened, i64);
-            u16::try_from(res).map(Value::U16).unwrap_or(Value::I64(res))
+            u16::try_from(res)
+                .map(Value::U16)
+                .unwrap_or(Value::I64(res))
         }
         Some(Value::U32(x)) => {
             let widened = *x as i64;
             let res = int_op!(&widened, i64);
-            u32::try_from(res).map(Value::U32).unwrap_or(Value::I64(res))
+            u32::try_from(res)
+                .map(Value::U32)
+                .unwrap_or(Value::I64(res))
         }
         Some(Value::U64(x)) => Value::U64(int_op!(x, u64)),
         Some(Value::U128(x)) => Value::U128(int_op!(x, u128)),
@@ -813,12 +817,16 @@ fn apply_accumulated_op_preserving_type(
         Some(Value::I16(x)) => {
             let widened = *x as i64;
             let res = int_op!(&widened, i64);
-            i16::try_from(res).map(Value::I16).unwrap_or(Value::I64(res))
+            i16::try_from(res)
+                .map(Value::I16)
+                .unwrap_or(Value::I64(res))
         }
         Some(Value::I32(x)) => {
             let widened = *x as i64;
             let res = int_op!(&widened, i64);
-            i32::try_from(res).map(Value::I32).unwrap_or(Value::I64(res))
+            i32::try_from(res)
+                .map(Value::I32)
+                .unwrap_or(Value::I64(res))
         }
         Some(Value::I64(x)) => Value::I64(int_op!(x, i64)),
         Some(Value::I128(x)) => Value::I128(int_op!(x, i128)),
@@ -942,7 +950,9 @@ fn eval_accumulator_preserving_type(
             if let Some(lit) = step {
                 let n = match lit {
                     Value::U8(v) => *v as i64,
-                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
+                    _ => {
+                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
+                    }
                 };
                 let iters = (limit - start).max(0);
                 let res = match op {
@@ -968,7 +978,9 @@ fn eval_accumulator_preserving_type(
             if let Some(lit) = step {
                 let n = match lit {
                     Value::U16(v) => *v as i64,
-                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
+                    _ => {
+                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
+                    }
                 };
                 let iters = (limit - start).max(0);
                 let res = match op {
@@ -976,7 +988,9 @@ fn eval_accumulator_preserving_type(
                     TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
                     _ => *x as i64,
                 };
-                u16::try_from(res).map(Value::U16).unwrap_or(Value::I64(res))
+                u16::try_from(res)
+                    .map(Value::U16)
+                    .unwrap_or(Value::I64(res))
             } else {
                 let mut cur = *x as i64;
                 for c in start..limit {
@@ -987,14 +1001,18 @@ fn eval_accumulator_preserving_type(
                         _ => cur,
                     };
                 }
-                u16::try_from(cur).map(Value::U16).unwrap_or(Value::I64(cur))
+                u16::try_from(cur)
+                    .map(Value::U16)
+                    .unwrap_or(Value::I64(cur))
             }
         }
         Some(Value::U32(x)) => {
             if let Some(lit) = step {
                 let n = match lit {
                     Value::U32(v) => *v as i64,
-                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64,
+                    _ => {
+                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
+                    }
                 };
                 let iters = (limit - start).max(0);
                 let res = match op {
@@ -1002,7 +1020,9 @@ fn eval_accumulator_preserving_type(
                     TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
                     _ => *x as i64,
                 };
-                u32::try_from(res).map(Value::U32).unwrap_or(Value::I64(res))
+                u32::try_from(res)
+                    .map(Value::U32)
+                    .unwrap_or(Value::I64(res))
             } else {
                 let mut cur = *x as i64;
                 for c in start..limit {
@@ -1013,7 +1033,9 @@ fn eval_accumulator_preserving_type(
                         _ => cur,
                     };
                 }
-                u32::try_from(cur).map(Value::U32).unwrap_or(Value::I64(cur))
+                u32::try_from(cur)
+                    .map(Value::U32)
+                    .unwrap_or(Value::I64(cur))
             }
         }
         Some(Value::U64(x)) => {
@@ -6297,7 +6319,7 @@ impl Interpreter {
         compiled: &crate::execution::runtime_core::fast_int_loop::CompiledIntLoop,
     ) -> bool {
         use crate::execution::runtime_core::fast_int_loop::{
-            value_to_exact_i128, value_to_exact_i64, wrap_like, wrap_like_i128,
+            value_to_exact_i64, value_to_exact_i128, wrap_like, wrap_like_i128,
         };
         let n = compiled.var_names.len();
         let mut templates: Vec<Value> = Vec::with_capacity(n);
@@ -10759,8 +10781,7 @@ impl Interpreter {
                                 continue;
                             }
                             match self.exec_stmt(s, mod_env, loader, &full) {
-                                Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {
-                                }
+                                Ok(Flow::Next) | Ok(Flow::Return(_)) | Ok(Flow::TailCall(_)) => {}
                                 Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
                                     return Err(RunErr::Msg(format!(
                                         "control flow outside loop\n[at {}]",
@@ -17865,7 +17886,8 @@ impl Interpreter {
             ));
         }
 
-        if let Some(value) = self.recurrences
+        if let Some(value) = self
+            .recurrences
             .get(&(std::sync::Arc::as_ptr(&u.body) as usize))
             .and_then(|plan| plan.evaluate(&args))
         {
@@ -18088,9 +18110,9 @@ impl Interpreter {
             if !u.name.is_empty() && u.name != "<anon>" {
                 // Avoid cloning the function and its captured values for an existence test.
                 let has_outer = self.envs[closure_env].values.contains_key(&u.name)
-                    || self.envs[closure_env].enclosing.is_some_and(|outer| {
-                        self.get_with_env(outer, &u.name).is_some()
-                    });
+                    || self.envs[closure_env]
+                        .enclosing
+                        .is_some_and(|outer| self.get_with_env(outer, &u.name).is_some());
                 if !has_outer {
                     self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
                 }
@@ -18372,9 +18394,9 @@ impl Interpreter {
             if !u.name.is_empty() && u.name != "<anon>" {
                 // Avoid cloning the function and its captured values for an existence test.
                 let has_outer = self.envs[closure_env].values.contains_key(&u.name)
-                    || self.envs[closure_env].enclosing.is_some_and(|outer| {
-                        self.get_with_env(outer, &u.name).is_some()
-                    });
+                    || self.envs[closure_env]
+                        .enclosing
+                        .is_some_and(|outer| self.get_with_env(outer, &u.name).is_some());
                 if !has_outer {
                     self.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
                 }

@@ -21,7 +21,11 @@ fn binary() -> PathBuf {
 
 fn three_backends(c: &mut Criterion) {
     let bin = binary();
-    assert!(bin.is_file(), "Build adesh first or set ADESH_BENCH_BIN: {}", bin.display());
+    assert!(
+        bin.is_file(),
+        "Build adesh first or set ADESH_BENCH_BIN: {}",
+        bin.display()
+    );
     let mut group = c.benchmark_group("backend_process");
     group.sample_size(10);
     group.measurement_time(Duration::from_secs(10));
@@ -35,8 +39,12 @@ fn three_backends(c: &mut Criterion) {
             };
             let check = run();
             let stdout = String::from_utf8_lossy(&check.stdout);
-            assert!(check.status.success() && stdout.lines().any(|s| s.trim() == case.expected),
-                "{engine}/{} failed: {stdout}\n{}", case.name, String::from_utf8_lossy(&check.stderr));
+            assert!(
+                check.status.success() && stdout.lines().any(|s| s.trim() == case.expected),
+                "{engine}/{} failed: {stdout}\n{}",
+                case.name,
+                String::from_utf8_lossy(&check.stderr)
+            );
             group.bench_function(BenchmarkId::new(engine, case.name), |b| {
                 b.iter(|| {
                     let output = run();
@@ -52,23 +60,30 @@ fn three_backends(c: &mut Criterion) {
 fn adesh_native_kernel(c: &mut Criterion) {
     use adesh_codegen::jit::JitLoader;
     use adesh_object::TargetDescriptor;
-    use adeshlang::backends::jit::native::{host_target_triple, resolver::StandardHostSymbolResolver};
+    use adeshlang::backends::jit::native::{
+        host_target_triple, resolver::StandardHostSymbolResolver,
+    };
     use adeshlang::backends::native::lower::lower_hir_module_for_jit;
     use adeshlang::parsing::{hir_lower::ast_to_hir, lexer::Lexer, parser::Parser};
     use std::hint::black_box;
 
     let source = "fn kernel(n: i64): i64 { let i: i64 = 0; let sum: i64 = 0; while i < n { sum = sum + i; i = i + 1; } return sum; }";
     let tokens = Lexer::new(source).tokenize().expect("lex kernel");
-    let ast = Parser::new(tokens, None).parse_program().expect("parse kernel");
+    let ast = Parser::new(tokens, None)
+        .parse_program()
+        .expect("parse kernel");
     let hir = ast_to_hir(&ast, true).expect("lower kernel HIR");
     let target = TargetDescriptor::from_triple(host_target_triple().expect("supported host"))
         .expect("native target");
     let module = lower_hir_module_for_jit(&hir, &target).expect("lower native kernel");
     let resolver = StandardHostSymbolResolver::new();
-    let loaded = JitLoader::new(&target, &resolver).load_module_owned(module).expect("compile kernel");
+    let loaded = JitLoader::new(&target, &resolver)
+        .load_module_owned(module)
+        .expect("compile kernel");
     // The declared i64 argument and return match the native C ABI. The loaded
     // module remains alive throughout every benchmark invocation.
-    let kernel: extern "C" fn(i64) -> i64 = unsafe { loaded.get_function("kernel") }.expect("kernel entry");
+    let kernel: extern "C" fn(i64) -> i64 =
+        unsafe { loaded.get_function("kernel") }.expect("kernel entry");
     assert_eq!(kernel(1000), 499500);
     let mut group = c.benchmark_group("adesh_native_execution");
     for n in [1_i64, 100, 1000] {

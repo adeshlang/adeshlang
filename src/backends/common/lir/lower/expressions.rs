@@ -874,11 +874,7 @@ pub(super) fn lower_expr(
                     };
                     func.push_to_block(
                         ctx.current_block,
-                        LirInst::CallBuiltin(
-                            result,
-                            bname.to_string(),
-                            vec![left_val, right_val],
-                        ),
+                        LirInst::CallBuiltin(result, bname.to_string(), vec![left_val, right_val]),
                     );
                     ctx.value_types.insert(result, LirType::Bool);
                     return Ok(result);

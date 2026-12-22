@@ -637,9 +637,7 @@ impl FuncPrinter {
                     mask
                 ));
             }
-            MachineInstruction::VectorSelect {
-                dst, src, mask, ..
-            } => {
+            MachineInstruction::VectorSelect { dst, src, mask, .. } => {
                 self.line(&format!(
                     "vsel {}, {}, {}",
                     X86_64AsmPrinter::format_operand(dst),

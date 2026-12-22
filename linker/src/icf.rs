@@ -135,17 +135,18 @@ impl IcfEngine {
                 };
 
                 if let Some(bucket) = hashes.get(&hash)
-                    && let Some((_, _, canon_name)) = bucket.iter().find(|&&(target_f, target_s, _)| {
-                        if target_f == f_idx && target_s == s_idx {
-                            return false;
-                        }
-                        // Byte-identical data AND identical relocation lists
-                        // (same target symbols at the same offsets) are required
-                        // before folding is sound.
-                        let target_sec = &objects[target_f].sections[target_s];
-                        let sec = &objects[f_idx].sections[s_idx];
-                        target_sec.data == sec.data && target_sec.relocations == sec.relocations
-                    })
+                    && let Some((_, _, canon_name)) =
+                        bucket.iter().find(|&&(target_f, target_s, _)| {
+                            if target_f == f_idx && target_s == s_idx {
+                                return false;
+                            }
+                            // Byte-identical data AND identical relocation lists
+                            // (same target symbols at the same offsets) are required
+                            // before folding is sound.
+                            let target_sec = &objects[target_f].sections[target_s];
+                            let sec = &objects[f_idx].sections[s_idx];
+                            target_sec.data == sec.data && target_sec.relocations == sec.relocations
+                        })
                 {
                     let canon_name = canon_name.clone();
                     let obj_name = objects[f_idx].display_name();

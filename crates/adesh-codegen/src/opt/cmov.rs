@@ -29,7 +29,9 @@ impl ConditionalMovePass {
             MachineOperand::Register(MachineRegister::Virtual(v)) => {
                 func.vreg_class(*v) == RegisterClass::Gpr
             }
-            MachineOperand::Register(MachineRegister::Physical(p)) => p.class() == RegisterClass::Gpr,
+            MachineOperand::Register(MachineRegister::Physical(p)) => {
+                p.class() == RegisterClass::Gpr
+            }
             _ => false,
         }
     }
@@ -76,7 +78,13 @@ impl MachinePass for ConditionalMovePass {
                         MachineInstruction::Compare { lhs, rhs },
                         MachineInstruction::BranchCc { cc, target },
                         MachineInstruction::Branch { target: fall_lbl },
-                    ) => (lhs.clone(), rhs.clone(), *cc, target.clone(), fall_lbl.clone()),
+                    ) => (
+                        lhs.clone(),
+                        rhs.clone(),
+                        *cc,
+                        target.clone(),
+                        fall_lbl.clone(),
+                    ),
                     _ => continue,
                 };
 
@@ -110,11 +118,13 @@ impl MachinePass for ConditionalMovePass {
                 // Pattern 1: Triangle (`if cc { dst = t_src }` then fallthrough directly to merge)
                 if t_merge == else_lbl {
                     func.blocks[a_idx].instructions.truncate(len - 2);
-                    func.blocks[a_idx].instructions.push(MachineInstruction::CMov {
-                        dst: t_dst,
-                        src: t_src,
-                        cc,
-                    });
+                    func.blocks[a_idx]
+                        .instructions
+                        .push(MachineInstruction::CMov {
+                            dst: t_dst,
+                            src: t_src,
+                            cc,
+                        });
                     func.blocks[a_idx]
                         .instructions
                         .push(MachineInstruction::Branch { target: else_lbl });
@@ -159,18 +169,22 @@ impl MachinePass for ConditionalMovePass {
                 }
 
                 func.blocks[a_idx].instructions.truncate(len - 3);
-                func.blocks[a_idx].instructions.push(MachineInstruction::Move {
-                    dst: t_dst.clone(),
-                    src: e_src,
-                });
+                func.blocks[a_idx]
+                    .instructions
+                    .push(MachineInstruction::Move {
+                        dst: t_dst.clone(),
+                        src: e_src,
+                    });
                 func.blocks[a_idx]
                     .instructions
                     .push(MachineInstruction::Compare { lhs, rhs });
-                func.blocks[a_idx].instructions.push(MachineInstruction::CMov {
-                    dst: t_dst,
-                    src: t_src,
-                    cc,
-                });
+                func.blocks[a_idx]
+                    .instructions
+                    .push(MachineInstruction::CMov {
+                        dst: t_dst,
+                        src: t_src,
+                        cc,
+                    });
                 func.blocks[a_idx]
                     .instructions
                     .push(MachineInstruction::Branch { target: t_merge });

@@ -83,17 +83,58 @@ enum FastFlow {
 /// Eliminates all recursive `Box<FastExpr>`/`Box<FastStmt>` tree dispatch.
 #[derive(Clone, Copy)]
 enum BcOp {
-    LoadImm { dst: u16, imm: i64 },
-    Copy { dst: u16, src: u16 },
-    Unary { dst: u16, op: FastUnaryOp, src: u16 },
-    Bin { dst: u16, op: FastOp, lhs: u16, rhs: u16 },
-    BinImm { dst: u16, op: FastOp, lhs: u16, imm: i64 },
-    Jump { target: u32 },
-    JumpIfZero { cond: u16, target: u32 },
-    JumpIfGe { lhs: u16, rhs: u16, target: u32 },
-    JumpIfGt { lhs: u16, rhs: u16, target: u32 },
-    IncJumpIfLt { var: u16, lim: u16, target: u32 },
-    IncJumpIfLe { var: u16, lim: u16, target: u32 },
+    LoadImm {
+        dst: u16,
+        imm: i64,
+    },
+    Copy {
+        dst: u16,
+        src: u16,
+    },
+    Unary {
+        dst: u16,
+        op: FastUnaryOp,
+        src: u16,
+    },
+    Bin {
+        dst: u16,
+        op: FastOp,
+        lhs: u16,
+        rhs: u16,
+    },
+    BinImm {
+        dst: u16,
+        op: FastOp,
+        lhs: u16,
+        imm: i64,
+    },
+    Jump {
+        target: u32,
+    },
+    JumpIfZero {
+        cond: u16,
+        target: u32,
+    },
+    JumpIfGe {
+        lhs: u16,
+        rhs: u16,
+        target: u32,
+    },
+    JumpIfGt {
+        lhs: u16,
+        rhs: u16,
+        target: u32,
+    },
+    IncJumpIfLt {
+        var: u16,
+        lim: u16,
+        target: u32,
+    },
+    IncJumpIfLe {
+        var: u16,
+        lim: u16,
+        target: u32,
+    },
     Halt,
 }
 
@@ -154,7 +195,11 @@ impl BcCompiler {
                     Some(d) => d,
                     None => self.alloc_temp()?,
                 };
-                self.code.push(BcOp::Unary { dst: d, op: *op, src });
+                self.code.push(BcOp::Unary {
+                    dst: d,
+                    op: *op,
+                    src,
+                });
                 Some(d)
             }
             FastExpr::Binary(op, lhs, rhs) => {
@@ -187,7 +232,8 @@ impl BcCompiler {
                     } else {
                         // For Or, jump past rhs only when d != 0
                         let skip_rhs = short_patch + 1;
-                        self.code.insert(skip_rhs, BcOp::Jump { target: end_pc + 1 });
+                        self.code
+                            .insert(skip_rhs, BcOp::Jump { target: end_pc + 1 });
                         BcOp::JumpIfZero {
                             cond: d,
                             target: (skip_rhs + 1) as u32,

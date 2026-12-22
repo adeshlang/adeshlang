@@ -499,9 +499,9 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
                 .iter()
                 .map(crate::backends::common::builtins::stdlib_bridge::runtime_val_to_ast_val)
                 .collect();
-            return RuntimeValue::String(
-                crate::parsing::ast::DynamicArray::inferred_type_name(&values),
-            );
+            return RuntimeValue::String(crate::parsing::ast::DynamicArray::inferred_type_name(
+                &values,
+            ));
         }
         RuntimeValue::Set(_) => "set",
         RuntimeValue::Tuple(_) => "tuple",

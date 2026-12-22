@@ -258,7 +258,9 @@ fn test_auto_vectorize_emits_real_sse2_addps_machine_code() {
     let mut backend = X86_64Backend::new(target).with_opt_level(OptLevel::O2);
     let mut module = NativeModule::new("sse2_bytes_mod");
     module.add_function(func);
-    let lowered = backend.lower_module(&module).expect("lower vectorized module");
+    let lowered = backend
+        .lower_module(&module)
+        .expect("lower vectorized module");
     let bytes = backend
         .generate_function(&lowered.functions[0])
         .expect("encode vectorized function");
@@ -329,7 +331,9 @@ fn test_avx2_v8i32_emits_real_vex_vpaddd_machine_code() {
         .expect("encode AVX2 function");
 
     // Verify 3-byte VEX 256-bit VPADDD (`C4 [..] [..] FE`) is present in emitted bytes.
-    let has_vpaddd = bytes.windows(4).any(|w| w[0] == 0xC4 && (w[2] & 0x07) == 0x05 && w[3] == 0xFE);
+    let has_vpaddd = bytes
+        .windows(4)
+        .any(|w| w[0] == 0xC4 && (w[2] & 0x07) == 0x05 && w[3] == 0xFE);
     assert!(
         has_vpaddd,
         "emitted x86_64 machine code must contain 256-bit AVX2 VPADDD (C4 .. .. FE), got {} bytes",
@@ -490,9 +494,9 @@ fn test_masked_diamond_select_emits_branchless_sse2_bytes() {
     // PANDN (66 [REX] 0F DF), and POR (66 [REX] 0F EB).
     let has_sse2_66_0f = |op: u8| {
         bytes.windows(3).any(|w| w == [0x66, 0x0F, op])
-            || bytes
-                .windows(4)
-                .any(|w| w[0] == 0x66 && (0x40..=0x4F).contains(&w[1]) && w[2] == 0x0F && w[3] == op)
+            || bytes.windows(4).any(|w| {
+                w[0] == 0x66 && (0x40..=0x4F).contains(&w[1]) && w[2] == 0x0F && w[3] == op
+            })
     };
     let has_pcmpgtd = has_sse2_66_0f(0x66);
     let has_pand = has_sse2_66_0f(0xDB);

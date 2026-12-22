@@ -5,10 +5,11 @@
 
 use crate::error::CodegenError;
 use crate::machine_ir::NativeModule;
-use crate::opt::{LtoConfig, LtoEngine, OptLevel};
 use crate::opt::MachineIRVerifier;
+use crate::opt::{LtoConfig, LtoEngine, LtoMode, OptLevel};
 use crate::target_spec::TargetSpec;
-use adesh_object::AdobObject;
+use adesh_object::{AdobObject, AdobWriter};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -52,6 +53,9 @@ pub struct CompilerStats {
     pub lto_dead_functions_removed: usize,
     pub string_literals_deduplicated: usize,
     pub compile_time_ms: u64,
+    pub compile_time_us: u64,
+    pub objects_emitted: usize,
+    pub object_bytes: usize,
 }
 
 /// Deterministic Compilation Cache Key.
@@ -126,6 +130,15 @@ impl DriverConfig {
 
     pub fn with_lto(mut self, enable_lto: bool) -> Self {
         self.enable_lto = enable_lto;
+        if enable_lto && self.lto_config.mode == LtoMode::Off {
+            self.lto_config.mode = LtoMode::Thin;
+        }
+        self
+    }
+
+    pub fn with_lto_mode(mut self, mode: LtoMode) -> Self {
+        self.lto_config.mode = mode;
+        self.enable_lto = mode != LtoMode::Off;
         self
     }
 
@@ -208,28 +221,56 @@ impl CompilerDriver {
             }
         }
 
-        // 2. Create native backend for the target
-        let mut backend =
-            crate::targets::create_backend(self.config.target_spec.descriptor.clone())?;
-        backend.set_opt_level(self.config.opt_level);
-        backend.set_fast_compile(self.config.fast_compile);
-        if let Some((config, profile)) = &self.config.pgo {
-            backend.set_pgo(config.clone(), profile.clone())?;
-        }
+        // 2. Compile modules independently. Each worker owns its backend so
+        // mutable target state never crosses threads. Rayon preserves the
+        // order of an indexed `collect`, keeping deterministic object order.
+        let target = self.config.target_spec.descriptor.clone();
+        let opt_level = self.config.opt_level;
+        let fast_compile = self.config.fast_compile;
+        let pgo = self.config.pgo.clone();
+        let compiled: Vec<(AdobObject, usize)> = modules
+            .par_iter()
+            .map(|module| -> Result<(AdobObject, usize), CodegenError> {
+                let mut backend = crate::targets::create_backend(target.clone())?;
+                backend.set_opt_level(opt_level);
+                backend.set_fast_compile(fast_compile);
+                if let Some((config, profile)) = &pgo {
+                    backend.set_pgo(config.clone(), profile.clone())?;
+                }
+                let lowered = backend.lower_module(module)?;
+                let instruction_count = lowered
+                    .functions
+                    .iter()
+                    .flat_map(|function| function.blocks.iter())
+                    .map(|block| block.instructions.len())
+                    .sum();
+                let object = backend.emit_object(&lowered)?;
+                Ok((object, instruction_count))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let objects: Vec<AdobObject> = compiled.iter().map(|(object, _)| object.clone()).collect();
+        self.stats.functions_compiled += modules.iter().map(|m| m.functions.len()).sum::<usize>();
+        self.stats.instructions_generated += compiled.iter().map(|(_, count)| count).sum::<usize>();
+        self.stats.objects_emitted += objects.len();
+        self.stats.object_bytes += objects
+            .iter()
+            .map(|object| {
+                AdobWriter::write(object)
+                    .map(|bytes| bytes.len())
+                    .map_err(|error| {
+                        CodegenError::new(
+                            self.config.target_spec.descriptor.triple_string(),
+                            format!("ADOB telemetry serialization failed: {error}"),
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .sum::<usize>();
 
-        // 3. Run the per-module optimization pipeline (`lower_module`) and
-        //    then emit objects. Skipping `lower_module` here would silently
-        //    produce unoptimized, unallocated code that differs from the
-        //    production CLI path.
-        let mut objects = Vec::with_capacity(modules.len());
-        for module in &modules {
-            self.stats.functions_compiled += module.functions.len();
-            let lowered = backend.lower_module(module)?;
-            let obj = backend.emit_object(&lowered)?;
-            objects.push(obj);
-        }
-
-        self.stats.compile_time_ms = start.elapsed().as_millis() as u64;
+        let elapsed = start.elapsed();
+        self.stats.compile_time_ms = elapsed.as_millis() as u64;
+        self.stats.compile_time_us = elapsed.as_micros() as u64;
         Ok(objects)
     }
 
@@ -245,5 +286,53 @@ impl CompilerDriver {
                 "No object generated for single module",
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adesh_object::TargetDescriptor;
+
+    #[test]
+    fn empty_compile_records_telemetry_without_emitting_objects() {
+        let target = TargetSpec::for_descriptor(TargetDescriptor::host());
+        let mut driver = CompilerDriver::new(DriverConfig::new(target));
+        let objects = driver
+            .compile_and_emit_adob(Vec::new())
+            .expect("empty compilation should succeed");
+
+        assert!(objects.is_empty());
+        assert_eq!(driver.stats.objects_emitted, 0);
+        assert_eq!(driver.stats.object_bytes, 0);
+        assert!(driver.stats.compile_time_us > 0 || driver.stats.compile_time_ms == 0);
+    }
+
+    #[test]
+    fn fast_compile_disables_lto_and_expensive_passes() {
+        let target = TargetSpec::for_descriptor(TargetDescriptor::host());
+        let config = DriverConfig::new(target).with_fast_compile(true);
+        assert!(!config.enable_lto);
+        assert!(
+            !config
+                .pipeline_config()
+                .is_enabled(crate::opt::OptimizationPassKind::AutoVectorization)
+        );
+        assert!(
+            config
+                .pipeline_config()
+                .is_enabled(crate::opt::OptimizationPassKind::ConstantFolding)
+        );
+    }
+
+    #[test]
+    fn lto_defaults_to_thin_and_full_is_explicit() {
+        let target = TargetSpec::for_descriptor(TargetDescriptor::host());
+        let thin = DriverConfig::new(target.clone()).with_lto(true);
+        assert_eq!(thin.lto_config.mode, LtoMode::Thin);
+
+        let full = DriverConfig::new(target).with_lto_mode(LtoMode::Full);
+        assert!(full.enable_lto);
+        assert_eq!(full.lto_config.mode, LtoMode::Full);
     }
 }

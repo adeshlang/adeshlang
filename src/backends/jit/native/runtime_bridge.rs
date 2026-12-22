@@ -504,7 +504,8 @@ impl JitCallbackState {
         JIT_FUNCTIONS.with(|v| std::mem::swap(&mut self.functions, &mut v.borrow_mut()));
         JIT_CLOSURES.with(|v| std::mem::swap(&mut self.closures, &mut v.borrow_mut()));
         JIT_NATIVE_MODULES.with(|v| std::mem::swap(&mut self.modules, &mut v.borrow_mut()));
-        STDLIB_MODULE_HANDLES.with(|v| std::mem::swap(&mut self.module_handles, &mut v.borrow_mut()));
+        STDLIB_MODULE_HANDLES
+            .with(|v| std::mem::swap(&mut self.module_handles, &mut v.borrow_mut()));
         CURRENT_EXCEPTION.with(|v| std::mem::swap(&mut self.exception, &mut v.borrow_mut()));
     }
 }
@@ -535,13 +536,15 @@ fn jit_handle_to_ast_arg(raw: u64) -> crate::parsing::ast::Value {
             // JIT handles and closure lookup tables are thread-local. Workers
             // need the originating handle domain, and must restore their own
             // state after converting the result back to an owned AST value.
-            let _worker_state = (std::thread::current().id() != owner)
-                .then(|| JitCallbackGuard::enter(&state));
+            let _worker_state =
+                (std::thread::current().id() != owner).then(|| JitCallbackGuard::enter(&state));
             let handles: Vec<_> = args
                 .iter()
                 .map(|arg| store_value(ast_value_to_runtime_value(arg)))
                 .collect();
-            let callee = function_name.as_ref().map_or(raw, |name| name.as_ptr() as u64);
+            let callee = function_name
+                .as_ref()
+                .map_or(raw, |name| name.as_ptr() as u64);
             let result = jit_call_closure(callee, handles.as_ptr(), handles.len());
             if let Some(error) = CURRENT_EXCEPTION.with(|v| v.borrow_mut().take()) {
                 return Err(value_to_simple_string(&error));
@@ -3196,11 +3199,7 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
                 // __module_{id}_{name} but HirStmt::Extend may register
                 // methods under either name.
                 let mangled = format!("{}_{}", type_name, name);
-                let clean = format!(
-                    "{}_{}",
-                    clean_type_name(type_name),
-                    name
-                );
+                let clean = format!("{}_{}", clean_type_name(type_name), name);
                 if mangled != clean {
                     return Some(mangled);
                 }
@@ -4929,7 +4928,8 @@ pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
         return len;
     }
     // Literal string words need no owned RuntimeValue or UTF-8 copy.
-    if arr_handle > 0x10000 && !adesh_runtime::is_handle_tagged(arr_handle)
+    if arr_handle > 0x10000
+        && !adesh_runtime::is_handle_tagged(arr_handle)
         && !crate::execution::arc_bridge::is_arc_handle(arr_handle)
     {
         if let Some(len) = adesh_runtime::try_cstr_abi_len(arr_handle) {
@@ -5583,8 +5583,11 @@ pub extern "C" fn jit_call_builtin(
                     return store_value(RuntimeValue::I64(result as i64));
                 }
                 if let Some(stdlib_fn) = with_stdlib_registry(|reg| reg.get(&name)) {
-                    let ast_args: Vec<crate::parsing::ast::Value> =
-                        raw_args[..count].iter().copied().map(jit_handle_to_ast_arg).collect();
+                    let ast_args: Vec<crate::parsing::ast::Value> = raw_args[..count]
+                        .iter()
+                        .copied()
+                        .map(jit_handle_to_ast_arg)
+                        .collect();
                     let mut env = crate::parsing::ast::NoopEnv;
                     match stdlib_fn(&mut env, ast_args) {
                         Ok(ret_val) => return store_prebound_value(&ret_val),
@@ -5651,14 +5654,16 @@ pub extern "C" fn jit_call_builtin(
                     if let Some(init) = factory {
                         match init(&mut env, vec![]) {
                             Ok(crate::parsing::ast::Value::Object(map)) => {
-                                if let Some(
-                                    crate::parsing::ast::Value::Function(
-                                        crate::parsing::ast::NativeFn(native),
-                                    ),
-                                ) = map.get(method)
+                                if let Some(crate::parsing::ast::Value::Function(
+                                    crate::parsing::ast::NativeFn(native),
+                                )) = map.get(method)
                                 {
-                                    let ast_args: Vec<crate::parsing::ast::Value> =
-                                        raw_args[..count].iter().copied().map(jit_handle_to_ast_arg).collect();
+                                    let ast_args: Vec<crate::parsing::ast::Value> = raw_args
+                                        [..count]
+                                        .iter()
+                                        .copied()
+                                        .map(jit_handle_to_ast_arg)
+                                        .collect();
                                     match native(&mut env, ast_args) {
                                         Ok(ret_val) => return store_prebound_value(&ret_val),
                                         Err(e) => {
@@ -5671,9 +5676,7 @@ pub extern "C" fn jit_call_builtin(
                             Ok(_) | Err(_) => {}
                         }
                     }
-                    set_pending_exception(format!(
-                        "unsupported stdlib builtin '{name}'"
-                    ));
+                    set_pending_exception(format!("unsupported stdlib builtin '{name}'"));
                     return store_value(RuntimeValue::Null);
                 }
                 set_pending_exception(format!(

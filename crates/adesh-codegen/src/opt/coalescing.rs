@@ -279,9 +279,7 @@ impl MachinePass for MoveCoalescingPass {
                         rewrite_op(dst);
                         rewrite_op(src);
                     }
-                    MachineInstruction::VectorSelect {
-                        dst, src, mask, ..
-                    } => {
+                    MachineInstruction::VectorSelect { dst, src, mask, .. } => {
                         rewrite_op(dst);
                         rewrite_op(src);
                         rewrite_op(mask);

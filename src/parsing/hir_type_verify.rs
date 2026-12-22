@@ -159,7 +159,10 @@ impl<'a> HirTypeVerifier<'a> {
             let mut vars = HashSet::new();
             for (vname, _) in &e.variants {
                 vars.insert(vname.clone());
-                enum_variants.entry(vname.clone()).or_default().push(e.name.clone());
+                enum_variants
+                    .entry(vname.clone())
+                    .or_default()
+                    .push(e.name.clone());
                 enum_variants
                     .entry(format!("{}::{}", e.name, vname))
                     .or_default()
@@ -749,7 +752,9 @@ impl<'a> HirTypeVerifier<'a> {
                 self.verify_stmt(body, scope, ret_type, &mut inner_env);
             }
             HirStmt::ClassDef(c) => self.verify_class(c),
-            HirStmt::Extend { target, methods, .. } => {
+            HirStmt::Extend {
+                target, methods, ..
+            } => {
                 for m in methods {
                     let s = format!("{}::{}", target, m.name);
                     self.verify_callable(

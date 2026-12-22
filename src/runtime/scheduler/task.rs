@@ -55,8 +55,12 @@ impl TaskHandle {
     }
 
     /// Request cooperative cancellation. The worker must poll the token.
-    pub fn cancel(&self) { self.cancellation.store(true, Ordering::Release); }
-    pub fn is_cancelled(&self) -> bool { self.cancellation.load(Ordering::Acquire) }
+    pub fn cancel(&self) {
+        self.cancellation.store(true, Ordering::Release);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for TaskHandle {

@@ -118,9 +118,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             HirExpr::Literal(HirLiteral::F32(_)) => Some(4),
             HirExpr::LoadVar(name) => self.var_float_size.get(name).copied(),
             HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.expr_float_size(inner),
-            HirExpr::BinaryOp(lhs, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, rhs) => {
-                self.expr_float_size(lhs).or_else(|| self.expr_float_size(rhs))
-            }
+            HirExpr::BinaryOp(lhs, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, rhs) => self
+                .expr_float_size(lhs)
+                .or_else(|| self.expr_float_size(rhs)),
             _ => None,
         }
     }
@@ -143,7 +143,8 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 if !self.check_expr(lhs) || !self.check_expr(rhs) {
                     return false;
                 }
-                let is_fp = self.expr_float_size(lhs).is_some() || self.expr_float_size(rhs).is_some();
+                let is_fp =
+                    self.expr_float_size(lhs).is_some() || self.expr_float_size(rhs).is_some();
                 if is_fp {
                     matches!(
                         op,
@@ -625,9 +626,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             HirExpr::Literal(HirLiteral::F32(_)) => Some(4),
             HirExpr::LoadVar(name) => self.var_float_size.get(name).copied(),
             HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.expr_float_size(inner),
-            HirExpr::BinaryOp(lhs, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, rhs) => {
-                self.expr_float_size(lhs).or_else(|| self.expr_float_size(rhs))
-            }
+            HirExpr::BinaryOp(lhs, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, rhs) => self
+                .expr_float_size(lhs)
+                .or_else(|| self.expr_float_size(rhs)),
             _ => None,
         }
     }

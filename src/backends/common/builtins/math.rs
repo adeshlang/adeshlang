@@ -395,9 +395,7 @@ fn numeric_binop(
     let left = &args[0];
     let right = &args[1];
     match (left, right) {
-        (RuntimeValue::BigInt(a), RuntimeValue::BigInt(b)) => {
-            RuntimeValue::BigInt(bigint_op(a, b))
-        }
+        (RuntimeValue::BigInt(a), RuntimeValue::BigInt(b)) => RuntimeValue::BigInt(bigint_op(a, b)),
         (RuntimeValue::BigInt(a), RuntimeValue::Int(b)) => {
             RuntimeValue::BigInt(bigint_op(a, &BigInt::from(*b)))
         }

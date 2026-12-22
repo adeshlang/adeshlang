@@ -77,7 +77,8 @@ pub struct NativeJitCompiler {
     /// Cached extra string data IDs (format strings, ANSI codes, etc.)
     format_strings: HashMap<String, cranelift_module::DataId>,
     /// Map of function name -> return type (for correct call result typing)
-    function_return_types: HashMap<String, (crate::backends::common::lir::LirType, Option<Vec<usize>>)>,
+    function_return_types:
+        HashMap<String, (crate::backends::common::lir::LirType, Option<Vec<usize>>)>,
     /// Map of function name -> parameter LIR types (for boxing scalar args to Ptr params)
     function_param_types: HashMap<String, Vec<crate::backends::common::lir::LirType>>,
 }
@@ -825,7 +826,10 @@ impl NativeJitCompiler {
         global_types: &HashMap<String, crate::backends::common::lir::LirType>,
         module: &mut JITModule,
         format_strings: &mut HashMap<String, cranelift_module::DataId>,
-        function_return_types: &HashMap<String, (crate::backends::common::lir::LirType, Option<Vec<usize>>)>,
+        function_return_types: &HashMap<
+            String,
+            (crate::backends::common::lir::LirType, Option<Vec<usize>>),
+        >,
         function_param_types: &HashMap<String, Vec<crate::backends::common::lir::LirType>>,
     ) -> Result<(), String> {
         // Managed runtime handles must be unwrapped into raw machine values
@@ -1089,12 +1093,12 @@ impl NativeJitCompiler {
                     } else if expected_ty == types::F64 {
                         Self::to_f64(builder, ret_val)
                     } else if expected_ty == types::I8 {
-                        let i64_val = if matches!(value_types.get(value_id), Some(AotValueType::Handle))
-                        {
-                            Self::call_runtime_fn_1(builder, module, "jit_is_truthy", ret_val)?
-                        } else {
-                            Self::to_i64_signed(builder, ret_val)
-                        };
+                        let i64_val =
+                            if matches!(value_types.get(value_id), Some(AotValueType::Handle)) {
+                                Self::call_runtime_fn_1(builder, module, "jit_is_truthy", ret_val)?
+                            } else {
+                                Self::to_i64_signed(builder, ret_val)
+                            };
                         builder.ins().ireduce(types::I8, i64_val)
                     } else {
                         ret_val
@@ -1242,11 +1246,7 @@ impl NativeJitCompiler {
                                 _ => v,
                             }
                         } else {
-                            match value_types
-                                .get(a)
-                                .cloned()
-                                .unwrap_or(AotValueType::Unknown)
-                            {
+                            match value_types.get(a).cloned().unwrap_or(AotValueType::Unknown) {
                                 AotValueType::Bool
                                 | AotValueType::U8
                                 | AotValueType::U16
@@ -1289,14 +1289,18 @@ impl NativeJitCompiler {
                         value_map.insert(*dst, results[0]);
                         // Track actual return type from the LIR function signature
                         let signature = function_return_types.get(func_name);
-                        let ret_type = signature.map(|s| s.0)
+                        let ret_type = signature
+                            .map(|s| s.0)
                             .unwrap_or(crate::backends::common::lir::LirType::I64);
-                        let string_result = signature.and_then(|s| s.1.as_ref()).is_some_and(|ids| {
-                            ids.iter().all(|&i| matches!(
-                                args.get(i).and_then(|a| value_types.get(a)),
-                                Some(AotValueType::String)
-                            ))
-                        });
+                        let string_result =
+                            signature.and_then(|s| s.1.as_ref()).is_some_and(|ids| {
+                                ids.iter().all(|&i| {
+                                    matches!(
+                                        args.get(i).and_then(|a| value_types.get(a)),
+                                        Some(AotValueType::String)
+                                    )
+                                })
+                            });
                         let value_type = match ret_type {
                             _ if string_result => AotValueType::String,
                             crate::backends::common::lir::LirType::F32 => AotValueType::F32,
@@ -1328,20 +1332,36 @@ impl NativeJitCompiler {
                         let mut handles = Vec::with_capacity(2);
                         for arg in args.iter().take(2) {
                             let val = *value_map.get(arg).ok_or("missing equality operand")?;
-                            let ty = value_types.get(arg).cloned().unwrap_or(AotValueType::Unknown);
+                            let ty = value_types
+                                .get(arg)
+                                .cloned()
+                                .unwrap_or(AotValueType::Unknown);
                             handles.push(Self::box_equality_operand(
-                                builder, module, val, &ty, const_nulls.contains(arg),
+                                builder,
+                                module,
+                                val,
+                                &ty,
+                                const_nulls.contains(arg),
                             )?);
                         }
                         if handles.len() != 2 {
                             return Err("strict equality requires two operands".into());
                         }
                         let result = Self::call_runtime_fn_2(
-                            builder, module, "jit_value_strict_eq", handles[0], handles[1],
+                            builder,
+                            module,
+                            "jit_value_strict_eq",
+                            handles[0],
+                            handles[1],
                         )?;
                         let result = builder.ins().icmp_imm(
-                            if builtin_name == "strict_eq" { IntCC::NotEqual } else { IntCC::Equal },
-                            result, 0,
+                            if builtin_name == "strict_eq" {
+                                IntCC::NotEqual
+                            } else {
+                                IntCC::Equal
+                            },
+                            result,
+                            0,
                         );
                         value_map.insert(*dst, result);
                         value_types.insert(*dst, AotValueType::Bool);
@@ -1781,7 +1801,10 @@ impl NativeJitCompiler {
                                 if field_ty == AotValueType::Bool {
                                     // The field getter retains Boolean values as tagged handles.
                                     let boolean = Self::call_runtime_fn_1(
-                                        builder, module, "jit_is_truthy", value_handle,
+                                        builder,
+                                        module,
+                                        "jit_is_truthy",
+                                        value_handle,
                                     )?;
                                     value_map.insert(*dst, boolean);
                                 }
@@ -2457,9 +2480,7 @@ impl NativeJitCompiler {
                                 // works across compilation units (imported
                                 // modules) where const_strings entries may
                                 // not be shared.
-                                if let Some(&AotValueType::String) =
-                                    value_types.get(&arg_id)
-                                {
+                                if let Some(&AotValueType::String) = value_types.get(&arg_id) {
                                     if let Some(&ptr) = value_map.get(&arg_id) {
                                         let res = Self::call_runtime_fn_1(
                                             builder,
@@ -2479,8 +2500,7 @@ impl NativeJitCompiler {
                                         Some(&AotValueType::U8)
                                         | Some(&AotValueType::I8)
                                         | Some(&AotValueType::Bool) => 1,
-                                        Some(&AotValueType::U16)
-                                        | Some(&AotValueType::I16) => 2,
+                                        Some(&AotValueType::U16) | Some(&AotValueType::I16) => 2,
                                         Some(&AotValueType::U32)
                                         | Some(&AotValueType::I32)
                                         | Some(&AotValueType::Char)
@@ -2492,8 +2512,7 @@ impl NativeJitCompiler {
                                         | Some(&AotValueType::Float)
                                         | Some(&AotValueType::Ptr) => 8,
                                         Some(&AotValueType::Handle | &AotValueType::BigInt) => 8,
-                                        Some(&AotValueType::U128)
-                                        | Some(&AotValueType::I128) => 16,
+                                        Some(&AotValueType::U128) | Some(&AotValueType::I128) => 16,
                                         Some(AotValueType::Array(elem_type, len)) => {
                                             let elem_size = match **elem_type {
                                                 AotValueType::U8
@@ -2514,8 +2533,7 @@ impl NativeJitCompiler {
                                                 AotValueType::U128 | AotValueType::I128 => 16,
                                                 _ => 8,
                                             };
-                                            (elem_size * (*len as i64))
-                                                + elem_type.metadata_size()
+                                            (elem_size * (*len as i64)) + elem_type.metadata_size()
                                         }
                                         Some(AotValueType::RawArray(elem_type, len)) => {
                                             let elem_size = match **elem_type {
@@ -2559,8 +2577,7 @@ impl NativeJitCompiler {
                                                 AotValueType::U128 | AotValueType::I128 => 16,
                                                 _ => 8,
                                             };
-                                            (elem_size * (*len as i64))
-                                                + elem_type.metadata_size()
+                                            (elem_size * (*len as i64)) + elem_type.metadata_size()
                                         }
                                         Some(AotValueType::Tuple(elem_types)) => {
                                             8 * (elem_types.len() as i64)
@@ -2711,15 +2728,9 @@ impl NativeJitCompiler {
                                 }
                             } else {
                                 match value_types.get(&arg_id) {
-                                    Some(AotValueType::Array(_, _)) => {
-                                        "array".to_string()
-                                    }
-                                    Some(AotValueType::RawArray(_, _)) => {
-                                        "raw_array".to_string()
-                                    }
-                                    Some(AotValueType::Set(_, _)) => {
-                                        "set".to_string()
-                                    }
+                                    Some(AotValueType::Array(_, _)) => "array".to_string(),
+                                    Some(AotValueType::RawArray(_, _)) => "raw_array".to_string(),
+                                    Some(AotValueType::Set(_, _)) => "set".to_string(),
                                     Some(AotValueType::Tuple(_)) => "tuple".to_string(),
                                     Some(AotValueType::Int) | Some(AotValueType::Float) => {
                                         "number".to_string()
@@ -6356,7 +6367,10 @@ impl NativeJitCompiler {
             AotValueType::Bool => Self::call_wrap_bool(builder, module, val),
             AotValueType::Float | AotValueType::F64 => Self::call_wrap_f64(builder, module, val),
             AotValueType::F32 => Self::call_wrap_f32(builder, module, val),
-            AotValueType::U8 | AotValueType::U16 | AotValueType::U32 | AotValueType::U64
+            AotValueType::U8
+            | AotValueType::U16
+            | AotValueType::U32
+            | AotValueType::U64
             | AotValueType::Char => {
                 let val = Self::to_i64_unsigned(builder, val);
                 let helper = match ty {

@@ -140,24 +140,46 @@ pub struct DropFlags {
 
 impl DropFlags {
     pub fn new(field_count: usize) -> Self {
-        Self { initialized: vec![false; field_count] }
+        Self {
+            initialized: vec![false; field_count],
+        }
     }
 
-    pub fn len(&self) -> usize { self.initialized.len() }
-    pub fn is_empty(&self) -> bool { self.initialized.is_empty() }
+    pub fn len(&self) -> usize {
+        self.initialized.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.initialized.is_empty()
+    }
     pub fn is_initialized(&self, field: usize) -> bool {
         self.initialized.get(field).copied().unwrap_or(false)
     }
     pub fn initialize(&mut self, field: usize) {
-        if let Some(flag) = self.initialized.get_mut(field) { *flag = true; }
+        if let Some(flag) = self.initialized.get_mut(field) {
+            *flag = true;
+        }
     }
     pub fn move_out(&mut self, field: usize) -> bool {
-        self.initialized.get_mut(field).map(|flag| { let was = *flag; *flag = false; was }).unwrap_or(false)
+        self.initialized
+            .get_mut(field)
+            .map(|flag| {
+                let was = *flag;
+                *flag = false;
+                was
+            })
+            .unwrap_or(false)
     }
-    pub fn destroy(&mut self, field: usize) -> bool { self.move_out(field) }
-    pub fn clear(&mut self) { self.initialized.fill(false); }
+    pub fn destroy(&mut self, field: usize) -> bool {
+        self.move_out(field)
+    }
+    pub fn clear(&mut self) {
+        self.initialized.fill(false);
+    }
     pub fn initialized_fields(&self) -> impl Iterator<Item = usize> + '_ {
-        self.initialized.iter().enumerate().filter_map(|(i, set)| set.then_some(i))
+        self.initialized
+            .iter()
+            .enumerate()
+            .filter_map(|(i, set)| set.then_some(i))
     }
 
     /// Consume initialized fields in reverse declaration order. Constructors

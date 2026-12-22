@@ -35,7 +35,9 @@ pub struct LtoConfig {
 impl Default for LtoConfig {
     fn default() -> Self {
         Self {
-            mode: LtoMode::Full,
+            // ThinLTO is the default latency/quality balance. FullLTO is
+            // available through an explicit driver configuration method.
+            mode: LtoMode::Thin,
             max_inline_instructions: 20,
             enable_global_dce: true,
             enable_devirtualization: true,

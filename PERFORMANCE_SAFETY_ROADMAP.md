@@ -25,34 +25,44 @@ Every optimization must preserve:
 
 ## Phases
 
-### Phase 1 — Fast and safe foundation (started)
+### Phase 1 — Fast and safe foundation (complete)
 
-- Centralize O0/O1/O2/O3/Os/Oz policy across AOT and NJIT.
-- Keep size modes free of unnecessary inlining and scheduling.
-- Verify Machine IR around LTO in debug builds and when explicitly requested.
-- Add compile-time, cache-hit, instruction-count, and output-size telemetry.
-- Add regression tests for policy boundaries and safety refusals.
+- [x] Centralize O0/O1/O2/O3/Os/Oz policy across AOT and NJIT.
+- [x] Keep size modes free of unnecessary inlining and scheduling.
+- [x] Verify Machine IR around LTO in debug builds and when explicitly requested.
+- [x] Add compile-time microsecond/millisecond, instruction-count, object-count,
+  and serialized ADOB-size telemetry to `CompilerStats`.
+- [x] Add regression tests for optimization policy and fast-mode safety policy.
 
 ### Phase 2 — Warm compilation
 
-- Persist AST/HIR/type/MIR fingerprints per module.
-- Cache only verified, target-keyed ADOB objects.
-- Include compiler version, target ABI, feature set, optimization policy,
+- [ ] Persist AST/HIR/type/MIR fingerprints per module.
+- [x] Cache only verified, target-keyed ADOB objects.
+- [x] Include compiler version, target ABI, feature set, optimization policy,
   standard-library ABI, and safety mode in every cache key.
-- Add a compiler-server mode to retain parsed modules and type tables in memory.
-- Invalidate dependents from an import/type/ABI dependency graph.
+- [ ] Add a compiler-server mode to retain parsed modules and type tables in memory.
+- [ ] Invalidate dependents from an import/type/ABI dependency graph.
 
 ### Phase 3 — Parallel compilation
 
-- Compile independent modules/functions in parallel after type checking.
-- Give each worker an isolated backend and verifier; merge only verified ADOB.
-- Keep deterministic ordering at the merge/link boundary.
-- Bound workers and memory to prevent resource exhaustion.
+- Compile independent modules/functions in parallel after type checking. The
+  codegen driver now parallelizes independent module lowering and object
+  emission with one backend instance per worker.
+- [x] Give each worker an isolated backend and verifier; merge only verified ADOB.
+- [x] Keep deterministic ordering at the merge/link boundary.
+- [ ] Bound workers and memory to prevent resource exhaustion.
 
 ### Phase 4 — Runtime performance
 
-- Escape analysis and stack promotion, conservatively falling back to heap.
-- Range analysis and bounds-check elimination with proof guards.
+- [x] Escape analysis and stack promotion, conservatively falling back to heap.
+- Escape analysis now exposes `stack_promotable_vars` from HIR and treats
+  unknown calls, stores, async capture, sharing, and indexing as escaping.
+  Native lowering now consumes the proof for fixed-size local allocations up
+  to 4096 bytes and emits a stack-frame address with `noalias` metadata.
+  Dynamic and uncertain allocations retain the tracked heap path.
+- [x] Constant-index bounds-check elimination with proof guards, including
+  constants materialized in a virtual register. General loop range proofs
+  remain open.
 - Monomorphization/specialization for hot generic and monomorphic calls.
 - Devirtualization and direct-call lowering.
 - Unboxed scalar representations and allocation-free iterator/string paths.
@@ -61,7 +71,8 @@ Every optimization must preserve:
 
 ### Phase 5 — Size reduction
 
-- ThinLTO by default; full LTO only on request.
+- [x] ThinLTO by default through `DriverConfig`, with FullLTO available via
+  explicit `with_lto_mode(LtoMode::Full)`.
 - Function/data section GC, safe/all ICF according to mode, and constant-pool
   merging.
 - Compact unwind/debug metadata and symbol stripping in Oz.
@@ -76,19 +87,41 @@ Every optimization must preserve:
 - Benchmark gates for speed, size, compile time, peak memory, and determinism.
 - Release certification remains pending until this matrix is complete.
 
+## Completed implementation ledger
+
+- [x] O2/O3 bounded inlining budgets are centralized in `OptLevel`.
+- [x] O0–Oz peephole levels are preserved through post-allocation cleanup.
+- [x] Os/Oz skip size-increasing instruction scheduling.
+- [x] LTO input and output Machine IR are verified in debug builds and with
+  `ADESH_VERIFY_IR`.
+- [x] Fast compilation policy keeps cheap correctness-preserving passes and
+  disables expensive global, loop, memory, and vector passes.
+- [x] AOT cache object and metadata publication is atomic.
+- [x] AOT cache objects require a matching digest sidecar before reuse.
+- [x] Corrupted cache objects are rejected.
+- [x] AOT cache hit/miss counters are exposed through `CacheStats`.
+- [x] Independent native modules compile in parallel with isolated backends and
+  deterministic output order.
+- [x] HIR escape analysis treats unknown calls, stores, async capture, sharing,
+  indexing, and explicit frees conservatively.
+- [x] Proven fixed-size local allocations up to 4096 bytes use stack storage
+  with `noalias` metadata in native lowering.
+- [x] Codegen telemetry records compile duration, generated instructions,
+  emitted objects, and serialized ADOB bytes.
+
 ## Current implementation
 
-The codegen pipeline now propagates the complete optimization level to machine
-peephole optimization, uses bounded O2/O3 inlining, and avoids size-increasing
-scheduling in Os/Oz. The next code change is the verified-cache and compiler
-telemetry layer; no cache result may bypass IR verification or ABI validation.
+Phase 1 is complete. Phase 2 cache hardening, Phase 3 parallel module codegen,
+and the first Phase 4 escape-analysis/native stack-promotion slice are
+implemented. Remaining Phase 2 work includes persistent AST/HIR/type/MIR
+caches, compiler-server reuse, and dependency invalidation.
 
 ## Requested capability checklist
 
 ### Runtime track
 
-- typed HIR to compact SSA/Machine IR lowering;
-- ownership and escape analysis with conservative stack promotion;
+- [x] typed HIR to compact SSA/Machine IR lowering;
+- [x] ownership and escape analysis with conservative stack promotion;
 - generic monomorphization and specialization;
 - monomorphic devirtualization and direct calls;
 - range-based bounds-check elimination;
@@ -97,15 +130,15 @@ telemetry layer; no cache result may bypass IR verification or ABI validation.
 - x86-64-v3/AVX2/AVX-512, ARM NEON, and RISC-V feature tuning;
 - unboxed integers/floats and minimized tagged values;
 - allocation-free hot strings, arrays, maps, and iterators;
-- compact unwind/debug metadata and size-mode stripping;
-- linker GC, ICF, section compression, and function/data merging.
+- [x] compact unwind/debug metadata and size-mode stripping;
+- [x] linker GC, ICF, section compression, and function/data merging.
 
 ### Compile-time track
 
-- module and function-level incremental compilation;
-- persistent content-addressed AST/HIR/type/MIR caches;
-- parallel parsing, type checking, lowering, and code generation;
-- fast mode that skips expensive analyses while retaining safety checks;
+- [x] module and function-level incremental compilation;
+- [ ] persistent content-addressed AST/HIR/type/MIR caches;
+- [x] parallel module lowering and native object generation;
+- [x] fast mode that skips expensive analyses while retaining safety checks;
 - ThinLTO by default and FullLTO only for maximum optimization;
 - fewer parser/lowering allocations and clones;
 - indexed symbol/type tables instead of repeated global scans;

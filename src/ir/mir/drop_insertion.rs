@@ -97,12 +97,16 @@ impl DropInsertion {
     fn moved_fields_at_entry(
         func: &MirFunction,
     ) -> HashMap<super::BlockId, HashMap<LocalId, HashSet<usize>>> {
-        let Some(entry) = func.body.first() else { return HashMap::new() };
+        let Some(entry) = func.body.first() else {
+            return HashMap::new();
+        };
         let mut incoming: HashMap<super::BlockId, HashMap<LocalId, HashSet<usize>>> =
             HashMap::from([(entry.id, HashMap::new())]);
         let mut pending = vec![entry.id];
         while let Some(id) = pending.pop() {
-            let Some(block) = func.body.iter().find(|b| b.id == id) else { continue };
+            let Some(block) = func.body.iter().find(|b| b.id == id) else {
+                continue;
+            };
             let mut state = incoming.get(&id).cloned().unwrap_or_default();
             for stmt in &block.statements {
                 match stmt {
@@ -118,7 +122,9 @@ impl DropInsertion {
                     }
                     MirStatement::StorageDead(local)
                     | MirStatement::Drop(local)
-                    | MirStatement::ArcDrop(local) => { state.remove(local); }
+                    | MirStatement::ArcDrop(local) => {
+                        state.remove(local);
+                    }
                     MirStatement::DropField { local, field } => {
                         state.entry(*local).or_default().insert(*field);
                     }
@@ -128,20 +134,31 @@ impl DropInsertion {
             let mut edges = Vec::new();
             match &block.terminator {
                 MirTerminator::Goto(target) => edges.push(*target),
-                MirTerminator::SwitchInt { targets, otherwise, .. } => {
+                MirTerminator::SwitchInt {
+                    targets, otherwise, ..
+                } => {
                     edges.extend(targets.iter().map(|(_, t)| *t));
                     edges.push(*otherwise);
                 }
-                MirTerminator::Call { destination, cleanup, .. } => {
-                    if let Some((_, target)) = destination { edges.push(*target); }
-                    if let Some(target) = cleanup { edges.push(*target); }
+                MirTerminator::Call {
+                    destination,
+                    cleanup,
+                    ..
+                } => {
+                    if let Some((_, target)) = destination {
+                        edges.push(*target);
+                    }
+                    if let Some(target) = cleanup {
+                        edges.push(*target);
+                    }
                 }
                 _ => {}
             }
             for target in edges {
                 match incoming.entry(target) {
                     std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert(state.clone()); pending.push(target);
+                        slot.insert(state.clone());
+                        pending.push(target);
                     }
                     std::collections::hash_map::Entry::Occupied(mut slot) => {
                         let previous = slot.get_mut();
@@ -150,12 +167,17 @@ impl DropInsertion {
                         for local in keys {
                             if let Some(fields) = previous.get_mut(&local) {
                                 let before = fields.len();
-                                if let Some(next) = state.get(&local) { fields.retain(|f| next.contains(f)); }
-                                else { fields.clear(); }
+                                if let Some(next) = state.get(&local) {
+                                    fields.retain(|f| next.contains(f));
+                                } else {
+                                    fields.clear();
+                                }
                                 changed |= before != fields.len();
                             }
                         }
-                        if changed { pending.push(target); }
+                        if changed {
+                            pending.push(target);
+                        }
                     }
                 }
             }

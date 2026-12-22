@@ -1496,6 +1496,14 @@ pub enum EscapeState {
     Unknown,
 }
 
+impl EscapeState {
+    /// A value is stack-promotable only when the analysis has a proof that it
+    /// never leaves the current function. Unknown states remain heap-backed.
+    pub fn is_stack_promotable(self) -> bool {
+        matches!(self, Self::NoEscape)
+    }
+}
+
 /// Analyze escape behavior of variables in a function
 pub fn analyze_escapes(func: &HirFunction) -> HashMap<String, EscapeState> {
     let mut escapes = HashMap::new();
@@ -1511,6 +1519,16 @@ pub fn analyze_escapes(func: &HirFunction) -> HashMap<String, EscapeState> {
     }
 
     escapes
+}
+
+/// Return only variables with a complete non-escaping proof. Callers may use
+/// this set to select stack storage while retaining heap allocation for every
+/// unknown or escaping value.
+pub fn stack_promotable_vars(func: &HirFunction) -> HashSet<String> {
+    analyze_escapes(func)
+        .into_iter()
+        .filter_map(|(name, state)| state.is_stack_promotable().then_some(name))
+        .collect()
 }
 
 fn analyze_stmt_escapes(stmt: &HirStmt, escapes: &mut HashMap<String, EscapeState>) {
@@ -1572,6 +1590,18 @@ fn analyze_stmt_escapes(stmt: &HirStmt, escapes: &mut HashMap<String, EscapeStat
             analyze_stmt_escapes(catch_block, escapes);
         }
 
+        HirStmt::Throw(expr) | HirStmt::Jump(expr) => {
+            mark_escaping(expr, escapes, EscapeState::Unknown);
+        }
+
+        HirStmt::Defer(body) | HirStmt::Unsafe(body) => {
+            analyze_stmt_escapes(body, escapes);
+        }
+
+        HirStmt::Region { body, .. } => {
+            analyze_stmt_escapes(body, escapes);
+        }
+
         _ => {}
     }
 }
@@ -1613,9 +1643,54 @@ fn analyze_expr_escapes(
         HirExpr::Call(callee, args, _) => {
             analyze_expr_escapes(callee, escapes, None);
             for arg in args {
-                // Arguments might escape through the call
-                analyze_expr_escapes(arg, escapes, None);
+                // Calls have no effect summary yet. Treat every argument as
+                // escaping until a callee summary proves otherwise.
+                mark_escaping(arg, escapes, EscapeState::Unknown);
             }
+        }
+
+        HirExpr::MethodCall(receiver, _, args) => {
+            mark_escaping(receiver, escapes, EscapeState::Unknown);
+            for arg in args {
+                mark_escaping(arg, escapes, EscapeState::Unknown);
+            }
+        }
+
+        HirExpr::SetMember(target, _, value) => {
+            mark_escaping(target, escapes, EscapeState::EscapesHeap);
+            mark_escaping(value, escapes, EscapeState::EscapesHeap);
+        }
+
+        HirExpr::NewInstance(_, args) => {
+            for arg in args {
+                mark_escaping(arg, escapes, EscapeState::EscapesHeap);
+            }
+        }
+
+        HirExpr::Share(inner) | HirExpr::Downgrade(inner) => {
+            mark_escaping(inner, escapes, EscapeState::EscapesHeap);
+        }
+
+        HirExpr::Spawn(inner) | HirExpr::Await(inner) => {
+            mark_escaping(inner, escapes, EscapeState::EscapesClosure);
+        }
+
+        HirExpr::Free(inner) | HirExpr::Move(inner) => {
+            analyze_expr_escapes(inner, escapes, None);
+        }
+
+        HirExpr::Alloc(_, size) => {
+            analyze_expr_escapes(size, escapes, None);
+        }
+
+        HirExpr::Index(target, index) => {
+            mark_escaping(target, escapes, EscapeState::EscapesHeap);
+            analyze_expr_escapes(index, escapes, None);
+        }
+
+        HirExpr::StoreVar(name, value) => {
+            mark_escaping(value, escapes, EscapeState::EscapesHeap);
+            update_escape_state(escapes, name, EscapeState::EscapesHeap);
         }
 
         HirExpr::BinaryOp(left, _, right) => {
@@ -1647,6 +1722,27 @@ fn mark_escaping(expr: &HirExpr, escapes: &mut HashMap<String, EscapeState>, sta
         }
         HirExpr::Cast(inner, _) => {
             mark_escaping(inner, escapes, state);
+        }
+        HirExpr::MethodCall(receiver, _, args) => {
+            mark_escaping(receiver, escapes, state);
+            for arg in args {
+                mark_escaping(arg, escapes, state);
+            }
+        }
+        HirExpr::Call(_, args, _) => {
+            for arg in args {
+                mark_escaping(arg, escapes, EscapeState::Unknown);
+            }
+        }
+        HirExpr::SetMember(target, _, value) => {
+            mark_escaping(target, escapes, EscapeState::EscapesHeap);
+            mark_escaping(value, escapes, EscapeState::EscapesHeap);
+        }
+        HirExpr::Share(inner) | HirExpr::Downgrade(inner) => {
+            mark_escaping(inner, escapes, EscapeState::EscapesHeap);
+        }
+        HirExpr::Spawn(inner) | HirExpr::Await(inner) => {
+            mark_escaping(inner, escapes, EscapeState::EscapesClosure);
         }
         _ => {}
     }
@@ -2168,6 +2264,55 @@ mod tests {
         let escapes = analyze_escapes(&func);
         // x escapes through return
         assert_eq!(escapes.get("x"), Some(&EscapeState::EscapesReturn));
+    }
+
+    #[test]
+    fn escape_analysis_is_conservative_for_calls_and_promotes_only_proven_locals() {
+        use std::sync::Arc;
+
+        let func = HirFunction {
+            name: "escape_call".into(),
+            params: vec![],
+            body: Arc::new(vec![
+                HirStmt::Let {
+                    name: "local".into(),
+                    ty: None,
+                    init: None,
+                    is_const: false,
+                    is_borrowed: None,
+                    is_atomic: false,
+                },
+                HirStmt::Let {
+                    name: "passed".into(),
+                    ty: None,
+                    init: None,
+                    is_const: false,
+                    is_borrowed: None,
+                    is_atomic: false,
+                },
+                HirStmt::Expr(HirExpr::Call(
+                    Box::new(HirExpr::LoadVar("callee".into())),
+                    vec![HirExpr::LoadVar("passed".into())],
+                    vec![],
+                )),
+                HirStmt::Return(Some(HirExpr::LoadVar("local".into()))),
+            ]),
+            ret_type: None,
+            is_async: false,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+        };
+
+        let escapes = analyze_escapes(&func);
+        assert_eq!(escapes.get("local"), Some(&EscapeState::EscapesReturn));
+        assert_eq!(escapes.get("passed"), Some(&EscapeState::Unknown));
+        assert!(stack_promotable_vars(&func).is_empty());
     }
 
     #[test]

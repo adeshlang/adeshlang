@@ -2920,10 +2920,14 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
     ffi_guard(0, || {
         // Fast path: check runtime handle table first so real handles never
         // trigger raw-pointer probing.
-        if handle == 0 { return 0; }
+        if handle == 0 {
+            return 0;
+        }
         if is_handle_tagged(handle) {
             let shard = lock_shard(handle);
-            let Some(val) = shard.get(&handle) else { return 0 };
+            let Some(val) = shard.get(&handle) else {
+                return 0;
+            };
             return match val {
                 RuntimeValue::Array(v) => v.len() as i64,
                 RuntimeValue::Tuple(v) => v.len() as i64,
@@ -3540,10 +3544,10 @@ fn arc_edges(map: &BTreeMap<u64, Arc<ArcControlBlock>>, handle: u64) -> Vec<u64>
     let Some(block) = map.get(&handle) else {
         return edges;
     };
-    if block.strong.load(Ordering::SeqCst) > 0 {
-        if let Some(value) = block.value.lock().as_ref() {
-            runtime_value_nested_arc_handles(value, &mut edges);
-        }
+    if block.strong.load(Ordering::SeqCst) > 0
+        && let Some(value) = block.value.lock().as_ref()
+    {
+        runtime_value_nested_arc_handles(value, &mut edges);
     }
     edges
 }
@@ -3988,10 +3992,11 @@ pub extern "C" fn adesh_rt_alloc_enum(size: i64) -> *mut core::ffi::c_void {
 /// Attach generated string pointers without changing the packed tag/payload ABI.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_register_enum(ptr: u64, enum_name: u64, variant_name: u64) -> u64 {
-    if let Some(allocation) = lock_tracked_allocations().get_mut(&(ptr as usize)) {
-        if allocation.size >= 16 && allocation.thread_id == thread_key() {
-            allocation.enum_names = Some((enum_name, variant_name));
-        }
+    if let Some(allocation) = lock_tracked_allocations().get_mut(&(ptr as usize))
+        && allocation.size >= 16
+        && allocation.thread_id == thread_key()
+    {
+        allocation.enum_names = Some((enum_name, variant_name));
     }
     ptr
 }
@@ -4074,7 +4079,9 @@ pub extern "C" fn adesh_rt_scope_exit(scope_id: i64) -> i64 {
                     // No allocation can be registered on this thread while exiting.
                     if empty {
                         stack.truncate(index);
-                        if stack.is_empty() { stacks.remove(&thread_id); }
+                        if stack.is_empty() {
+                            stacks.remove(&thread_id);
+                        }
                         return 0;
                     }
                     let collected: Vec<u64> = stack[index..].iter().map(|&(_, tok)| tok).collect();

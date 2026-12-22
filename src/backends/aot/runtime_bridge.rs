@@ -1124,7 +1124,9 @@ pub extern "C" fn aot_iter_items(iter_handle: u64) -> u64 {
 
 pub extern "C" fn aot_spread(handle: u64) -> u64 {
     let value = aot_get_value(handle).unwrap_or_else(|| unpack_aot_arg(handle));
-    aot_store_value(crate::backends::common::builtins::arrays::runtime_spread(&[value]))
+    aot_store_value(crate::backends::common::builtins::arrays::runtime_spread(
+        &[value],
+    ))
 }
 
 pub extern "C" fn aot_value_strict_eq(h1: u64, h2: u64) -> i64 {
@@ -2298,7 +2300,8 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         return len;
     }
     // Literal string words need no owned RuntimeValue or UTF-8 copy.
-    if handle > 0x10000 && !adesh_runtime::is_handle_tagged(handle)
+    if handle > 0x10000
+        && !adesh_runtime::is_handle_tagged(handle)
         && !crate::execution::arc_bridge::is_arc_handle(handle)
     {
         if let Some(len) = adesh_runtime::try_cstr_abi_len(handle) {
@@ -4609,19 +4612,30 @@ pub unsafe extern "C" fn aot_promise_from_executor(cb_ptr: u64) -> u64 {
 
 /// Convert a supported native bridge value into an owned v2 wire value.
 /// Unsupported values are rejected before the legacy conversion can erase them.
-pub fn encode_v2(value: &RuntimeValue) -> Result<adesh_runtime::abi_v2::Value, adesh_runtime::abi_v2::Status> {
+pub fn encode_v2(
+    value: &RuntimeValue,
+) -> Result<adesh_runtime::abi_v2::Value, adesh_runtime::abi_v2::Status> {
     use adesh_runtime::abi_v2::Status;
     fn check(value: &RuntimeValue, depth: usize) -> Result<(), Status> {
-        if depth > 128 { return Err(Status::Unsupported); }
+        if depth > 128 {
+            return Err(Status::Unsupported);
+        }
         match value {
-            RuntimeValue::Null | RuntimeValue::Bool(_) | RuntimeValue::Int(_) |
-            RuntimeValue::Float(_) | RuntimeValue::String(_) => Ok(()),
+            RuntimeValue::Null
+            | RuntimeValue::Bool(_)
+            | RuntimeValue::Int(_)
+            | RuntimeValue::Float(_)
+            | RuntimeValue::String(_) => Ok(()),
             RuntimeValue::Array(v) | RuntimeValue::Tuple(v) => {
-                for item in v { check(item, depth + 1)?; }
+                for item in v {
+                    check(item, depth + 1)?;
+                }
                 Ok(())
             }
             RuntimeValue::Object(v) => {
-                for item in v.values() { check(item, depth + 1)?; }
+                for item in v.values() {
+                    check(item, depth + 1)?;
+                }
                 Ok(())
             }
             _ => Err(Status::Unsupported),
@@ -4632,19 +4646,33 @@ pub fn encode_v2(value: &RuntimeValue) -> Result<adesh_runtime::abi_v2::Value, a
 }
 
 /// Borrow a v2 wire value and copy it into the native bridge representation.
-pub fn decode_v2(value: adesh_runtime::abi_v2::Value) -> Result<RuntimeValue, adesh_runtime::abi_v2::Status> {
-    use adesh_runtime::abi_v2::Status;
+pub fn decode_v2(
+    value: adesh_runtime::abi_v2::Value,
+) -> Result<RuntimeValue, adesh_runtime::abi_v2::Status> {
     use adesh_runtime::RuntimeValue as R;
+    use adesh_runtime::abi_v2::Status;
     fn check(value: &R, depth: usize) -> Result<(), Status> {
-        if depth > 128 { return Err(Status::Unsupported); }
+        if depth > 128 {
+            return Err(Status::Unsupported);
+        }
         match value {
-            R::Null | R::Bool(_) | R::Int(_) | R::I64(_) | R::Float(_) | R::F64(_) | R::String(_) => Ok(()),
+            R::Null
+            | R::Bool(_)
+            | R::Int(_)
+            | R::I64(_)
+            | R::Float(_)
+            | R::F64(_)
+            | R::String(_) => Ok(()),
             R::Array(v) | R::Tuple(v) => {
-                for item in v { check(item, depth + 1)?; }
+                for item in v {
+                    check(item, depth + 1)?;
+                }
                 Ok(())
             }
             R::Object(v) => {
-                for item in v.values() { check(item, depth + 1)?; }
+                for item in v.values() {
+                    check(item, depth + 1)?;
+                }
                 Ok(())
             }
             _ => Err(Status::Unsupported),

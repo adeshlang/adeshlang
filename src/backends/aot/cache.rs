@@ -7,6 +7,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use super::cranelift::AotOptions;
@@ -45,18 +47,37 @@ pub enum CacheLookupResult {
     Miss { cache_hash: String },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub full_hits: usize,
+    pub object_hits: usize,
+    pub misses: usize,
+}
+
+#[derive(Debug, Default)]
+struct CacheCounters {
+    full_hits: AtomicUsize,
+    object_hits: AtomicUsize,
+    misses: AtomicUsize,
+}
+
 /// Compilation cache manager
 #[derive(Debug, Clone)]
 pub struct AotCompilationCache {
     cache_dir: PathBuf,
     enabled: bool,
+    counters: Arc<CacheCounters>,
 }
 
 impl AotCompilationCache {
     /// Create a cache manager for the default project or global cache directory
     pub fn new(custom_dir: Option<PathBuf>, enabled: bool) -> Self {
         let cache_dir = custom_dir.unwrap_or_else(Self::default_cache_dir);
-        Self { cache_dir, enabled }
+        Self {
+            cache_dir,
+            enabled,
+            counters: Arc::new(CacheCounters::default()),
+        }
     }
 
     /// Compute the default cache directory (prefer `.adesh_cache/aot` in project/cwd)
@@ -68,6 +89,14 @@ impl AotCompilationCache {
     /// Check if incremental caching is enabled
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub fn stats(&self) -> CacheStats {
+        CacheStats {
+            full_hits: self.counters.full_hits.load(Ordering::Relaxed),
+            object_hits: self.counters.object_hits.load(Ordering::Relaxed),
+            misses: self.counters.misses.load(Ordering::Relaxed),
+        }
     }
 
     /// Compute a unique hash signature for source code and compilation options
@@ -158,6 +187,28 @@ impl AotCompilationCache {
         output_path: &Path,
         extra_inputs: Option<&[&str]>,
     ) -> CacheLookupResult {
+        let result = self.query_uncounted(src, options, output_path, extra_inputs);
+        match result {
+            CacheLookupResult::FullHit { .. } => {
+                self.counters.full_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            CacheLookupResult::ObjectHit { .. } => {
+                self.counters.object_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            CacheLookupResult::Miss { .. } => {
+                self.counters.misses.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        result
+    }
+
+    fn query_uncounted(
+        &self,
+        src: &str,
+        options: &AotOptions,
+        output_path: &Path,
+        extra_inputs: Option<&[&str]>,
+    ) -> CacheLookupResult {
         if !self.enabled {
             let hash = Self::compute_hash(src, options, extra_inputs);
             return CacheLookupResult::Miss { cache_hash: hash };
@@ -227,11 +278,7 @@ impl AotCompilationCache {
         let cached_obj = self.cached_obj_path(hash);
         // Publish atomically so an interrupted build can never turn a valid
         // cache key into a truncated native object.
-        let temp_obj = cached_obj.with_extension(format!(
-            "{}.{}.tmp",
-            std::process::id(),
-            "obj"
-        ));
+        let temp_obj = cached_obj.with_extension(format!("{}.{}.tmp", std::process::id(), "obj"));
         fs::write(&temp_obj, obj_bytes).map_err(|e| {
             format!(
                 "Failed to write cached object file {}: {}",
@@ -242,21 +289,22 @@ impl AotCompilationCache {
         fs::rename(&temp_obj, &cached_obj).map_err(|e| {
             format!(
                 "Failed to publish cached object file {}: {}",
-                cached_obj.display(), e
+                cached_obj.display(),
+                e
             )
         })?;
         let digest_path = self.cached_digest_path(hash);
-        let temp_digest = digest_path.with_extension(format!(
-            "{}.{}.tmp",
-            std::process::id(),
-            "digest"
-        ));
+        let temp_digest =
+            digest_path.with_extension(format!("{}.{}.tmp", std::process::id(), "digest"));
         fs::write(&temp_digest, Self::digest(obj_bytes)).map_err(|e| {
-            format!("Failed to write cached object digest {}: {}", temp_digest.display(), e)
+            format!(
+                "Failed to write cached object digest {}: {}",
+                temp_digest.display(),
+                e
+            )
         })?;
-        fs::rename(temp_digest, digest_path).map_err(|e| {
-            format!("Failed to publish cached object digest: {}", e)
-        })?;
+        fs::rename(temp_digest, digest_path)
+            .map_err(|e| format!("Failed to publish cached object digest: {}", e))?;
 
         Ok(cached_obj)
     }
@@ -410,6 +458,33 @@ mod tests {
             cache.query(src, &opt, &out_path, None),
             CacheLookupResult::Miss { .. }
         ));
+        let _ = cache.clear();
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn cache_stats_record_miss_and_object_hit() {
+        let temp_dir = std::env::temp_dir().join("adesh_test_cache_stats");
+        let cache = AotCompilationCache::new(Some(temp_dir.clone()), true);
+        let src = "let x = 7;";
+        let options = AotOptions::default();
+        let output = temp_dir.join("out.exe");
+
+        let first = cache.query(src, &options, &output, None);
+        let hash = match first {
+            CacheLookupResult::Miss { cache_hash } => cache_hash,
+            _ => panic!("expected initial miss"),
+        };
+        cache.store_object(&hash, b"object").unwrap();
+        assert!(matches!(
+            cache.query(src, &options, &output, None),
+            CacheLookupResult::ObjectHit { .. }
+        ));
+
+        let stats = cache.stats();
+        assert_eq!(stats.misses, 1);
+        assert_eq!(stats.object_hits, 1);
+        assert_eq!(stats.full_hits, 0);
         let _ = cache.clear();
         let _ = fs::remove_dir_all(&temp_dir);
     }

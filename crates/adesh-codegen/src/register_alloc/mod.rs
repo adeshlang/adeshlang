@@ -2158,10 +2158,11 @@ impl<'a> LinearScanAllocator<'a> {
             let mut used_phys = HashSet::new();
             let mut shared = HashSet::new();
             for live in &active {
-                if let Some(reg) = live.assigned_reg {
-                    if current.overlaps(live) && !used_phys.insert(reg) {
-                        shared.insert(reg);
-                    }
+                if let Some(reg) = live.assigned_reg
+                    && current.overlaps(live)
+                    && !used_phys.insert(reg)
+                {
+                    shared.insert(reg);
                 }
             }
 
@@ -2319,7 +2320,8 @@ impl<'a> LinearScanAllocator<'a> {
                                 &position_weights,
                             );
                             (priority.0 < current_priority.0
-                                || (priority.0 == current_priority.0 && priority.1 > current_priority.1))
+                                || (priority.0 == current_priority.0
+                                    && priority.1 > current_priority.1))
                                 .then_some((idx, priority.0, priority.1))
                         })
                         .min_by_key(|(_, score, next_use)| (*score, std::cmp::Reverse(*next_use)))
@@ -3464,7 +3466,10 @@ mod tests {
         }
         entry.push(MachineInstruction::Return);
         let result = LinearScanAllocator::new(&file).allocate(&mut func).unwrap();
-        eprintln!("GPRs={pressure} spills={} bytes={}", result.scalar_spills, result.total_spill_bytes);
+        eprintln!(
+            "GPRs={pressure} spills={} bytes={}",
+            result.scalar_spills, result.total_spill_bytes
+        );
         assert_eq!(result.scalar_spills, 0);
     }
 

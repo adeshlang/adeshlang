@@ -163,6 +163,7 @@ pub fn get_fast(envs: &mut Vec<Env>, env: usize, name: &str) -> Option<Value> {
 /// Resolve the value and ownership state in one traversal. Ownership lookup
 /// intentionally follows the same scope chain independently of value lookup.
 #[inline]
+#[allow(clippy::result_unit_err)]
 pub fn get_checked(envs: &[Env], env: usize, name: &str) -> Result<Option<Value>, ()> {
     let mut current = Some(env);
     let mut value = None;

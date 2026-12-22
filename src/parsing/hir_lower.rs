@@ -214,7 +214,11 @@ fn validate_extend_stmts(stmts: &[Stmt], module: &mut HirModule) {
                                 *stmt = HirStmt::Throw(HirExpr::Literal(HirLiteral::String(
                                     format!(
                                         "Method '{}' on '{}' does not match signature of interface '{}' (expected {} parameters, got {})",
-                                        req_name, target, iface_name, req_arity, ext_m.params.len()
+                                        req_name,
+                                        target,
+                                        iface_name,
+                                        req_arity,
+                                        ext_m.params.len()
                                     ),
                                 )));
                                 return;

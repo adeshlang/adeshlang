@@ -104,7 +104,9 @@ mod tests {
     fn speed_modes_have_bounded_inlining() {
         assert_eq!(OptLevel::O2.inline_instruction_budget(), 24);
         assert_eq!(OptLevel::O3.inline_instruction_budget(), 80);
-        assert!(OptLevel::O3.inline_instruction_budget() > OptLevel::O2.inline_instruction_budget());
+        assert!(
+            OptLevel::O3.inline_instruction_budget() > OptLevel::O2.inline_instruction_budget()
+        );
     }
 
     #[test]

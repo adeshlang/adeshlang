@@ -974,7 +974,7 @@ pub(crate) fn runtime_iter_items(args: &[RuntimeValue]) -> RuntimeValue {
                 .collect();
             RuntimeValue::Array(keys)
         }
-        RuntimeValue::Set(set) => RuntimeValue::Array(set.iter().cloned().collect()),
+        RuntimeValue::Set(set) => RuntimeValue::Array(set.to_vec()),
         other => other.clone(),
     }
 }

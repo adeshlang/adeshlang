@@ -29,7 +29,6 @@ adeshlang = { path = ".." }
 crossbeam-channel = "0.5"
 
 # File watching
-notify = "6.1"
 
 # Thread pool for parallel processing
 rayon = "1.12"

@@ -1060,10 +1060,8 @@ pub(super) fn lower_class_def(
             None, // No default value
         ));
 
-        let is_ctor = matches!(
-            method.name.as_str(),
-            "__ctor__" | "constructor" | "init"
-        ) || method.name == class.name;
+        let is_ctor = matches!(method.name.as_str(), "__ctor__" | "constructor" | "init")
+            || method.name == class.name;
         for (pname, ptype) in &method.params {
             let eff_ty = if is_ctor && ptype.is_none() {
                 Some(HirType::Any)

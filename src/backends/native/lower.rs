@@ -3597,19 +3597,18 @@ impl<'a> FunctionLoweringContext<'a> {
                         Some(FoldKind::Const(k))
                     } else {
                         match rhs_bin.as_ref() {
-                            HirExpr::LoadVar(vname) if vname == var => {
-                                Some(FoldKind::LinearVar(1))
+                            HirExpr::LoadVar(vname) if vname == var => Some(FoldKind::LinearVar(1)),
+                            HirExpr::BinaryOp(v1, BinOp::Mul, v2) => {
+                                match (v1.as_ref(), v2.as_ref()) {
+                                    (HirExpr::LoadVar(vname), other) if vname == var => {
+                                        extract_int_lit(other).map(FoldKind::LinearVar)
+                                    }
+                                    (other, HirExpr::LoadVar(vname)) if vname == var => {
+                                        extract_int_lit(other).map(FoldKind::LinearVar)
+                                    }
+                                    _ => None,
+                                }
                             }
-                            HirExpr::BinaryOp(v1, BinOp::Mul, v2) => match (v1.as_ref(), v2.as_ref())
-                            {
-                                (HirExpr::LoadVar(vname), other) if vname == var => {
-                                    extract_int_lit(other).map(FoldKind::LinearVar)
-                                }
-                                (other, HirExpr::LoadVar(vname)) if vname == var => {
-                                    extract_int_lit(other).map(FoldKind::LinearVar)
-                                }
-                                _ => None,
-                            },
                             _ => None,
                         }
                     };
@@ -3998,14 +3997,17 @@ impl<'a> FunctionLoweringContext<'a> {
                     | HirLiteral::U64(_)
             ),
             HirExpr::LoadVar(name) => {
-                !self.captured_vars.contains_key(name)
-                    && is_int_ty(self.var_type(name).as_ref())
+                !self.captured_vars.contains_key(name) && is_int_ty(self.var_type(name).as_ref())
             }
             // Integer remainder lowers to Mod/UMod, even if the dividend
             // arrived in an untyped word. Big integers use a handle instead.
             HirExpr::BinaryOp(_, BinOp::Mod, rhs)
-                if self.is_guaranteed_raw_int(rhs) && !self.is_bigint_expr(expr)
-                    && is_int_ty(self.infer_expr_type(expr).as_ref()) => true,
+                if self.is_guaranteed_raw_int(rhs)
+                    && !self.is_bigint_expr(expr)
+                    && is_int_ty(self.infer_expr_type(expr).as_ref()) =>
+            {
+                true
+            }
             HirExpr::BinaryOp(lhs, op, rhs) => {
                 matches!(
                     op,
@@ -5433,6 +5435,27 @@ impl<'a> FunctionLoweringContext<'a> {
         self.emit_call_with_args("adesh_rt_alloc_tracked", &[size_reg, meta]);
     }
 
+    /// Allocate a fixed-size local buffer in the current native stack frame.
+    /// This is used only when HIR escape analysis proves that the allocation
+    /// cannot be returned, captured, passed to an unknown call, stored in a
+    /// heap value, or explicitly freed.
+    fn emit_stack_alloc(&mut self, size: i32) -> VirtualRegister {
+        let bytes = size.max(1).saturating_add(7) / 8 * 8;
+        let slot = self.alloc_stack_slot(bytes);
+        let ptr = self.func.alloc_vreg();
+        let fp = self.frame_pointer_reg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr)),
+            src: MachineOperand::Register(MachineRegister::Physical(fp)),
+        });
+        self.emit(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(ptr)),
+            src: MachineOperand::Immediate((slot + bytes) as i64),
+        });
+        self.func.mark_noalias(ptr);
+        ptr
+    }
+
     /// Free a pointer previously returned by `emit_tracked_alloc`.
     fn emit_tracked_free(&mut self, ptr_reg: VirtualRegister) {
         let meta = self.emit_imm_vreg(0);
@@ -6042,8 +6065,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 if !sub_pats.is_empty() {
                     let payload_reg = if self.match_scrutinee_enum.as_deref().is_some_and(|en| {
-                        self.variant_tags
-                            .contains_key(&format!("{}::{}", clean_type_name(en), name))
+                        self.variant_tags.contains_key(&format!(
+                            "{}::{}",
+                            clean_type_name(en),
+                            name
+                        ))
                     }) || self.variant_tags.contains_key(name)
                     {
                         // Packed-tag cell: payload word at offset 8.
@@ -6184,7 +6210,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 size: 8,
             });
         }
-        if self.target.arch_descriptor().runtime_capabilities.allocation {
+        if self
+            .target
+            .arch_descriptor()
+            .runtime_capabilities
+            .allocation
+        {
             let (enum_name, variant_name) = Self::split_variant_key(key);
             let enum_reg = self.lower_literal(&HirLiteral::String(enum_name));
             let variant_reg = self.lower_literal(&HirLiteral::String(variant_name));
@@ -9611,8 +9642,9 @@ impl<'a> FunctionLoweringContext<'a> {
                                 }
                                 ArrayKind::Dynamic => {
                                     if type_str != "any" {
-                                        let type_reg = self
-                                            .lower_literal(&HirLiteral::String(type_str.to_string()));
+                                        let type_reg = self.lower_literal(&HirLiteral::String(
+                                            type_str.to_string(),
+                                        ));
                                         self.emit_call_with_args(
                                             "aot_array_to_dynamic",
                                             &[vreg, type_reg],
@@ -9980,12 +10012,18 @@ impl<'a> FunctionLoweringContext<'a> {
                         dst: MachineOperand::Register(MachineRegister::Virtual(str_reg)),
                         src: MachineOperand::Symbol(sym_name),
                     });
-                    if self.scalar_slot_size() == 8 && !self.is_bigint_expr(value) && matches!(self.infer_expr_type(value),Some(HirType::I64)) {
-                        let raw=self.lower_expression(value);
-                        self.emit_call_with_args("aot_set_field_i64", &[obj_reg,str_reg,raw]);
+                    if self.scalar_slot_size() == 8
+                        && !self.is_bigint_expr(value)
+                        && matches!(self.infer_expr_type(value), Some(HirType::I64))
+                    {
+                        let raw = self.lower_expression(value);
+                        self.emit_call_with_args("aot_set_field_i64", &[obj_reg, str_reg, raw]);
                     } else {
-                        let val_handle=self.lower_to_handle(value);
-                        self.emit_call_with_args("aot_set_field_str", &[obj_reg,str_reg,val_handle]);
+                        let val_handle = self.lower_to_handle(value);
+                        self.emit_call_with_args(
+                            "aot_set_field_str",
+                            &[obj_reg, str_reg, val_handle],
+                        );
                     }
                 }
                 HirExpr::Index(obj_expr, index_expr) => {
@@ -12082,12 +12120,18 @@ impl<'a> FunctionLoweringContext<'a> {
                     src: MachineOperand::Symbol(sym_name),
                 });
 
-                if self.scalar_slot_size() == 8 && !self.is_bigint_expr(val_expr) && matches!(self.infer_expr_type(val_expr),Some(HirType::I64)) {
-                    let raw=self.lower_expression(val_expr);
-                    self.emit_call_with_args("aot_set_field_i64", &[target_reg,str_reg,raw]);
+                if self.scalar_slot_size() == 8
+                    && !self.is_bigint_expr(val_expr)
+                    && matches!(self.infer_expr_type(val_expr), Some(HirType::I64))
+                {
+                    let raw = self.lower_expression(val_expr);
+                    self.emit_call_with_args("aot_set_field_i64", &[target_reg, str_reg, raw]);
                 } else {
-                    let val_handle=self.lower_to_handle(val_expr);
-                    self.emit_call_with_args("aot_set_field_str", &[target_reg,str_reg,val_handle]);
+                    let val_handle = self.lower_to_handle(val_expr);
+                    self.emit_call_with_args(
+                        "aot_set_field_str",
+                        &[target_reg, str_reg, val_handle],
+                    );
                 }
 
                 let out_reg = self.func.alloc_vreg();
@@ -12817,7 +12861,9 @@ impl<'a> FunctionLoweringContext<'a> {
                             let off = (8 + 8 * i) as i32;
                             lambda_ctx.captured_vars.insert(name.clone(), off);
                             if let Some(ty) = capture_types.get(name) {
-                                lambda_ctx.captured_var_types.insert(name.clone(), ty.clone());
+                                lambda_ctx
+                                    .captured_var_types
+                                    .insert(name.clone(), ty.clone());
                             }
                         }
                     }
@@ -13254,7 +13300,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     return out_reg;
                 }
-                if self.target.arch_descriptor().runtime_capabilities.allocation
+                if self
+                    .target
+                    .arch_descriptor()
+                    .runtime_capabilities
+                    .allocation
                     && (matches!(op, BinOp::StrictEq | BinOp::StrictNe)
                         || (matches!(op, BinOp::Eq | BinOp::Ne)
                             && (matches!(self.infer_expr_type(lhs), Some(HirType::Bool))
@@ -13271,7 +13321,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_call_with_args(helper, &[l_handle, r_handle]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
                     });
                     if matches!(op, BinOp::Ne | BinOp::StrictNe) {
                         self.emit(MachineInstruction::Xor {
@@ -13852,8 +13904,13 @@ impl<'a> FunctionLoweringContext<'a> {
                                 )
                             )
                         };
-                        if is_num(&l_ty) || is_num(&r_ty)
-                            || !self.target.arch_descriptor().runtime_capabilities.allocation
+                        if is_num(&l_ty)
+                            || is_num(&r_ty)
+                            || !self
+                                .target
+                                .arch_descriptor()
+                                .runtime_capabilities
+                                .allocation
                         {
                             self.emit(MachineInstruction::Sub {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -13902,8 +13959,13 @@ impl<'a> FunctionLoweringContext<'a> {
                                 )
                             )
                         };
-                        if is_num(&l_ty) || is_num(&r_ty)
-                            || !self.target.arch_descriptor().runtime_capabilities.allocation
+                        if is_num(&l_ty)
+                            || is_num(&r_ty)
+                            || !self
+                                .target
+                                .arch_descriptor()
+                                .runtime_capabilities
+                                .allocation
                         {
                             self.emit(MachineInstruction::Mul {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -13948,7 +14010,11 @@ impl<'a> FunctionLoweringContext<'a> {
                             )
                         };
                         if (!is_known_int(&l_ty) || !is_known_int(&r_ty))
-                            && self.target.arch_descriptor().runtime_capabilities.allocation
+                            && self
+                                .target
+                                .arch_descriptor()
+                                .runtime_capabilities
+                                .allocation
                         {
                             let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                             let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
@@ -13969,12 +14035,16 @@ impl<'a> FunctionLoweringContext<'a> {
                             self.emit_int_div_guard(l_reg, r_reg, rhs, unsigned_div);
                             if unsigned_div {
                                 self.emit(MachineInstruction::UDiv {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(
+                                        out_reg,
+                                    )),
                                     src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
                                 });
                             } else {
                                 self.emit(MachineInstruction::Div {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                    dst: MachineOperand::Register(MachineRegister::Virtual(
+                                        out_reg,
+                                    )),
                                     src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
                                 });
                             }
@@ -16379,14 +16449,26 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::Alloc(_ty, size_expr) => {
-                let size_reg = self.lower_expression(size_expr);
-                let out_reg = self.func.alloc_vreg();
-                self.emit_tracked_alloc(size_reg);
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-                });
-                out_reg
+                // Dynamic allocations retain the tracked heap path. Fixed
+                // literal allocations can use the stack when the enclosing
+                // binding has a complete non-escape proof.
+                if self.current_let_non_escaping
+                    && let Some(size) = fixed_allocation_size(size_expr)
+                    && size <= 4096
+                {
+                    self.emit_stack_alloc(size)
+                } else {
+                    let size_reg = self.lower_expression(size_expr);
+                    self.emit_tracked_alloc(size_reg);
+                    let out_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    out_reg
+                }
             }
             HirExpr::Free(ptr_expr) => {
                 let ptr_reg = self.lower_expression(ptr_expr);
@@ -17000,9 +17082,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
                 out_reg
             }
-            HirExpr::Move(inner) | HirExpr::NonNull(inner) => {
-                self.lower_expression(inner)
-            }
+            HirExpr::Move(inner) | HirExpr::NonNull(inner) => self.lower_expression(inner),
             HirExpr::Spawn(inner) => {
                 if self.is_async_spawn_expr(inner) {
                     let fut_reg = self.lower_expression(inner);
@@ -18501,10 +18581,7 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
     let mut rets = Vec::new();
     walk(body, &mut rets);
     let first = rets.first()?.clone()?;
-    if !matches!(
-        first,
-        HirType::Int | HirType::Bool | HirType::String
-    ) {
+    if !matches!(first, HirType::Int | HirType::Bool | HirType::String) {
         return None;
     }
     rets.iter()
@@ -18554,7 +18631,9 @@ fn collect_class_info(
                         .push(cls.name.clone());
                 }
             }
-            HirStmt::Extend { target, methods, .. } => {
+            HirStmt::Extend {
+                target, methods, ..
+            } => {
                 // Use clean struct name for owner tracking to match method
                 // mangling.
                 let clean_target = clean_type_name(target);
@@ -18591,7 +18670,9 @@ fn collect_stmt_signatures(
                     .collect();
                 sigs.insert(name.clone(), (param_tys, sig_ret_type(ret_type, body)));
             }
-            HirStmt::Extend { target, methods, .. } => {
+            HirStmt::Extend {
+                target, methods, ..
+            } => {
                 for m in methods {
                     let method = extend_method_function(target, m);
                     let param_tys: Vec<HirType> = method
@@ -18607,10 +18688,7 @@ fn collect_stmt_signatures(
                                 if matches!(&**recv, HirExpr::This)
                                     || matches!(&**recv, HirExpr::LoadVar(n) if n == "this") =>
                             {
-                                fields
-                                    .get(f)
-                                    .filter(|t| !is_float_type(Some(t)))
-                                    .cloned()
+                                fields.get(f).filter(|t| !is_float_type(Some(t))).cloned()
                             }
                             _ => None,
                         })
@@ -19268,6 +19346,22 @@ fn collect_free_var_refs_expr(
     }
 }
 
+fn fixed_allocation_size(expr: &HirExpr) -> Option<i32> {
+    let size = match expr {
+        HirExpr::Literal(HirLiteral::Int(value)) => *value,
+        HirExpr::Literal(HirLiteral::I64(value)) => i64::from(*value),
+        HirExpr::Literal(HirLiteral::U64(value)) => i64::try_from(*value).ok()?,
+        HirExpr::Literal(HirLiteral::I32(value)) => i64::from(*value),
+        HirExpr::Literal(HirLiteral::U32(value)) => i64::from(*value),
+        HirExpr::Literal(HirLiteral::I16(value)) => i64::from(*value),
+        HirExpr::Literal(HirLiteral::U16(value)) => i64::from(*value),
+        HirExpr::Literal(HirLiteral::I8(value)) => i64::from(*value),
+        HirExpr::Literal(HirLiteral::U8(value)) => i64::from(*value),
+        _ => return None,
+    };
+    (1..=4096).contains(&size).then_some(size as i32)
+}
+
 /// Conservatively collect local variables whose value may escape the defining
 /// block/frame (returned, thrown, captured by a lambda, passed as a call
 /// argument, stored into a field/collection/alias, or assigned to a non-local).
@@ -19583,7 +19677,9 @@ fn collect_stmt_rest_functions(stmts: &[HirStmt], rest: &mut HashMap<String, usi
                     rest.insert(name.clone(), params.len() - 1);
                 }
             }
-            HirStmt::Extend { target, methods, .. } => {
+            HirStmt::Extend {
+                target, methods, ..
+            } => {
                 for m in methods {
                     if let Some((last, _, _)) = m.params.last()
                         && last.starts_with("...")
@@ -20528,8 +20624,8 @@ fn lower_hir_module_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adesh_object::{Architecture, TargetDescriptor};
     use crate::parsing::{hir_lower::ast_to_hir, lexer::Lexer, parser::Parser};
+    use adesh_object::{Architecture, TargetDescriptor};
 
     #[test]
     fn test_aarch64_lowering_uses_x29_frame_pointer() {
@@ -20565,8 +20661,8 @@ mod tests {
             .parse_program()
             .expect("parse Math program");
         let hir = ast_to_hir(&ast, true).expect("lower Math program to HIR");
-        let target = TargetDescriptor::from_triple("x86_64-pc-windows-msvc")
-            .expect("valid Windows target");
+        let target =
+            TargetDescriptor::from_triple("x86_64-pc-windows-msvc").expect("valid Windows target");
         let module = lower_hir_module(&hir, &target).expect("lower Math program natively");
 
         let calls: Vec<&str> = module
@@ -20598,7 +20694,9 @@ mod tests {
                 print(Math.sin(10));
             }
         "#;
-        let tokens = Lexer::new(source).tokenize().expect("lex bare Math program");
+        let tokens = Lexer::new(source)
+            .tokenize()
+            .expect("lex bare Math program");
         let ast = Parser::new(tokens, None)
             .parse_program()
             .expect("parse bare Math program");
@@ -20635,13 +20733,15 @@ mod tests {
                 print(Math.atan2(1, 1));
             }
         "#;
-        let tokens = Lexer::new(source).tokenize().expect("lex unsupported Math program");
+        let tokens = Lexer::new(source)
+            .tokenize()
+            .expect("lex unsupported Math program");
         let ast = Parser::new(tokens, None)
             .parse_program()
             .expect("parse unsupported Math program");
         let hir = ast_to_hir(&ast, true).expect("lower unsupported Math program to HIR");
-        let target = TargetDescriptor::from_triple("x86_64-pc-windows-msvc")
-            .expect("valid Windows target");
+        let target =
+            TargetDescriptor::from_triple("x86_64-pc-windows-msvc").expect("valid Windows target");
         let error = lower_hir_module(&hir, &target)
             .expect_err("unsupported Math.atan2 must fail during native lowering");
         let message = error.to_string();

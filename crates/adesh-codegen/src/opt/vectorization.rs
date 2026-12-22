@@ -309,10 +309,10 @@ struct CanonicalLoopShape {
 /// Match a strictly canonical counted single-block loop:
 /// - exactly one outside predecessor ending with `Branch { target: header }`
 /// - header ends with:
-///     `Add { dst: iv, src: Immediate(1) }`
-///     `Compare { lhs: iv, rhs: bound }`
-///     `BranchCc { cc: LessThan, target: header }`
-///     `Branch { target: exit }`
+///   `Add { dst: iv, src: Immediate(1) }`
+///   `Compare { lhs: iv, rhs: bound }`
+///   `BranchCc { cc: LessThan, target: header }`
+///   `Branch { target: exit }`
 /// - body instructions before `Add iv, 1` are pure element-wise vectorizable
 ///   ops with both operands being virtual registers and `dst != iv`.
 fn match_canonical_counted_loop(
@@ -1562,9 +1562,13 @@ mod tests {
             .find(|b| b.label == "loop_vec_pre")
             .unwrap();
         assert!(
-            pre1.instructions
-                .iter()
-                .any(|i| matches!(i, MachineInstruction::BranchCc { cc: ConditionCode::Below, .. })),
+            pre1.instructions.iter().any(|i| matches!(
+                i,
+                MachineInstruction::BranchCc {
+                    cc: ConditionCode::Below,
+                    ..
+                }
+            )),
             "without noalias, preheader must emit runtime overlap guard"
         );
 
@@ -1577,9 +1581,13 @@ mod tests {
             .find(|b| b.label == "loop_vec_pre")
             .unwrap();
         assert!(
-            !pre2.instructions
-                .iter()
-                .any(|i| matches!(i, MachineInstruction::BranchCc { cc: ConditionCode::Below, .. })),
+            !pre2.instructions.iter().any(|i| matches!(
+                i,
+                MachineInstruction::BranchCc {
+                    cc: ConditionCode::Below,
+                    ..
+                }
+            )),
             "with noalias_vregs, preheader should elide runtime overlap guard"
         );
     }
@@ -1854,6 +1862,7 @@ pub fn is_arithmetic_vector_legal(semantics: ArithmeticSemantics, is_reduction: 
 ///   `then_v = then_op(dst)`
 ///   `else_v = else_op(dst)`
 ///   `dst = mask ? then_v : else_v`
+#[allow(clippy::too_many_arguments)]
 pub fn emit_masked_diamond_select(
     func: &mut MachineFunction,
     block_idx: usize,
@@ -1939,12 +1948,15 @@ fn try_vectorize_if_convertible_loop(
     };
     let mut block_ids: Vec<u32> = nat_loop.block_ids.iter().copied().collect();
     block_ids.sort_unstable();
-    let Some(plan) = analyze_if_convertible_branch(func, &block_ids, header_block_id)
-    else {
+    let Some(plan) = analyze_if_convertible_branch(func, &block_ids, header_block_id) else {
         return false;
     };
 
-    let Some(header_idx) = func.blocks.iter().position(|b| b.id == plan.header_block_id) else {
+    let Some(header_idx) = func
+        .blocks
+        .iter()
+        .position(|b| b.id == plan.header_block_id)
+    else {
         return false;
     };
     let Some(then_idx) = func.blocks.iter().position(|b| b.id == plan.then_block_id) else {

@@ -873,9 +873,7 @@ impl MachineInstruction {
                 add_op(dst);
                 add_op(src);
             }
-            MachineInstruction::VectorSelect {
-                dst, src, mask, ..
-            } => {
+            MachineInstruction::VectorSelect { dst, src, mask, .. } => {
                 add_op(dst);
                 add_op(src);
                 add_op(mask);

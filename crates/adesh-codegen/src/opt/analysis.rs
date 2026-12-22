@@ -817,7 +817,7 @@ fn loop_dependencies(
                 kind,
                 first_instruction: a.instruction_index,
                 second_instruction: b.instruction_index,
-                loop_carried: natural_loop.latch_ids.len() > 0,
+                loop_carried: !natural_loop.latch_ids.is_empty(),
                 alias: Some(alias),
                 register: None,
             });
@@ -1016,7 +1016,10 @@ mod tests {
             alignment: None,
             ordering: MemoryOrdering::NonAtomic,
         };
-        assert_eq!(classify_memory_alias_in_func(&func, &a, &b), AliasResult::NoAlias);
+        assert_eq!(
+            classify_memory_alias_in_func(&func, &a, &b),
+            AliasResult::NoAlias
+        );
     }
 
     #[test]
