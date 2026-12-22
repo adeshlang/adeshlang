@@ -1103,6 +1103,29 @@ impl NativeJitCompiler {
                     } else {
                         ret_val
                     };
+                    // Integer ABIs must not leak a managed handle. Field and
+                    // index arithmetic lowers through `jit_call_builtin`, which
+                    // returns a boxed integer; printing unwraps it, but the
+                    // caller of an `: int` function treats the raw word as an
+                    // integer and prints the handle bits.
+                    let final_val = if expected_ty == types::I64
+                        && matches!(
+                            func.ret_type,
+                            crate::backends::common::lir::LirType::I8
+                                | crate::backends::common::lir::LirType::I16
+                                | crate::backends::common::lir::LirType::I32
+                                | crate::backends::common::lir::LirType::I64
+                                | crate::backends::common::lir::LirType::U8
+                                | crate::backends::common::lir::LirType::U16
+                                | crate::backends::common::lir::LirType::U32
+                                | crate::backends::common::lir::LirType::U64
+                        )
+                        && matches!(value_types.get(value_id), Some(AotValueType::Handle))
+                    {
+                        Self::call_runtime_fn_1(builder, module, "jit_unwrap_if_int", final_val)?
+                    } else {
+                        final_val
+                    };
                     builder.ins().return_(&[final_val]);
                 } else {
                     builder.ins().return_(&[]);

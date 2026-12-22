@@ -50,7 +50,11 @@ fn diagnose_reports_use_after_move() {
     }
     "#;
     let report = host.diagnose_source(Some("move.adesh"), src);
-    assert!(!report.ok, "use-after-move should be rejected: {:?}", report);
+    assert!(
+        !report.ok,
+        "use-after-move should be rejected: {:?}",
+        report
+    );
     let blob = format!("{report:?}").to_ascii_lowercase();
     assert!(
         blob.contains("move") || blob.contains("own") || blob.contains("borrow"),
