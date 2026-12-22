@@ -2018,19 +2018,14 @@ fn stdlib_call_spec(
                 ret: R::Int,
             })
         }
-        (NativeStdlibModule::Atp, "listen") => Some(StdlibCallSpec {
-            symbol: "adesh_std_atp_listen",
-            args: &[Handle],
-            ret: R::Int,
-        }),
+        // `ATP.listen` / `ATP.connect` return AtpServer / AtpConnection objects
+        // (same as the interpreter and NJIT). The integer C ABI handles cannot
+        // answer `server.localPort()` through `aot_call_method`, so those two
+        // constructors stay on the ATP module object path. Explicit
+        // `listen_host_port` / `connect_host_port` keep the handle ABI.
         (NativeStdlibModule::Atp, "listen_host_port" | "listenHostPort") => Some(StdlibCallSpec {
             symbol: "adesh_std_atp_listen_host_port",
             args: &[Handle, Int],
-            ret: R::Int,
-        }),
-        (NativeStdlibModule::Atp, "connect") => Some(StdlibCallSpec {
-            symbol: "adesh_std_atp_connect",
-            args: &[Handle],
             ret: R::Int,
         }),
         (NativeStdlibModule::Atp, "connect_host_port" | "connectHostPort") => {
@@ -7827,16 +7822,19 @@ impl<'a> FunctionLoweringContext<'a> {
         use StdlibArgKind::{Handle, Int};
         use StdlibRetKind as R;
         // ATP listen/connect/send overloads by arity.
+        // Two-argument `listen` / `connect` are the object API. Do not bind
+        // them to the integer handle ABI: `server.localPort()` is a method
+        // call, and a raw handle unpacks as an integer that has no methods.
         if module == NativeStdlibModule::Atp {
             match (method, args.len()) {
-                ("listen" | "listen_host_port" | "listenHostPort", 2) => {
+                ("listen_host_port" | "listenHostPort", 2) => {
                     return Some(StdlibCallSpec {
                         symbol: "adesh_std_atp_listen_host_port",
                         args: &[Handle, Int],
                         ret: R::Int,
                     });
                 }
-                ("connect" | "connect_host_port" | "connectHostPort", 2) => {
+                ("connect_host_port" | "connectHostPort", 2) => {
                     return Some(StdlibCallSpec {
                         symbol: "adesh_std_atp_connect_host_port",
                         args: &[Handle, Int],
