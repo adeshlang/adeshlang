@@ -5562,6 +5562,15 @@ fn aot_call_method_impl(
             _ => aot_store_value(RuntimeValue::Null),
         },
         other => {
+            // AOT `ATP.listen` / `ATP.connect` return raw C-ABI handles.
+            // OOP calls such as `server.localPort()` arrive here as integers.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(id) = other.as_i64()
+                && let Some(result) =
+                    crate::net::c_abi::dispatch_raw_atp_method(id, &method_name, &args)
+            {
+                return aot_store_value(result);
+            }
             if method_name == "toString" {
                 aot_store_value(RuntimeValue::String(other.as_string()))
             } else {

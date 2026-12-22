@@ -2759,13 +2759,15 @@ pub fn dispatch_method(
         "WebSocketConnection" => dispatch_ws_conn_method(id, map, method, args),
         "WebSocketServer" => dispatch_ws_server_method(id, method, args),
         "WsRoomRegistry" => dispatch_ws_room_method(id, method, args),
-        "AtpServer" => dispatch_atp_server_method(id, method, args),
-        "AtpConnection" => dispatch_atp_conn_method(id, method, args),
+        "AtpServer" => dispatch_atp_server_method(id, method, args)
+            .or_else(|| crate::net::c_abi::dispatch_raw_atp_server_method(id, method)),
+        "AtpConnection" => dispatch_atp_conn_method(id, method, args)
+            .or_else(|| crate::net::c_abi::dispatch_raw_atp_conn_method(id, method, args)),
         _ => None,
     }
 }
 
-fn delivery_to_runtime(d: &Delivery) -> RuntimeValue {
+pub(crate) fn delivery_to_runtime(d: &Delivery) -> RuntimeValue {
     let mut m = BTreeMap::new();
     match d {
         Delivery::Connected { connection_id } => {
@@ -2860,6 +2862,7 @@ fn dispatch_atp_server_method(
     method: &str,
     _args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
+    atp_engine_obj_store().with_ref(id, |_| ())?;
     match method {
         "accept" => {
             let Some(engine) = atp_engine_obj_store().with_ref(id, Arc::clone) else {
@@ -2901,6 +2904,7 @@ fn dispatch_atp_server_method(
 }
 
 fn dispatch_atp_conn_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
+    atp_conn_obj_store().with_ref(id, |_| ())?;
     match method {
         "send" => {
             let Some(conn) = atp_conn_obj_store().with_ref(id, |c| AtpConnObj {
