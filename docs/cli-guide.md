@@ -2754,6 +2754,8 @@ adesh ai refactor main.adesh
 adesh ai agent list
 adesh ai agent inspect debugger
 adesh ai agent run debugger "explain the last compiler error"
+adesh ai agent create ./my-agent.json
+adesh ai agent validate
 adesh ai memory show
 adesh ai memory search ownership
 adesh ai project analyze
@@ -2761,12 +2763,17 @@ adesh ai permissions show
 adesh ai security scan
 adesh ai workflow list
 adesh ai workflow run fix-compilation-errors broken.adesh
+adesh ai workflow resume
 adesh ai sessions list
+adesh ai sessions resume <session-id>
+adesh ai chat --session <session-id>
 adesh ai audit
 adesh ai stats
 ```
 
 Built-in agents: architect, syntax, compiler, debugger, memory-safety, async, performance, testing, security, documentation, project.
+
+Custom agents are JSON `AgentSpec` files stored under `~/.adesh/agents/`. They cannot replace a built-in id, and every tool name must be on the ADI allowlist. Chat sessions keep the last 20 messages and send them with the next turn. `workflow resume` re-runs the last recorded workflow.
 
 ### Legacy GGUF / Python commands
 

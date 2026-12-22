@@ -1,7 +1,9 @@
 //! `adesh ai` command dispatcher.
 
 use crate::CompilerHost;
-use crate::agents::{builtin_agents, find_agent};
+use crate::agents::{
+    all_agents, find_agent_with_custom, load_custom_agent_file, save_custom_agent,
+};
 use crate::audit;
 use crate::config::{ModelConfig, ProviderConfig};
 use crate::credentials::{delete_api_key, store_api_key};
@@ -58,7 +60,15 @@ async fn dispatch(args: &[String], compiler: Arc<dyn CompilerHost>) -> Result<()
         "use-model" => cmd_use(&mut runtime, rest.first().map(|s| s.as_str()), true),
         "current" => cmd_current(&runtime),
         "mode" => cmd_mode(&mut runtime, rest.first().map(|s| s.as_str())),
-        "chat" | "" => cmd_chat(&runtime, model.as_deref(), agent.as_deref()).await,
+        "chat" | "" => {
+            cmd_chat(
+                &runtime,
+                model.as_deref(),
+                agent.as_deref(),
+                flag_value(rest, "--session").as_deref(),
+            )
+            .await
+        }
         "generate" => {
             let prompt = positional(rest).join(" ");
             cmd_complete(&runtime, &prompt, model.as_deref(), agent.as_deref(), true).await
@@ -82,7 +92,7 @@ async fn dispatch(args: &[String], compiler: Arc<dyn CompilerHost>) -> Result<()
             );
             Ok(())
         }
-        "sessions" => cmd_sessions(&runtime, rest),
+        "sessions" => cmd_sessions(&runtime, rest).await,
         "workflow" => cmd_workflow(&runtime, rest).await,
         "agent" => cmd_agent(&runtime, rest, model.as_deref()).await,
         "project" => cmd_project(&runtime, rest),
@@ -381,14 +391,33 @@ async fn cmd_complete(
     Ok(())
 }
 
-async fn cmd_chat(runtime: &AdiRuntime, model: Option<&str>, agent: Option<&str>) -> Result<()> {
+async fn cmd_chat(
+    runtime: &AdiRuntime,
+    model: Option<&str>,
+    agent: Option<&str>,
+    resume_id: Option<&str>,
+) -> Result<()> {
     if !runtime.config.is_configured() {
         return Err(AiError::msg(
             "ADI is not configured. Run `adesh ai setup --provider ollama --model <name>`.",
         ));
     }
-    let mut session = runtime.new_session(agent.map(str::to_string), model.map(str::to_string))?;
-    println!("ADI chat session {}. Type /exit to quit.", session.id);
+    let mut session = if let Some(id) = resume_id {
+        sessions::load(&runtime.paths, id)?
+    } else {
+        runtime.new_session(agent.map(str::to_string), model.map(str::to_string))?
+    };
+    let agent = agent.or(session.agent.as_deref());
+    let model = model.or(session.model.as_deref());
+    if resume_id.is_some() {
+        println!(
+            "ADI chat session {} resumed with {} messages. Type /exit to quit.",
+            session.id,
+            session.messages.len()
+        );
+    } else {
+        println!("ADI chat session {}. Type /exit to quit.", session.id);
+    }
     let stdin = io::stdin();
     loop {
         print!("> ");
@@ -404,8 +433,9 @@ async fn cmd_chat(runtime: &AdiRuntime, model: Option<&str>, agent: Option<&str>
         if line == "/exit" || line == "/quit" {
             break;
         }
+        let history = session.messages.clone();
         let response = runtime
-            .complete(
+            .complete_with_history(
                 line,
                 model,
                 agent,
@@ -414,6 +444,7 @@ async fn cmd_chat(runtime: &AdiRuntime, model: Option<&str>, agent: Option<&str>
                     print!("{d}");
                     let _ = io::stdout().flush();
                 }),
+                &history,
             )
             .await?;
         println!();
@@ -671,7 +702,7 @@ fn cmd_audit(runtime: &AdiRuntime) -> Result<()> {
     Ok(())
 }
 
-fn cmd_sessions(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
+async fn cmd_sessions(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
     match rest.first().map(|s| s.as_str()).unwrap_or("list") {
         "list" | "sessions" => {
             for session in sessions::list(&runtime.paths)? {
@@ -693,13 +724,7 @@ fn cmd_sessions(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             let id = rest
                 .get(1)
                 .ok_or_else(|| AiError::msg("missing session id"))?;
-            let session = sessions::load(&runtime.paths, id)?;
-            println!(
-                "loaded session {} with {} messages",
-                session.id,
-                session.messages.len()
-            );
-            Ok(())
+            cmd_chat(runtime, None, None, Some(id)).await
         }
         "delete" => {
             let id = rest
@@ -747,18 +772,17 @@ async fn cmd_workflow(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             Ok(())
         }
         "run" => {
-            let name = rest.get(1).map(|s| s.as_str()).unwrap_or("");
-            match name {
-                "security-review" => cmd_security(runtime, &["scan".into()]),
-                "create-project" => cmd_project(runtime, &["analyze".into()]),
-                "fix-compilation-errors" => {
-                    let path = rest.get(2).ok_or_else(|| {
-                        AiError::msg("usage: adesh ai workflow run fix-compilation-errors <file>")
-                    })?;
-                    cmd_fix(runtime, std::slice::from_ref(path), false).await
-                }
-                other => Err(AiError::msg(format!("unknown workflow `{other}`"))),
-            }
+            run_workflow(
+                runtime,
+                rest.get(1).map(|s| s.as_str()).unwrap_or(""),
+                rest.get(2..).unwrap_or(&[]),
+            )
+            .await
+        }
+        "resume" => {
+            let last = load_last_workflow(&runtime.paths.workflows_dir)?;
+            println!("resuming workflow {}", last.name);
+            run_workflow(runtime, &last.name, &last.args).await
         }
         other => Err(AiError::msg(format!(
             "unknown workflow subcommand `{other}`"
@@ -766,10 +790,64 @@ async fn cmd_workflow(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LastWorkflow {
+    name: String,
+    args: Vec<String>,
+}
+
+fn last_workflow_path(workflows_dir: &std::path::Path) -> PathBuf {
+    workflows_dir.join("last.json")
+}
+
+fn save_last_workflow(workflows_dir: &std::path::Path, name: &str, args: &[String]) -> Result<()> {
+    std::fs::create_dir_all(workflows_dir)?;
+    let record = LastWorkflow {
+        name: name.to_string(),
+        args: args.to_vec(),
+    };
+    std::fs::write(
+        last_workflow_path(workflows_dir),
+        serde_json::to_vec_pretty(&record)?,
+    )?;
+    Ok(())
+}
+
+fn load_last_workflow(workflows_dir: &std::path::Path) -> Result<LastWorkflow> {
+    let path = last_workflow_path(workflows_dir);
+    if !path.exists() {
+        return Err(AiError::msg(
+            "no workflow has been run yet; use `adesh ai workflow run <name>`",
+        ));
+    }
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+
+async fn run_workflow(runtime: &AdiRuntime, name: &str, args: &[String]) -> Result<()> {
+    if !matches!(
+        name,
+        "security-review" | "create-project" | "fix-compilation-errors"
+    ) {
+        return Err(AiError::msg(format!("unknown workflow `{name}`")));
+    }
+    save_last_workflow(&runtime.paths.workflows_dir, name, args)?;
+    match name {
+        "security-review" => cmd_security(runtime, &["scan".into()]),
+        "create-project" => cmd_project(runtime, &["analyze".into()]),
+        "fix-compilation-errors" => {
+            let path = args.first().ok_or_else(|| {
+                AiError::msg("usage: adesh ai workflow run fix-compilation-errors <file>")
+            })?;
+            cmd_fix(runtime, std::slice::from_ref(path), false).await
+        }
+        other => Err(AiError::msg(format!("unknown workflow `{other}`"))),
+    }
+}
+
 async fn cmd_agent(runtime: &AdiRuntime, rest: &[String], model: Option<&str>) -> Result<()> {
     match rest.first().map(|s| s.as_str()).unwrap_or("list") {
         "list" => {
-            for agent in builtin_agents() {
+            for agent in all_agents(&runtime.paths.agents_dir) {
                 println!("{}\t{}", agent.id, agent.responsibility);
             }
             Ok(())
@@ -778,25 +856,43 @@ async fn cmd_agent(runtime: &AdiRuntime, rest: &[String], model: Option<&str>) -
             let id = rest
                 .get(1)
                 .ok_or_else(|| AiError::msg("missing agent id"))?;
-            let agent = find_agent(id).ok_or_else(|| AiError::msg("unknown agent"))?;
+            let agent = find_agent_with_custom(&runtime.paths.agents_dir, id)
+                .ok_or_else(|| AiError::msg("unknown agent"))?;
             println!("{}", serde_json::to_string_pretty(&agent)?);
             Ok(())
         }
         "validate" => {
             let mut missing = 0;
-            for agent in builtin_agents() {
-                if knowledge::resolve_agent_instruction(
-                    &runtime.project_root,
-                    &agent.instruction_file,
-                )
-                .is_none()
-                {
+            for agent in all_agents(&runtime.paths.agents_dir) {
+                let builtin = crate::agents::find_agent(&agent.id).is_some();
+                let resolved = if builtin {
+                    knowledge::resolve_agent_instruction(
+                        &runtime.project_root,
+                        &agent.instruction_file,
+                    )
+                    .is_some()
+                } else {
+                    agent
+                        .instructions
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty())
+                        || (!agent.instruction_file.is_empty()
+                            && runtime
+                                .paths
+                                .agents_dir
+                                .join(&agent.instruction_file)
+                                .exists())
+                };
+                if !resolved {
                     println!("missing instruction file for {}", agent.id);
                     missing += 1;
                 }
             }
             if missing == 0 {
-                println!("{} built-in agents registered", builtin_agents().len());
+                println!(
+                    "{} agents registered",
+                    all_agents(&runtime.paths.agents_dir).len()
+                );
                 Ok(())
             } else {
                 Err(AiError::msg(format!(
@@ -804,9 +900,15 @@ async fn cmd_agent(runtime: &AdiRuntime, rest: &[String], model: Option<&str>) -
                 )))
             }
         }
-        "create" => Err(AiError::msg(
-            "custom agent creation is stored under ~/.adesh/agents; provide a JSON AgentSpec file",
-        )),
+        "create" => {
+            let spec_path = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai agent create <spec.json>"))?;
+            let spec = load_custom_agent_file(PathBuf::from(spec_path).as_path())?;
+            let stored = save_custom_agent(&runtime.paths.agents_dir, &spec)?;
+            println!("saved custom agent {} to {}", spec.id, stored.display());
+            Ok(())
+        }
         "run" => {
             let id = rest
                 .get(1)

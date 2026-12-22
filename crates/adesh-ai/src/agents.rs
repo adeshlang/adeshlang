@@ -1,6 +1,9 @@
-//! Built-in Adesh agents.
+//! Built-in and user-defined Adesh agents.
 
+use crate::error::{AiError, Result};
+use crate::guardrails::reject_unsafe_tool_name;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSpec {
@@ -8,7 +11,10 @@ pub struct AgentSpec {
     pub name: String,
     pub responsibility: String,
     pub tools: Vec<String>,
+    #[serde(default)]
     pub instruction_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
 }
 
 pub fn builtin_agents() -> Vec<AgentSpec> {
@@ -95,6 +101,7 @@ fn agent(id: &str, name: &str, responsibility: &str, tools: &[&str]) -> AgentSpe
         responsibility: responsibility.to_string(),
         tools: tools.iter().map(|t| t.to_string()).collect(),
         instruction_file: format!("agents/{id}.md"),
+        instructions: None,
     }
 }
 
@@ -102,6 +109,111 @@ pub fn find_agent(id: &str) -> Option<AgentSpec> {
     builtin_agents()
         .into_iter()
         .find(|a| a.id == id || a.name.eq_ignore_ascii_case(id))
+}
+
+pub fn find_agent_with_custom(custom_dir: &Path, id: &str) -> Option<AgentSpec> {
+    find_agent(id).or_else(|| {
+        load_custom_agents(custom_dir)
+            .ok()?
+            .into_iter()
+            .find(|agent| agent.id == id || agent.name.eq_ignore_ascii_case(id))
+    })
+}
+
+pub fn all_agents(custom_dir: &Path) -> Vec<AgentSpec> {
+    let mut agents = builtin_agents();
+    if let Ok(custom) = load_custom_agents(custom_dir) {
+        agents.extend(custom);
+    }
+    agents
+}
+
+pub fn is_valid_agent_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && id.len() <= 64
+}
+
+pub fn custom_agent_path(custom_dir: &Path, id: &str) -> PathBuf {
+    custom_dir.join(format!("{id}.json"))
+}
+
+pub fn load_custom_agents(custom_dir: &Path) -> Result<Vec<AgentSpec>> {
+    if !custom_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut agents = Vec::new();
+    for entry in std::fs::read_dir(custom_dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let spec: AgentSpec = serde_json::from_slice(&std::fs::read(&path)?)?;
+        validate_custom_agent(&spec)?;
+        agents.push(spec);
+    }
+    agents.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(agents)
+}
+
+pub fn save_custom_agent(custom_dir: &Path, spec: &AgentSpec) -> Result<PathBuf> {
+    validate_custom_agent(spec)?;
+    std::fs::create_dir_all(custom_dir)?;
+    let path = custom_agent_path(custom_dir, &spec.id);
+    std::fs::write(&path, serde_json::to_vec_pretty(spec)?)?;
+    Ok(path)
+}
+
+pub fn load_custom_agent_file(path: &Path) -> Result<AgentSpec> {
+    let spec: AgentSpec = serde_json::from_slice(&std::fs::read(path)?)?;
+    validate_custom_agent(&spec)?;
+    Ok(spec)
+}
+
+fn validate_custom_agent(spec: &AgentSpec) -> Result<()> {
+    if !is_valid_agent_id(&spec.id) {
+        return Err(AiError::msg(format!(
+            "custom agent id `{}` must be alphanumeric with optional `-` or `_`",
+            spec.id
+        )));
+    }
+    if find_agent(&spec.id).is_some() {
+        return Err(AiError::msg(format!(
+            "custom agent `{}` cannot replace a built-in agent",
+            spec.id
+        )));
+    }
+    if spec.name.trim().is_empty() || spec.responsibility.trim().is_empty() {
+        return Err(AiError::msg(
+            "custom agents need a name and a responsibility",
+        ));
+    }
+    if spec.instruction_file.trim().is_empty()
+        && spec
+            .instructions
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty())
+    {
+        return Err(AiError::msg(
+            "custom agents need `instructions` or an `instruction_file`",
+        ));
+    }
+    for tool in &spec.tools {
+        reject_unsafe_tool_name(tool)?;
+    }
+    if !spec.instruction_file.is_empty() {
+        let relative = Path::new(&spec.instruction_file);
+        if relative.is_absolute()
+            || spec.instruction_file.contains("..")
+            || spec.instruction_file.contains('\\')
+        {
+            return Err(AiError::msg(
+                "custom agent instruction files must be a relative path under the agents directory",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn agent_system_prompt(agent: &AgentSpec, knowledge: &str) -> String {

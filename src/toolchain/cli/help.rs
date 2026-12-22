@@ -1613,7 +1613,7 @@ ADI COMMANDS:
     use / use-model       Switch provider or model alias
     current               Show the active provider, model, and mode
     mode                  Show or set auto|fast|balanced|reasoning|coding|local|offline
-    chat                  Interactive assistant
+    chat                  Interactive assistant (`--session <id>` resumes)
     generate <prompt>     Generate Adesh code
     explain <file>        Explain source using compiler-grounded context
     diagnose <file>       Run the real compiler and print structured diagnostics
@@ -1622,13 +1622,13 @@ ADI COMMANDS:
     knowledge             index|update|search|verify|status
     rag                   index|search|status|rebuild
     memory                show|search|inspect|edit|delete|rebuild|stats
-    agent                 list|inspect|run|validate
+    agent                 list|inspect|run|validate|create
     project               analyze|understand|map|plan
     permissions           show|set
     security scan         Deterministic source scan plus compiler diagnostics
     audit / stats / usage / cost
     sessions              list|show|resume|delete
-    workflow              list|inspect|run
+    workflow              list|inspect|run|resume
 
 LEGACY MODEL COMMANDS:
     download, update      Bundled GGUF model files

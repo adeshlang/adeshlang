@@ -26,6 +26,8 @@ under `dist/` (gitignored). The two machine-readable configuration anchors are:
 | `ai/models/manifest.json`, `ai/deploy/ollama/Modelfile`, `ai/deploy/openrouter/config.json` | `ai/models`, `ai/deploy` | AI model manifest + Ollama/OpenRouter server configs |
 | `.agents/` | repository `.agents/` | Official ADI knowledge notes used by `adesh ai` |
 
+`scripts/update_installed.ps1` also copies the workspace `.agents/` tree into an existing Windows install.
+
 The LLVM/MLIR toolchain is **never bundled**. Installers download it at install
 time from the official llvm-project releases (SHA-256 verified against the
 toolchain manifest) and place it **inside the AdeshLang installation** under

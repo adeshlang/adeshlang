@@ -16,6 +16,9 @@ adesh ai status
 adesh ai diagnose file.adesh
 adesh ai knowledge index
 adesh ai agent run debugger "explain the last compiler error"
+adesh ai agent create ./my-agent.json
+adesh ai sessions resume <session-id>
+adesh ai workflow resume
 ```
 
 See `docs/cli-guide.md` and `docs/ADI.md`.

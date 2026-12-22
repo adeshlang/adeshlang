@@ -54,8 +54,11 @@ adesh ai diagnose broken.adesh
 adesh ai explain examples/01_Basics/main.adesh
 adesh ai fix broken.adesh
 adesh ai agent run debugger "explain the last compiler error"
+adesh ai agent create ./my-agent.json
 adesh ai knowledge index
 adesh ai memory show
+adesh ai sessions resume <session-id>
+adesh ai workflow resume
 ```
 
 `fix` prints a patch and re-checks the proposed source with the compiler. Writing the file requires `--apply --yes`.
@@ -96,3 +99,4 @@ adesh ai memory show
 - Cost reporting does not invent prices when a provider does not expose them.
 - Custom third-party plugins are not loaded.
 - OS keyring storage is not used; credentials stay in environment variables or the credentials directory.
+- Custom agents are local JSON specs under `~/.adesh/agents/` and cannot override built-in agent ids.

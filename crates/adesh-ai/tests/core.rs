@@ -1,3 +1,6 @@
+use adesh_ai::agents::{
+    AgentSpec, find_agent_with_custom, load_custom_agent_file, save_custom_agent,
+};
 use adesh_ai::config::{AiConfig, ModelConfig, ProviderConfig, is_local_url};
 use adesh_ai::fs_sandbox::FsSandbox;
 use adesh_ai::guardrails::{check_user_input, reject_unsafe_tool_name};
@@ -7,8 +10,10 @@ use adesh_ai::paths::AdiPaths;
 use adesh_ai::permissions::{ApprovalDecision, PermissionLevel, PermissionProfile, decide};
 use adesh_ai::rag::RagIndex;
 use adesh_ai::routing::{allowed_by_mode, classify_task, route};
+use adesh_ai::runtime::conversation_messages;
 use adesh_ai::store::MemoryStore;
 use adesh_ai::types::{AiMode, RoutedModel, TaskKind};
+use adesh_ai::types::{ChatMessage, Role};
 use std::collections::BTreeMap;
 
 fn sample_config() -> AiConfig {
@@ -252,4 +257,72 @@ fn bundled_agents_are_discovered_for_installed_toolchains() {
     let roots =
         knowledge::knowledge_roots_with(project.path(), Some(&bundled), Some(install.path()), None);
     assert!(roots.iter().any(|path| path.ends_with(".agents")));
+}
+
+#[test]
+fn custom_agents_are_stored_and_cannot_override_builtins() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec_path = dir.path().join("reviewer.json");
+    std::fs::write(
+        &spec_path,
+        r#"{
+            "id": "reviewer",
+            "name": "Reviewer",
+            "responsibility": "Review Adesh source",
+            "tools": ["read_file", "diagnose"],
+            "instructions": "Prefer compiler diagnostics."
+        }"#,
+    )
+    .unwrap();
+    let spec = load_custom_agent_file(&spec_path).unwrap();
+    let stored = save_custom_agent(dir.path(), &spec).unwrap();
+    assert!(stored.ends_with("reviewer.json"));
+    assert_eq!(
+        find_agent_with_custom(dir.path(), "reviewer").unwrap().name,
+        "Reviewer"
+    );
+
+    let builtin = AgentSpec {
+        id: "debugger".into(),
+        name: "Override".into(),
+        responsibility: "nope".into(),
+        tools: vec!["read_file".into()],
+        instruction_file: String::new(),
+        instructions: Some("nope".into()),
+    };
+    assert!(save_custom_agent(dir.path(), &builtin).is_err());
+}
+
+#[test]
+fn custom_agents_reject_unknown_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec_path = dir.path().join("bad.json");
+    std::fs::write(
+        &spec_path,
+        r#"{
+            "id": "bad",
+            "name": "Bad",
+            "responsibility": "Run a shell",
+            "tools": ["shell"],
+            "instructions": "nope"
+        }"#,
+    )
+    .unwrap();
+    assert!(load_custom_agent_file(&spec_path).is_err());
+}
+
+#[test]
+fn conversation_history_drops_system_messages_and_keeps_recent_turns() {
+    let history = vec![
+        ChatMessage::system("ignore me"),
+        ChatMessage::user("first"),
+        ChatMessage::assistant("reply"),
+    ];
+    let messages = conversation_messages("policy".into(), &history, "second".into());
+    assert_eq!(messages[0].role, Role::System);
+    assert_eq!(messages[0].content, "policy");
+    assert_eq!(messages[1].content, "first");
+    assert_eq!(messages[2].content, "reply");
+    assert_eq!(messages[3].content, "second");
+    assert_eq!(messages.len(), 4);
 }

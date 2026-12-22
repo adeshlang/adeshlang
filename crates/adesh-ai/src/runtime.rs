@@ -1,11 +1,11 @@
 //! ADI runtime facade used by the CLI and agent loop.
 
-use crate::agents::{agent_system_prompt, find_agent};
+use crate::agents::{agent_system_prompt, find_agent_with_custom};
 use crate::audit;
 use crate::compiler::CompilerHost;
 use crate::config::AiConfig;
 use crate::error::{AiError, Result};
-use crate::guardrails::{check_model_output, check_user_input};
+use crate::guardrails::{check_model_output, check_user_input, wrap_untrusted};
 use crate::knowledge;
 use crate::patches::{FilePatch, PatchSet, extract_code_block};
 use crate::paths::{AdiPaths, discover_project_root};
@@ -14,7 +14,7 @@ use crate::rag::RagIndex;
 use crate::routing::{classify_task, enforce_chain, route};
 use crate::sessions::{self, Session};
 use crate::store::MemoryStore;
-use crate::types::{ChatMessage, ChatRequest, ChatResponse, StreamChunk, TaskKind};
+use crate::types::{ChatMessage, ChatRequest, ChatResponse, Role, StreamChunk, TaskKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -64,7 +64,20 @@ impl AdiRuntime {
         model: Option<&str>,
         agent_id: Option<&str>,
         stream: bool,
+        on_chunk: Option<&mut (dyn FnMut(&str) + Send)>,
+    ) -> Result<ChatResponse> {
+        self.complete_with_history(prompt, model, agent_id, stream, on_chunk, &[])
+            .await
+    }
+
+    pub async fn complete_with_history(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        agent_id: Option<&str>,
+        stream: bool,
         mut on_chunk: Option<&mut (dyn FnMut(&str) + Send)>,
+        history: &[ChatMessage],
     ) -> Result<ChatResponse> {
         if self.config.mode == crate::types::AiMode::Offline {
             return Err(AiError::Offline);
@@ -77,15 +90,26 @@ impl AdiRuntime {
         let knowledge = knowledge::load_instructions(&self.project_root, &self.project_root, None)?;
         let mut system = knowledge;
         if let Some(agent_id) = agent_id
-            && let Some(agent) = find_agent(agent_id)
+            && let Some(agent) = find_agent_with_custom(&self.paths.agents_dir, agent_id)
         {
-            let agent_path =
-                knowledge::resolve_agent_instruction(&self.project_root, &agent.instruction_file);
-            let extra = knowledge::load_instructions(
+            let agent_path = if agent.instruction_file.is_empty() {
+                None
+            } else if find_builtin_instruction(&agent) {
+                knowledge::resolve_agent_instruction(&self.project_root, &agent.instruction_file)
+            } else {
+                resolve_custom_instruction(&self.paths.agents_dir, &agent.instruction_file)
+            };
+            let mut extra = knowledge::load_instructions(
                 &self.project_root,
                 &self.project_root,
                 agent_path.as_deref(),
             )?;
+            if let Some(instructions) = agent.instructions.as_deref()
+                && !instructions.trim().is_empty()
+            {
+                extra.push_str("\n\n");
+                extra.push_str(&wrap_untrusted("custom-agent-instructions", instructions));
+            }
             system = agent_system_prompt(&agent, &extra);
         }
 
@@ -116,10 +140,7 @@ impl AdiRuntime {
             }
             let request = ChatRequest::new(
                 candidate.model.clone(),
-                vec![
-                    ChatMessage::system(system.clone()),
-                    ChatMessage::user(cleaned.clone()),
-                ],
+                conversation_messages(system.clone(), history, cleaned.clone()),
             );
             let started = Instant::now();
             let result = if stream {
@@ -229,6 +250,36 @@ impl AdiRuntime {
         sessions::save(&self.paths, &session)?;
         Ok(session)
     }
+}
+
+const MAX_HISTORY_MESSAGES: usize = 20;
+
+pub fn conversation_messages(
+    system: String,
+    history: &[ChatMessage],
+    user: String,
+) -> Vec<ChatMessage> {
+    let mut messages = vec![ChatMessage::system(system)];
+    let start = history.len().saturating_sub(MAX_HISTORY_MESSAGES);
+    for message in &history[start..] {
+        if message.role == Role::System {
+            continue;
+        }
+        messages.push(message.clone());
+    }
+    messages.push(ChatMessage::user(user));
+    messages
+}
+
+fn find_builtin_instruction(agent: &crate::agents::AgentSpec) -> bool {
+    crate::agents::find_agent(&agent.id).is_some()
+}
+
+fn resolve_custom_instruction(agents_dir: &Path, instruction_file: &str) -> Option<PathBuf> {
+    let path = agents_dir.join(instruction_file);
+    let canonical = path.canonicalize().ok()?;
+    let root = agents_dir.canonicalize().ok()?;
+    canonical.starts_with(&root).then_some(canonical)
 }
 
 pub fn task_from_command(command: &str) -> TaskKind {
