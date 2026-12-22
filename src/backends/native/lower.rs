@@ -12216,16 +12216,59 @@ impl<'a> FunctionLoweringContext<'a> {
                     // + aot_unbox path left Float as a handle word, so
                     // `aot_print_f64` / FAdd reinterpreted handle tags as
                     // denormals.
+                    //
+                    // Untyped containers (`Parallel.map`, `.map`, function
+                    // returns) have no static element type. Unboxing a float
+                    // there leaves IEEE bits in a GPR, and print/`typeof`
+                    // then treat those bits as an integer. Keep the runtime
+                    // handle so the value's own type survives.
                     let idx_reg = self.lower_expression(index_expr);
-                    self.emit_call_with_args("aot_get_index_i64_unboxed", &[target_reg, idx_reg]);
-                    let out_reg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
-                            0,
-                        ))),
-                    });
-                    self.maybe_bitcast_index_float_result(target, index_expr, out_reg)
+                    let elem_ty = self.index_elem_type(target, index_expr);
+                    let keep_handle = !matches!(
+                        elem_ty,
+                        Some(
+                            HirType::Int
+                                | HirType::I64
+                                | HirType::I32
+                                | HirType::I16
+                                | HirType::I8
+                                | HirType::U64
+                                | HirType::U32
+                                | HirType::U16
+                                | HirType::U8
+                                | HirType::Float
+                                | HirType::F64
+                                | HirType::F32
+                                | HirType::Bool
+                                | HirType::Char
+                                | HirType::String
+                        )
+                    );
+                    if keep_handle {
+                        let index_handle = self.wrap_vreg_to_handle(index_expr, idx_reg);
+                        self.emit_call_with_args("aot_get_index", &[target_reg, index_handle]);
+                        let out_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        out_reg
+                    } else {
+                        self.emit_call_with_args(
+                            "aot_get_index_i64_unboxed",
+                            &[target_reg, idx_reg],
+                        );
+                        let out_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Physical(
+                                PhysicalRegister(0),
+                            )),
+                        });
+                        self.maybe_bitcast_index_float_result(target, index_expr, out_reg)
+                    }
                 } else {
                     let index_handle = self.lower_to_handle(index_expr);
 
@@ -16064,10 +16107,23 @@ impl<'a> FunctionLoweringContext<'a> {
                     if is_value_callee {
                         // First-class callables may be Promise resolve/reject
                         // Function handles or native closure fat pointers.
-                        // Pass raw arg words (same as emit_indirect_call);
-                        // `aot_call_indirect` disambiguates.
+                        // `aot_call_indirect` takes integer words. Float
+                        // arguments live in FP registers, so pass the boxed
+                        // handle the native closure callbacks already use;
+                        // a raw FP vreg would otherwise land in XMM and the
+                        // callee would read an unset integer register.
                         let callee_reg = self.lower_expression(callee);
-                        let mut call_args = arg_regs.clone();
+                        let mut call_args = Vec::with_capacity(arg_regs.len());
+                        for (arg, reg) in args.iter().zip(arg_regs.iter()) {
+                            let word = if self.func.vreg_class(*reg) == RegisterClass::Float
+                                || is_float_type(self.infer_expr_type(arg).as_ref())
+                            {
+                                self.wrap_vreg_to_handle(arg, *reg)
+                            } else {
+                                *reg
+                            };
+                            call_args.push(word);
+                        }
                         while call_args.len() < 3 {
                             let z = self.func.alloc_vreg();
                             self.emit(MachineInstruction::Move {

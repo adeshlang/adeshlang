@@ -1798,14 +1798,22 @@ impl RiscVBackend {
                     MachineInstruction::VectorMul { dst, src, .. } => {
                         self.vector_arith(func, inst, dst, src, 0x92002057u32, &mut code)?;
                     }
-                    MachineInstruction::VectorAnd { dst, src, .. } => {
-                        self.vector_arith(func, inst, dst, src, 0x26000057u32, &mut code)?;
-                    }
-                    MachineInstruction::VectorOr { dst, src, .. } => {
-                        self.vector_arith(func, inst, dst, src, 0x2A000057u32, &mut code)?;
-                    }
-                    MachineInstruction::VectorXor { dst, src, .. } => {
-                        self.vector_arith(func, inst, dst, src, 0x2E000057u32, &mut code)?;
+                    MachineInstruction::VectorAnd { .. }
+                    | MachineInstruction::VectorOr { .. }
+                    | MachineInstruction::VectorXor { .. }
+                    | MachineInstruction::VectorCmp { .. }
+                    | MachineInstruction::VectorShiftLeft { .. }
+                    | MachineInstruction::VectorShiftRight { .. }
+                    | MachineInstruction::VectorBroadcast { .. }
+                    | MachineInstruction::VectorShuffle { .. }
+                    | MachineInstruction::VectorBlend { .. }
+                    | MachineInstruction::VectorReduceAdd { .. }
+                    | MachineInstruction::VectorDiv { .. } => {
+                        return Err(self.unsupported(
+                            func,
+                            inst,
+                            "the RISC-V backend has no encoding for this instruction",
+                        ));
                     }
                     MachineInstruction::VectorMin { dst, src, .. } => {
                         self.vector_arith(func, inst, dst, src, 0x12000057u32, &mut code)?;

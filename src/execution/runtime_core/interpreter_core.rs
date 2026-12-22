@@ -11,7 +11,7 @@
 
 use super::builtins;
 use super::exec::Exec;
-use super::flow::{ExecFlow, Flow};
+use super::flow::{ExecFlow, Flow, UserCall};
 use super::format::{apply_format_spec, fmt};
 use super::interpreter::CONSTRUCTOR_SLOT;
 use super::ops::{
@@ -227,7 +227,8 @@ use super::interpreter::{
     create_user_fn, err, err_styled_type, err_with_span, find_method_in_class_chain,
     find_method_with_visibility, format_input_type_error, get_prop, in_unsafe_context,
     infer_numeric_type, is_copy_value, is_field_accessible, is_method_accessible, new_instance,
-    select_best_overload, set_prop, sizeof_value, value_type_name, wrap_foreign_function,
+    select_best_overload, set_prop, sizeof_value, untyped_integer, value_type_name,
+    wrap_foreign_function,
 };
 
 // Import utility functions from interpreter_impl modules
@@ -312,6 +313,13 @@ pub struct Interpreter {
     /// the interpreter emits `Flow::TailCall` instead of recursing.
     tco_current_fn: Option<String>,
     tco_args: Vec<Value>,
+    /// When set, `return f(args)` to a user function becomes a tail call even
+    /// if `f` is not the current function. The trampoline in
+    /// `call_user_function` then invokes `tail_callee` without growing the
+    /// native stack. Decorator wrappers are anonymous and call the previous
+    /// function in tail position, so they need this to stay within a 16MB stack.
+    proper_tail_calls: bool,
+    tail_callee: Option<UserFn>,
     recurrences: HashMap<usize, crate::parsing::recurrence::Plan>,
 }
 
@@ -2550,6 +2558,8 @@ impl Interpreter {
             skip_main_on_module_load: false,
             tco_current_fn: None,
             tco_args: Vec::new(),
+            proper_tail_calls: false,
+            tail_callee: None,
             recurrences: HashMap::default(),
         };
         i.install_builtins();
@@ -5263,11 +5273,12 @@ impl Interpreter {
                             return false;
                         }
                     } else {
-                        // No type annotation - use smart inference for numeric types
-                        v = infer_numeric_type(v);
+                        // Untyped integers stay 64-bit so division truncates and
+                        // bitwise width is not the value's decimal size.
+                        v = untyped_integer(v);
                     }
                 } else {
-                    v = infer_numeric_type(v);
+                    v = untyped_integer(v);
                 }
                 // Update the existing binding in place without allocating a key.
                 *self.envs[id].values.get_mut(name).expect("binding exists") = v;
@@ -6980,8 +6991,9 @@ impl Interpreter {
                         )));
                     }
                 } else {
-                    // No type annotation - use smart inference for numeric types
-                    v = infer_numeric_type(v);
+                    // Untyped integers stay 64-bit so division truncates and
+                    // bitwise width is not the value's decimal size.
+                    v = untyped_integer(v);
                 }
 
                 // Tag object values with their named type alias so `typeof` reports
@@ -7773,6 +7785,23 @@ impl Interpreter {
                                             .as_any_mut()
                                             .downcast_mut::<Interpreter>()
                                             .unwrap();
+                                        let prev_proper = interp2.proper_tail_calls;
+                                        interp2.proper_tail_calls = false;
+                                        struct RestoreProperTail {
+                                            interp: *mut Interpreter,
+                                            prev: bool,
+                                        }
+                                        impl Drop for RestoreProperTail {
+                                            fn drop(&mut self) {
+                                                unsafe {
+                                                    (*self.interp).proper_tail_calls = self.prev;
+                                                }
+                                            }
+                                        }
+                                        let _restore_proper = RestoreProperTail {
+                                            interp: interp2 as *mut Interpreter,
+                                            prev: prev_proper,
+                                        };
 
                                         // Construct call object with proceed()
                                         let target_proc = target_clone.clone();
@@ -7937,6 +7966,24 @@ impl Interpreter {
                                                     .as_any_mut()
                                                     .downcast_mut::<Interpreter>()
                                                     .unwrap();
+                                                let prev_proper = interp3.proper_tail_calls;
+                                                interp3.proper_tail_calls = false;
+                                                struct RestoreProperTail {
+                                                    interp: *mut Interpreter,
+                                                    prev: bool,
+                                                }
+                                                impl Drop for RestoreProperTail {
+                                                    fn drop(&mut self) {
+                                                        unsafe {
+                                                            (*self.interp).proper_tail_calls =
+                                                                self.prev;
+                                                        }
+                                                    }
+                                                }
+                                                let _restore_proper = RestoreProperTail {
+                                                    interp: interp3 as *mut Interpreter,
+                                                    prev: prev_proper,
+                                                };
 
                                                 // Construct call object with proceed()
                                                 let target_proc = target_clone.clone();
@@ -8927,16 +8974,34 @@ impl Interpreter {
             }
             StmtKind::Return(v) => {
                 if let Some(e) = v {
-                    // TCO: detect `return f(args)` where f is the current function
+                    // TCO: detect `return f(args)` where f is the current function.
+                    // Proper tail calls also cover `return g(args)` when the
+                    // trampoline is active, so anonymous decorator wrappers do
+                    // not keep one native frame per wrapper.
                     if let ExprKind::Call(callee, call_args, _) = &e.kind {
                         if let ExprKind::Variable(name) = &callee.kind {
-                            if self.tco_current_fn.as_ref() == Some(name) {
+                            let spread = call_args
+                                .iter()
+                                .any(|a| matches!(a.kind, ExprKind::Spread(_)));
+                            if !spread && self.tco_current_fn.as_ref() == Some(name) {
                                 let mut av = std::mem::take(&mut self.tco_args);
                                 av.reserve(call_args.len());
                                 for a in call_args {
                                     av.push(self.eval_expr(a, env, loader)?);
                                 }
                                 return Ok(Flow::TailCall(av));
+                            }
+                            if !spread && self.proper_tail_calls {
+                                if let Some(Value::UserFunction(uf)) = self.get_fast(env, name) {
+                                    if !uf.is_async {
+                                        let mut av = Vec::with_capacity(call_args.len());
+                                        for a in call_args {
+                                            av.push(self.eval_expr(a, env, loader)?);
+                                        }
+                                        self.tail_callee = Some(uf);
+                                        return Ok(Flow::TailCall(av));
+                                    }
+                                }
                             }
                         }
                     }
@@ -12789,6 +12854,11 @@ impl Interpreter {
                                         if is_mutating {
                                             self.write_back(env, loader, obj, res.clone())?;
                                         }
+                                        if name == "pop" && is_array_or_collection {
+                                            return super::interpreter_impl::builtins::popped_element(
+                                                &obj_val, &av,
+                                            );
+                                        }
                                         return Ok(res);
                                     }
                                 }
@@ -12871,6 +12941,11 @@ impl Interpreter {
                             );
                         if is_mutating {
                             self.write_back(env, loader, obj, res.clone())?;
+                        }
+                        if method_name == "pop" && is_array_or_collection {
+                            return super::interpreter_impl::builtins::popped_element(
+                                &obj_val, &av,
+                            );
                         }
                         return Ok(res);
                     }
@@ -17650,6 +17725,24 @@ impl Interpreter {
         let fun = u.clone();
         self.enqueue_microtask(move |env: &mut dyn InterpreterEnv| {
             let interp = env.as_any_mut().downcast_mut::<Interpreter>().unwrap();
+            // Async bodies settle a promise; a proper tail call would drop the result.
+            let prev_proper = interp.proper_tail_calls;
+            interp.proper_tail_calls = false;
+            struct RestoreProperTail {
+                interp: *mut Interpreter,
+                prev: bool,
+            }
+            impl Drop for RestoreProperTail {
+                fn drop(&mut self) {
+                    unsafe {
+                        (*self.interp).proper_tail_calls = self.prev;
+                    }
+                }
+            }
+            let _restore_proper = RestoreProperTail {
+                interp: interp as *mut Interpreter,
+                prev: prev_proper,
+            };
             // Build a minimal loader; async bodies typically don't import dynamically
             let mut loader = ModuleLoader::new(Path::new("."));
             // Create a function env enclosing the function's closure env so closures see outer vars
@@ -17881,6 +17974,30 @@ impl Interpreter {
     /// returns via `return self_name(args)`, the interpreter rebinds parameters and restarts
     /// the body without growing the call stack.
     pub fn call_user_function(&mut self, u: &UserFn, args: Vec<Value>) -> Result<Value, String> {
+        let mut current = u.clone();
+        let mut args = args;
+        let prev_proper = self.proper_tail_calls;
+        self.proper_tail_calls = true;
+        let result = loop {
+            match self.call_user_function_once(&current, args) {
+                Ok(UserCall::Value(value)) => break Ok(value),
+                Ok(UserCall::Tail(next, next_args)) => {
+                    current = next;
+                    args = next_args;
+                }
+                Err(err) => break Err(err),
+            }
+        };
+        self.proper_tail_calls = prev_proper;
+        self.tail_callee = None;
+        result
+    }
+
+    fn call_user_function_once(
+        &mut self,
+        u: &UserFn,
+        args: Vec<Value>,
+    ) -> Result<UserCall, String> {
         if u.is_unsafe && !in_unsafe_context() {
             return Err(format!(
                 "call to unsafe function '{}' requires unsafe block",
@@ -17893,7 +18010,7 @@ impl Interpreter {
             .get(&(std::sync::Arc::as_ptr(&u.body) as usize))
             .and_then(|plan| plan.evaluate(&args))
         {
-            return Ok(value);
+            return Ok(UserCall::Value(value));
         }
 
         // Memoize deterministic single-argument integer functions before
@@ -17922,7 +18039,7 @@ impl Interpreter {
             });
             if is_pure {
                 if let Some(cached) = self.recursion_memo.get(&(u.name.clone(), k)) {
-                    return Ok(cached.clone());
+                    return Ok(UserCall::Value(cached.clone()));
                 }
             }
             is_pure
@@ -17988,6 +18105,7 @@ impl Interpreter {
         // TCO trampoline: current_args holds the active argument set.
         // On a tail call, we rebind parameters and restart the loop.
         let mut current_args = args;
+        let mut pending_tail: Option<(UserFn, Vec<Value>)> = None;
 
         let result = 'tco: loop {
             // Clear and rebind the function environment for each TCO iteration
@@ -18171,8 +18289,15 @@ impl Interpreter {
                         break;
                     }
                     Ok(Flow::TailCall(new_args)) => {
-                        // TCO: rebind parameters and restart the function body
+                        // TCO: rebind parameters and restart the function body.
+                        // A tail call to a different function returns to the
+                        // trampoline so the native stack does not grow.
                         self.exec_defers(fn_env);
+                        if let Some(next) = self.tail_callee.take() {
+                            pending_tail = Some((next, new_args));
+                            had_flow = true;
+                            break;
+                        }
                         current_args = new_args;
                         continue 'tco;
                     }
@@ -18209,6 +18334,10 @@ impl Interpreter {
         }
         self.release_scope(fn_env);
 
+        if let Some((next, next_args)) = pending_tail {
+            return Ok(UserCall::Tail(next, next_args));
+        }
+
         if should_memoize {
             if let (Some(k), Ok(value)) = (memo_key, &result) {
                 if self.recursion_memo.len() < 100_000 {
@@ -18218,7 +18347,7 @@ impl Interpreter {
             }
         }
 
-        result
+        result.map(UserCall::Value)
     }
 
     pub fn call_user_function_with_this(
@@ -18273,7 +18402,10 @@ impl Interpreter {
             }
         };
 
-        // Enable TCO
+        // Enable TCO. Method frames only restart on a self-call; a proper
+        // tail call to another function must not rebind this method.
+        let prev_proper = self.proper_tail_calls;
+        self.proper_tail_calls = false;
         let prev_tco_fn = self.tco_current_fn.take();
         let tco_eligible = !u.name.is_empty() && u.name != "<anon>" && !u.is_async;
         if tco_eligible {
@@ -18503,6 +18635,7 @@ impl Interpreter {
         };
 
         self.tco_current_fn = prev_tco_fn;
+        self.proper_tail_calls = prev_proper;
         self.current_class_context = prev_class_context;
 
         // Retrieve possibly mutated `this` instance
@@ -19702,9 +19835,10 @@ impl ExecLegacy {
                         return Err(err(msg));
                     }
                 }
-                // No type annotation - use smart inference for numeric types
+                // Untyped integers stay 64-bit. Narrowing them to u8/u16 made
+                // `std.rotate_left` and shifts use the value's decimal width.
                 if type_ann.is_none() {
-                    val = infer_numeric_type(val);
+                    val = untyped_integer(val);
                 }
                 self.envs[self.current].insert_value(name.clone(), val);
                 self.envs[self.current]
@@ -22690,11 +22824,11 @@ impl ExecLegacy {
                             return false;
                         }
                     } else {
-                        // No type annotation - use smart inference for numeric types
-                        v = infer_numeric_type(v);
+                        // Untyped integers stay 64-bit so bitwise width stays 64-bit.
+                        v = untyped_integer(v);
                     }
                 } else {
-                    v = infer_numeric_type(v);
+                    v = untyped_integer(v);
                 }
                 self.envs[id].insert_value(name.into(), v.clone());
                 eprintln!(

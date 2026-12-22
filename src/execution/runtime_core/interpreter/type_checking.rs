@@ -1024,6 +1024,26 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
     }
 }
 
+/// Untyped integer bindings keep a 64-bit width.
+///
+/// Narrowing them to u8/u16 made `/` truncate and made shifts and `std` bit
+/// intrinsics use the value's decimal width. `i64` keeps integer division and
+/// a 64-bit bitwise width. Floats stay `Number`.
+pub(in crate::execution::runtime_core) fn untyped_integer(v: Value) -> Value {
+    match v {
+        Value::Number(n)
+            if n.is_finite()
+                && n.fract() == 0.0
+                && n >= i64::MIN as f64
+                && n <= i64::MAX as f64
+                && (n as i64) as f64 == n =>
+        {
+            Value::I64(n as i64)
+        }
+        other => other,
+    }
+}
+
 /// Smart type inference: automatically infer the smallest appropriate fixed-width type
 /// based on the value (positive/negative, integer/float, and range).
 ///

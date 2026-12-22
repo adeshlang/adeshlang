@@ -29,7 +29,7 @@ pub mod sets;
 pub mod strings;
 pub mod testing;
 
-pub use arrays::call_simple_array_method;
+pub use arrays::{call_simple_array_method, popped_element};
 pub use dates::call_date_method;
 pub use numbers::{call_math_method, get_math_constant};
 pub use objects::call_object_method;

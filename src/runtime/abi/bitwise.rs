@@ -58,7 +58,11 @@ impl Integer {
             Value::I64(n) => (*n as u128, 64, true, false),
             Value::I128(n) => (*n as u128, 128, true, false),
             Value::Number(n)
-                if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 =>
+                if n.is_finite()
+                    && n.fract() == 0.0
+                    && *n >= i64::MIN as f64
+                    && *n <= i64::MAX as f64
+                    && (*n as i64) as f64 == *n =>
             {
                 (*n as i64 as u128, 64, true, true)
             }
@@ -79,7 +83,10 @@ impl Integer {
     fn value(self, bits: u128) -> Value {
         if self.dynamic {
             let n = bits as i64;
-            return if (n as f64) as i128 == n as i128 {
+            // Numbers above 2^53 are not all exact, and the reader rejects an
+            // inexact float. Keep those results as i64 so a second intrinsic
+            // still sees the full 64-bit pattern.
+            return if n.unsigned_abs() <= 9_007_199_254_740_991 && (n as f64) as i64 == n {
                 Value::Number(n as f64)
             } else {
                 Value::I64(n)
