@@ -20,7 +20,11 @@ pub struct AdiPaths {
     pub cache_dir: PathBuf,
     pub memory_db: PathBuf,
     pub rag_db: PathBuf,
+    pub index_db: PathBuf,
     pub audit_log: PathBuf,
+    pub runtime_log: PathBuf,
+    pub health_file: PathBuf,
+    pub checkpoints_dir: PathBuf,
 }
 
 impl AdiPaths {
@@ -50,7 +54,11 @@ impl AdiPaths {
             cache_dir: home.join("cache"),
             memory_db: memory_dir.join("memory.sqlite"),
             rag_db: indexes_dir.join("rag.sqlite"),
+            index_db: indexes_dir.join("code.sqlite"),
             audit_log: audit_dir.join("audit.jsonl"),
+            runtime_log: audit_dir.join("runtime.jsonl"),
+            health_file: home.join("health.json"),
+            checkpoints_dir: home.join("checkpoints"),
             home,
             config_dir,
             indexes_dir,
@@ -73,6 +81,7 @@ impl AdiPaths {
             &self.approvals_dir,
             &self.audit_dir,
             &self.cache_dir,
+            &self.checkpoints_dir,
         ] {
             std::fs::create_dir_all(dir)?;
         }

@@ -167,6 +167,34 @@ impl FsSandbox {
         ))
     }
 
+    pub fn search_files(&self, pattern: &str) -> Result<Vec<String>> {
+        self.authorize("search_files")?;
+        let needle = pattern.to_ascii_lowercase();
+        let mut hits = Vec::new();
+        for entry in walkdir::WalkDir::new(&self.root)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if is_sensitive(path) || !self.confined_file(path) {
+                continue;
+            }
+            if let Ok(rel) = path.strip_prefix(&self.root) {
+                let name = rel.display().to_string();
+                if needle.is_empty() || name.to_ascii_lowercase().contains(&needle) {
+                    hits.push(name);
+                }
+            }
+            if hits.len() >= 100 {
+                break;
+            }
+        }
+        Ok(hits)
+    }
+
     pub fn search_content(&self, needle: &str) -> Result<Vec<String>> {
         self.authorize("search_content")?;
         let mut hits = Vec::new();
@@ -178,7 +206,7 @@ impl FsSandbox {
                 continue;
             }
             let path = entry.path();
-            if is_sensitive(path) {
+            if is_sensitive(path) || !self.confined_file(path) {
                 continue;
             }
             if let Ok(text) = fs::read_to_string(path)
@@ -192,6 +220,13 @@ impl FsSandbox {
             }
         }
         Ok(hits)
+    }
+
+    fn confined_file(&self, path: &Path) -> bool {
+        let Ok(canonical) = path.canonicalize() else {
+            return false;
+        };
+        canonical.starts_with(&self.root)
     }
 }
 

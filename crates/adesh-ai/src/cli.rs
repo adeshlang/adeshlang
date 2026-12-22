@@ -1,23 +1,30 @@
 //! `adesh ai` command dispatcher.
 
 use crate::CompilerHost;
+use crate::agent_loop;
 use crate::agents::{
     all_agents, find_agent_with_custom, load_custom_agent_file, save_custom_agent,
 };
 use crate::audit;
+use crate::bench;
+use crate::codeindex::CodeIndex;
 use crate::config::{ModelConfig, ProviderConfig};
+use crate::context::{self, ContextBudget};
 use crate::credentials::{delete_api_key, store_api_key};
 use crate::error::{AiError, Result};
 use crate::fs_sandbox::FsSandbox;
+use crate::intel;
 use crate::knowledge;
 use crate::paths::AdiPaths;
 use crate::permissions::{PermissionLevel, PermissionProfile};
 use crate::rag::RagIndex;
+use crate::reliability;
 use crate::runtime::AdiRuntime;
 use crate::security;
 use crate::sessions;
 use crate::store::MemoryStore;
-use crate::types::{AiMode, ProviderKind};
+use crate::types::{AiMode, ChatMessage, ProviderKind};
+use crate::workflow;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -97,6 +104,10 @@ async fn dispatch(args: &[String], compiler: Arc<dyn CompilerHost>) -> Result<()
         "agent" => cmd_agent(&runtime, rest, model.as_deref()).await,
         "project" => cmd_project(&runtime, rest),
         "stats" | "usage" | "cost" => cmd_stats(&runtime, cmd),
+        "index" => cmd_index(&runtime, rest),
+        "intel" => cmd_intel(&runtime, rest),
+        "context" => cmd_context(&runtime, rest),
+        "bench" => cmd_bench(&runtime, json),
         other => Err(AiError::msg(format!(
             "unknown ADI command `{other}`. Run `adesh ai --help`."
         ))),
@@ -181,6 +192,7 @@ fn cmd_setup(runtime: &mut AdiRuntime, rest: &[String]) -> Result<()> {
             latency_hint_ms: None,
             coding: matches!(parsed, ProviderKind::Ollama | ProviderKind::Openai),
             reasoning: matches!(parsed, ProviderKind::Anthropic | ProviderKind::Openai),
+            ..ModelConfig::default()
         },
     );
     if runtime.config.defaults.general.is_none() {
@@ -236,8 +248,46 @@ async fn cmd_providers(runtime: &mut AdiRuntime, rest: &[String]) -> Result<()> 
                 .or_else(|| runtime.config.current_provider.clone())
                 .ok_or_else(|| AiError::msg("no provider selected"))?;
             let provider = runtime.registry.get(&id)?;
-            let result = provider.test_connection().await?;
-            println!("{id}: {result}");
+            let started = std::time::Instant::now();
+            match provider.test_connection().await {
+                Ok(result) => {
+                    reliability::store_health(
+                        &runtime.paths,
+                        reliability::health_now(
+                            &id,
+                            true,
+                            started.elapsed().as_millis() as u64,
+                            &result,
+                        ),
+                    )?;
+                    println!("{id}: {result}");
+                    Ok(())
+                }
+                Err(err) => {
+                    let _ = reliability::store_health(
+                        &runtime.paths,
+                        reliability::health_now(
+                            &id,
+                            false,
+                            started.elapsed().as_millis() as u64,
+                            &err.to_string(),
+                        ),
+                    );
+                    Err(err)
+                }
+            }
+        }
+        Some("health") => {
+            let health = reliability::load_health(&runtime.paths)?;
+            if health.is_empty() {
+                println!("no provider health records yet");
+            }
+            for (id, record) in health {
+                println!(
+                    "{id}\tok={}\tlatency_ms={}\t{}",
+                    record.ok, record.latency_ms, record.detail
+                );
+            }
             Ok(())
         }
         Some("config") => {
@@ -290,6 +340,7 @@ async fn cmd_models(runtime: &mut AdiRuntime, rest: &[String]) -> Result<()> {
                     latency_hint_ms: None,
                     coding: false,
                     reasoning: false,
+                    ..ModelConfig::default()
                 },
             );
             runtime.config.save(&runtime.paths)?;
@@ -746,6 +797,7 @@ async fn cmd_workflow(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             println!("fix-compilation-errors");
             println!("create-project");
             println!("security-review");
+            println!("engineer");
             Ok(())
         }
         "inspect" => {
@@ -765,6 +817,11 @@ async fn cmd_workflow(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
                 "security-review" => {
                     println!(
                         "security-review: deterministic source scan plus compiler diagnostics"
+                    );
+                }
+                "engineer" => {
+                    println!(
+                        "engineer: PLAN -> INSPECT -> IMPLEMENT (read-only tools) -> COMPILE -> TEST gate -> REVIEW -> REPORT; --yes required"
                     );
                 }
                 other => return Err(AiError::msg(format!("unknown workflow `{other}`"))),
@@ -826,7 +883,7 @@ fn load_last_workflow(workflows_dir: &std::path::Path) -> Result<LastWorkflow> {
 async fn run_workflow(runtime: &AdiRuntime, name: &str, args: &[String]) -> Result<()> {
     if !matches!(
         name,
-        "security-review" | "create-project" | "fix-compilation-errors"
+        "security-review" | "create-project" | "fix-compilation-errors" | "engineer"
     ) {
         return Err(AiError::msg(format!("unknown workflow `{name}`")));
     }
@@ -839,6 +896,28 @@ async fn run_workflow(runtime: &AdiRuntime, name: &str, args: &[String]) -> Resu
                 AiError::msg("usage: adesh ai workflow run fix-compilation-errors <file>")
             })?;
             cmd_fix(runtime, std::slice::from_ref(path), false).await
+        }
+        "engineer" => {
+            let task = args
+                .iter()
+                .filter(|a| *a != "--yes" && *a != "--apply")
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if task.trim().is_empty() {
+                return Err(AiError::msg(
+                    "usage: adesh ai workflow run engineer <task> [--yes]",
+                ));
+            }
+            let assume_yes = args.iter().any(|a| a == "--yes");
+            let report = workflow::run_engineering_workflow(runtime, &task, assume_yes).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report.status == "approval-required" {
+                return Err(AiError::ApprovalRequired(
+                    "engineering workflow requires --yes after you review the plan".into(),
+                ));
+            }
+            Ok(())
         }
         other => Err(AiError::msg(format!("unknown workflow `{other}`"))),
     }
@@ -913,11 +992,220 @@ async fn cmd_agent(runtime: &AdiRuntime, rest: &[String], model: Option<&str>) -
             let id = rest
                 .get(1)
                 .ok_or_else(|| AiError::msg("missing agent id"))?;
-            let task = rest[2..].join(" ");
+            let task = rest[2..]
+                .iter()
+                .filter(|a| *a != "--yes" && *a != "--json")
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
             cmd_complete(runtime, &task, model, Some(id), true).await
+        }
+        "exec" => {
+            let id = rest.get(1).ok_or_else(|| {
+                AiError::msg(
+                    "usage: adesh ai agent exec <id> <task> [--yes] [--resume <checkpoint>]",
+                )
+            })?;
+            let resume = flag_value(rest, "--resume");
+            let task = rest[2..]
+                .iter()
+                .filter(|a| {
+                    *a != "--yes"
+                        && *a != "--json"
+                        && *a != "--resume"
+                        && resume.as_deref() != Some(a.as_str())
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let assume_yes = rest.iter().any(|a| a == "--yes");
+            let checkpoint =
+                agent_loop::run_agent(runtime, id, &task, assume_yes, resume.as_deref()).await?;
+            println!("{}", checkpoint.report);
+            eprintln!(
+                "checkpoint={} status={} steps={}",
+                checkpoint.id, checkpoint.status, checkpoint.step
+            );
+            Ok(())
+        }
+        "checkpoints" => {
+            for entry in std::fs::read_dir(&runtime.paths.checkpoints_dir)? {
+                let entry = entry?;
+                if entry.path().extension().and_then(|e| e.to_str()) == Some("json") {
+                    println!("{}", entry.path().display());
+                }
+            }
+            Ok(())
+        }
+        "cancel" => {
+            let id = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai agent cancel <checkpoint-id>"))?;
+            let checkpoint = agent_loop::cancel_checkpoint(&runtime.paths, id)?;
+            println!("cancelled {}", checkpoint.id);
+            Ok(())
         }
         other => Err(AiError::msg(format!("unknown agent subcommand `{other}`"))),
     }
+}
+
+fn cmd_index(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
+    let index = CodeIndex::open(&runtime.paths)?;
+    match rest.first().map(|s| s.as_str()).unwrap_or("status") {
+        "index" | "update" => {
+            let n = index.index_tree(&runtime.project_root)?;
+            println!("indexed {n} changed file(s)");
+            Ok(())
+        }
+        "search" => {
+            let query = rest[1..].join(" ");
+            for hit in index.search(&query, 20)? {
+                println!("{} {} {}:{}", hit.kind, hit.name, hit.path, hit.line);
+            }
+            Ok(())
+        }
+        "deps" => {
+            let path = rest.get(1).map(|s| s.as_str()).unwrap_or("");
+            for (file, target) in index.deps(path)? {
+                println!("{file} -> {target}");
+            }
+            Ok(())
+        }
+        "calls" => {
+            let name = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai index calls <name>"))?;
+            for (path, caller, callee, line) in index.calls(name)? {
+                println!("{path}:{line} {caller} -> {callee}");
+            }
+            Ok(())
+        }
+        "status" => {
+            let (files, symbols, refs) = index.stats()?;
+            println!("index files={files} symbols={symbols} refs={refs}");
+            Ok(())
+        }
+        other => Err(AiError::msg(format!("unknown index subcommand `{other}`"))),
+    }
+}
+
+fn sandbox_source(runtime: &AdiRuntime, path: &str) -> Result<(String, String)> {
+    let perms = PermissionProfile::load(&AdiPaths::project_permissions(&runtime.project_root))?;
+    let sandbox = FsSandbox::new(runtime.project_root.clone(), perms, false, false)?;
+    let source = sandbox.read_file(path)?;
+    Ok((path.to_string(), source))
+}
+
+fn cmd_intel(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
+    match rest.first().map(|s| s.as_str()).unwrap_or("backends") {
+        "explain" => {
+            let path = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai intel explain <file>"))?;
+            let (display, source) = sandbox_source(runtime, path)?;
+            let report = runtime.compiler.diagnose_source(Some(&display), &source);
+            print!("{}", intel::explain_report(&report, &source));
+            Ok(())
+        }
+        "ownership" => {
+            let path = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai intel ownership <file>"))?;
+            let (display, source) = sandbox_source(runtime, path)?;
+            let report = runtime.compiler.diagnose_source(Some(&display), &source);
+            print!("{}", intel::explain_report(&report, &source));
+            print!("{}", intel::explain_ownership_from_report(&report));
+            Ok(())
+        }
+        "ir" => {
+            let path = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai intel ir <file> ast|hir|mir"))?;
+            let stage = rest.get(2).map(|s| s.as_str()).unwrap_or("ast");
+            let (display, source) = sandbox_source(runtime, path)?;
+            let rendered = match stage {
+                "ast" => runtime.compiler.inspect_ast(Some(&display), &source),
+                "hir" => runtime.compiler.inspect_hir(Some(&display), &source),
+                "mir" => runtime.compiler.inspect_mir(Some(&display), &source),
+                other => {
+                    return Err(AiError::msg(format!(
+                        "unknown IR stage `{other}`; use ast, hir, or mir"
+                    )));
+                }
+            }
+            .map_err(AiError::msg)?;
+            println!("IR stage `{stage}` from the current compiler:\n{rendered}");
+            Ok(())
+        }
+        "backends" => {
+            print!("{}", intel::backend_notes(&runtime.project_root));
+            Ok(())
+        }
+        "memory" => {
+            let path = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai intel memory <file>"))?;
+            let (display, source) = sandbox_source(runtime, path)?;
+            for finding in intel::scan_memory_patterns(&source) {
+                println!("{finding}");
+            }
+            let report = runtime.compiler.diagnose_source(Some(&display), &source);
+            print!("{}", intel::explain_report(&report, &source));
+            Ok(())
+        }
+        other => Err(AiError::msg(format!("unknown intel subcommand `{other}`"))),
+    }
+}
+
+fn cmd_context(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
+    let prompt = rest
+        .iter()
+        .filter(|a| *a != "--json")
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if prompt.trim().is_empty() {
+        return Err(AiError::msg("usage: adesh ai context <prompt>"));
+    }
+    let budget = ContextBudget::from_chars(runtime.config.budgets.context_chars);
+    let history: Vec<ChatMessage> = Vec::new();
+    let packet = context::assemble(
+        &["ADI context preview".into()],
+        &[],
+        &history,
+        &prompt,
+        &budget,
+    );
+    println!(
+        "system_chars={} history={} summary={} tokens~{}",
+        packet.system.chars().count(),
+        packet.history.len(),
+        packet.summary.is_some(),
+        ContextBudget::estimate_tokens(&packet.system) + ContextBudget::estimate_tokens(&prompt)
+    );
+    Ok(())
+}
+
+fn cmd_bench(runtime: &AdiRuntime, json: bool) -> Result<()> {
+    let results = bench::run(&runtime.paths, &runtime.project_root)?;
+    if json {
+        let payload: Vec<_> = results
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "name": r.name,
+                    "millis": r.millis,
+                    "detail": r.detail,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+    for result in results {
+        println!("{} {}ms {}", result.name, result.millis, result.detail);
+    }
+    Ok(())
 }
 
 fn cmd_project(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
@@ -942,9 +1230,20 @@ fn cmd_stats(runtime: &AdiRuntime, cmd: &str) -> Result<()> {
     let (memory, usage) = store.stats()?;
     println!("command={cmd} memory_records={memory} usage_events={usage}");
     if cmd == "cost" {
-        println!(
-            "cost estimates are shown only when a provider reports usage and pricing is configured; none is configured."
-        );
+        let priced = runtime
+            .config
+            .models
+            .values()
+            .any(|m| m.input_price_per_mtok.is_some());
+        if priced {
+            println!(
+                "cost estimates use configured input_price_per_mtok / output_price_per_mtok when providers report token usage"
+            );
+        } else {
+            println!(
+                "cost estimates are shown only when a provider reports usage and pricing is configured; none is configured."
+            );
+        }
     }
     Ok(())
 }

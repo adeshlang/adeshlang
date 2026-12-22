@@ -54,6 +54,7 @@ fn sample_config() -> AiConfig {
             latency_hint_ms: Some(200),
             coding: true,
             reasoning: false,
+            ..ModelConfig::default()
         },
     );
     config.models.insert(
@@ -65,6 +66,7 @@ fn sample_config() -> AiConfig {
             latency_hint_ms: Some(800),
             coding: true,
             reasoning: true,
+            ..ModelConfig::default()
         },
     );
     config.defaults.coding = Some("local_coder".into());

@@ -61,6 +61,12 @@ pub fn reject_unsafe_tool_name(name: &str) -> Result<()> {
         "inspect_ast",
         "inspect_hir",
         "inspect_mir",
+        "search_symbols",
+        "symbol_info",
+        "module_deps",
+        "call_graph",
+        "delegate",
+        "checkpoint",
     ];
     if ALLOWED.contains(&name) {
         Ok(())

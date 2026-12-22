@@ -97,7 +97,7 @@ impl ProviderConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelConfig {
     pub provider: String,
     pub model: String,
@@ -109,6 +109,10 @@ pub struct ModelConfig {
     pub coding: bool,
     #[serde(default)]
     pub reasoning: bool,
+    #[serde(default)]
+    pub input_price_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub output_price_per_mtok: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -151,6 +155,12 @@ pub struct BudgetConfig {
     pub context_chars: usize,
     #[serde(default)]
     pub max_cost_usd: Option<f64>,
+    #[serde(default = "default_rpm")]
+    pub requests_per_minute: u32,
+}
+
+fn default_rpm() -> u32 {
+    60
 }
 
 fn default_iterations() -> u32 {
@@ -168,6 +178,7 @@ impl Default for BudgetConfig {
             timeout_ms: default_timeout(),
             context_chars: default_context(),
             max_cost_usd: None,
+            requests_per_minute: default_rpm(),
         }
     }
 }

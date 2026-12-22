@@ -30,13 +30,30 @@ impl Session {
 }
 
 pub fn save(paths: &AdiPaths, session: &Session) -> Result<()> {
+    safe_id(&session.id)?;
     paths.ensure()?;
     let path = paths.sessions_dir.join(format!("{}.json", session.id));
     std::fs::write(path, serde_json::to_vec_pretty(session)?)?;
     Ok(())
 }
 
+pub fn safe_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.contains('\0')
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(AiError::msg(format!("invalid id `{id}`")));
+    }
+    Ok(())
+}
+
 pub fn load(paths: &AdiPaths, id: &str) -> Result<Session> {
+    safe_id(id)?;
     let path = paths.sessions_dir.join(format!("{id}.json"));
     if !path.exists() {
         return Err(AiError::msg(format!("session `{id}` was not found")));
@@ -60,6 +77,7 @@ pub fn list(paths: &AdiPaths) -> Result<Vec<Session>> {
 }
 
 pub fn delete(paths: &AdiPaths, id: &str) -> Result<()> {
+    safe_id(id)?;
     let path = paths.sessions_dir.join(format!("{id}.json"));
     if path.exists() {
         std::fs::remove_file(path)?;

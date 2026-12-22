@@ -2,21 +2,28 @@
 
 use crate::agents::{agent_system_prompt, find_agent_with_custom};
 use crate::audit;
+use crate::codeindex::CodeIndex;
 use crate::compiler::CompilerHost;
 use crate::config::AiConfig;
+use crate::context::{self, ContextBudget};
 use crate::error::{AiError, Result};
+use crate::fs_sandbox::FsSandbox;
 use crate::guardrails::{check_model_output, check_user_input, wrap_untrusted};
 use crate::knowledge;
+use crate::logging;
 use crate::patches::{FilePatch, PatchSet, extract_code_block};
 use crate::paths::{AdiPaths, discover_project_root};
+use crate::permissions::PermissionProfile;
 use crate::providers::ProviderRegistry;
 use crate::rag::RagIndex;
+use crate::reliability::{self, RateLimiter};
 use crate::routing::{classify_task, enforce_chain, route};
 use crate::sessions::{self, Session};
 use crate::store::MemoryStore;
+use crate::tools::tool_specs;
 use crate::types::{ChatMessage, ChatRequest, ChatResponse, Role, StreamChunk, TaskKind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub struct AdiRuntime {
@@ -25,26 +32,37 @@ pub struct AdiRuntime {
     pub config: AiConfig,
     pub registry: ProviderRegistry,
     pub compiler: Arc<dyn CompilerHost>,
+    rate_limiter: Mutex<RateLimiter>,
 }
 
 impl AdiRuntime {
     pub fn open(compiler: Arc<dyn CompilerHost>) -> Result<Self> {
         let paths = AdiPaths::discover()?;
-        paths.ensure()?;
         let cwd = std::env::current_dir()?;
         let project_root = discover_project_root(&cwd);
+        Self::open_at(compiler, paths, project_root)
+    }
+
+    pub fn open_at(
+        compiler: Arc<dyn CompilerHost>,
+        paths: AdiPaths,
+        project_root: PathBuf,
+    ) -> Result<Self> {
+        paths.ensure()?;
         let config = AiConfig::load(&paths, Some(&project_root))?;
         let registry = if config.providers.is_empty() {
             ProviderRegistry::new()
         } else {
             ProviderRegistry::from_config(&paths, &config)?
         };
+        let rate_limiter = Mutex::new(RateLimiter::from_config(&config));
         Ok(Self {
             paths,
             project_root,
             config,
             registry,
             compiler,
+            rate_limiter,
         })
     }
 
@@ -55,6 +73,7 @@ impl AdiRuntime {
         } else {
             ProviderRegistry::from_config(&self.paths, &self.config)?
         };
+        self.rate_limiter = Mutex::new(RateLimiter::from_config(&self.config));
         Ok(())
     }
 
@@ -76,8 +95,23 @@ impl AdiRuntime {
         model: Option<&str>,
         agent_id: Option<&str>,
         stream: bool,
+        on_chunk: Option<&mut (dyn FnMut(&str) + Send)>,
+        history: &[ChatMessage],
+    ) -> Result<ChatResponse> {
+        self.complete_with_tools(prompt, model, agent_id, stream, on_chunk, history, &[])
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_with_tools(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        agent_id: Option<&str>,
+        stream: bool,
         mut on_chunk: Option<&mut (dyn FnMut(&str) + Send)>,
         history: &[ChatMessage],
+        tools: &[String],
     ) -> Result<ChatResponse> {
         if self.config.mode == crate::types::AiMode::Offline {
             return Err(AiError::Offline);
@@ -88,7 +122,7 @@ impl AdiRuntime {
         enforce_chain(&self.config, &chain)?;
 
         let knowledge = knowledge::load_instructions(&self.project_root, &self.project_root, None)?;
-        let mut system = knowledge;
+        let mut system_parts = vec![knowledge];
         if let Some(agent_id) = agent_id
             && let Some(agent) = find_agent_with_custom(&self.paths.agents_dir, agent_id)
         {
@@ -110,19 +144,39 @@ impl AdiRuntime {
                 extra.push_str("\n\n");
                 extra.push_str(&wrap_untrusted("custom-agent-instructions", instructions));
             }
-            system = agent_system_prompt(&agent, &extra);
+            system_parts = vec![agent_system_prompt(&agent, &extra)];
         }
 
+        let mut retrieval = Vec::new();
         let rag = RagIndex::open(&self.paths)?;
-        let hits = rag.search(&cleaned, 4).unwrap_or_default();
-        if !hits.is_empty() {
-            system.push_str("\n\nRetrieved context:\n");
-            for hit in hits {
-                system.push_str(&format!(
-                    "- {} ({:.2}): {}\n",
-                    hit.source, hit.score, hit.snippet
+        for hit in rag.search(&cleaned, 4).unwrap_or_default() {
+            retrieval.push(format!(
+                "{} ({:.2}): {}",
+                hit.source, hit.score, hit.snippet
+            ));
+        }
+        if let Ok(index) = CodeIndex::open(&self.paths) {
+            for hit in index.search(&cleaned, 4).unwrap_or_default() {
+                retrieval.push(format!(
+                    "symbol {} {} {}:{}",
+                    hit.kind, hit.name, hit.path, hit.line
                 ));
             }
+        }
+        for prior in context::relevant_prior_sessions(&self.paths, &cleaned, 2).unwrap_or_default()
+        {
+            retrieval.push(prior);
+        }
+        let budget = ContextBudget::from_chars(self.config.budgets.context_chars);
+        let packet = context::assemble(&system_parts, &retrieval, history, &cleaned, &budget);
+
+        let delay = self
+            .rate_limiter
+            .lock()
+            .map(|mut limiter| limiter.reserve())
+            .unwrap_or_default();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
 
         let mut last_err = AiError::NoModel;
@@ -138,11 +192,21 @@ impl AdiRuntime {
                 last_err = AiError::LocalOnly(candidate.provider.clone());
                 continue;
             }
-            let request = ChatRequest::new(
+            let mut request = ChatRequest::new(
                 candidate.model.clone(),
-                conversation_messages(system.clone(), history, cleaned.clone()),
+                conversation_messages(packet.system.clone(), &packet.history, cleaned.clone()),
             );
+            if !tools.is_empty() {
+                request.tools = tool_specs(tools);
+            }
+            request.timeout_ms = Some(self.config.budgets.timeout_ms);
             let started = Instant::now();
+            let retries = self
+                .config
+                .providers
+                .get(&candidate.provider)
+                .map(|p| p.max_retries)
+                .unwrap_or(1);
             let result = if stream {
                 let mut printer = |chunk: StreamChunk| {
                     if let Some(cb) = on_chunk.as_mut()
@@ -151,9 +215,14 @@ impl AdiRuntime {
                         cb(&chunk.delta);
                     }
                 };
-                provider.stream(request, &mut printer).await
+                provider.stream(request.clone(), &mut printer).await
             } else {
-                provider.chat(request).await
+                reliability::retry(retries, || {
+                    let request = request.clone();
+                    let provider = provider.clone();
+                    async move { provider.chat(request).await }
+                })
+                .await
             };
             match result {
                 Ok(mut response) => {
@@ -168,14 +237,39 @@ impl AdiRuntime {
                         response.usage.completion_tokens,
                         true,
                     )?;
+                    if let Some(model_cfg) = self.config.models.get(&candidate.alias)
+                        && let Some(cost) = reliability::estimate_cost(
+                            model_cfg,
+                            response.usage.prompt_tokens,
+                            response.usage.completion_tokens,
+                        )
+                        && let Some(limit) = self.config.budgets.max_cost_usd
+                        && cost > limit
+                    {
+                        return Err(AiError::msg(format!(
+                            "estimated cost {cost:.6} exceeds configured max_cost_usd {limit}"
+                        )));
+                    }
                     audit::record(
                         &self.paths,
                         "chat",
                         &format!("{} / {}", response.provider, response.model),
                     )?;
+                    let _ = logging::log(
+                        &self.paths,
+                        "info",
+                        "provider.ok",
+                        &format!("{} / {}", response.provider, response.model),
+                    );
                     return Ok(response);
                 }
                 Err(err) => {
+                    let _ = logging::log(
+                        &self.paths,
+                        "warn",
+                        "provider.fail",
+                        &format!("{}: {err}", candidate.provider),
+                    );
                     last_err = err;
                 }
             }
@@ -184,24 +278,24 @@ impl AdiRuntime {
     }
 
     pub fn diagnose_file(&self, path: &Path) -> Result<crate::types::CompilerReport> {
-        let source = std::fs::read_to_string(path)?;
-        Ok(self
-            .compiler
-            .diagnose_source(Some(&path.display().to_string()), &source))
+        let sandbox = self.sandbox(false)?;
+        let display = path.display().to_string();
+        let source = sandbox.read_file(&display)?;
+        Ok(self.compiler.diagnose_source(Some(&display), &source))
     }
 
     pub async fn fix_file(&self, path: &Path, apply: bool, assume_yes: bool) -> Result<String> {
-        let original = std::fs::read_to_string(path)?;
-        let report = self
-            .compiler
-            .diagnose_source(Some(&path.display().to_string()), &original);
+        let sandbox = self.sandbox(assume_yes)?;
+        let display = path.display().to_string();
+        let original = sandbox.read_file(&display)?;
+        let report = self.compiler.diagnose_source(Some(&display), &original);
         if report.ok {
             return Ok("compiler reported no diagnostics; nothing to fix".into());
         }
         let prompt = format!(
             "The Adesh compiler reported these diagnostics for `{}`:\n{}\n\nSource:\n```\n{}\n```\n\
              Return a complete corrected Adesh source file in a fenced code block. Do not claim success; the compiler will re-check.",
-            path.display(),
+            display,
             serde_json::to_string_pretty(&report)?,
             original
         );
@@ -212,15 +306,13 @@ impl AdiRuntime {
         let patch = PatchSet {
             id: uuid::Uuid::new_v4().to_string(),
             files: vec![FilePatch {
-                path: path.display().to_string(),
+                path: display.clone(),
                 original: original.clone(),
                 updated: updated.clone(),
             }],
         };
         let mut out = patch.preview();
-        let recheck = self
-            .compiler
-            .diagnose_source(Some(&path.display().to_string()), &updated);
+        let recheck = self.compiler.diagnose_source(Some(&display), &updated);
         out.push_str(&format!(
             "\nProposed correction compiler result: {}\n",
             recheck.summary
@@ -231,7 +323,7 @@ impl AdiRuntime {
                     "applying a patch requires --yes".into(),
                 ));
             }
-            std::fs::write(path, &updated)?;
+            sandbox.write_file(&display, &updated)?;
             let verified = self.diagnose_file(path)?;
             out.push_str(&format!(
                 "\nAfter apply: {}\n",
@@ -249,6 +341,11 @@ impl AdiRuntime {
         let session = Session::new(agent, model);
         sessions::save(&self.paths, &session)?;
         Ok(session)
+    }
+
+    fn sandbox(&self, assume_yes: bool) -> Result<FsSandbox> {
+        let perms = PermissionProfile::load(&AdiPaths::project_permissions(&self.project_root))?;
+        FsSandbox::new(self.project_root.clone(), perms, false, assume_yes)
     }
 }
 

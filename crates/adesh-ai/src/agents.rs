@@ -23,13 +23,20 @@ pub fn builtin_agents() -> Vec<AgentSpec> {
             "architect",
             "Adesh Architect Agent",
             "Language architecture, compiler organization, and project structure.",
-            &["read_file", "list_directory", "search_content"],
+            &[
+                "read_file",
+                "list_directory",
+                "search_content",
+                "search_symbols",
+                "module_deps",
+                "call_graph",
+            ],
         ),
         agent(
             "syntax",
             "Adesh Syntax Agent",
             "Syntax, types, functions, classes, objects, modules, and stdlib APIs.",
-            &["read_file", "diagnose", "inspect_ast"],
+            &["read_file", "diagnose", "inspect_ast", "search_symbols"],
         ),
         agent(
             "compiler",
@@ -47,7 +54,14 @@ pub fn builtin_agents() -> Vec<AgentSpec> {
             "debugger",
             "Debug Agent",
             "Compilation failures, runtime errors, and incorrect program behavior.",
-            &["read_file", "diagnose", "compile"],
+            &[
+                "read_file",
+                "diagnose",
+                "compile",
+                "inspect_ast",
+                "inspect_hir",
+                "search_symbols",
+            ],
         ),
         agent(
             "memory-safety",
@@ -71,27 +85,70 @@ pub fn builtin_agents() -> Vec<AgentSpec> {
             "testing",
             "Testing Agent",
             "Test generation and validation of expected behavior.",
-            &["read_file", "diagnose", "compile"],
+            &["read_file", "diagnose", "compile", "search_symbols"],
         ),
         agent(
             "security",
             "Security Agent",
             "Source review, filesystem interactions, and unsafe execution patterns.",
-            &["read_file", "search_content", "diagnose"],
+            &["read_file", "search_content", "diagnose", "search_files"],
         ),
         agent(
             "documentation",
             "Documentation Agent",
             "Accurate documentation grounded in verified Adesh information.",
-            &["read_file", "search_content"],
+            &["read_file", "search_content", "search_symbols"],
         ),
         agent(
             "project",
             "Project Agent",
             "Project structure, architecture, and development conventions.",
-            &["list_directory", "read_file", "search_content"],
+            &[
+                "list_directory",
+                "read_file",
+                "search_content",
+                "search_symbols",
+            ],
+        ),
+        agent(
+            "research",
+            "Research Agent",
+            "Repository search, knowledge retrieval, and source-grounded investigation.",
+            &[
+                "read_file",
+                "list_directory",
+                "search_content",
+                "search_files",
+                "search_symbols",
+                "symbol_info",
+                "module_deps",
+            ],
+        ),
+        agent(
+            "coding",
+            "Coding Agent",
+            "AdeshLang implementation planning grounded in compiler diagnostics.",
+            &[
+                "read_file",
+                "search_content",
+                "search_symbols",
+                "diagnose",
+                "inspect_ast",
+                "compile",
+                "delegate",
+            ],
         ),
     ]
+}
+
+pub fn canonical_agent_id(id: &str) -> &str {
+    match id {
+        "debugging" | "debug" => "debugger",
+        "architecture" => "architect",
+        "docs" => "documentation",
+        "tester" => "testing",
+        other => other,
+    }
 }
 
 fn agent(id: &str, name: &str, responsibility: &str, tools: &[&str]) -> AgentSpec {
@@ -106,6 +163,7 @@ fn agent(id: &str, name: &str, responsibility: &str, tools: &[&str]) -> AgentSpe
 }
 
 pub fn find_agent(id: &str) -> Option<AgentSpec> {
+    let id = canonical_agent_id(id);
     builtin_agents()
         .into_iter()
         .find(|a| a.id == id || a.name.eq_ignore_ascii_case(id))

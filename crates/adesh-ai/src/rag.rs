@@ -72,7 +72,7 @@ impl RagIndex {
             }
             let p = entry.path();
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "md" | "adesh" | "txt" | "toml") {
+            if !matches!(ext, "md" | "adesh" | "txt" | "toml" | "rs") {
                 continue;
             }
             if let Ok(text) = std::fs::read_to_string(p) {

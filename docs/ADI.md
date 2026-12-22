@@ -20,15 +20,31 @@ Installers and portable archives bundle:
 | `<ADESH_HOME>/.agents/` | Official ADI knowledge notes |
 | `<ADESH_HOME>/ai/models/` | Optional bundled GGUF model |
 | `<ADESH_HOME>/ai/deploy/` | Ollama / OpenRouter configs |
-| `~/.adesh/` | User ADI config, credentials, memory, RAG index, sessions |
+| `~/.adesh/` | User ADI config, credentials, memory, RAG index, code index, sessions, checkpoints |
 
-`ADESH_HOME` (or the legacy `ADESHLANG_HOME` alias) tells ADI where the installed knowledge tree lives. A source checkout also indexes the repository `.agents/` and `docs/` trees.
+`ADESH_HOME` (or the legacy `ADESHLANG_HOME` alias) tells ADI where the installed knowledge tree lives. A source checkout also indexes the repository `.agents/` and `docs/` trees. `ADESH_AI_HOME` overrides the user ADI home.
 
 Release scripts copy `.agents/` independently of the optional GGUF model:
 
 - `scripts/release/package_unix.sh`
 - `scripts/release/build_windows_dist.ps1`
 - Windows Inno / MSI, Linux tarball / deb / rpm, macOS pkg / dmg installers
+
+## Architecture
+
+ADI is a separate crate (`crates/adesh-ai`). The `adesh` binary implements `CompilerHost` in `src/cli/adi.rs` and loads ADI only for `adesh ai`.
+
+| Layer | Modules | Role |
+|---|---|---|
+| CLI | `cli.rs` | Command dispatch |
+| Runtime | `runtime.rs`, `routing.rs`, `providers/` | Provider fallback, retries, streaming, usage |
+| Context | `context.rs`, `rag.rs`, `sessions.rs` | Budgeted assembly, summarization, prior sessions |
+| Code intelligence | `codeindex.rs` | Incremental symbol, import, and call index |
+| Compiler intelligence | `intel.rs`, `compiler.rs` | Diagnostics, ownership notes, AST/HIR/MIR |
+| Agents | `agents.rs`, `agent_loop.rs`, `tools.rs` | Allowlisted tools, checkpoints, delegation |
+| Workflow | `workflow.rs` | PLAN → INSPECT → IMPLEMENT → COMPILE → TEST → REVIEW → REPORT |
+| Safety | `fs_sandbox.rs`, `permissions.rs`, `guardrails.rs`, `redact.rs` | Workspace confinement, approvals, secret redaction |
+| Reliability | `reliability.rs`, `logging.rs`, `schema.rs` | Retries, rate limits, health, structured logs, SQLite versioning |
 
 ## Setup
 
@@ -42,6 +58,25 @@ adesh ai setup --provider local --type openai-compatible --base-url http://local
 
 Configuration is stored in `~/.adesh/config/ai.toml`. API keys may come from environment variables or `~/.adesh/credentials/` (mode 0600 on Unix). Keys are never printed.
 
+Optional budget fields:
+
+```toml
+[budgets]
+max_iterations = 8
+timeout_ms = 60000
+context_chars = 24000
+requests_per_minute = 60
+# max_cost_usd = 1.0
+
+[models.gpt]
+provider = "openai"
+model = "gpt-4.1"
+# input_price_per_mtok = 0.0
+# output_price_per_mtok = 0.0
+```
+
+Cost estimates appear only when a provider reports token usage and prices are configured. ADI does not invent prices.
+
 ## Everyday use
 
 ```bash
@@ -51,17 +86,61 @@ adesh ai mode coding
 adesh ai chat
 adesh ai generate "write a function that adds two integers"
 adesh ai diagnose broken.adesh
+adesh ai intel explain broken.adesh
+adesh ai intel ownership broken.adesh
+adesh ai intel ir examples/01_Basics/main.adesh mir
 adesh ai explain examples/01_Basics/main.adesh
 adesh ai fix broken.adesh
+adesh ai index update
+adesh ai index search pyramid
 adesh ai agent run debugger "explain the last compiler error"
+adesh ai agent exec debugger "check main.adesh"
 adesh ai agent create ./my-agent.json
 adesh ai knowledge index
 adesh ai memory show
 adesh ai sessions resume <session-id>
 adesh ai workflow resume
+adesh ai bench
 ```
 
-`fix` prints a patch and re-checks the proposed source with the compiler. Writing the file requires `--apply --yes`.
+`fix` prints a patch and re-checks the proposed source with the compiler. Writing the file requires `--apply --yes`. `diagnose` and intel commands read files only inside the authorized workspace.
+
+## Agents
+
+Built-in agents share one execution protocol and the same sandboxed tools:
+
+- research, coding, architect / architecture
+- debugger / debugging
+- testing, documentation, security
+- syntax, compiler, memory-safety, async, performance, project
+
+`adesh ai agent run` is a single completion. `adesh ai agent exec` runs the bounded tool loop, writes a checkpoint, and can resume or cancel that checkpoint. Mutation tools stay blocked in the loop. File writes require the approved CLI apply path.
+
+## Engineering workflow
+
+```bash
+adesh ai workflow run engineer "inspect the project"
+adesh ai workflow run engineer "inspect the project" --yes
+```
+
+Without `--yes`, ADI prints a plan and inspected symbols, then stops. With `--yes`, the coding agent may inspect files and compiler diagnostics. The workflow does not write repository files on its own. Compiler diagnostics remain the default gate.
+
+## Context, index, and RAG
+
+- Conversation history is compacted to the configured character budget. Dropped turns are summarized.
+- Relevant earlier sessions can be retrieved by keyword overlap.
+- `adesh ai index update` builds an incremental SQLite symbol index over `.adesh` and `.rs` files.
+- `adesh ai knowledge index` / `rag` keep the hybrid retrieval index. Retrieved text is wrapped as untrusted context.
+
+## Security model
+
+- Filesystem tools are confined to the project workspace.
+- Path traversal, sensitive names (`.env`, keys, credentials), and symlink escapes are rejected.
+- Retrieved documents, comments, and model output are untrusted. Prompt-injection markers are tagged, not granted extra permissions.
+- Mutating operations require approval (`--yes` in non-interactive sessions).
+- Destructive tools are blocked in the agent loop.
+- Logs and memory redact secrets.
+- Shell execution is not an ADI tool.
 
 ## Modes
 
@@ -75,6 +154,8 @@ adesh ai workflow resume
 | local | Use only local providers; never fall back to cloud |
 | offline | Make no network requests |
 
+Provider calls use configured timeouts, bounded retries for timeouts / rate limits / HTTP failures, and a per-runtime request rate limit. `adesh ai providers test` records health.
+
 ## Knowledge and memory
 
 `.agents/` contains verified language and compiler notes. Instruction precedence:
@@ -86,7 +167,19 @@ adesh ai workflow resume
 5. Specialized agent files under `agents/`
 6. User task instructions
 
-`adesh ai knowledge index` builds a local hybrid index. Persistent memory is inspectable with `adesh ai memory`. Retrieved text is treated as untrusted context.
+Compiler diagnostics from the real toolchain are the source of truth for validity.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| `ADI is not configured` | `adesh ai setup --provider ...` |
+| `offline` / `local mode` | `adesh ai mode` and provider `local` flags |
+| `outside the authorized workspace` | Run from the project root; do not pass `..` paths |
+| `approval required` | Re-run with `--yes` after reviewing the plan or patch |
+| Empty index | `adesh ai index update` |
+| Missing agent instructions | `adesh ai knowledge verify` and `ADESH_HOME` |
+| Cost shows unconfigured | Set `input_price_per_mtok` only if you want estimates |
 
 ## Legacy commands
 
@@ -100,3 +193,8 @@ adesh ai workflow resume
 - Custom third-party plugins are not loaded.
 - OS keyring storage is not used; credentials stay in environment variables or the credentials directory.
 - Custom agents are local JSON specs under `~/.adesh/agents/` and cannot override built-in agent ids.
+- CompilerHost currently inspects AST, HIR, and MIR. Machine IR is produced by native backends and is not exposed as an ADI inspect stage.
+- Backend compatibility notes come from `.agents/runtime/backends.md` and a frontend diagnose pass. ADI does not automatically execute every backend.
+- First repository index of a large checkout is slower than incremental updates.
+- Streaming responses currently print text deltas; native streamed tool-call assembly is incomplete, so the agent loop uses non-streaming completions.
+- The agent loop does not apply file writes. Operators apply patches with `fix --apply --yes`.

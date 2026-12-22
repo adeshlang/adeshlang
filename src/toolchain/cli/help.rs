@@ -1622,10 +1622,14 @@ ADI COMMANDS:
     knowledge             index|update|search|verify|status
     rag                   index|search|status|rebuild
     memory                show|search|inspect|edit|delete|rebuild|stats
-    agent                 list|inspect|run|validate|create
+    agent                 list|inspect|run|exec|validate|create|checkpoints|cancel
     project               analyze|understand|map|plan
     permissions           show|set
     security scan         Deterministic source scan plus compiler diagnostics
+    index                 update|search|deps|calls|status
+    intel                 explain|ownership|ir|backends|memory
+    context <prompt>      Preview the token-budgeted context packet
+    bench                 Local indexing, retrieval, and context timings
     audit / stats / usage / cost
     sessions              list|show|resume|delete
     workflow              list|inspect|run|resume
@@ -1642,6 +1646,10 @@ EXAMPLES:
     adesh ai setup --provider openai --api-key-env OPENAI_API_KEY --model gpt-4.1
     adesh ai mode coding
     adesh ai diagnose broken.adesh
+    adesh ai intel ownership broken.adesh
+    adesh ai index update
+    adesh ai agent exec debugger "check main.adesh"
+    adesh ai workflow run engineer "inspect the project"
     adesh ai generate "write a function that adds two integers"
     adesh ai memory show"#;
     page("ai", "AI assistant", body)
