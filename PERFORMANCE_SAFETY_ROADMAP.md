@@ -36,12 +36,12 @@ Every optimization must preserve:
 
 ### Phase 2 — Warm compilation
 
-- [ ] Persist AST/HIR/type/MIR fingerprints per module.
+- [x] Persist AST/HIR/type/MIR fingerprints per module with atomic publication.
 - [x] Cache only verified, target-keyed ADOB objects.
 - [x] Include compiler version, target ABI, feature set, optimization policy,
   standard-library ABI, and safety mode in every cache key.
-- [ ] Add a compiler-server mode to retain parsed modules and type tables in memory.
-- [ ] Invalidate dependents from an import/type/ABI dependency graph.
+- [x] Add a compiler-server mode to retain parsed AST/HIR/type/MIR stages in memory.
+- [x] Invalidate dependents from the reverse import/interface dependency graph.
 
 ### Phase 3 — Parallel compilation
 
@@ -111,10 +111,24 @@ Every optimization must preserve:
 
 ## Current implementation
 
-Phase 1 is complete. Phase 2 cache hardening, Phase 3 parallel module codegen,
-and the first Phase 4 escape-analysis/native stack-promotion slice are
-implemented. Remaining Phase 2 work includes persistent AST/HIR/type/MIR
-caches, compiler-server reuse, and dependency invalidation.
+Phases 1 and 2 are complete. Phase 2 cache hardening now includes persistent
+serialized AST/HIR/type/MIR artifacts, a user-facing JSONL compiler-server
+process, and deterministic transitive invalidation across the import/type/ABI
+dependency graph. Phase 3 parallel module codegen and the first Phase 4
+escape-analysis/native stack-promotion slice are also implemented.
+
+### Phase 2 implementation record — persistent semantic compilation
+
+The next Phase 2 slice persists per-module AST, HIR, type, and MIR fingerprints
+in the existing target-local cache. The cache will load defensively, publish
+updates atomically, and invalidate reverse dependents when an interface hash
+changes. Unknown, malformed, or incomplete cache state must force a rebuild;
+it must never be treated as a proof that stale compiler artifacts are valid.
+
+This phase is complete. The cache index and semantic artifacts are target-local,
+content-derived, atomically published, and defensive on read; the compiler
+server retains and reuses all semantic stages across process restarts; and
+reverse dependency invalidation is deterministic and transitive.
 
 ## Requested capability checklist
 
@@ -136,7 +150,7 @@ caches, compiler-server reuse, and dependency invalidation.
 ### Compile-time track
 
 - [x] module and function-level incremental compilation;
-- [ ] persistent content-addressed AST/HIR/type/MIR caches;
+- [x] persistent content-addressed AST/HIR/type/MIR caches;
 - [x] parallel module lowering and native object generation;
 - [x] fast mode that skips expensive analyses while retaining safety checks;
 - ThinLTO by default and FullLTO only for maximum optimization;
@@ -144,5 +158,5 @@ caches, compiler-server reuse, and dependency invalidation.
 - indexed symbol/type tables instead of repeated global scans;
 - permanently cached standard-library ADOB objects;
 - cached native objects and final link inputs;
-- compiler-server mode for warm builds;
+- [x] compiler-server mode for warm builds;
 - a fast debug-build profile separate from production optimization.

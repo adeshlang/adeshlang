@@ -392,6 +392,17 @@ pub struct ModuleFingerprint {
     pub interface_hash: u64,
     pub flags_hash: u64,
     pub dependency_hashes: BTreeMap<String, u64>,
+    /// Fingerprints of the semantic pipeline stages.  These are deliberately
+    /// separate from `source_hash`: a frontend change can invalidate a stage
+    /// without changing the source text or public interface.
+    #[serde(default)]
+    pub ast_hash: u64,
+    #[serde(default)]
+    pub hir_hash: u64,
+    #[serde(default)]
+    pub type_hash: u64,
+    #[serde(default)]
+    pub mir_hash: u64,
 }
 
 impl ModuleFingerprint {
@@ -402,35 +413,90 @@ impl ModuleFingerprint {
         flags: &str,
         dependency_hashes: BTreeMap<String, u64>,
     ) -> Self {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
+        let source_hash = stable_hash(source);
+        let interface_hash = stable_hash(public_interface);
+        let flags_hash = stable_hash(flags);
 
-        let mut h1 = DefaultHasher::new();
-        source.hash(&mut h1);
-        let source_hash = h1.finish();
+        // The legacy constructor has no serialized intermediate forms to
+        // consume.  Domain-separated source fingerprints still prevent an AST
+        // cache entry from being confused with a HIR/type/MIR entry, while
+        // callers with real lowered forms can use `compute_with_ir` below.
+        Self::compute_with_ir(
+            module_name,
+            source_hash,
+            interface_hash,
+            flags_hash,
+            dependency_hashes,
+            stable_hash_domain("ast", source),
+            stable_hash_domain("hir", source),
+            stable_hash_domain("type", public_interface),
+            stable_hash_domain("mir", source),
+        )
+    }
 
-        let mut h2 = DefaultHasher::new();
-        public_interface.hash(&mut h2);
-        let interface_hash = h2.finish();
-
-        let mut h3 = DefaultHasher::new();
-        flags.hash(&mut h3);
-        let flags_hash = h3.finish();
-
+    /// Build a fingerprint from the actual serialized compiler pipeline
+    /// stages.  Each stage is content addressed independently so a compiler
+    /// server can reuse only the stages whose inputs are still valid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_with_ir(
+        module_name: &str,
+        source_hash: u64,
+        interface_hash: u64,
+        flags_hash: u64,
+        dependency_hashes: BTreeMap<String, u64>,
+        ast_hash: u64,
+        hir_hash: u64,
+        type_hash: u64,
+        mir_hash: u64,
+    ) -> Self {
         Self {
             module_name: module_name.to_string(),
             source_hash,
             interface_hash,
             flags_hash,
             dependency_hashes,
+            ast_hash,
+            hir_hash,
+            type_hash,
+            mir_hash,
         }
+    }
+
+    /// Compute a fingerprint with explicit semantic stage contents.
+    pub fn compute_from_stages(
+        module_name: &str,
+        source: &str,
+        public_interface: &str,
+        flags: &str,
+        dependency_hashes: BTreeMap<String, u64>,
+        ast: &str,
+        hir: &str,
+        types: &str,
+        mir: &str,
+    ) -> Self {
+        Self::compute_with_ir(
+            module_name,
+            stable_hash(source),
+            stable_hash(public_interface),
+            stable_hash(flags),
+            dependency_hashes,
+            stable_hash(ast),
+            stable_hash(hir),
+            stable_hash(types),
+            stable_hash(mir),
+        )
     }
 
     /// Returns true if this fingerprint matches the previous compilation.
     pub fn matches(&self, other: &Self) -> bool {
         self.source_hash == other.source_hash
+            && self.interface_hash == other.interface_hash
             && self.flags_hash == other.flags_hash
             && self.dependency_hashes == other.dependency_hashes
+            && self.ast_hash == other.ast_hash
+            && self.hir_hash == other.hir_hash
+            && self.type_hash == other.type_hash
+            && self.mir_hash == other.mir_hash
     }
 
     /// Returns true if the public interface changed.
@@ -445,11 +511,28 @@ pub struct IncrementalCache {
     fingerprints: HashMap<String, ModuleFingerprint>,
 }
 
+const FINGERPRINTS_FILE: &str = "module-fingerprints.json";
+
+fn stable_hash(value: &str) -> u64 {
+    let digest = blake3::hash(value.as_bytes());
+    u64::from_le_bytes(
+        digest.as_bytes()[..8]
+            .try_into()
+            .expect("fixed digest prefix"),
+    )
+}
+
+fn stable_hash_domain(domain: &str, value: &str) -> u64 {
+    stable_hash(&format!("{domain}\0{value}"))
+}
+
 impl IncrementalCache {
     pub fn new(cache_dir: impl Into<PathBuf>) -> Self {
+        let cache_dir = cache_dir.into();
+        let fingerprints = Self::load(&cache_dir);
         Self {
-            cache_dir: cache_dir.into(),
-            fingerprints: HashMap::new(),
+            cache_dir,
+            fingerprints,
         }
     }
 
@@ -463,5 +546,62 @@ impl IncrementalCache {
 
     pub fn update(&mut self, fp: ModuleFingerprint) {
         self.fingerprints.insert(fp.module_name.clone(), fp);
+        let _ = self.persist();
+    }
+
+    /// Remove a module and every transitive reverse dependent.  A changed
+    /// public interface is the invalidation boundary; private implementation
+    /// changes remain local and are handled by that module's source hash.
+    pub fn invalidate_dependents(&mut self, changed_module: &str) -> Vec<String> {
+        let mut invalidated = Vec::new();
+        let mut pending = vec![changed_module.to_string()];
+        while let Some(changed) = pending.pop() {
+            let dependents: Vec<String> = self
+                .fingerprints
+                .values()
+                .filter(|fp| fp.dependency_hashes.contains_key(&changed))
+                .map(|fp| fp.module_name.clone())
+                .collect();
+            for dependent in dependents {
+                if self.fingerprints.remove(&dependent).is_some() {
+                    pending.push(dependent.clone());
+                    invalidated.push(dependent);
+                }
+            }
+        }
+        if !invalidated.is_empty() {
+            let _ = self.persist();
+        }
+        invalidated.sort();
+        invalidated
+    }
+
+    /// Number of fingerprints restored from disk or currently resident.
+    pub fn len(&self) -> usize {
+        self.fingerprints.len()
+    }
+
+    fn load(cache_dir: &Path) -> HashMap<String, ModuleFingerprint> {
+        let path = cache_dir.join(FINGERPRINTS_FILE);
+        let Ok(bytes) = std::fs::read(path) else {
+            return HashMap::new();
+        };
+        // Any malformed or partial state is a cache miss, never a reason to
+        // trust stale semantic artifacts.
+        serde_json::from_slice(&bytes).unwrap_or_default()
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        std::fs::create_dir_all(&self.cache_dir).map_err(|e| e.to_string())?;
+        let path = self.cache_dir.join(FINGERPRINTS_FILE);
+        let temp = self
+            .cache_dir
+            .join(format!(".{FINGERPRINTS_FILE}.{}.tmp", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(&self.fingerprints).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            e.to_string()
+        })
     }
 }

@@ -1505,13 +1505,16 @@ EXAMPLES:
 
 fn server_help() -> String {
     let body = r#"USAGE:
-    adesh server
+    adesh server [--cache-dir <DIR>]
 
-Starts the persistent compiler daemon (server mode) and preloads the prelude
-module into its cache.
+Starts the persistent compiler daemon. The daemon reads newline-delimited JSON
+from stdin and writes one JSON response per request. Supported operations are
+`compile`, `stats`, and `shutdown`. Semantic AST/HIR/type/MIR artifacts are
+persisted in the cache directory.
 
 EXAMPLES:
-    adesh server"#;
+    echo '{"op":"compile","module":"math","source":"fn add() {}"}' | adesh server
+    adesh server --cache-dir .adesh_cache/compiler-server"#;
     page("server", "persistent compiler daemon", body)
 }
 

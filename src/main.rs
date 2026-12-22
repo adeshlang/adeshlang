@@ -1812,14 +1812,27 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             std::process::exit(0);
         }
         "server" => {
-            println!("Starting Adesh persistent compiler daemon (server mode)...");
-            let mut server = adesh_codegen::compiler_server::CompilerServer::new();
-            let _ = server.compile_module("prelude", "fn prelude_init() {}");
-            println!(
-                "✓ Adesh compiler daemon active. Cached modules: {}",
-                server.cached_modules_count()
+            let cache_dir = args
+                .windows(2)
+                .find(|pair| pair[0] == "--cache-dir")
+                .map(|pair| PathBuf::from(&pair[1]))
+                .unwrap_or_else(|| {
+                    std::env::current_dir()
+                        .unwrap_or_else(|_| PathBuf::from("."))
+                        .join(".adesh_cache")
+                        .join("compiler-server")
+                });
+            eprintln!(
+                "Starting Adesh compiler daemon (JSONL stdio, cache: {})...",
+                cache_dir.display()
             );
-            std::process::exit(0);
+            if let Err(error) =
+                adesh_codegen::compiler_server::CompilerServer::with_cache_dir(cache_dir)
+                    .serve_stdio()
+            {
+                eprintln!("compiler server error: {error}");
+                std::process::exit(1);
+            }
         }
         "" => {
             cli_impl::usage_for(&parsed.command);

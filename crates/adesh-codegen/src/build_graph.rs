@@ -37,6 +37,36 @@ impl BuildGraphScheduler {
         self.nodes.insert(node.name.clone(), node);
     }
 
+    /// Return every transitive module that must be rebuilt after a public
+    /// import/type/ABI change in `changed`. The result is deterministic and
+    /// excludes the changed module itself.
+    pub fn invalidate_dependents(&self, changed: &str) -> Vec<String> {
+        let mut reverse: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, node) in &self.nodes {
+            for dependency in &node.dependencies {
+                reverse
+                    .entry(dependency.clone())
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+
+        let mut pending = VecDeque::from([changed.to_string()]);
+        let mut seen = HashSet::new();
+        while let Some(module) = pending.pop_front() {
+            if let Some(dependents) = reverse.get(&module) {
+                for dependent in dependents {
+                    if seen.insert(dependent.clone()) {
+                        pending.push_back(dependent.clone());
+                    }
+                }
+            }
+        }
+        let mut result: Vec<_> = seen.into_iter().collect();
+        result.sort();
+        result
+    }
+
     /// Compute parallel execution waves respecting dependency order.
     pub fn schedule(&self) -> Result<BuildSchedule, String> {
         let mut in_degrees: HashMap<String, usize> = HashMap::new();

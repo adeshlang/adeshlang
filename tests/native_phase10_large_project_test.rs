@@ -47,4 +47,9 @@ fn test_large_project_wave_scheduling() {
     assert!(schedule.waves.len() >= 3);
     assert!(schedule.waves[0].contains(&"core".to_string()));
     assert!(schedule.waves[0].contains(&"alloc".to_string()));
+
+    assert_eq!(
+        scheduler.invalidate_dependents("core"),
+        vec!["app", "collections", "math"]
+    );
 }
