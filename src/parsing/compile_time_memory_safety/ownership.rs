@@ -359,10 +359,17 @@ impl super::CompileTimeMemorySafety {
                 }
             }
 
-            HirExpr::MethodCall(obj, _, args) => {
+            HirExpr::MethodCall(obj, method, args) => {
                 self.check_expr_for_moved_vars(obj)?;
                 for arg in args {
                     self.check_expr_for_moved_vars(arg)?;
+                }
+                if matches!(
+                    method.as_str(),
+                    "send" | "try_send" | "trySend" | "oneshot_send" | "oneshotSend"
+                ) && let Some(HirExpr::LoadVar(name)) = args.last()
+                {
+                    self.mark_channel_transfer(name);
                 }
             }
 
@@ -424,10 +431,12 @@ impl super::CompileTimeMemorySafety {
                 self.check_expr_for_moved_vars(target)?;
             }
 
-            HirExpr::Await(target)
-            | HirExpr::Spawn(target)
-            | HirExpr::Share(target)
-            | HirExpr::Downgrade(target) => {
+            HirExpr::Spawn(target) => {
+                self.check_expr_for_moved_vars(target)?;
+                self.mark_spawn_transfers(target);
+            }
+
+            HirExpr::Await(target) | HirExpr::Share(target) | HirExpr::Downgrade(target) => {
                 self.check_expr_for_moved_vars(target)?;
             }
 
@@ -687,5 +696,99 @@ impl super::CompileTimeMemorySafety {
             }
             _ => None,
         }
+    }
+
+    fn mark_channel_transfer(&mut self, name: &str) {
+        if matches!(
+            self.var_types.get(name),
+            Some(HirType::Shared(_) | HirType::Weak(_))
+        ) {
+            return;
+        }
+        let location = self.get_source_location(0);
+        if let Some(node) = self.ownership_graph.get_mut(name)
+            && !node.is_copy_type
+            && node.state != OwnershipState::Moved
+        {
+            node.state = OwnershipState::Moved;
+            node.location = location;
+        }
+    }
+
+    fn mark_spawn_transfers(&mut self, expr: &HirExpr) {
+        let mut names = Vec::new();
+        collect_spawn_names(expr, &mut names);
+        let location = self.get_source_location(0);
+        for name in names {
+            if matches!(name.as_str(), "this" | "self" | "super") {
+                continue;
+            }
+            if matches!(
+                self.var_types.get(&name),
+                Some(HirType::Shared(_) | HirType::Weak(_))
+            ) {
+                continue;
+            }
+            if let Some(node) = self.ownership_graph.get_mut(&name)
+                && !node.is_copy_type
+                && node.state != OwnershipState::Moved
+            {
+                node.state = OwnershipState::Moved;
+                node.location = location.clone();
+            }
+        }
+    }
+}
+
+fn collect_spawn_names(expr: &HirExpr, names: &mut Vec<String>) {
+    match expr {
+        HirExpr::LoadVar(name) => {
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.clone());
+            }
+        }
+        HirExpr::Call(func, args, _) => {
+            collect_spawn_names(func, names);
+            for arg in args {
+                collect_spawn_names(arg, names);
+            }
+        }
+        HirExpr::MethodCall(receiver, _, args) => {
+            collect_spawn_names(receiver, names);
+            for arg in args {
+                collect_spawn_names(arg, names);
+            }
+        }
+        HirExpr::MemberAccess(obj, _)
+        | HirExpr::Await(obj)
+        | HirExpr::UnaryOp(_, obj)
+        | HirExpr::Spawn(obj) => collect_spawn_names(obj, names),
+        HirExpr::BinaryOp(left, _, right) => {
+            collect_spawn_names(left, names);
+            collect_spawn_names(right, names);
+        }
+        HirExpr::Lambda(_, body, _) => {
+            for stmt in body.iter() {
+                collect_spawn_stmt_names(stmt, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_spawn_stmt_names(stmt: &HirStmt, names: &mut Vec<String>) {
+    match stmt {
+        HirStmt::Expr(expr)
+        | HirStmt::Return(Some(expr))
+        | HirStmt::Let {
+            init: Some(expr), ..
+        }
+        | HirStmt::Assign { value: expr, .. } => collect_spawn_names(expr, names),
+        HirStmt::Block(stmts) => {
+            for nested in stmts {
+                collect_spawn_stmt_names(nested, names);
+            }
+        }
+        _ => {}
     }
 }

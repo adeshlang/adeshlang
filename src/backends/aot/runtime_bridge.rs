@@ -17,8 +17,8 @@
 //! - **Pointers:** Any `*const c_char` / `*const u64` / slice pointer must be
 //!   null or point to a valid, readable region for the length the callee
 //!   assumes (`arg_count`, C-string NUL terminator, etc.).
-//! - **Thread locality:** Handle stores are thread-local; do not pass handles
-//!   across threads without an explicit cross-thread protocol.
+//! - **Shared handle stores:** Handle stores are process-wide so a spawned
+//!   task can resume on another worker and still destroy the values it owns.
 //! - **No double-free / use-after-free:** Freeing a handle invalidates it;
 //!   subsequent use is undefined from the generated-code contract.
 //!
@@ -30,10 +30,10 @@ use crate::backends::common::builtins::RuntimeValue;
 use crate::parsing::ast::Value;
 use crate::utils::collections::FastMap;
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
 use std::io::Write;
 use std::os::raw::c_char;
 use std::sync::Arc;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const AOT_GEN_SHIFT: u32 = 32;
 const AOT_GEN_MASK: u64 = 0x0FFF_FFFF;
@@ -149,65 +149,69 @@ impl AotHandleSlab {
     }
 }
 
-#[cfg(test)]
-mod handle_slab_tests {
-    use super::{AOT_GEN_MASK, AotHandleSlab};
-    use crate::backends::common::builtins::RuntimeValue;
-
-    #[test]
-    fn stale_handle_is_rejected_after_slot_reuse() {
-        let mut slab = AotHandleSlab::new();
-        let stale = slab.insert(RuntimeValue::Int(1));
-        assert!(slab.remove(stale).is_some());
-        let current = slab.insert(RuntimeValue::Int(2));
-
-        assert_eq!(stale & 0xFFFF_FFFF, current & 0xFFFF_FFFF);
-        assert_ne!(stale, current);
-        assert!(slab.get_ref(stale).is_none());
-        assert!(matches!(slab.get_ref(current), Some(RuntimeValue::Int(2))));
-        assert!(slab.remove(stale).is_none());
-    }
-
-    #[test]
-    fn rejects_handles_from_other_handle_domains() {
-        let mut slab = AotHandleSlab::new();
-        let handle = slab.insert(RuntimeValue::Int(7));
-        let native_jit_domain_handle = handle & !0x3000_0000_0000_0000;
-
-        assert!(slab.get_ref(native_jit_domain_handle).is_none());
-        assert!(slab.remove(native_jit_domain_handle).is_none());
-        assert!(matches!(slab.get_ref(handle), Some(RuntimeValue::Int(7))));
-    }
-
-    #[test]
-    fn exhausted_generation_retires_slot_without_reviving_stale_handle() {
-        let mut slab = AotHandleSlab::new();
-        let old = slab.insert(RuntimeValue::Int(1));
-        let index = (old & 0xFFFF_FFFF) as usize;
-        slab.slots[index].generation = AOT_GEN_MASK as u32;
-        let last_generation_handle = AotHandleSlab::encode(index as u32, AOT_GEN_MASK as u32);
-
-        assert!(slab.remove(last_generation_handle).is_some());
-        let fresh = slab.insert(RuntimeValue::Int(2));
-
-        assert_ne!(fresh & 0xFFFF_FFFF, index as u64);
-        assert!(slab.get_ref(last_generation_handle).is_none());
-        assert!(slab.get_ref(old).is_none());
-        assert_eq!(slab.free_list.len(), 0);
-    }
+fn lock_store<T>(
+    slot: &'static OnceLock<Mutex<T>>,
+    init: impl FnOnce() -> T,
+) -> MutexGuard<'static, T> {
+    slot.get_or_init(|| Mutex::new(init()))
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
 }
 
-// Thread-local storage for runtime values created by AOT
-thread_local! {
-    static AOT_RUNTIME_VALUES: RefCell<AotHandleSlab> = RefCell::new(AotHandleSlab::new());
-    static AOT_COLLECTION_INSTANCES: RefCell<FastMap<u64, Value>> = RefCell::new(FastMap::default());
-    /// Stable handles for object container fields so `obj.arr.push(x)` mutates
-    /// the field (get_field used to clone into a fresh handle each time).
-    static AOT_FIELD_HANDLES: RefCell<FastMap<(u64, String), u64>> =
-        RefCell::new(FastMap::default());
-    /// Reverse map: container handle → owning `(object, field)` for writeback.
-    static AOT_HANDLE_FIELD_OWNERS: RefCell<FastMap<u64, (u64, String)>> =
-        RefCell::new(FastMap::default());
+fn with_aot_runtime_values<R>(f: impl FnOnce(&mut AotHandleSlab) -> R) -> R {
+    static STORE: OnceLock<Mutex<AotHandleSlab>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, AotHandleSlab::new);
+    f(&mut guard)
+}
+
+fn with_aot_collection_instances<R>(f: impl FnOnce(&mut FastMap<u64, Value>) -> R) -> R {
+    static STORE: OnceLock<Mutex<FastMap<u64, Value>>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, FastMap::default);
+    f(&mut guard)
+}
+
+fn with_aot_field_handles<R>(f: impl FnOnce(&mut FastMap<(u64, String), u64>) -> R) -> R {
+    static STORE: OnceLock<Mutex<FastMap<(u64, String), u64>>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, FastMap::default);
+    f(&mut guard)
+}
+
+fn with_aot_handle_field_owners<R>(f: impl FnOnce(&mut FastMap<u64, (u64, String)>) -> R) -> R {
+    static STORE: OnceLock<Mutex<FastMap<u64, (u64, String)>>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, FastMap::default);
+    f(&mut guard)
+}
+
+fn with_bridge_object_fields<R>(f: impl FnOnce(&mut FxHashMap<u64, Vec<String>>) -> R) -> R {
+    static STORE: OnceLock<Mutex<FxHashMap<u64, Vec<String>>>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, FxHashMap::default);
+    f(&mut guard)
+}
+
+fn with_bridge_destroying<R>(f: impl FnOnce(&mut std::collections::HashSet<u64>) -> R) -> R {
+    static STORE: OnceLock<Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, std::collections::HashSet::new);
+    f(&mut guard)
+}
+
+fn with_bridge_class_state<R>(f: impl FnOnce(&mut FxHashMap<u64, (bool, bool)>) -> R) -> R {
+    static STORE: OnceLock<Mutex<FxHashMap<u64, (bool, bool)>>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, FxHashMap::default);
+    f(&mut guard)
+}
+
+fn with_bridge_class_drops<R>(f: impl FnOnce(&mut FxHashMap<String, usize>) -> R) -> R {
+    static STORE: OnceLock<Mutex<FxHashMap<String, usize>>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, FxHashMap::default);
+    f(&mut guard)
+}
+
+fn with_aot_extend_interfaces<R>(
+    f: impl FnOnce(&mut std::collections::HashMap<String, Vec<String>>) -> R,
+) -> R {
+    static STORE: OnceLock<Mutex<std::collections::HashMap<String, Vec<String>>>> = OnceLock::new();
+    let mut guard = lock_store(&STORE, std::collections::HashMap::new);
+    f(&mut guard)
 }
 
 fn is_container_runtime_value(v: &RuntimeValue) -> bool {
@@ -224,8 +228,7 @@ fn is_container_runtime_value(v: &RuntimeValue) -> bool {
 
 fn field_container_handle(obj_handle: u64, field_name: &str, value: RuntimeValue) -> u64 {
     let key = (obj_handle, field_name.to_string());
-    AOT_FIELD_HANDLES.with(|fh| {
-        let mut fh = fh.borrow_mut();
+    with_aot_field_handles(|fh| {
         if let Some(&existing) = fh.get(&key) {
             // The stable handle is the source of truth for nested containers
             // (`bw._writer` aliases the live MemoryWriter). Never clobber it
@@ -233,9 +236,8 @@ fn field_container_handle(obj_handle: u64, field_name: &str, value: RuntimeValue
             // that wiped `mw._bytes` on every `self._writer.write(...)`.
             // Sync the object map FROM the live handle so print stays coherent.
             if let Some(live) = aot_get_value(existing) {
-                AOT_RUNTIME_VALUES.with(|values| {
-                    let mut map = values.borrow_mut();
-                    if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
+                with_aot_runtime_values(|values| {
+                    if let Some(RuntimeValue::Object(obj)) = values.get_mut(obj_handle) {
                         obj.insert(field_name.to_string(), live);
                     }
                 });
@@ -245,10 +247,8 @@ fn field_container_handle(obj_handle: u64, field_name: &str, value: RuntimeValue
         } else {
             let h = aot_store_value(value);
             fh.insert(key, h);
-            AOT_HANDLE_FIELD_OWNERS.with(|owners| {
-                owners
-                    .borrow_mut()
-                    .insert(h, (obj_handle, field_name.to_string()));
+            with_aot_handle_field_owners(|owners| {
+                owners.insert(h, (obj_handle, field_name.to_string()));
             });
             h
         }
@@ -259,9 +259,8 @@ fn aot_update_value_raw(handle: u64, value: RuntimeValue) -> bool {
     if !adesh_runtime::is_handle_tagged(handle) {
         return false;
     }
-    let ok = AOT_RUNTIME_VALUES.with(|values| {
-        let mut map = values.borrow_mut();
-        if let Some(slot) = map.get_mut(handle) {
+    let ok = with_aot_runtime_values(|values| {
+        if let Some(slot) = values.get_mut(handle) {
             *slot = value.clone();
             true
         } else {
@@ -270,11 +269,10 @@ fn aot_update_value_raw(handle: u64, value: RuntimeValue) -> bool {
     });
     if ok {
         // Write mutating-method results back into the owning object field.
-        AOT_HANDLE_FIELD_OWNERS.with(|owners| {
-            if let Some((obj_h, field)) = owners.borrow().get(&handle).cloned() {
-                AOT_RUNTIME_VALUES.with(|values| {
-                    let mut map = values.borrow_mut();
-                    if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_h) {
+        with_aot_handle_field_owners(|owners| {
+            if let Some((obj_h, field)) = owners.get(&handle).cloned() {
+                with_aot_runtime_values(|values| {
+                    if let Some(RuntimeValue::Object(obj)) = values.get_mut(obj_h) {
                         obj.insert(field, value);
                     }
                 });
@@ -289,7 +287,7 @@ pub const HANDLE_TAG: u64 = adesh_runtime::HANDLE_TAG;
 
 #[inline]
 pub fn aot_store_value(value: RuntimeValue) -> u64 {
-    AOT_RUNTIME_VALUES.with(|values| values.borrow_mut().insert(value))
+    with_aot_runtime_values(|values| values.insert(value))
 }
 
 #[inline]
@@ -297,7 +295,7 @@ fn aot_with_value_ref<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Opt
     if !adesh_runtime::is_handle_tagged(handle) || adesh_runtime::is_adesh_runtime_handle(handle) {
         return None;
     }
-    AOT_RUNTIME_VALUES.with(|values| values.borrow().get_ref(handle).map(f))
+    with_aot_runtime_values(|values| values.get_ref(handle).map(f))
 }
 
 #[inline]
@@ -305,7 +303,7 @@ fn aot_with_value_mut<R>(handle: u64, f: impl FnOnce(&mut RuntimeValue) -> R) ->
     if !adesh_runtime::is_handle_tagged(handle) || adesh_runtime::is_adesh_runtime_handle(handle) {
         return None;
     }
-    AOT_RUNTIME_VALUES.with(|values| values.borrow_mut().get_mut(handle).map(f))
+    with_aot_runtime_values(|values| values.get_mut(handle).map(f))
 }
 
 /// Replace the value stored at an existing handle. Used so mutating methods
@@ -581,11 +579,113 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     RuntimeValue::Int(raw as i64)
 }
 
+fn note_bridge_field(handle: u64, field: &str) {
+    if field == "__class" || field == "__class__" {
+        return;
+    }
+    with_bridge_object_fields(|fields| {
+        let order = fields.entry(handle).or_default();
+        if !order.iter().any(|name| name == field) {
+            order.push(field.to_string());
+        }
+    });
+}
+
+fn destroy_bridge_object(handle: u64, value: &RuntimeValue) {
+    let order = with_bridge_object_fields(|fields| fields.remove(&handle));
+    let RuntimeValue::Object(obj) = value else {
+        return;
+    };
+    let names = order.unwrap_or_else(|| {
+        let mut keys: Vec<_> = obj
+            .keys()
+            .filter(|k| k.as_str() != "__class" && k.as_str() != "__class__")
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    });
+    for name in names.into_iter().rev() {
+        let owned = with_aot_field_handles(|fields| fields.remove(&(handle, name.clone())));
+        if let Some(nested) = owned {
+            if nested != handle {
+                aot_free_handle(nested);
+            }
+            continue;
+        }
+        if let Some(RuntimeValue::Int(raw)) = obj.get(&name) {
+            let nested = *raw as u64;
+            if adesh_runtime::is_handle_tagged(nested) && nested != handle {
+                aot_free_handle(nested);
+            }
+        }
+    }
+}
+
+fn bridge_class_name(handle: u64) -> Option<String> {
+    aot_with_value_ref(handle, |value| match value {
+        RuntimeValue::Object(obj) => obj
+            .get("__class")
+            .or_else(|| obj.get("__class__"))
+            .and_then(|v| match v {
+                RuntimeValue::String(s) => Some(s.clone()),
+                _ => None,
+            }),
+        _ => None,
+    })
+    .flatten()
+}
+
+fn run_bridge_drop_chain(handle: u64, start: &str) {
+    let mut current = Some(start.to_string());
+    let mut guard = 0;
+    while let Some(name) = current {
+        let drop_fn = with_bridge_class_drops(|drops| drops.get(&name).copied());
+        if let Some(ptr) = drop_fn
+            && ptr != 0
+        {
+            let drop_fn: extern "C" fn(u64) = unsafe { std::mem::transmute(ptr) };
+            drop_fn(handle);
+        }
+        current = adesh_runtime::native_abi::class_parent_of(&name);
+        guard += 1;
+        if guard > 256 {
+            break;
+        }
+    }
+}
+
 fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     if !adesh_runtime::is_handle_tagged(handle) {
         return None;
     }
-    AOT_RUNTIME_VALUES.with(|values| values.borrow_mut().remove(handle))
+    let already = with_bridge_destroying(|set| !set.insert(handle));
+    if already {
+        return None;
+    }
+    // Destructors read fields through the live handle.
+    if let Some(class_name) = bridge_class_name(handle) {
+        let (construction_complete, parent_complete) =
+            with_bridge_class_state(|state| state.get(&handle).copied()).unwrap_or((true, true));
+        if construction_complete {
+            run_bridge_drop_chain(handle, &class_name);
+        } else if parent_complete {
+            if let Some(parent) = adesh_runtime::native_abi::class_parent_of(&class_name) {
+                run_bridge_drop_chain(handle, &parent);
+            }
+        }
+        if let Some(value) = aot_get_value(handle) {
+            destroy_bridge_object(handle, &value);
+        }
+        with_bridge_class_state(|state| {
+            state.remove(&handle);
+        });
+    }
+    let removed = with_aot_runtime_values(|values| values.remove(handle));
+    with_bridge_destroying(|set| {
+        set.remove(&handle);
+    });
+    removed
 }
 
 fn infer_int_value_type(n: i64) -> Value {
@@ -629,7 +729,7 @@ fn handle_to_ast_arg(arg_handle: u64) -> Value {
     }
     // Preserve Collections/Vec/Map instances across NativeFn args so
     // `outer.insert(k, innerVec); outer.get(k).len()` keeps method dispatch.
-    if let Some(col) = AOT_COLLECTION_INSTANCES.with(|map| map.borrow().get(&arg_handle).cloned()) {
+    if let Some(col) = with_aot_collection_instances(|map| map.get(&arg_handle).cloned()) {
         return col;
     }
     if let Some(RuntimeValue::Object(map)) = aot_get_value(arg_handle) {
@@ -828,9 +928,8 @@ pub extern "C" fn aot_object_spread(target_handle: u64, source_handle: u64) -> u
     };
 
     let mut updated_in_place = false;
-    AOT_RUNTIME_VALUES.with(|values| {
-        let mut map = values.borrow_mut();
-        if let Some(RuntimeValue::Object(target_obj)) = map.get_mut(target_handle) {
+    with_aot_runtime_values(|values| {
+        if let Some(RuntimeValue::Object(target_obj)) = values.get_mut(target_handle) {
             target_obj.extend(source_map.clone());
             updated_in_place = true;
         }
@@ -890,36 +989,33 @@ pub extern "C" fn aot_set_field_str(
         return obj_handle;
     }
 
-    AOT_RUNTIME_VALUES.with(|values| {
-        let mut map = values.borrow_mut();
-        if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
+    with_aot_runtime_values(|values| {
+        if let Some(RuntimeValue::Object(obj)) = values.get_mut(obj_handle) {
             obj.insert(field_name.clone(), value.clone());
         }
     });
+    note_bridge_field(obj_handle, &field_name);
     if is_container_runtime_value(&value) {
         if adesh_runtime::is_handle_tagged(val_handle) && aot_get_value(val_handle).is_some() {
             let key = (obj_handle, field_name.clone());
-            AOT_FIELD_HANDLES.with(|fh| {
-                let mut fh = fh.borrow_mut();
+            with_aot_field_handles(|fh| {
                 if let Some(old) = fh.insert(key, val_handle) {
                     if old != val_handle {
-                        AOT_HANDLE_FIELD_OWNERS.with(|owners| {
-                            owners.borrow_mut().remove(&old);
+                        with_aot_handle_field_owners(|owners| {
+                            owners.remove(&old);
                         });
                     }
                 }
             });
-            AOT_HANDLE_FIELD_OWNERS.with(|owners| {
-                owners
-                    .borrow_mut()
-                    .insert(val_handle, (obj_handle, field_name));
+            with_aot_handle_field_owners(|owners| {
+                owners.insert(val_handle, (obj_handle, field_name));
             });
         } else {
             let _ = field_container_handle(obj_handle, &field_name, value);
         }
     } else {
-        AOT_FIELD_HANDLES.with(|fh| {
-            fh.borrow_mut().remove(&(obj_handle, field_name));
+        with_aot_field_handles(|fh| {
+            fh.remove(&(obj_handle, field_name));
         });
     }
     obj_handle
@@ -948,8 +1044,8 @@ pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const std::ffi::c_char, valu
             }
         }
     });
-    AOT_FIELD_HANDLES.with(|fh| {
-        let mut fh = fh.borrow_mut();
+    note_bridge_field(obj, name);
+    with_aot_field_handles(|fh| {
         if !fh.is_empty() {
             fh.remove(&(obj, name.to_owned()));
         }
@@ -974,7 +1070,7 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const std::ffi:
     }
 
     // Avoid interning a field-name handle and cloning the entire object.
-    if !AOT_COLLECTION_INSTANCES.with(|m| m.borrow().contains_key(&obj_handle)) {
+    if !with_aot_collection_instances(|m| m.contains_key(&obj_handle)) {
         if let Some(Some(value)) = aot_with_value_ref(obj_handle, |v| match v {
             RuntimeValue::Object(fields) => Some(
                 fields
@@ -1004,26 +1100,62 @@ pub extern "C" fn aot_set_class_tag(obj_handle: u64, cls_val: u64) -> u64 {
         Some(s) => s,
         None => return obj_handle,
     };
-    AOT_RUNTIME_VALUES.with(|values| {
-        let mut map = values.borrow_mut();
-        if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
-            obj.insert("__class".to_string(), RuntimeValue::String(cls_name));
+    with_aot_runtime_values(|values| {
+        if let Some(RuntimeValue::Object(obj)) = values.get_mut(obj_handle) {
+            obj.insert(
+                "__class".to_string(),
+                RuntimeValue::String(cls_name.clone()),
+            );
         }
+    });
+    with_bridge_object_fields(|fields| {
+        fields.entry(obj_handle).or_default();
+    });
+    let parent_complete = adesh_runtime::native_abi::class_parent_of(&cls_name).is_none();
+    with_bridge_class_state(|state| {
+        state.insert(obj_handle, (false, parent_complete));
     });
     obj_handle
 }
 
-thread_local! {
-    static AOT_EXTEND_INTERFACES: RefCell<std::collections::HashMap<String, Vec<String>>> =
-        RefCell::new(std::collections::HashMap::new());
+pub extern "C" fn aot_finish_class_object(obj_handle: u64) {
+    with_bridge_class_state(|state| {
+        state.insert(obj_handle, (true, true));
+    });
+}
+
+pub extern "C" fn aot_mark_parent_complete(obj_handle: u64) {
+    with_bridge_class_state(|state| {
+        let entry = state.entry(obj_handle).or_insert((false, false));
+        entry.1 = true;
+    });
+}
+
+pub extern "C" fn aot_register_class_drop(name: *const std::ffi::c_char, drop_fn: u64) {
+    if name.is_null() {
+        return;
+    }
+    let Ok(class_name) = (unsafe { std::ffi::CStr::from_ptr(name) }).to_str() else {
+        return;
+    };
+    with_bridge_class_drops(|drops| {
+        drops.insert(class_name.to_string(), drop_fn as usize);
+    });
+}
+
+pub extern "C" fn aot_abort_class_if_exception(obj_handle: u64) {
+    if aot_has_exception() != 0 {
+        aot_free_handle(obj_handle);
+    } else {
+        aot_finish_class_object(obj_handle);
+    }
 }
 
 pub extern "C" fn aot_register_interface(target_val: u64, iface_val: u64) -> u64 {
     if let (Some(target), Some(iface)) = (get_string_value(target_val), get_string_value(iface_val))
     {
-        AOT_EXTEND_INTERFACES.with(|map| {
-            let mut m = map.borrow_mut();
-            let entry = m.entry(target).or_default();
+        with_aot_extend_interfaces(|map| {
+            let entry = map.entry(target).or_default();
             if !entry.contains(&iface) {
                 entry.push(iface);
             }
@@ -1033,9 +1165,8 @@ pub extern "C" fn aot_register_interface(target_val: u64, iface_val: u64) -> u64
 }
 
 fn aot_implements_interface(type_name: &str, iface_name: &str) -> bool {
-    AOT_EXTEND_INTERFACES.with(|map| {
-        map.borrow()
-            .get(type_name)
+    with_aot_extend_interfaces(|map| {
+        map.get(type_name)
             .map_or(false, |list| list.iter().any(|i| i == iface_name))
     })
 }
@@ -1182,39 +1313,36 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
         return obj_handle;
     }
 
-    AOT_RUNTIME_VALUES.with(|values| {
-        let mut map = values.borrow_mut();
-        if let Some(RuntimeValue::Object(obj)) = map.get_mut(obj_handle) {
+    with_aot_runtime_values(|values| {
+        if let Some(RuntimeValue::Object(obj)) = values.get_mut(obj_handle) {
             obj.insert(field_name.clone(), value.clone());
         }
     });
+    note_bridge_field(obj_handle, &field_name);
     // Keep the stable field-handle cache coherent for container fields.
     // Prefer the caller's handle when tagged so `let a=[]; o.x=a; a.push(1)`
     // and `o.x.push(1)` share identity.
     if is_container_runtime_value(&value) {
         if adesh_runtime::is_handle_tagged(val_handle) && aot_get_value(val_handle).is_some() {
             let key = (obj_handle, field_name.clone());
-            AOT_FIELD_HANDLES.with(|fh| {
-                let mut fh = fh.borrow_mut();
+            with_aot_field_handles(|fh| {
                 if let Some(old) = fh.insert(key, val_handle) {
                     if old != val_handle {
-                        AOT_HANDLE_FIELD_OWNERS.with(|owners| {
-                            owners.borrow_mut().remove(&old);
+                        with_aot_handle_field_owners(|owners| {
+                            owners.remove(&old);
                         });
                     }
                 }
             });
-            AOT_HANDLE_FIELD_OWNERS.with(|owners| {
-                owners
-                    .borrow_mut()
-                    .insert(val_handle, (obj_handle, field_name));
+            with_aot_handle_field_owners(|owners| {
+                owners.insert(val_handle, (obj_handle, field_name));
             });
         } else {
             let _ = field_container_handle(obj_handle, &field_name, value);
         }
     } else {
-        AOT_FIELD_HANDLES.with(|fh| {
-            fh.borrow_mut().remove(&(obj_handle, field_name));
+        with_aot_field_handles(|fh| {
+            fh.remove(&(obj_handle, field_name));
         });
     }
     obj_handle
@@ -1233,8 +1361,8 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
     // NativeFn namespace objects (Math/JSON/…) live in AOT_COLLECTION_INSTANCES.
     // Resolve constants like `Math.PI` from that map before the empty placeholder
     // RuntimeValue::Object stored alongside the handle.
-    let col_field = AOT_COLLECTION_INSTANCES.with(|map| {
-        map.borrow().get(&obj_handle).and_then(|v| match v {
+    let col_field = with_aot_collection_instances(|map| {
+        map.get(&obj_handle).and_then(|v| match v {
             Value::Object(methods) => methods.get(&field_name).cloned(),
             _ => None,
         })
@@ -1474,7 +1602,7 @@ pub unsafe extern "C" fn aot_call_method(
     };
 
     // Check if this object is a Collection instance
-    let col_opt = AOT_COLLECTION_INSTANCES.with(|map| map.borrow().get(&obj_handle).cloned());
+    let col_opt = with_aot_collection_instances(|map| map.get(&obj_handle).cloned());
     if let Some(Value::Object(methods)) = col_opt {
         if let Some(Value::Function(crate::parsing::ast::NativeFn(f))) = methods.get(&method_name) {
             let mut ast_args = Vec::with_capacity(raw_args.len());
@@ -1564,8 +1692,8 @@ pub unsafe extern "C" fn aot_collections_new(
             {
                 if let Ok(inst) = ctor(&mut env, ast_args) {
                     let handle = aot_store_value(RuntimeValue::Object(FastMap::default()));
-                    AOT_COLLECTION_INSTANCES.with(|map| {
-                        map.borrow_mut().insert(handle, inst);
+                    with_aot_collection_instances(|map| {
+                        map.insert(handle, inst);
                     });
                     return handle;
                 }
@@ -1583,8 +1711,8 @@ fn store_nativefn_namespace(obj: Value) -> u64 {
     // Placeholder RuntimeValue so handle tagging / wrap_ptr identity works.
     // Field reads prefer the NativeFn map below.
     let handle = aot_store_value(RuntimeValue::Object(FastMap::default()));
-    AOT_COLLECTION_INSTANCES.with(|map| {
-        map.borrow_mut().insert(handle, obj);
+    with_aot_collection_instances(|map| {
+        map.insert(handle, obj);
     });
     handle
 }
@@ -2258,8 +2386,8 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
     }
     // Collections instances store NativeFn methods in AOT_COLLECTION_INSTANCES
     // with an empty RuntimeValue::Object placeholder — call `.len()` there.
-    let col_len = AOT_COLLECTION_INSTANCES.with(|map| {
-        map.borrow().get(&handle).and_then(|v| match v {
+    let col_len = with_aot_collection_instances(|map| {
+        map.get(&handle).and_then(|v| match v {
             Value::Object(methods) => {
                 if let Some(Value::Function(crate::parsing::ast::NativeFn(f))) = methods.get("len")
                 {
@@ -2322,8 +2450,8 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
 }
 
 pub extern "C" fn aot_capacity(arr_handle: u64) -> i64 {
-    let col_cap = AOT_COLLECTION_INSTANCES.with(|map| {
-        map.borrow().get(&arr_handle).and_then(|v| match v {
+    let col_cap = with_aot_collection_instances(|map| {
+        map.get(&arr_handle).and_then(|v| match v {
             Value::Object(methods) => {
                 if let Some(Value::Function(crate::parsing::ast::NativeFn(f))) =
                     methods.get("capacity")
@@ -2994,9 +3122,7 @@ pub unsafe extern "C" fn aot_print_with_options(
     let runtime_values: Vec<RuntimeValue> = values_array
         .iter()
         .map(|&handle| {
-            if let Some(col) =
-                AOT_COLLECTION_INSTANCES.with(|map| map.borrow().get(&handle).cloned())
-            {
+            if let Some(col) = with_aot_collection_instances(|map| map.get(&handle).cloned()) {
                 RuntimeValue::String(crate::execution::runtime_core::format::fmt(&col))
             } else {
                 aot_get_value(handle).unwrap_or_else(|| unpack_aot_arg(handle))
@@ -4681,4 +4807,52 @@ pub fn decode_v2(
     let value = adesh_runtime::abi_v2::decode(value)?;
     check(&value, 0)?;
     Ok(adesh_rv_to_bridge_rv(&value))
+}
+
+#[cfg(test)]
+mod handle_slab_tests {
+    use super::{AOT_GEN_MASK, AotHandleSlab};
+    use crate::backends::common::builtins::RuntimeValue;
+
+    #[test]
+    fn stale_handle_is_rejected_after_slot_reuse() {
+        let mut slab = AotHandleSlab::new();
+        let stale = slab.insert(RuntimeValue::Int(1));
+        assert!(slab.remove(stale).is_some());
+        let current = slab.insert(RuntimeValue::Int(2));
+
+        assert_eq!(stale & 0xFFFF_FFFF, current & 0xFFFF_FFFF);
+        assert_ne!(stale, current);
+        assert!(slab.get_ref(stale).is_none());
+        assert!(matches!(slab.get_ref(current), Some(RuntimeValue::Int(2))));
+        assert!(slab.remove(stale).is_none());
+    }
+
+    #[test]
+    fn rejects_handles_from_other_handle_domains() {
+        let mut slab = AotHandleSlab::new();
+        let handle = slab.insert(RuntimeValue::Int(7));
+        let native_jit_domain_handle = handle & !0x3000_0000_0000_0000;
+
+        assert!(slab.get_ref(native_jit_domain_handle).is_none());
+        assert!(slab.remove(native_jit_domain_handle).is_none());
+        assert!(matches!(slab.get_ref(handle), Some(RuntimeValue::Int(7))));
+    }
+
+    #[test]
+    fn exhausted_generation_retires_slot_without_reviving_stale_handle() {
+        let mut slab = AotHandleSlab::new();
+        let old = slab.insert(RuntimeValue::Int(1));
+        let index = (old & 0xFFFF_FFFF) as usize;
+        slab.slots[index].generation = AOT_GEN_MASK as u32;
+        let last_generation_handle = AotHandleSlab::encode(index as u32, AOT_GEN_MASK as u32);
+
+        assert!(slab.remove(last_generation_handle).is_some());
+        let fresh = slab.insert(RuntimeValue::Int(2));
+
+        assert_ne!(fresh & 0xFFFF_FFFF, index as u64);
+        assert!(slab.get_ref(last_generation_handle).is_none());
+        assert!(slab.get_ref(old).is_none());
+        assert_eq!(slab.free_list.len(), 0);
+    }
 }

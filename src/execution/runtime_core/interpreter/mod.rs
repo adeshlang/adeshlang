@@ -15,6 +15,7 @@ pub mod helpers;
 pub mod io_helpers;
 pub mod memory_stats;
 pub mod module_loader;
+pub mod object_lifecycle;
 pub mod promises;
 pub mod property_access;
 pub mod state;

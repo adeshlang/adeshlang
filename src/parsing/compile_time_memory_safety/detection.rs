@@ -20,52 +20,81 @@ impl super::CompileTimeMemorySafety {
             let mut spawn_accesses: HashMap<String, Vec<(String, bool)>> = HashMap::new(); // var -> [(context, is_mutable)]
 
             self.scan_for_data_races(func, &mut spawn_accesses)?;
-
-            // Check for potential races: same var accessed mutably from multiple contexts within this function
-            for (var_name, accesses) in &spawn_accesses {
-                let mut mutable_contexts: Vec<&String> = Vec::new();
-                let mut any_access_contexts: Vec<&String> = Vec::new();
-
-                for (context, is_mutable) in accesses {
-                    any_access_contexts.push(context);
-                    if *is_mutable {
-                        mutable_contexts.push(context);
-                    }
+            self.report_data_races(&spawn_accesses);
+        }
+        for class in &module.classes {
+            for method in class.methods.iter().chain(class.static_methods.iter()) {
+                let mut spawn_accesses: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+                let context = format!("fn:{}::{}", class.name, method.name);
+                for stmt in method.body.iter() {
+                    self.scan_stmt_for_races(stmt, &context, &mut spawn_accesses)?;
                 }
-
-                // Data race: mutable access from one context + any access from another
-                // We use a HashSet to count distinct contexts to avoid false positives
-                // where a variable is accessed multiple times within the same single-threaded context.
-                let distinct_contexts: HashSet<&String> =
-                    any_access_contexts.iter().cloned().collect();
-
-                if !mutable_contexts.is_empty() && distinct_contexts.len() > 1 {
-                    let primary_mut_context = mutable_contexts[0];
-                    let other_contexts: Vec<&String> = distinct_contexts
-                        .iter()
-                        .filter(|&&c| c != primary_mut_context)
-                        .cloned()
-                        .collect();
-
-                    self.errors.push(CompileTimeMemoryError::PotentialDataRace {
-                        variable: var_name.clone(),
-                        locations: vec![self.get_source_location(0)],
-                        thread_context: format!(
-                            "Variable '{}' is accessed mutably in '{}' and also accessed in: {}",
-                            var_name,
-                            primary_mut_context,
-                            other_contexts
-                                .iter()
-                                .map(|s| s.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                    });
-                }
+                self.report_data_races(&spawn_accesses);
             }
         }
-
         Ok(())
+    }
+
+    fn report_data_races(&mut self, spawn_accesses: &HashMap<String, Vec<(String, bool)>>) {
+        // Check for potential races: same var accessed mutably from multiple contexts within this function
+        for (var_name, accesses) in spawn_accesses {
+            let mut mutable_contexts: Vec<&String> = Vec::new();
+            let mut any_access_contexts: Vec<&String> = Vec::new();
+
+            for (context, is_mutable) in accesses {
+                any_access_contexts.push(context);
+                if *is_mutable {
+                    mutable_contexts.push(context);
+                }
+            }
+
+            // Data race: mutable access from one context + any access from another
+            // We use a HashSet to count distinct contexts to avoid false positives
+            // where a variable is accessed multiple times within the same single-threaded context.
+            let distinct_contexts: HashSet<&String> = any_access_contexts.iter().cloned().collect();
+
+            let spawn_involved = distinct_contexts
+                .iter()
+                .any(|context| context.contains(":spawn"));
+            let synchronized_share = matches!(
+                self.var_types.get(var_name),
+                Some(HirType::Shared(_) | HirType::Weak(_))
+            );
+            // Unique instances are moved into the spawned task. Shared values
+            // still need exclusive mutable access across those contexts.
+            if spawn_involved && !synchronized_share {
+                let borrowed = matches!(
+                    self.var_types.get(var_name),
+                    Some(HirType::Borrow(_, _) | HirType::BorrowImmut(_) | HirType::BorrowMut(_))
+                ) || matches!(var_name.as_str(), "this" | "self" | "super");
+                if !borrowed {
+                    continue;
+                }
+            }
+            if !mutable_contexts.is_empty() && distinct_contexts.len() > 1 {
+                let primary_mut_context = mutable_contexts[0];
+                let other_contexts: Vec<&String> = distinct_contexts
+                    .iter()
+                    .filter(|&&c| c != primary_mut_context)
+                    .cloned()
+                    .collect();
+
+                self.errors.push(CompileTimeMemoryError::PotentialDataRace {
+                    variable: var_name.clone(),
+                    locations: vec![self.get_source_location(0)],
+                    thread_context: format!(
+                        "Variable '{}' is accessed mutably in '{}' and also accessed in: {}",
+                        var_name,
+                        primary_mut_context,
+                        other_contexts
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                });
+            }
+        }
     }
 
     /// Scan function for data race patterns
@@ -216,6 +245,19 @@ impl super::CompileTimeMemorySafety {
                         .push((current_context.to_string(), *is_mut));
                 }
                 self.scan_expr_for_races(inner, current_context, spawn_accesses)?;
+            }
+            HirExpr::Spawn(inner) => {
+                let spawn_context = format!("{}:spawn", current_context);
+                self.scan_expr_for_races(inner, &spawn_context, spawn_accesses)?;
+            }
+            HirExpr::MethodCall(receiver, _, args) => {
+                self.scan_expr_for_races(receiver, current_context, spawn_accesses)?;
+                for arg in args {
+                    self.scan_expr_for_races(arg, current_context, spawn_accesses)?;
+                }
+            }
+            HirExpr::MemberAccess(obj, _) | HirExpr::Await(obj) => {
+                self.scan_expr_for_races(obj, current_context, spawn_accesses)?;
             }
             _ => {}
         }
@@ -428,6 +470,13 @@ impl super::CompileTimeMemorySafety {
         for func in &module.functions {
             self.check_function_concurrency(func)?;
         }
+        for class in &module.classes {
+            for method in class.methods.iter().chain(class.static_methods.iter()) {
+                for stmt in method.body.iter() {
+                    self.check_stmt_concurrency(stmt)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -530,7 +579,47 @@ impl super::CompileTimeMemorySafety {
             HirExpr::UnaryOp(_, operand) => {
                 self.check_expr_concurrency(operand)?;
             }
+            HirExpr::Spawn(inner) => {
+                self.validate_spawn_transfer(inner)?;
+                self.check_expr_concurrency(inner)?;
+            }
+            HirExpr::MethodCall(receiver, _, args) => {
+                self.check_expr_concurrency(receiver)?;
+                for arg in args {
+                    self.check_expr_concurrency(arg)?;
+                }
+            }
+            HirExpr::Lambda(_, body, _) => {
+                for stmt in body.iter() {
+                    self.check_stmt_concurrency(stmt)?;
+                }
+            }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Language `spawn` transfers unique ownership into the task. Borrowed
+    /// receivers and references cannot cross that worker boundary.
+    pub(super) fn validate_spawn_transfer(
+        &mut self,
+        expr: &HirExpr,
+    ) -> Result<(), Vec<CompileTimeMemoryError>> {
+        let captured_vars = self.extract_captured_variables(expr);
+        for var_name in captured_vars {
+            let borrowed = matches!(
+                self.var_types.get(&var_name),
+                Some(HirType::Borrow(_, _) | HirType::BorrowImmut(_) | HirType::BorrowMut(_))
+            );
+            if borrowed {
+                self.errors.push(CompileTimeMemoryError::PotentialDataRace {
+                    variable: var_name.clone(),
+                    locations: vec![self.get_source_location(0)],
+                    thread_context: format!(
+                        "cannot transfer borrowed `{var_name}` across a spawn boundary; move a uniquely owned value or use `share`"
+                    ),
+                });
+            }
         }
         Ok(())
     }
@@ -617,6 +706,23 @@ impl super::CompileTimeMemorySafety {
             HirExpr::LoadVar(name) => {
                 vars.push(name.clone());
             }
+            HirExpr::This => {
+                vars.push("this".to_string());
+            }
+            HirExpr::MethodCall(receiver, _, args) => {
+                self.collect_var_refs(receiver, vars);
+                for arg in args {
+                    self.collect_var_refs(arg, vars);
+                }
+            }
+            HirExpr::MemberAccess(obj, _)
+            | HirExpr::Await(obj)
+            | HirExpr::Spawn(obj)
+            | HirExpr::Borrow(obj, _)
+            | HirExpr::BorrowImmut(obj)
+            | HirExpr::BorrowMut(obj) => {
+                self.collect_var_refs(obj, vars);
+            }
             HirExpr::BinaryOp(left, _, right) => {
                 self.collect_var_refs(left, vars);
                 self.collect_var_refs(right, vars);
@@ -648,6 +754,26 @@ impl super::CompileTimeMemorySafety {
             } => self.collect_var_refs(expr, vars),
             HirStmt::Assign { value: expr, .. } => self.collect_var_refs(expr, vars),
             HirStmt::Return(Some(expr)) => self.collect_var_refs(expr, vars),
+            HirStmt::Block(stmts) => {
+                for nested in stmts {
+                    self.collect_stmt_var_refs(nested, vars);
+                }
+            }
+            HirStmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                self.collect_var_refs(cond, vars);
+                self.collect_stmt_var_refs(then_branch, vars);
+                if let Some(else_stmt) = else_branch {
+                    self.collect_stmt_var_refs(else_stmt, vars);
+                }
+            }
+            HirStmt::While { cond, body } => {
+                self.collect_var_refs(cond, vars);
+                self.collect_stmt_var_refs(body, vars);
+            }
             _ => {}
         }
     }

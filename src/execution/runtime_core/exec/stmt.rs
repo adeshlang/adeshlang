@@ -789,7 +789,7 @@ impl Exec {
                     operators,
                     getters,
                     setters,
-                    parent: parent_cls,
+                    parent: parent_cls.clone(),
                     implements: c.implements.clone(),
                     is_abstract: c.is_abstract,
                     is_sealed: c.is_sealed,
@@ -798,6 +798,18 @@ impl Exec {
                     field_owner,
                     field_types,
                     field_initializers,
+                    field_order: {
+                        let mut order = parent_cls
+                            .as_ref()
+                            .map(|p| p.declared_field_order())
+                            .unwrap_or_default();
+                        for (fname, _, _, _, _) in &c.fields {
+                            if !order.contains(fname) {
+                                order.push(fname.clone());
+                            }
+                        }
+                        order
+                    },
                 });
                 self.envs[self.current].insert_value(c.name.clone(), class.clone());
                 self.envs[self.current]
@@ -909,7 +921,7 @@ impl Exec {
                 let class = Value::Class(UserClass {
                     name: c.name.clone(),
                     methods,
-                    parent: parent_cls,
+                    parent: parent_cls.clone(),
                     implements: c.implements.clone(),
                     is_abstract: c.is_abstract,
                     is_sealed: c.is_sealed,
@@ -918,6 +930,18 @@ impl Exec {
                     field_owner,
                     field_types,
                     field_initializers,
+                    field_order: {
+                        let mut order = parent_cls
+                            .as_ref()
+                            .map(|p| p.declared_field_order())
+                            .unwrap_or_default();
+                        for (fname, _, _, _, _) in &c.fields {
+                            if !order.contains(fname) {
+                                order.push(fname.clone());
+                            }
+                        }
+                        order
+                    },
                     static_methods,
                     static_properties,
                     operators,

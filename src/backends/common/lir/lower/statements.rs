@@ -78,6 +78,8 @@ pub(super) fn lower_stmt(
                     | HirExpr::SetLiteral(_)
                     | HirExpr::StructLiteral { .. }
                     | HirExpr::NewInstance { .. }
+                    | HirExpr::Call(_, _, _)
+                    | HirExpr::MethodCall(_, _, _)
                     | HirExpr::TupleLiteral(_) => {
                         ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
                     }

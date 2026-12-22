@@ -26,24 +26,23 @@ impl Exec {
                     cls.name
                 )));
             }
-            let mut inst = UserInstance {
-                class_name: cls.name.clone(),
-                fields: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
-                class: std::sync::Arc::new(cls),
-                prop_cache: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
-                layout: None,
-                raw: None,
-            };
-            // evaluate field initializers before constructor
-            let field_inits: Vec<(String, Expr)> = inst
-                .class
-                .field_initializers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
+            let mut inst = UserInstance::allocate(cls);
+            let field_inits =
+                crate::execution::runtime_core::interpreter::object_lifecycle::ordered_field_initializers(
+                    &inst.class,
+                );
             for (fname, init_expr) in field_inits {
-                let val = self.eval_expr(&init_expr)?;
-                let _ = inst.set_field(&fname, val);
+                match self.eval_expr(&init_expr) {
+                    Ok(val) => {
+                        inst.set_field(&fname, val)?;
+                    }
+                    Err(error) => {
+                        crate::execution::runtime_core::interpreter::object_lifecycle::destroy_payload_only(
+                            &inst,
+                        );
+                        return Err(error);
+                    }
+                }
             }
             // evaluate arguments once
             let mut a = Vec::new();
@@ -62,13 +61,22 @@ impl Exec {
                     } else {
                         sel.clone()
                     };
-                    let (_ret, updated_val) = self._call_user_fn_with_this(
+                    match self._call_user_fn_with_this(
                         &selected,
                         a.clone(),
                         Value::Instance(inst.clone()),
-                    )?;
-                    if let Value::Instance(up_inst) = updated_val {
-                        inst = up_inst;
+                    ) {
+                        Ok((_ret, updated_val)) => {
+                            if let Value::Instance(up_inst) = updated_val {
+                                inst = up_inst;
+                            }
+                        }
+                        Err(error) => {
+                            crate::execution::runtime_core::interpreter::object_lifecycle::destroy_payload_only(
+                                &inst,
+                            );
+                            return Err(error);
+                        }
                     }
                 }
             }
@@ -77,6 +85,7 @@ impl Exec {
                     let _ = inst.set_field("name", a[0].clone());
                 }
             }
+            inst.lifetime.mark_construction_complete();
             Ok(Value::Instance(inst))
         } else if let Value::Struct(s) = c {
             let mut obj = HashMap::default();

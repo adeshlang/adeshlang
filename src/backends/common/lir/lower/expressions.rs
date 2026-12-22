@@ -82,6 +82,13 @@ fn lower_super_call(
     let result = func.alloc_value();
     let symbol = format!("{parent}_{method_name}");
     func.push_to_block(ctx.current_block, LirInst::Call(result, symbol, call_args));
+    if method_name == "__ctor__" || method_name == "constructor" {
+        let mark = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::CallBuiltin(mark, "jit_mark_parent_complete".to_string(), vec![this_val]),
+        );
+    }
     insert_exception_check(lir, func, ctx)?;
     Ok(result)
 }
@@ -2450,7 +2457,26 @@ pub(super) fn lower_expr(
                     let mut ctor_args = vec![result];
                     ctor_args.extend(arg_vals);
                     func.push_to_block(ctx.current_block, LirInst::Call(ctor_ret, ctor, ctor_args));
+                    let abort_ret = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            abort_ret,
+                            "jit_abort_class_if_exception".to_string(),
+                            vec![result],
+                        ),
+                    );
                     insert_exception_check(lir, func, ctx)?;
+                } else {
+                    let finish_ret = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            finish_ret,
+                            "jit_finish_class".to_string(),
+                            vec![result],
+                        ),
+                    );
                 }
             }
             Ok(result)

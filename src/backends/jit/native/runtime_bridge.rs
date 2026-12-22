@@ -1515,14 +1515,19 @@ pub unsafe extern "C" fn jit_object_set_handle(
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
-            obj.insert(field_name, nested_value);
+            obj.insert(field_name.clone(), nested_value);
             true
         } else {
             false
         }
     })
     .unwrap_or(false);
-    if ok { obj_handle } else { 0 }
+    if ok {
+        note_jit_field(obj_handle, &field_name, value_handle);
+        obj_handle
+    } else {
+        0
+    }
 }
 
 /// Free a runtime value by its handle
@@ -2827,7 +2832,12 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
         }
     })
     .unwrap_or(false);
-    if updated { obj_handle } else { 0 }
+    if updated {
+        note_jit_field(obj_handle, &field, val_handle);
+        obj_handle
+    } else {
+        0
+    }
 }
 
 // The compiler passes only a module-owned ConstString here. Avoid the
@@ -3103,6 +3113,133 @@ pub extern "C" fn jit_object_has_key(obj_handle: u64, field_handle: u64) -> i64 
     }
 }
 
+thread_local! {
+    static JIT_CLASS_STATE: RefCell<FastMap<u64, (bool, bool)>> = RefCell::new(FastMap::default());
+    static JIT_CLASS_FIELDS: RefCell<FastMap<u64, Vec<String>>> = RefCell::new(FastMap::default());
+    static JIT_FIELD_HANDLES: RefCell<FastMap<(u64, String), u64>> = RefCell::new(FastMap::default());
+    static JIT_DESTROYING: RefCell<std::collections::HashSet<u64>> =
+        RefCell::new(std::collections::HashSet::new());
+}
+
+fn jit_class_name(handle: u64) -> Option<String> {
+    let value = get_value(handle)?;
+    let RuntimeValue::Object(map) = value else {
+        return None;
+    };
+    if let Some(RuntimeValue::String(name)) = map.get("__class") {
+        return Some(name.clone());
+    }
+    match map.get("__class__") {
+        Some(RuntimeValue::String(name)) => Some(name.clone()),
+        Some(RuntimeValue::Object(class)) => match class.get("name") {
+            Some(RuntimeValue::String(name)) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn jit_parent_name(handle: u64) -> Option<String> {
+    let RuntimeValue::Object(map) = get_value(handle)? else {
+        return None;
+    };
+    let class = map.get("__class__")?;
+    let RuntimeValue::Object(class) = class else {
+        return None;
+    };
+    match class.get("__parent__") {
+        Some(RuntimeValue::Object(parent)) => match parent.get("name") {
+            Some(RuntimeValue::String(name)) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn note_jit_field(handle: u64, field: &str, value_handle: u64) {
+    if matches!(field, "__class" | "__class__" | "__parent__") {
+        return;
+    }
+    if jit_class_name(handle).is_none() {
+        return;
+    }
+    JIT_CLASS_FIELDS.with(|fields| {
+        let mut fields = fields.borrow_mut();
+        let order = fields.entry(handle).or_default();
+        if !order.iter().any(|name| name == field) {
+            order.push(field.to_string());
+        }
+    });
+    if jit_class_name(value_handle).is_some() {
+        JIT_FIELD_HANDLES.with(|handles| {
+            handles
+                .borrow_mut()
+                .insert((handle, field.to_string()), value_handle);
+        });
+    }
+}
+
+fn invoke_jit_drop(handle: u64, class_name: &str) {
+    let mangled = format!("{class_name}_drop");
+    let Some(func_ptr) = JIT_FUNCTIONS.with(|funcs| funcs.borrow().get(&mangled).copied()) else {
+        return;
+    };
+    if func_ptr == 0 {
+        return;
+    }
+    let drop_fn: extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(func_ptr) };
+    let _ = drop_fn(handle);
+}
+
+fn class_object_named(handle: u64, class_name: &str) -> Option<RuntimeValue> {
+    let RuntimeValue::Object(map) = get_value(handle)? else {
+        return None;
+    };
+    let mut current = map.get("__class__").cloned();
+    let mut guard = 0;
+    while let Some(RuntimeValue::Object(class)) = current {
+        if matches!(class.get("name"), Some(RuntimeValue::String(name)) if name == class_name) {
+            return Some(RuntimeValue::Object(class));
+        }
+        current = class.get("__parent__").cloned();
+        guard += 1;
+        if guard > 256 {
+            break;
+        }
+    }
+    None
+}
+
+fn parent_of_class_object(class: &RuntimeValue) -> Option<String> {
+    let RuntimeValue::Object(class) = class else {
+        return None;
+    };
+    match class.get("__parent__") {
+        Some(RuntimeValue::Object(parent)) => match parent.get("name") {
+            Some(RuntimeValue::String(name)) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn run_jit_drop_chain(handle: u64, start: &str) {
+    let mut current_name = Some(start.to_string());
+    let mut current_class = class_object_named(handle, start);
+    let mut guard = 0;
+    while let Some(name) = current_name {
+        invoke_jit_drop(handle, &name);
+        current_name = current_class.as_ref().and_then(parent_of_class_object);
+        current_class = current_name
+            .as_ref()
+            .and_then(|parent| class_object_named(handle, parent));
+        guard += 1;
+        if guard > 256 {
+            break;
+        }
+    }
+}
+
 /// Create a new instance of a class
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_new_class(class_handle: u64) -> u64 {
@@ -3114,10 +3251,113 @@ pub extern "C" fn jit_new_class(class_handle: u64) -> u64 {
         return 0;
     };
 
+    let class_name = match &class_val {
+        RuntimeValue::Object(class) => match class.get("name") {
+            Some(RuntimeValue::String(name)) => Some(name.clone()),
+            _ => None,
+        },
+        RuntimeValue::String(name) => Some(name.clone()),
+        _ => None,
+    };
+    let has_parent = matches!(
+        &class_val,
+        RuntimeValue::Object(class) if class.contains_key("__parent__")
+    );
+
     // Create new object with __class__ pointing to class_val
     let mut map = FastMap::default();
     map.insert("__class__".to_string(), class_val);
-    store_value(RuntimeValue::Object(map))
+    if let Some(name) = &class_name {
+        map.insert("__class".to_string(), RuntimeValue::String(name.clone()));
+    }
+    let handle = store_value(RuntimeValue::Object(map));
+    if class_name.is_some() {
+        JIT_CLASS_STATE.with(|state| {
+            state.borrow_mut().insert(handle, (false, !has_parent));
+        });
+    }
+    handle
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_finish_class(handle: u64) -> u64 {
+    JIT_CLASS_STATE.with(|state| {
+        state.borrow_mut().insert(handle, (true, true));
+    });
+    handle
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_mark_parent_complete(handle: u64) -> u64 {
+    JIT_CLASS_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let entry = state.entry(handle).or_insert((false, false));
+        entry.1 = true;
+    });
+    handle
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_abort_class_if_exception(handle: u64) -> u64 {
+    let pending = CURRENT_EXCEPTION.with(|exc| exc.borrow().is_some());
+    if pending {
+        jit_release_handle(handle);
+    } else {
+        jit_finish_class(handle);
+    }
+    handle
+}
+
+fn destroy_jit_class(handle: u64) {
+    let already = JIT_DESTROYING.with(|set| !set.borrow_mut().insert(handle));
+    if already {
+        return;
+    }
+    if let Some(class_name) = jit_class_name(handle) {
+        let (complete, parent_complete) = JIT_CLASS_STATE
+            .with(|state| state.borrow().get(&handle).copied())
+            .unwrap_or((true, true));
+        if complete {
+            run_jit_drop_chain(handle, &class_name);
+        } else if parent_complete {
+            if let Some(parent) = jit_parent_name(handle) {
+                run_jit_drop_chain(handle, &parent);
+            }
+        }
+        let order = JIT_CLASS_FIELDS.with(|fields| fields.borrow_mut().remove(&handle));
+        if let Some(names) = order {
+            for name in names.into_iter().rev() {
+                let child =
+                    JIT_FIELD_HANDLES.with(|handles| handles.borrow_mut().remove(&(handle, name)));
+                if let Some(child) = child
+                    && child != handle
+                {
+                    jit_release_handle(child);
+                }
+            }
+        }
+        JIT_CLASS_STATE.with(|state| {
+            state.borrow_mut().remove(&handle);
+        });
+    }
+    JIT_DESTROYING.with(|set| {
+        set.borrow_mut().remove(&handle);
+    });
+}
+
+/// Release a Cranelift JIT handle, running class destructors first.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_release_handle(handle: u64) -> u64 {
+    if handle == 0 {
+        return 0;
+    }
+    if get_value(handle).is_some() {
+        destroy_jit_class(handle);
+        remove_value(handle);
+        return 0;
+    }
+    crate::backends::aot::runtime_bridge::aot_free_handle(handle);
+    0
 }
 
 /// Set constructor argument on a newly instantiated class
@@ -5837,6 +6077,16 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_get_literal_field", jit_get_literal_field as *const u8),
         ("jit_get_field", jit_get_field as *const u8),
         ("jit_new_class", jit_new_class as *const u8),
+        ("jit_finish_class", jit_finish_class as *const u8),
+        (
+            "jit_mark_parent_complete",
+            jit_mark_parent_complete as *const u8,
+        ),
+        (
+            "jit_abort_class_if_exception",
+            jit_abort_class_if_exception as *const u8,
+        ),
+        ("jit_release_handle", jit_release_handle as *const u8),
         ("jit_new_class_arg", jit_new_class_arg as *const u8),
         ("jit_get_method", jit_get_method as *const u8),
         ("jit_parse_args", jit_parse_args as *const u8),
@@ -5924,10 +6174,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         // resolves imports from this table (Adesh NJIT uses SymbolResolver).
         // Point at the in-process AOT handle-table free so ObjectResourceOwner
         // side-effects run with the same table as boxing helpers above.
-        (
-            "aot_release_handle",
-            crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
-        ),
+        ("aot_release_handle", jit_release_handle as *const u8),
         (
             "aot_free_handle",
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,

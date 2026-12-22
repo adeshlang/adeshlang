@@ -64,14 +64,22 @@ impl<T> HandleStore<T> {
     }
 }
 
-fn channel_store() -> &'static HandleStore<(AsyncSender<i64>, AsyncReceiver<i64>)> {
-    static S: OnceLock<HandleStore<(AsyncSender<i64>, AsyncReceiver<i64>)>> = OnceLock::new();
+fn channel_store() -> &'static HandleStore<(
+    AsyncSender<crate::object_lifetime::OwnedAbiWord>,
+    AsyncReceiver<crate::object_lifetime::OwnedAbiWord>,
+)> {
+    static S: OnceLock<
+        HandleStore<(
+            AsyncSender<crate::object_lifetime::OwnedAbiWord>,
+            AsyncReceiver<crate::object_lifetime::OwnedAbiWord>,
+        )>,
+    > = OnceLock::new();
     S.get_or_init(HandleStore::new)
 }
 
 type OneshotPair = (
-    Mutex<Option<OneshotSender<i64>>>,
-    Mutex<Option<OneshotReceiver<i64>>>,
+    Mutex<Option<OneshotSender<crate::object_lifetime::OwnedAbiWord>>>,
+    Mutex<Option<OneshotReceiver<crate::object_lifetime::OwnedAbiWord>>>,
 );
 
 fn oneshot_store() -> &'static HandleStore<OneshotPair> {
@@ -380,7 +388,7 @@ pub extern "C" fn adesh_async_scope_drop(scope_handle: i64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_channel_bounded(capacity: i64) -> i64 {
     let cap = capacity.clamp(1, 1_048_576) as usize;
-    let pair = crate::async_rt::channel::bounded::<i64>(cap);
+    let pair = crate::async_rt::channel::bounded::<crate::object_lifetime::OwnedAbiWord>(cap);
     // Open is traced inside `bounded`; surface the handle id in detail via close/drop.
     channel_store().insert(pair)
 }
@@ -390,13 +398,35 @@ pub extern "C" fn adesh_async_channel_send(handle: i64, value: i64) -> i64 {
     let Some(tx) = channel_store().with_ref(handle, |(tx, _)| tx.clone()) else {
         return register_rust_future(ReadyFuture::new(0i64));
     };
-    register_rust_future(async move { i64::from(tx.send(value).await.is_ok()) })
+    register_rust_future(async move {
+        match tx
+            .send(crate::object_lifetime::OwnedAbiWord::new(value))
+            .await
+        {
+            Ok(()) => 1,
+            Err(err) => {
+                let _ = err.0.into_inner();
+                0
+            }
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_channel_try_send(handle: i64, value: i64) -> i64 {
     channel_store()
-        .with_ref(handle, |(tx, _)| i64::from(tx.try_send(value).is_ok()))
+        .with_ref(handle, |(tx, _)| {
+            match tx.try_send(crate::object_lifetime::OwnedAbiWord::new(value)) {
+                Ok(()) => 1,
+                Err(
+                    crate::async_rt::channel::TrySendError::Full(word)
+                    | crate::async_rt::channel::TrySendError::Closed(word),
+                ) => {
+                    let _ = word.into_inner();
+                    0
+                }
+            }
+        })
         .unwrap_or(0)
 }
 
@@ -405,13 +435,15 @@ pub extern "C" fn adesh_async_channel_recv(handle: i64) -> i64 {
     let Some(rx) = channel_store().with_ref(handle, |(_, rx)| rx.clone()) else {
         return register_rust_future(ReadyFuture::new(0i64));
     };
-    register_rust_future(async move { rx.recv().await.unwrap_or(0) })
+    register_rust_future(async move { rx.recv().await.map(|word| word.into_inner()).unwrap_or(0) })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_channel_try_recv(handle: i64) -> i64 {
     channel_store()
-        .with_ref(handle, |(_, rx)| rx.try_recv().unwrap_or(0))
+        .with_ref(handle, |(_, rx)| {
+            rx.try_recv().map(|word| word.into_inner()).unwrap_or(0)
+        })
         .unwrap_or(0)
 }
 
@@ -435,7 +467,7 @@ pub extern "C" fn adesh_async_channel_drop(handle: i64) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_oneshot_new() -> i64 {
-    let (tx, rx) = crate::async_rt::channel::oneshot::<i64>();
+    let (tx, rx) = crate::async_rt::channel::oneshot::<crate::object_lifetime::OwnedAbiWord>();
     oneshot_store().insert((Mutex::new(Some(tx)), Mutex::new(Some(rx))))
 }
 
@@ -446,7 +478,13 @@ pub extern "C" fn adesh_async_oneshot_send(handle: i64, value: i64) -> i64 {
             if let Ok(mut guard) = tx_slot.lock()
                 && let Some(tx) = guard.take()
             {
-                return i64::from(tx.send(value).is_ok());
+                return match tx.send(crate::object_lifetime::OwnedAbiWord::new(value)) {
+                    Ok(()) => 1,
+                    Err(word) => {
+                        let _ = word.into_inner();
+                        0
+                    }
+                };
             }
             0
         })
@@ -461,7 +499,9 @@ pub extern "C" fn adesh_async_oneshot_recv(handle: i64) -> i64 {
         })
         .flatten();
     match rx_opt {
-        Some(rx) => register_rust_future(async move { rx.await.unwrap_or(0) }),
+        Some(rx) => {
+            register_rust_future(async move { rx.await.map(|word| word.into_inner()).unwrap_or(0) })
+        }
         None => register_rust_future(ReadyFuture::new(0i64)),
     }
 }

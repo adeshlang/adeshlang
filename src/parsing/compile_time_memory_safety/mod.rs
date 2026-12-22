@@ -218,6 +218,14 @@ pub fn check_memory_safety_compile_time_in(
             for warning in analyzer.get_warnings() {
                 eprintln!("warning: {}", warning);
             }
+            let async_errors = crate::parsing::async_analysis::verify_async_semantics(module);
+            if !async_errors.is_empty() {
+                let mut message = String::from("Compile-time async safety check failed:\n");
+                for err in async_errors {
+                    message.push_str(&format!("{err}\n"));
+                }
+                return Err(message);
+            }
             Ok(())
         }
         Err(errors) => {

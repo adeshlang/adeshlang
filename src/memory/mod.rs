@@ -16,6 +16,7 @@ pub mod arc;
 pub mod concurrency;
 pub mod cycle;
 pub mod dynamic_allocator;
+pub mod object_lifetime;
 pub mod policies;
 pub mod raii;
 
@@ -25,6 +26,7 @@ pub use arc::*;
 pub use concurrency::*;
 pub use cycle::*;
 pub use dynamic_allocator::*;
+pub use object_lifetime::*;
 pub use policies::*;
 pub use raii::*;
 

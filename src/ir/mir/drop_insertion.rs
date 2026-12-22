@@ -11,8 +11,8 @@
 //!    `DropField` into a second whole-local Drop.
 
 use super::{
-    LocalId, MirBlock, MirFunction, MirLocal, MirModule, MirOperand, MirPlace, MirProjection,
-    MirRvalue, MirStatement, MirTerminator, OwnershipKind,
+    DropFlags, LocalId, MirBlock, MirFunction, MirLocal, MirModule, MirOperand, MirPlace,
+    MirProjection, MirRvalue, MirStatement, MirTerminator, OwnershipKind,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -304,6 +304,62 @@ impl DropInsertion {
         }
     }
 
+    fn record_drop_flags(
+        local: LocalId,
+        rvalue: &MirRvalue,
+        drop_flags: &mut HashMap<LocalId, DropFlags>,
+    ) {
+        match rvalue {
+            MirRvalue::Aggregate(_, operands) => {
+                let mut flags = DropFlags::new(operands.len());
+                for (idx, _) in operands.iter().enumerate() {
+                    flags.initialize(idx);
+                }
+                drop_flags.insert(local, flags);
+            }
+            MirRvalue::Use(MirOperand::Move(place) | MirOperand::Copy(place)) => {
+                if let Some(MirProjection::Field(field)) = place.projection.first() {
+                    let flags = drop_flags
+                        .entry(place.local)
+                        .or_insert_with(|| DropFlags::new(field.saturating_add(1)));
+                    if flags.len() <= *field {
+                        let mut next = DropFlags::new(field + 1);
+                        for idx in flags.initialized_fields() {
+                            next.initialize(idx);
+                        }
+                        *flags = next;
+                    }
+                    flags.move_out(*field);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_flagged_drop(
+        local: LocalId,
+        moved_fields: Option<&HashSet<usize>>,
+        flags: Option<&mut DropFlags>,
+        new_statements: &mut Vec<MirStatement>,
+    ) {
+        let mut fields: HashSet<usize> = moved_fields.cloned().unwrap_or_default();
+        if let Some(flags) = flags {
+            // Only initialized fields are eligible for destruction. Moved-out
+            // fields stay as bookkeeping DropField markers; remaining initialized
+            // fields are consumed exactly once in reverse declaration order.
+            for field in flags.take_initialized_lifo() {
+                fields.insert(field);
+            }
+        }
+        let mut ordered: Vec<_> = fields.into_iter().collect();
+        ordered.sort_unstable();
+        ordered.reverse();
+        for field in ordered {
+            new_statements.push(MirStatement::DropField { local, field });
+        }
+        new_statements.push(MirStatement::Drop(local));
+    }
+
     fn needs_cleanup(local: &MirLocal) -> bool {
         matches!(
             local.ownership,
@@ -321,6 +377,7 @@ impl DropInsertion {
     ) -> Result<(), String> {
         let mut new_statements = Vec::new();
         let mut moved_fields = initial_moved_fields;
+        let mut drop_flags: HashMap<LocalId, DropFlags> = HashMap::new();
 
         for stmt in &block.statements {
             match stmt {
@@ -354,19 +411,14 @@ impl DropInsertion {
                             if Self::needs_cleanup(local_info) {
                                 // Record which fields were already moved out
                                 // (bookkeeping). Do not free those fields here.
-                                if let Some(fields) = moved_fields.get(local) {
-                                    let mut ordered: Vec<_> = fields.iter().copied().collect();
-                                    ordered.sort_unstable();
-                                    for field in ordered {
-                                        new_statements.push(MirStatement::DropField {
-                                            local: *local,
-                                            field,
-                                        });
-                                    }
-                                }
-                                // Residual aggregate drop (runtime drops remaining).
-                                new_statements.push(MirStatement::Drop(*local));
+                                Self::emit_flagged_drop(
+                                    *local,
+                                    moved_fields.get(local),
+                                    drop_flags.get_mut(local),
+                                    &mut new_statements,
+                                );
                                 moved_fields.remove(local);
+                                drop_flags.remove(local);
                             }
                         }
                     }
@@ -380,24 +432,21 @@ impl DropInsertion {
                     }
                     assigned_in_block.insert(*local);
                     new_statements.push(stmt.clone());
+                    Self::record_drop_flags(*local, rvalue, &mut drop_flags);
                 }
                 MirStatement::StorageDead(local) => {
                     // When a local's storage dies, drop it if owned
                     if assigned_in_block.contains(local) && !borrowed_params.contains(local) {
                         if let Some(local_info) = locals.get(*local as usize) {
                             if Self::needs_cleanup(local_info) {
-                                if let Some(fields) = moved_fields.get(local) {
-                                    let mut ordered: Vec<_> = fields.iter().copied().collect();
-                                    ordered.sort_unstable();
-                                    for field in ordered {
-                                        new_statements.push(MirStatement::DropField {
-                                            local: *local,
-                                            field,
-                                        });
-                                    }
-                                }
-                                new_statements.push(MirStatement::Drop(*local));
+                                Self::emit_flagged_drop(
+                                    *local,
+                                    moved_fields.get(local),
+                                    drop_flags.get_mut(local),
+                                    &mut new_statements,
+                                );
                                 moved_fields.remove(local);
+                                drop_flags.remove(local);
                             }
                         }
                     }
@@ -433,17 +482,12 @@ impl DropInsertion {
                 if Self::needs_cleanup(local_info) {
                     // Only drop if it was assigned/initialized
                     if assigned_in_block.contains(&local_id) {
-                        if let Some(fields) = moved_fields.get(&local_id) {
-                            let mut ordered: Vec<_> = fields.iter().copied().collect();
-                            ordered.sort_unstable();
-                            for field in ordered {
-                                new_statements.push(MirStatement::DropField {
-                                    local: local_id,
-                                    field,
-                                });
-                            }
-                        }
-                        new_statements.push(MirStatement::Drop(local_id));
+                        Self::emit_flagged_drop(
+                            local_id,
+                            moved_fields.get(&local_id),
+                            drop_flags.get_mut(&local_id),
+                            &mut new_statements,
+                        );
                     }
                 }
             }

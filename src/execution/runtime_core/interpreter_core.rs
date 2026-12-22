@@ -2258,6 +2258,9 @@ impl Interpreter {
                 _ => Ok(Null),
             },
             Instance(i) => {
+                if i.is_destroyed() {
+                    return Err(format!("use of destroyed instance '{}'", i.class_name));
+                }
                 // check instance fields under lock
                 if let Some(v) = i.get_field(key) {
                     // Check field visibility before returning
@@ -2463,6 +2466,9 @@ impl Interpreter {
                 Ok(())
             }
             Instance(i) => {
+                if i.is_destroyed() {
+                    return Err(format!("use of destroyed instance '{}'", i.class_name));
+                }
                 // Check if there's a setter for this property
                 if let Some(setter) = i.class.setters.get(key) {
                     let (_ret, updated) = self.call_user_function_with_this(
@@ -2595,6 +2601,9 @@ impl Interpreter {
     /// This ensures memory is properly reclaimed and prevents leaks
     #[inline]
     fn release_scope(&mut self, idx: usize) {
+        if idx != self.global && idx < self.envs.len() && !self.envs[idx].is_captured {
+            self.destroy_scope_instances(idx);
+        }
         statement_helpers::release_scope(&mut self.envs, &mut self.free_envs, idx, self.global);
     }
 
@@ -5006,7 +5015,7 @@ impl Interpreter {
     /// 3. Migrates fields to packed storage
     /// 4. Removes successfully packed fields from HashMap (keeps dynamic ones as fallback)
     #[allow(dead_code)]
-    fn auto_initialize_instance_layout(&mut self, inst: &mut UserInstance) {
+    pub(crate) fn auto_initialize_instance_layout(&mut self, inst: &mut UserInstance) {
         use crate::types::field_layout::FieldLayout;
 
         // Get current fields from HashMap
@@ -5819,6 +5828,7 @@ impl Interpreter {
                                                 field_owner: HashMap::default(),
                                                 field_types: HashMap::default(),
                                                 field_initializers: HashMap::default(),
+            field_order: Vec::new(),
                                                 static_methods: HashMap::default(),
                                                 static_properties: HashMap::default(),
                                                 operators: HashMap::default(),
@@ -5830,6 +5840,7 @@ impl Interpreter {
                                             ),
                                             layout: None,
                                             raw: None,
+                                            lifetime: crate::memory::object_lifetime::InstanceLifetime::dummy(),
                                         };
                                         interp.envs[fn_env].insert_value(
                                             "this".into(),
@@ -6242,6 +6253,7 @@ impl Interpreter {
                             if let Value::Promise(pid) = val {
                                 if let Err(e) = self.wait_promise_blocking(pid) {
                                     self.exec_defers(env);
+                                    self.destroy_scope_instances(self.global);
                                     return Err(RunErr::Msg(e));
                                 }
                             }
@@ -6249,6 +6261,7 @@ impl Interpreter {
                         Err(e) => {
                             // Execute defers before returning error
                             self.exec_defers(env);
+                            self.destroy_scope_instances(self.global);
                             return Err(RunErr::Msg(e));
                         }
                     }
@@ -6302,6 +6315,9 @@ impl Interpreter {
 
         // Execute defers on normal scope exit
         self.exec_defers(env);
+        if env == self.global && !self.skip_main_on_module_load {
+            self.destroy_scope_instances(self.global);
+        }
 
         #[cfg(debug_assertions)]
         {
@@ -7050,6 +7066,9 @@ impl Interpreter {
                         Ok(Flow::Next) => {}
                         Ok(Flow::Return(v)) => {
                             self.exec_defers(be);
+                            if let Some(value) = &v {
+                                crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(value);
+                            }
                             self.release_scope(be);
                             return Ok(Flow::Return(v));
                         }
@@ -8564,7 +8583,7 @@ impl Interpreter {
                     operators,
                     getters,
                     setters,
-                    parent: parent_cls,
+                    parent: parent_cls.clone(),
                     implements: c.implements.clone(),
                     is_abstract: c.is_abstract,
                     is_sealed: c.is_sealed,
@@ -8573,6 +8592,18 @@ impl Interpreter {
                     field_owner,
                     field_types,
                     field_initializers,
+                    field_order: {
+                        let mut order = parent_cls
+                            .as_ref()
+                            .map(|p| p.declared_field_order())
+                            .unwrap_or_default();
+                        for (fname, _, _, _, _) in &c.fields {
+                            if !order.contains(fname) {
+                                order.push(fname.clone());
+                            }
+                        }
+                        order
+                    },
                 });
                 if !c.decorators.is_empty() && !self.in_pre_registration {
                     let mut meta: HashMap<String, Value> = HashMap::default();
@@ -8830,7 +8861,7 @@ impl Interpreter {
                     operators,
                     getters,
                     setters,
-                    parent: parent_cls,
+                    parent: parent_cls.clone(),
                     implements: c.implements.clone(),
                     is_abstract: c.is_abstract,
                     is_sealed: c.is_sealed,
@@ -8839,6 +8870,18 @@ impl Interpreter {
                     field_owner,
                     field_types,
                     field_initializers,
+                    field_order: {
+                        let mut order = parent_cls
+                            .as_ref()
+                            .map(|p| p.declared_field_order())
+                            .unwrap_or_default();
+                        for (fname, _, _, _, _) in &c.fields {
+                            if !order.contains(fname) {
+                                order.push(fname.clone());
+                            }
+                        }
+                        order
+                    },
                 });
                 if !c.decorators.is_empty() {
                     let mut meta: HashMap<String, Value> = HashMap::default();
@@ -11408,7 +11451,7 @@ impl Interpreter {
         }
     }
 
-    fn eval_expr(
+    pub(crate) fn eval_expr(
         &mut self,
         e: &Expr,
         env: usize,
@@ -12892,11 +12935,13 @@ impl Interpreter {
                             curr = self.envs[e_id].enclosing;
                         }
                         if let Value::Instance(up_inst) = updated {
+                            up_inst.lifetime.mark_parent_complete();
                             return Ok(Value::Instance(up_inst));
                         } else {
                             return Ok(updated);
                         }
                     }
+                    inst_box.lifetime.mark_parent_complete();
                     return Ok(Value::Null);
                 }
                 match cal {
@@ -15888,74 +15933,11 @@ impl Interpreter {
             ExprKind::New(ctor, args) => {
                 let c = self.eval_expr(ctor, env, loader)?;
                 if let Value::Class(cls) = c {
-                    if cls.is_abstract {
-                        return Err(err(format!(
-                            "Cannot instantiate abstract class '{}'",
-                            cls.name
-                        )));
-                    }
-                    let mut inst = UserInstance {
-                        class_name: cls.name.clone(),
-                        fields: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
-                        class: std::sync::Arc::new(cls),
-                        prop_cache: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
-                        layout: None,
-                        raw: None,
-                    };
-                    // Apply field initializers before constructor
-                    let field_inits: Vec<(String, Expr)> = inst
-                        .class
-                        .field_initializers
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
-                    for (fname, init_expr) in field_inits {
-                        let val = self.eval_expr(&init_expr, env, loader)?;
-                        let _ = inst.set_field(&fname, val);
-                    }
-                    // Call the class-name constructor if present; prefer overload matching arg count.
-                    // Optimize: pre-allocate vector with known capacity
                     let mut args_vec = Vec::with_capacity(args.len());
                     for e in args {
                         args_vec.push(self.eval_expr(e, env, loader)?);
                     }
-                    if let Some(ctors) = inst.class.methods.get(CONSTRUCTOR_SLOT) {
-                        if let Some(sel) = ctors
-                            .iter()
-                            .find(|c| c.matches_signature(args_vec.len()))
-                            .or_else(|| ctors.first())
-                        {
-                            let selected = if ctors.len() > 1 {
-                                select_best_overload(ctors, &args_vec).unwrap_or(sel.clone())
-                            } else {
-                                sel.clone()
-                            };
-                            let (_ret, updated_inst) = self.call_user_function_with_this(
-                                &selected,
-                                args_vec.clone(),
-                                Value::Instance(inst.clone()),
-                            )?;
-                            if let Value::Instance(up_inst) = updated_inst {
-                                inst = up_inst;
-                            }
-                        }
-                    }
-                    {
-                        // Initialize a default field commonly used by errors if provided
-                        if !args_vec.is_empty() && inst.class_name.ends_with("Error") {
-                            if inst.get_field("name").is_none() {
-                                let _ = inst.set_field("name", args_vec[0].clone());
-                            }
-                        }
-                    }
-
-                    // Auto-optimize: Initialize field layout from discovered fields after construction
-                    // This migrates fields from HashMap to packed storage for better performance
-                    if inst.layout.is_none() {
-                        self.auto_initialize_instance_layout(&mut inst);
-                    }
-
-                    Ok(Value::Instance(inst))
+                    self.construct_class_instance(cls, args_vec, env, loader)
                 } else if let Value::Function(NativeFn(f)) = c {
                     // Allow `new` with native functions acting as constructors (e.g., Date)
                     // Optimize: pre-allocate vectors with capacity
@@ -17701,6 +17683,7 @@ impl Interpreter {
                         field_owner: HashMap::default(),
                         field_types: HashMap::default(),
                         field_initializers: HashMap::default(),
+                        field_order: Vec::new(),
                         static_methods: HashMap::default(),
                         static_properties: HashMap::default(),
                         operators: HashMap::default(),
@@ -17710,6 +17693,7 @@ impl Interpreter {
                     prop_cache: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
                     layout: None,
                     raw: None,
+                    lifetime: crate::memory::object_lifetime::InstanceLifetime::dummy(),
                 };
                 interp.envs[fn_env].insert_value("this".into(), Value::Instance(this_inst));
             }
@@ -17723,6 +17707,7 @@ impl Interpreter {
                     match interp.eval_expr(dexpr, fn_env, &mut loader) {
                         Ok(v) => v,
                         Err(e) => {
+                            interp.finish_async_scope(fn_env, None);
                             interp.settle_promise_reject(pid, Value::Str(e));
                             return;
                         }
@@ -17743,6 +17728,7 @@ impl Interpreter {
                         }
                         Ok(None) => {}
                         Err(e) => {
+                            interp.finish_async_scope(fn_env, None);
                             interp.settle_promise_reject(
                                 pid,
                                 Value::Str(err(format!(
@@ -17757,6 +17743,7 @@ impl Interpreter {
                     }
                 }
                 if typ.is_some() && !ann_matches_value(typ, &val) {
+                    interp.finish_async_scope(fn_env, None);
                     interp.settle_promise_reject(
                         pid,
                         Value::Str(err(format!(
@@ -17793,6 +17780,7 @@ impl Interpreter {
                         break;
                     }
                     Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
+                        interp.finish_async_scope(fn_env, None);
                         interp.settle_promise_reject(
                             pid,
                             Value::Str(err("control flow outside loop")),
@@ -17804,6 +17792,7 @@ impl Interpreter {
                             RunErr::Lang(le) => le.to_string(),
                             RunErr::Msg(s) => s,
                         };
+                        interp.finish_async_scope(fn_env, None);
                         interp.settle_promise_reject(pid, Value::Str(msg));
                         return;
                     }
@@ -17813,6 +17802,7 @@ impl Interpreter {
             // return-type check
             if let Some(rt_ann) = &fun.ret_type {
                 if !ann_matches_value(&Some(rt_ann.clone()), &result) {
+                    interp.finish_async_scope(fn_env, None);
                     interp.settle_promise_reject(
                         pid,
                         Value::Str(err(format!(
@@ -17824,11 +17814,23 @@ impl Interpreter {
                     return;
                 }
             }
+            interp.finish_async_scope(fn_env, Some(&result));
             interp.settle_promise_fulfill(pid, result);
             // Drain any side effects created during execution
             interp.drain_native_side_effects();
         });
         Value::Promise(pid)
+    }
+
+    /// Run defers and destroy owned instances when an async call finishes.
+    fn finish_async_scope(&mut self, fn_env: usize, returned: Option<&Value>) {
+        self.exec_defers(fn_env);
+        if let Some(value) = returned {
+            crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(
+                value,
+            );
+        }
+        self.release_scope(fn_env);
     }
 
     /// Execute all deferred blocks in LIFO order for the given environment
@@ -18200,6 +18202,11 @@ impl Interpreter {
 
         // Restore previous TCO context
         self.tco_current_fn = prev_tco_fn;
+        if let Ok(value) = &result {
+            crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(
+                value,
+            );
+        }
         self.release_scope(fn_env);
 
         if should_memoize {
@@ -18507,6 +18514,11 @@ impl Interpreter {
             this_val.clone()
         };
 
+        if let Ok(value) = &result {
+            crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(
+                value,
+            );
+        }
         self.release_scope(fn_env);
 
         match result {
@@ -18538,6 +18550,7 @@ impl Interpreter {
                 field_owner: HashMap::default(),
                 field_types: HashMap::default(),
                 field_initializers: HashMap::default(),
+                field_order: Vec::new(),
                 static_methods: HashMap::default(),
                 static_properties: HashMap::default(),
                 operators: HashMap::default(),
@@ -18547,6 +18560,7 @@ impl Interpreter {
             prop_cache: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
             layout: None,
             raw: None,
+            lifetime: crate::memory::object_lifetime::InstanceLifetime::dummy(),
         };
         self.envs[fn_env].insert_value("this".into(), Value::Instance(this_inst));
         // Bind function name for recursion
@@ -18589,6 +18603,9 @@ impl Interpreter {
                 }
             }
         }
+        crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(
+            &result,
+        );
         self.release_scope(fn_env);
         Ok(result)
     }
@@ -19005,6 +19022,7 @@ pub(crate) fn call_user(
             field_owner: HashMap::default(),
             field_types: HashMap::default(),
             field_initializers: HashMap::default(),
+            field_order: Vec::new(),
             static_methods: HashMap::default(),
             static_properties: HashMap::default(),
             operators: HashMap::default(),
@@ -19014,6 +19032,7 @@ pub(crate) fn call_user(
         prop_cache: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
         layout: None,
         raw: None,
+        lifetime: crate::memory::object_lifetime::InstanceLifetime::dummy(),
     };
     let (v, _inst) = call_user_with_this(u, args, this_inst, globals, native_side)?;
     Ok(v)
@@ -20022,7 +20041,7 @@ impl ExecLegacy {
                     operators,
                     getters,
                     setters,
-                    parent: parent_cls,
+                    parent: parent_cls.clone(),
                     implements: c.implements.clone(),
                     is_abstract: c.is_abstract,
                     is_sealed: false,
@@ -20031,6 +20050,18 @@ impl ExecLegacy {
                     field_owner,
                     field_types,
                     field_initializers,
+                    field_order: {
+                        let mut order = parent_cls
+                            .as_ref()
+                            .map(|p| p.declared_field_order())
+                            .unwrap_or_default();
+                        for (fname, _, _, _, _) in &c.fields {
+                            if !order.contains(fname) {
+                                order.push(fname.clone());
+                            }
+                        }
+                        order
+                    },
                 });
                 self.envs[self.current].insert_value(c.name.clone(), class.clone());
                 self.envs[self.current]
@@ -20120,7 +20151,7 @@ impl ExecLegacy {
                 let class = Value::Class(UserClass {
                     name: c.name.clone(),
                     methods,
-                    parent: parent_cls,
+                    parent: parent_cls.clone(),
                     implements: c.implements.clone(),
                     is_abstract: c.is_abstract,
                     is_sealed: false,
@@ -20129,6 +20160,18 @@ impl ExecLegacy {
                     field_owner,
                     field_types,
                     field_initializers,
+                    field_order: {
+                        let mut order = parent_cls
+                            .as_ref()
+                            .map(|p| p.declared_field_order())
+                            .unwrap_or_default();
+                        for (fname, _, _, _, _) in &c.fields {
+                            if !order.contains(fname) {
+                                order.push(fname.clone());
+                            }
+                        }
+                        order
+                    },
                     static_methods,
                     static_properties,
                     operators,
@@ -20947,25 +20990,20 @@ impl ExecLegacy {
                             cls.name
                         )));
                     }
-                    let mut inst = UserInstance {
-                        class_name: cls.name.clone(),
-                        fields: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
-                        class: std::sync::Arc::new(cls),
-                        prop_cache: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
-                        layout: None,
-                        raw: None,
-                    };
-
-                    // Apply field initializers before constructor
-                    let field_inits: Vec<(String, Expr)> = inst
-                        .class
-                        .field_initializers
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
+                    let mut inst = UserInstance::allocate(cls);
+                    let field_inits = crate::execution::runtime_core::interpreter::object_lifecycle::ordered_field_initializers(
+                        &inst.class,
+                    );
                     for (fname, init_expr) in field_inits {
-                        let val = self.eval_expr(&init_expr)?;
-                        let _ = inst.set_field(&fname, val);
+                        match self.eval_expr(&init_expr) {
+                            Ok(val) => {
+                                inst.set_field(&fname, val)?;
+                            }
+                            Err(error) => {
+                                crate::execution::runtime_core::interpreter::object_lifecycle::destroy_payload_only(&inst);
+                                return Err(error);
+                            }
+                        }
                     }
                     if let Some(constructors) = inst.class.methods.get(CONSTRUCTOR_SLOT) {
                         let mut a = Vec::new();
@@ -20981,15 +21019,23 @@ impl ExecLegacy {
                                 err(format!("No matching constructor for {} arguments", a.len()))
                             })?;
 
-                        let (_ret, updated_inst) = call_user_with_this(
+                        match call_user_with_this(
                             best_constructor.clone(),
                             a,
-                            inst,
+                            inst.clone(),
                             Some(self.envs[0].values.clone()),
                             self.native_side_effects.clone(),
-                        )?;
-                        inst = updated_inst;
+                        ) {
+                            Ok((_ret, updated_inst)) => {
+                                inst = updated_inst;
+                            }
+                            Err(error) => {
+                                crate::execution::runtime_core::interpreter::object_lifecycle::destroy_payload_only(&inst);
+                                return Err(error);
+                            }
+                        }
                     }
+                    inst.lifetime.mark_construction_complete();
                     Ok(Value::Instance(inst))
                 } else if let Value::Struct(s) = c {
                     // if single object arg, use it; else positional args map to struct fields in declaration order
@@ -21320,7 +21366,8 @@ impl ExecLegacy {
                         self.envs[self.current]
                             .insert_value("this".into(), Value::Instance(updated.clone()));
                         self.envs[self.current]
-                            .insert_value("self".into(), Value::Instance(updated));
+                            .insert_value("self".into(), Value::Instance(updated.clone()));
+                        updated.lifetime.mark_parent_complete();
                         return Ok(Value::Null);
                     }
                     return Ok(Value::Null);

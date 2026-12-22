@@ -31,6 +31,13 @@ pub struct Env {
 }
 
 impl Env {
+    /// Declaration order of currently tracked bindings.
+    pub(crate) fn binding_order_snapshot(&self) -> Vec<String> {
+        self.binding_order.clone()
+    }
+}
+
+impl Env {
     /// Create a new environment with optional enclosing scope.
     #[inline]
     pub fn new(enclosing: Option<usize>) -> Self {
