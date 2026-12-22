@@ -26,7 +26,9 @@ use std::thread::{self, JoinHandle as ThreadJoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::async_rt::diagnostics::{RuntimeMetrics, TraceEventKind, global_metrics};
-use crate::async_rt::future::{HandleFuture, POLL_CANCELLED, POLL_PANICKED, register_rust_future};
+use crate::async_rt::future::{
+    AbiPoll, DynAbiFuture, HandleFuture, POLL_CANCELLED, POLL_PANICKED, register_abi_future,
+};
 use crate::async_rt::task_local::{TaskContext, TaskContextGuard, current_task_context};
 use crate::async_rt::waker::{GenerationCounter, TaskWaker, ThreadParker, WakeTarget};
 
@@ -249,6 +251,71 @@ impl<T> JoinSlot<T> {
             out = self.done_cv.wait(out).unwrap_or_else(|e| e.into_inner());
         }
         out.take().expect("outcome verified Some")
+    }
+}
+
+/// Join future for a spawned ABI task. Cancelling or dropping it aborts the
+/// task so the coroutine frame is dropped and owned locals are destroyed.
+struct SpawnJoinFuture {
+    join: JoinHandle<Result<i64, i64>>,
+    finished: bool,
+}
+
+impl SpawnJoinFuture {
+    fn abort_task(&self) {
+        self.join.abort();
+    }
+}
+
+impl Future for SpawnJoinFuture {
+    type Output = i64;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match Pin::new(&mut self.join).poll(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(Ok(val))) => {
+                self.finished = true;
+                Poll::Ready(val)
+            }
+            Poll::Ready(Ok(Err(code))) => {
+                self.finished = true;
+                Poll::Ready(code)
+            }
+            Poll::Ready(Err(JoinError::Cancelled(_))) => {
+                self.finished = true;
+                Poll::Ready(POLL_CANCELLED)
+            }
+            Poll::Ready(Err(JoinError::Panicked { .. } | JoinError::RuntimeShutdown(_))) => {
+                self.finished = true;
+                Poll::Ready(POLL_PANICKED)
+            }
+        }
+    }
+}
+
+impl Drop for SpawnJoinFuture {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.abort_task();
+        }
+    }
+}
+
+impl DynAbiFuture for SpawnJoinFuture {
+    fn poll_abi(&mut self, _waker_handle: i64, waker: &Waker) -> AbiPoll {
+        let mut cx = Context::from_waker(waker);
+        match Pin::new(self).poll(&mut cx) {
+            Poll::Pending => AbiPoll::Pending,
+            Poll::Ready(POLL_CANCELLED) => AbiPoll::Cancelled,
+            Poll::Ready(POLL_PANICKED) => AbiPoll::Panicked(POLL_PANICKED),
+            Poll::Ready(value) => AbiPoll::Ready(value),
+        }
+    }
+
+    fn cancel(&mut self) {
+        if !self.finished {
+            self.abort_task();
+        }
     }
 }
 
@@ -1128,16 +1195,10 @@ impl AsyncRuntime {
     pub fn spawn_abi_handle(&self, future_handle: i64) -> i64 {
         let handle_fut = HandleFuture::new(future_handle);
         match self.try_spawn(handle_fut) {
-            Ok(join_handle) => register_rust_future(async move {
-                match join_handle.await {
-                    Ok(Ok(val)) => val,
-                    Ok(Err(code)) => code,
-                    Err(JoinError::Cancelled(_)) => POLL_CANCELLED,
-                    Err(JoinError::Panicked { .. }) | Err(JoinError::RuntimeShutdown(_)) => {
-                        POLL_PANICKED
-                    }
-                }
-            }),
+            Ok(join_handle) => register_abi_future(Box::new(SpawnJoinFuture {
+                join: join_handle,
+                finished: false,
+            })),
             Err(_) => 0,
         }
     }

@@ -93,7 +93,7 @@ jobs:
         run: cargo build -p adesh-runtime
 
       - name: Phase 29 ownership debug execution and stress
-        run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress -- --nocapture --test-threads=1
+        run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --nocapture --test-threads=1
 
       - name: Day 1 CLI regressions (no-hang & fast diagnostic)
         run: cargo test --test day1_regressions -- --nocapture --test-threads=1
@@ -294,7 +294,7 @@ jobs:
 
       - name: Phase 29 ownership debug execution and stress (macOS x86-64)
         if: matrix.target == 'x86_64-apple-darwin'
-        run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress -- --nocapture --test-threads=1
+        run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --nocapture --test-threads=1
 
       - name: Mach-O structural (dyld bind + Phase 16 hardening)
         run: cargo test -p adesh-linker --test macho_dyld_binding_test --test macho_phase16_hardening_test -- --nocapture
@@ -402,7 +402,7 @@ jobs:
         run: cargo build -p adesh-runtime
 
       - name: Phase 29 ownership debug execution and stress (Windows)
-        run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress -- --nocapture --test-threads=1
+        run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --nocapture --test-threads=1
 
       - name: Phase 2 PE TLS e2e
         env:

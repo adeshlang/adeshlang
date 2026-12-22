@@ -134,6 +134,15 @@ mod tests {
                 worker_seen.store(true, Ordering::Release);
             });
         }
-        assert!(seen.load(Ordering::Acquire));
+        // Drop requests cancellation and detaches. The worker observes the
+        // token after drop returns; it is not joined by Drop.
+        let start = std::time::Instant::now();
+        while !seen.load(Ordering::Acquire) {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "worker did not observe cancellation after handle drop"
+            );
+            std::thread::yield_now();
+        }
     }
 }

@@ -3044,6 +3044,16 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
             Some(Value::Object(map.into()))
         }
         ExprKind::Call(callee, args, _) => {
+            if let ExprKind::Get(target, method) = &callee.kind
+                && method == "is_alive"
+                && args.is_empty()
+            {
+                let alive = match &target.kind {
+                    ExprKind::Variable(name) => var_values.contains_key(name),
+                    _ => expr_to_value_env(target, var_values).is_some(),
+                };
+                return Some(Value::Bool(alive));
+            }
             if let Some((value, prints)) = super::static_calls::call(callee, args, var_values) {
                 if !prints.is_empty() {
                     return None;
@@ -3608,6 +3618,13 @@ fn collect_all_wasm_strings_stmt(
                 collect_all_wasm_strings_stmt(st, strings, cur_off, var_values);
             }
         }
+        StmtKind::Class(class, _) => {
+            for method in &class.methods {
+                for st in method.body.iter() {
+                    collect_all_wasm_strings_stmt(st, strings, cur_off, var_values);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -3918,6 +3935,54 @@ fn emit_wasm_print_arg(
     Ok(())
 }
 
+fn collect_let_names(stmt: &Stmt, names: &mut Vec<String>) {
+    match &stmt.kind {
+        StmtKind::Let(name, ..) => {
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.clone());
+            }
+        }
+        StmtKind::Block(inner) => {
+            for s in inner {
+                collect_let_names(s, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn record_loop_lets(stmt: &Stmt, env: &mut FastMap<String, Value>) {
+    match &stmt.kind {
+        StmtKind::Let(name, Some(init), ..) => {
+            if let Some(val) = expr_to_value_env(init, env) {
+                env.insert(name.clone(), val);
+            }
+        }
+        StmtKind::Block(inner) => {
+            for nested in inner {
+                record_loop_lets(nested, env);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn emit_loop_instance_drops(
+    body: &Stmt,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    ret_type: Option<u8>,
+) -> Result<(), String> {
+    let mut env = ctx.var_values.clone();
+    record_loop_lets(body, &mut env);
+    let mut owned = Vec::new();
+    collect_let_names(body, &mut owned);
+    for stmt in super::static_calls::destroy_env_instances(&owned, &env) {
+        gen_stmt(&stmt, out, ctx, ret_type)?;
+    }
+    Ok(())
+}
+
 fn gen_stmt(
     s: &Stmt,
     out: &mut Vec<u8>,
@@ -4047,15 +4112,11 @@ fn gen_stmt(
                 );
             }
             if let ExprKind::Call(callee, args, _) = &e.kind {
-                if ctx.is_main {
-                    if let Some((_, prints)) =
-                        super::static_calls::call(callee, args, ctx.var_values)
-                    {
-                        for stmt in &prints {
-                            gen_stmt(stmt, out, ctx, ret_type)?;
-                        }
-                        return Ok(());
+                if let Some((_, prints)) = super::static_calls::call(callee, args, ctx.var_values) {
+                    for stmt in &prints {
+                        gen_stmt(stmt, out, ctx, ret_type)?;
                     }
+                    return Ok(());
                 }
                 if let ExprKind::Variable(name) = &callee.kind {
                     if name == "assert" || name == "assert_eq" || name == "assert_ne" {
@@ -4648,6 +4709,7 @@ fn gen_stmt(
             for defer_block in body_defers.iter().rev() {
                 gen_stmt(defer_block, out, ctx, ret_type)?;
             }
+            emit_loop_instance_drops(body, out, ctx, ret_type)?;
             ctx.loop_defer_depths.pop();
             out.push(0x0C);
             write_u32_leb(0, out);
@@ -4764,6 +4826,7 @@ fn gen_stmt(
                     for defer_block in body_defers.iter().rev() {
                         gen_stmt(defer_block, out, ctx, ret_type)?;
                     }
+                    emit_loop_instance_drops(body, out, ctx, ret_type)?;
                     ctx.loop_defer_depths.pop();
 
                     out.push(0x20);
@@ -4829,6 +4892,7 @@ fn gen_stmt(
                     for defer_block in body_defers.iter().rev() {
                         gen_stmt(defer_block, out, ctx, ret_type)?;
                     }
+                    emit_loop_instance_drops(body, out, ctx, ret_type)?;
                     ctx.loop_defer_depths.pop();
 
                     out.push(0x20);
@@ -5926,6 +5990,18 @@ pub(crate) fn compile_ast_to_file_with_options(
                         var_values.insert(name.clone(), val);
                     }
                 }
+                StmtKind::ShareDeclaration(decl, _) => {
+                    if let Some(val) = expr_to_value_env(&decl.expr, var_values) {
+                        var_values.insert(decl.name.clone(), val);
+                    }
+                }
+                StmtKind::WeakDeclaration(decl, _) => {
+                    if let Some(val) = expr_to_value_env(&decl.expr, var_values) {
+                        var_values.insert(decl.name.clone(), val);
+                    } else {
+                        var_values.insert(decl.name.clone(), Value::Null);
+                    }
+                }
                 StmtKind::ExprStmt(e) => {
                     match &e.kind {
                         ExprKind::Assign(name, rhs) => {
@@ -6045,8 +6121,10 @@ pub(crate) fn compile_ast_to_file_with_options(
         collect_all_wasm_strings_stmt(s, &mut strings, &mut cur_off, &env_snapshots[i]);
     }
     for f in &func_defs {
+        let mut fn_env = var_values.clone();
         for s in f.body.iter() {
-            collect_all_wasm_strings_stmt(s, &mut strings, &mut cur_off, &var_values);
+            collect_all_wasm_strings_stmt(s, &mut strings, &mut cur_off, &fn_env);
+            eval_stmts_for_env(std::slice::from_ref(s), &mut fn_env);
         }
     }
     if !strings.iter().any(|(x, _)| x == " ") {
@@ -6060,6 +6138,10 @@ pub(crate) fn compile_ast_to_file_with_options(
     if !strings.iter().any(|(x, _)| x == "true") {
         strings.push(("true".into(), cur_off));
         cur_off += 5;
+    }
+    if !strings.iter().any(|(x, _)| x == "false") {
+        strings.push(("false".into(), cur_off));
+        cur_off += 6;
     }
     if uses_http_host {
         for lit in [
@@ -6531,15 +6613,45 @@ pub(crate) fn compile_ast_to_file_with_options(
             current_fn: Some(f.name.as_str()),
         };
 
+        let mut fn_snapshots: Vec<FastMap<String, Value>> = Vec::with_capacity(f.body.len());
+        let mut fn_env = function_values.clone();
+        for s in f.body.iter() {
+            fn_snapshots.push(fn_env.clone());
+            eval_stmts_for_env(std::slice::from_ref(s), &mut fn_env);
+        }
         let mut fbody: Vec<u8> = Vec::new();
         if let Some(plan) = async_plan.as_ref() {
             emit_async_fn_state_machine(&f.body, &mut fbody, &mut ctx, ret_byte, plan)
                 .map_err(|m| LangError::new(ErrorKind::User, m, 0, 0, "".into()))?;
         } else {
-            for s in f.body.iter() {
+            for (i, s) in f.body.iter().enumerate() {
+                ctx.var_values = &fn_snapshots[i];
                 gen_stmt(s, &mut fbody, &mut ctx, ret_byte)
                     .map_err(|m| LangError::new(ErrorKind::User, m, 0, 0, "".into()))?;
             }
+        }
+        ctx.var_values = &fn_env;
+        let returned = f.body.iter().rev().find_map(|stmt| match &stmt.kind {
+            StmtKind::Return(Some(expr)) => match &expr.kind {
+                ExprKind::Variable(name) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let mut owned: Vec<String> = Vec::new();
+        for s in f.body.iter() {
+            if let StmtKind::Let(name, ..) = &s.kind
+                && !owned.iter().any(|existing| existing == name)
+            {
+                owned.push(name.clone());
+            }
+        }
+        if let Some(returned) = returned {
+            owned.retain(|name| name != &returned);
+        }
+        for stmt in super::static_calls::destroy_env_instances(&owned, &fn_env) {
+            gen_stmt(&stmt, &mut fbody, &mut ctx, ret_byte)
+                .map_err(|m| LangError::new(ErrorKind::User, m, 0, 0, "".into()))?;
         }
         // Emit all remaining defers in LIFO order before function exit (compile-time inlining)
         for scope_idx in (0..ctx.defer_scopes.len()).rev() {
@@ -6610,6 +6722,18 @@ pub(crate) fn compile_ast_to_file_with_options(
         if ret_opt.is_some() {
             main_body.push(0x1A);
         }
+    }
+    let mut owned: Vec<String> = Vec::new();
+    for s in &prog {
+        if let StmtKind::Let(name, ..) = &s.kind {
+            if !owned.iter().any(|existing| existing == name) {
+                owned.push(name.clone());
+            }
+        }
+    }
+    for stmt in super::static_calls::destroy_env_instances(&owned, &var_values) {
+        gen_stmt(&stmt, &mut main_body, &mut ctx, None)
+            .map_err(|m| LangError::new(ErrorKind::User, m, 0, 0, "".into()))?;
     }
 
     // The heap starts after the emitted string data, and linear memory must be

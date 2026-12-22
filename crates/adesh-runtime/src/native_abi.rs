@@ -510,8 +510,12 @@ pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
     if let Some(name) = cstr_to_string(name)
         && let Some(RuntimeValue::Object(mut map)) = crate::aot_get_value(obj)
     {
-        map.insert(crate::CLASS_TAG_KEY.to_string(), RuntimeValue::String(name));
+        map.insert(
+            crate::CLASS_TAG_KEY.to_string(),
+            RuntimeValue::String(name.clone()),
+        );
         crate::aot_update_value(obj, RuntimeValue::Object(map));
+        crate::object_lifetime::begin_class_object(obj, name);
     }
     obj
 }
@@ -778,6 +782,32 @@ pub extern "C" fn aot_free(ptr: *mut core::ffi::c_void) {
 pub extern "C" fn aot_release_handle(handle: u64) {
     if handle > 0 {
         crate::aot_remove_value(handle);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_finish_class_object(handle: u64) {
+    crate::object_lifetime::finish_class_object(handle);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_mark_parent_complete(handle: u64) {
+    crate::object_lifetime::mark_parent_complete(handle);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_register_class_drop(name: *const c_char, drop_fn: u64) {
+    if let Some(name) = cstr_to_string(name) {
+        crate::object_lifetime::register_class_drop(name, drop_fn as usize);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_abort_class_if_exception(handle: u64) {
+    if crate::aot_has_exception() != 0 {
+        aot_release_handle(handle);
+    } else {
+        aot_finish_class_object(handle);
     }
 }
 

@@ -399,6 +399,12 @@ impl OwnershipTracker {
         !matches!(self.kind(), OwnershipKind::Moved | OwnershipKind::Poisoned)
     }
 
+    /// True when ownership has been transferred away from this tracker.
+    #[inline]
+    pub fn is_moved(&self) -> bool {
+        matches!(self.kind(), OwnershipKind::Moved)
+    }
+
     /// Returns true if any immutable or mutable borrows are active
     #[inline]
     pub fn is_borrowed(&self) -> bool {

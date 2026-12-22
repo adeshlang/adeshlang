@@ -4,9 +4,105 @@
 //! Backed directly by `adesh_runtime::async_rt` so Interpreter, Native JIT, and
 //! standalone AOT execute with identical native async runtime semantics.
 
-use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
+use crate::Interpreter;
+use crate::parsing::ast::{BuiltinEnv, NativeFn, UserInstance, Value};
 use crate::utils::collections::StringMap;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+struct ChannelPayload {
+    channel: i64,
+    value: Value,
+}
+
+fn payload_table() -> &'static Mutex<HashMap<i64, ChannelPayload>> {
+    static TABLE: OnceLock<Mutex<HashMap<i64, ChannelPayload>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn send_future_tokens() -> &'static Mutex<HashMap<i64, i64>> {
+    static TABLE: OnceLock<Mutex<HashMap<i64, i64>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_payload_token() -> i64 {
+    static NEXT: AtomicI64 = AtomicI64::new(1);
+    // Negative tokens stay distinct from ordinary channel integers and from
+    // tagged native handles, which are non-negative.
+    -NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn store_channel_payload(channel: i64, value: Value) -> i64 {
+    let token = next_payload_token();
+    if let Ok(mut table) = payload_table().lock() {
+        table.insert(token, ChannelPayload { channel, value });
+    }
+    token
+}
+
+fn take_channel_payload(token: i64) -> Option<Value> {
+    payload_table()
+        .lock()
+        .ok()?
+        .remove(&token)
+        .map(|payload| payload.value)
+}
+
+fn destroy_payload_value(env: &mut dyn BuiltinEnv, value: Value) {
+    if let Value::Instance(inst) = value
+        && let Some(interp) = env.as_any_mut().downcast_mut::<Interpreter>()
+    {
+        let _ = interp.destroy_instance(&inst);
+    }
+}
+
+fn mark_instance_moved(env: &mut dyn BuiltinEnv, inst: &UserInstance) {
+    let Some(interp) = env.as_any_mut().downcast_mut::<Interpreter>() else {
+        return;
+    };
+    for scope in &interp.envs {
+        for (name, value) in &scope.values {
+            if let Value::Instance(other) = value
+                && other.lifetime.id == inst.lifetime.id
+                && let Some(tracker) = scope.ownership.get(name)
+            {
+                tracker.mark_moved();
+            }
+        }
+    }
+}
+
+fn channel_word(env: &mut dyn BuiltinEnv, channel: i64, value: Option<&Value>) -> i64 {
+    match value {
+        Some(Value::Instance(inst)) => {
+            mark_instance_moved(env, inst);
+            store_channel_payload(channel, Value::Instance(inst.clone()))
+        }
+        Some(other) => arg_i64(std::slice::from_ref(other), 0),
+        None => 0,
+    }
+}
+
+fn destroy_channel_payloads(env: &mut dyn BuiltinEnv, channel: i64) {
+    let leftovers = {
+        let Ok(mut table) = payload_table().lock() else {
+            return;
+        };
+        let tokens: Vec<i64> = table
+            .iter()
+            .filter(|(_, payload)| payload.channel == channel)
+            .map(|(token, _)| *token)
+            .collect();
+        tokens
+            .into_iter()
+            .filter_map(|token| table.remove(&token).map(|payload| payload.value))
+            .collect::<Vec<_>>()
+    };
+    for value in leftovers {
+        destroy_payload_value(env, value);
+    }
+}
 
 /// High-bit tag identifying a `Value::Promise(pid)` backed by an `adesh_runtime`
 /// native future handle returning an integer (`i64`).
@@ -28,9 +124,22 @@ pub fn await_native_future_promise(pid: u64) -> Value {
     let is_str = (pid & NATIVE_FUTURE_MASK) == NATIVE_STR_FUTURE_TAG;
     let raw_handle = (pid & !NATIVE_FUTURE_MASK) as i64;
     let result = adesh_runtime::async_rt::c_abi::adesh_async_block_on(raw_handle);
+    if let Some(token) = send_future_tokens()
+        .lock()
+        .ok()
+        .and_then(|mut table| table.remove(&raw_handle))
+        && result == 0
+    {
+        // Failed send releases the instance that was moved into the future.
+        if let Some(Value::Instance(inst)) = take_channel_payload(token) {
+            crate::execution::runtime_core::object_lifecycle::destroy_payload_only(&inst);
+        }
+    }
     if is_str {
         let s = adesh_runtime::aot_value_as_string(result as u64).unwrap_or_default();
         Value::Str(s)
+    } else if let Some(value) = take_channel_payload(result) {
+        value
     } else {
         Value::I64(result)
     }
@@ -271,17 +380,27 @@ pub fn build_channel_namespace() -> Value {
     insert_fn(&mut m, &["bounded"], |_, args| {
         Ok(Value::I64(adesh_async_channel_bounded(arg_i64(&args, 0))))
     });
-    insert_fn(&mut m, &["send"], |_, args| {
-        Ok(tag_int_future(adesh_async_channel_send(
-            arg_i64(&args, 0),
-            arg_i64(&args, 1),
-        )))
+    insert_fn(&mut m, &["send"], |env, args| {
+        let channel = arg_i64(&args, 0);
+        let word = channel_word(env, channel, args.get(1));
+        let future = adesh_async_channel_send(channel, word);
+        if word < 0
+            && let Ok(mut table) = send_future_tokens().lock()
+        {
+            table.insert(future, word);
+        }
+        Ok(tag_int_future(future))
     });
-    insert_fn(&mut m, &["try_send", "trySend"], |_, args| {
-        Ok(Value::I64(adesh_async_channel_try_send(
-            arg_i64(&args, 0),
-            arg_i64(&args, 1),
-        )))
+    insert_fn(&mut m, &["try_send", "trySend"], |env, args| {
+        let channel = arg_i64(&args, 0);
+        let word = channel_word(env, channel, args.get(1));
+        let sent = adesh_async_channel_try_send(channel, word);
+        if sent == 0 && word < 0 {
+            if let Some(value) = take_channel_payload(word) {
+                destroy_payload_value(env, value);
+            }
+        }
+        Ok(Value::I64(sent))
     });
     insert_fn(&mut m, &["recv"], |_, args| {
         Ok(tag_int_future(adesh_async_channel_recv(arg_i64(&args, 0))))
@@ -292,24 +411,33 @@ pub fn build_channel_namespace() -> Value {
     insert_fn(&mut m, &["close"], |_, args| {
         Ok(Value::I64(adesh_async_channel_close(arg_i64(&args, 0))))
     });
-    insert_fn(&mut m, &["drop"], |_, args| {
-        adesh_async_channel_drop(arg_i64(&args, 0));
+    insert_fn(&mut m, &["drop"], |env, args| {
+        let channel = arg_i64(&args, 0);
+        destroy_channel_payloads(env, channel);
+        adesh_async_channel_drop(channel);
         Ok(Value::I64(0))
     });
     insert_fn(&mut m, &["oneshot"], |_, _| {
         Ok(Value::I64(adesh_async_oneshot_new()))
     });
-    insert_fn(&mut m, &["oneshot_send", "oneshotSend"], |_, args| {
-        Ok(Value::I64(adesh_async_oneshot_send(
-            arg_i64(&args, 0),
-            arg_i64(&args, 1),
-        )))
+    insert_fn(&mut m, &["oneshot_send", "oneshotSend"], |env, args| {
+        let channel = arg_i64(&args, 0);
+        let word = channel_word(env, channel, args.get(1));
+        let sent = adesh_async_oneshot_send(channel, word);
+        if sent == 0 && word < 0 {
+            if let Some(value) = take_channel_payload(word) {
+                destroy_payload_value(env, value);
+            }
+        }
+        Ok(Value::I64(sent))
     });
     insert_fn(&mut m, &["oneshot_recv", "oneshotRecv"], |_, args| {
         Ok(tag_int_future(adesh_async_oneshot_recv(arg_i64(&args, 0))))
     });
-    insert_fn(&mut m, &["oneshot_drop", "oneshotDrop"], |_, args| {
-        adesh_async_oneshot_drop(arg_i64(&args, 0));
+    insert_fn(&mut m, &["oneshot_drop", "oneshotDrop"], |env, args| {
+        let channel = arg_i64(&args, 0);
+        destroy_channel_payloads(env, channel);
+        adesh_async_oneshot_drop(channel);
         Ok(Value::I64(0))
     });
     Value::Object(Arc::new(m))

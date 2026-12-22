@@ -10,9 +10,11 @@ An initialized owned place carries one destruction obligation. A move transfers 
 
 Phase 19 CFG analysis supplies borrow-state propagation. HIR DropPlanner records statement-keyed cleanup events consumed by common LIR lowering. Conditional arms start from a shared snapshot of the incoming state, with separate normal-exit locations. Caught throws plan cleanup only for the scopes abandoned by the throw. Return expression evaluation and function fallthrough defer order have been corrected in common LIR.
 
-MIR drop insertion now computes definite initialization across reachable CFG predecessors. It clears whole moves and storage death, propagates initialized parameters and call destinations, and emits ARC cleanup through the explicit Drop obligations. ARC copies produce one ArcClone; moves transfer the source. MIR `DropField` still records moved-out bookkeeping. Path-dependent initialization and nested projections require executable drop flags and are an outstanding implementation boundary.
+MIR drop insertion now computes definite initialization across reachable CFG predecessors. It clears whole moves and storage death, propagates initialized parameters and call destinations, and emits ARC cleanup through the explicit Drop obligations. ARC copies produce one ArcClone; moves transfer the source. Class and object instances use the same `DropFlags` model for field initialization: only initialized fields are destroyed, and constructor failure destroys the initialized prefix.
 
-Interpreter environments record binding declaration order and release tracked bindings in reverse order. Existing captured-environment retention, bulk snapshot paths and aggregate field order require further work.
+Interpreter environments record binding declaration order and release tracked bindings in reverse order. Interpreter instance lifetime is shared across clones of one object so destruction stays exactly-once. Async interpreter calls release their function environment when the call finishes and retain a returned instance.
+
+Native coroutines allocate a frame slot for every declared local. Completion cleanup releases owned locals and clears a returned owned local from the frame before the caller uses it. Native scope cancellation aborts the spawned task so frame drop runs. Interpreter structured cancellation is not wired to interpreter promises.
 
 ## Shared and Weak
 

@@ -103,9 +103,18 @@ pub fn plan_coroutine(hir_func: &HirFunction) -> CoroutinePlan {
         }
     }
 
-    // Also ensure any variable assigned in a suspension point target (`let x = await ...`)
-    // that is used afterwards is present (analyze_async_function already covers this,
-    // and we double-check for hoisted temporaries).
+    // Use-liveness can mark an owned local dead after its last read, but the
+    // value still has to survive a suspension so scope exit can destroy it.
+    // Keep every declared local in the frame rather than abandoning it on the
+    // poll stack when the coroutine returns Pending.
+    for declared in declared_locals(&prepared_body) {
+        if seen.insert(declared.clone()) {
+            frame_slots.push((declared.clone(), next_offset));
+            frame_slot_map.insert(declared, next_offset);
+            next_offset += 8;
+        }
+    }
+
     let stack_only_locals: Vec<String> = analysis
         .stack_only_locals
         .iter()
@@ -125,6 +134,57 @@ pub fn plan_coroutine(hir_func: &HirFunction) -> CoroutinePlan {
         stack_only_locals,
         suspension_count,
         frame_size_bytes,
+    }
+}
+
+fn declared_locals(stmts: &[HirStmt]) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_declared_locals(stmts, &mut names);
+    names
+}
+
+fn collect_declared_locals(stmts: &[HirStmt], names: &mut Vec<String>) {
+    for stmt in stmts {
+        collect_declared_local(stmt, names);
+    }
+}
+
+fn collect_declared_local(stmt: &HirStmt, names: &mut Vec<String>) {
+    match stmt {
+        HirStmt::Let { name, .. } => names.push(name.clone()),
+        HirStmt::LetTuple {
+            names: tuple_names, ..
+        } => {
+            names.extend(tuple_names.iter().cloned());
+        }
+        HirStmt::ForIn { var, body, .. } => {
+            names.push(var.clone());
+            collect_declared_local(body, names);
+        }
+        HirStmt::While { body, .. } | HirStmt::Unsafe(body) | HirStmt::Defer(body) => {
+            collect_declared_local(body, names);
+        }
+        HirStmt::Block(body) => collect_declared_locals(body, names),
+        HirStmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_declared_local(then_branch, names);
+            if let Some(branch) = else_branch {
+                collect_declared_local(branch, names);
+            }
+        }
+        HirStmt::TryCatch {
+            try_block,
+            error_name,
+            catch_block,
+        } => {
+            collect_declared_local(try_block, names);
+            names.push(error_name.clone());
+            collect_declared_local(catch_block, names);
+        }
+        _ => {}
     }
 }
 
@@ -821,9 +881,10 @@ mod tests {
         assert!(plan.frame_slot_map.contains_key("x"));
         assert!(plan.frame_slot_map.contains_key("kept_local"));
         assert!(plan.frame_slot_map.contains_key("__coro_await_0"));
-        // `dead_local` is dead before the first await -> kept on native stack only!
-        assert!(!plan.frame_slot_map.contains_key("dead_local"));
-        assert!(plan.stack_only_locals.contains(&"dead_local".to_string()));
+        // Unused locals still occupy a frame slot so an owned value survives
+        // suspension until the coroutine scope destroys it.
+        assert!(plan.frame_slot_map.contains_key("dead_local"));
+        assert!(!plan.stack_only_locals.contains(&"dead_local".to_string()));
         assert_eq!(plan.frame_size_bytes % 16, 0);
         assert!(plan.frame_size_bytes >= 64);
     }

@@ -11,7 +11,6 @@ use crate::execution::runtime_core::interpreter::{
 use crate::execution::runtime_core::interpreter_core::call_user_with_this;
 use crate::parsing::ast::{BuiltinEnv, NativeFn, UserClass, UserInstance, Value, Visibility};
 use num_traits::ToPrimitive;
-use rustc_hash::FxHashMap as HashMap;
 
 /// Create a new instance of a class.
 ///
@@ -36,14 +35,8 @@ pub(in crate::execution::runtime_core) fn new_instance(
             )));
         }
     }
-    let inst = UserInstance {
-        class_name: c.name.clone(),
-        fields: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
-        class: std::sync::Arc::new(c),
-        prop_cache: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
-        layout: None,
-        raw: None,
-    };
+    let inst = UserInstance::allocate(c);
+    inst.lifetime.mark_construction_complete();
     Ok(Value::Instance(inst))
 }
 
@@ -321,6 +314,9 @@ pub(in crate::execution::runtime_core) fn get_prop(
             }
         }
         Instance(i) => {
+            if i.is_destroyed() {
+                return Err(format!("use of destroyed instance '{}'", i.class_name));
+            }
             // check instance fields with visibility
             if let Some(v) = i.get_field(key) {
                 if let Some(field_visibility) = i.class.field_visibility.get(key).cloned() {
@@ -463,6 +459,9 @@ pub(in crate::execution::runtime_core) fn set_prop(
             Ok(())
         }
         Instance(i) => {
+            if i.is_destroyed() {
+                return Err(format!("use of destroyed instance '{}'", i.class_name));
+            }
             if let Some(field_visibility) = i.class.field_visibility.get(key).cloned() {
                 let defining_class = i
                     .class
@@ -517,6 +516,9 @@ pub(in crate::execution::runtime_core) fn get_prop_exec(
             return get_prop_exec(inner_val.clone(), key, current_context, exec);
         }
         Instance(i) => {
+            if i.is_destroyed() {
+                return Err(format!("use of destroyed instance '{}'", i.class_name));
+            }
             // check instance fields with visibility
             if let Some(v) = i.get_field(key) {
                 if let Some(field_visibility) = i.class.field_visibility.get(key).cloned() {

@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 
 thread_local! {
     static FUNCTIONS: RefCell<FastMap<String, Function>> = RefCell::new(FastMap::default());
+    static PARENTS: RefCell<FastMap<String, String>> = RefCell::new(FastMap::default());
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -14,12 +15,20 @@ pub(super) fn register(stmts: &[Stmt]) {
     FUNCTIONS.with(|cell| {
         let mut functions = cell.borrow_mut();
         functions.clear();
+        PARENTS.with(|parents| parents.borrow_mut().clear());
         for stmt in stmts {
             match &stmt.kind {
                 StmtKind::Function(f, _) => {
                     functions.insert(f.name.clone(), f.clone());
                 }
                 StmtKind::Class(class, _) => {
+                    if let Some(parent) = &class.extends {
+                        PARENTS.with(|parents| {
+                            parents
+                                .borrow_mut()
+                                .insert(class.name.clone(), parent.clone());
+                        });
+                    }
                     for f in &class.methods {
                         functions.insert(format!("{}.{}", class.name, f.name), f.clone());
                     }
@@ -143,16 +152,49 @@ pub(super) fn call(
             index = (index + 1).min(values.len());
         }
     }
+    let return_this = function.is_constructor
+        || key
+            .rsplit_once('.')
+            .is_some_and(|(class, name)| class == name);
+    invoke(function, env, return_this)
+}
+
+/// Call one class method by its registered owner, without virtual redispatch.
+fn call_exact(key: &str, receiver: Value, args: &[Expr]) -> Option<(Value, Vec<Stmt>)> {
+    let function = FUNCTIONS.with(|functions| functions.borrow().get(key).cloned())?;
+    let mut values = Vec::new();
+    for arg in args {
+        values.push(expr_to_value_env(arg, &FastMap::default())?);
+    }
+    let mut env = FastMap::default();
+    env.insert("this".into(), receiver);
+    let mut index = 0;
+    for (name, default, _) in &function.params {
+        if name == "this" {
+            continue;
+        }
+        let value = values
+            .get(index)
+            .cloned()
+            .or_else(|| default.as_ref().and_then(|e| expr_to_value_env(e, &env)))
+            .unwrap_or(Value::Null);
+        env.insert(name.clone(), value);
+        index = (index + 1).min(values.len());
+    }
+    invoke(function, env, false)
+}
+
+fn invoke(
+    function: Function,
+    mut env: FastMap<String, Value>,
+    return_this: bool,
+) -> Option<(Value, Vec<Stmt>)> {
     ACTIVE.with(|active| active.set(true));
     let mut prints = Vec::new();
     let result = run(&function.body, &mut env, &mut prints, &mut 10_000);
     ACTIVE.with(|active| active.set(false));
     let value = result?.unwrap_or_else(|| {
-        if function.is_constructor
-            || key
-                .rsplit_once('.')
-                .is_some_and(|(class, name)| class == name)
-        {
+        if return_this || function.is_constructor {
             env.get("this").cloned().unwrap_or(Value::Null)
         } else {
             Value::Null
@@ -290,6 +332,70 @@ fn run(
         }
     }
     Some(None)
+}
+
+fn class_of(value: &Value) -> Option<String> {
+    let Value::Object(fields) = value else {
+        return None;
+    };
+    match fields.get("__class") {
+        Some(Value::Str(name)) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// Run derived-then-base destructors and destroy nested instance fields.
+/// Returns print statements produced by those destructors.
+pub(super) fn destroy_instance(value: &Value) -> Option<Vec<Stmt>> {
+    let class = class_of(value)?;
+    let mut prints = Vec::new();
+    let mut current = Some(class);
+    let mut guard = 0;
+    while let Some(name) = current {
+        let key = format!("{name}.drop");
+        let has_drop = FUNCTIONS.with(|functions| functions.borrow().contains_key(&key));
+        if has_drop {
+            let (_, drop_prints) = call_exact(&key, value.clone(), &[])?;
+            prints.extend(drop_prints);
+        }
+        current = PARENTS.with(|parents| parents.borrow().get(&name).cloned());
+        guard += 1;
+        if guard > 256 {
+            break;
+        }
+    }
+    if let Value::Object(fields) = value {
+        let mut names: Vec<_> = fields
+            .keys()
+            .filter(|name| name.as_str() != "__class")
+            .cloned()
+            .collect();
+        names.sort();
+        for name in names.into_iter().rev() {
+            if let Some(field) = fields.get(&name)
+                && class_of(field).is_some()
+            {
+                prints.extend(destroy_instance(field)?);
+            }
+        }
+    }
+    Some(prints)
+}
+
+/// Destroy class instances still owned by `env`, in reverse declaration order.
+pub(super) fn destroy_env_instances(order: &[String], env: &FastMap<String, Value>) -> Vec<Stmt> {
+    let mut prints = Vec::new();
+    for name in order.iter().rev() {
+        if matches!(name.as_str(), "this" | "self" | "super") {
+            continue;
+        }
+        if let Some(value) = env.get(name)
+            && let Some(more) = destroy_instance(value)
+        {
+            prints.extend(more);
+        }
+    }
+    prints
 }
 
 fn literal(value: Value) -> Expr {

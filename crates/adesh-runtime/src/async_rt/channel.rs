@@ -531,6 +531,8 @@ impl<T> Future for OneshotReceiver<T> {
 impl<T> Drop for OneshotReceiver<T> {
     fn drop(&mut self) {
         if let Ok(mut st) = self.shared.state.lock() {
+            // Drop any undelivered payload so owned handles are released.
+            st.value = None;
             st.closed = true;
             st.waker = None;
         }

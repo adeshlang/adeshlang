@@ -64,6 +64,7 @@ pub fn is_composite_handle_type(ty: Option<&HirType>) -> bool {
             | Some(HirType::Instance(..))
             | Some(HirType::Shared(..))
             | Some(HirType::Weak(..))
+            | Some(HirType::Any)
     )
 }
 
@@ -627,6 +628,7 @@ enum StdlibRetKind {
     ArrayString,
     FutureInt,
     FutureString,
+    FutureAny,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1189,7 +1191,7 @@ fn stdlib_call_spec(
         }
         (NativeStdlibModule::Async, "scope_new" | "scopeNew") => Some(StdlibCallSpec {
             symbol: "adesh_std_async_scope_new",
-            args: &[Int],
+            args: &[],
             ret: R::Int,
         }),
         (NativeStdlibModule::Async, "scope_spawn" | "scopeSpawn") => Some(StdlibCallSpec {
@@ -1336,12 +1338,12 @@ fn stdlib_call_spec(
         (NativeStdlibModule::Channel, "recv") => Some(StdlibCallSpec {
             symbol: "adesh_std_channel_recv",
             args: &[Int],
-            ret: R::FutureInt,
+            ret: R::FutureAny,
         }),
         (NativeStdlibModule::Channel, "try_recv" | "tryRecv") => Some(StdlibCallSpec {
             symbol: "adesh_std_channel_try_recv",
             args: &[Int],
-            ret: R::Int,
+            ret: R::Any,
         }),
         (NativeStdlibModule::Channel, "close") => Some(StdlibCallSpec {
             symbol: "adesh_std_channel_close",
@@ -1366,7 +1368,7 @@ fn stdlib_call_spec(
         (NativeStdlibModule::Channel, "oneshot_recv" | "oneshotRecv") => Some(StdlibCallSpec {
             symbol: "adesh_std_channel_oneshot_recv",
             args: &[Int],
-            ret: R::FutureInt,
+            ret: R::FutureAny,
         }),
         (NativeStdlibModule::Channel, "oneshot_drop" | "oneshotDrop") => Some(StdlibCallSpec {
             symbol: "adesh_std_channel_oneshot_drop",
@@ -2296,6 +2298,7 @@ fn stdlib_ret_to_hir_type(ret: StdlibRetKind) -> HirType {
         ),
         StdlibRetKind::FutureInt => HirType::Promise(Box::new(HirType::Int)),
         StdlibRetKind::FutureString => HirType::Promise(Box::new(HirType::String)),
+        StdlibRetKind::FutureAny => HirType::Promise(Box::new(HirType::Any)),
     }
 }
 
@@ -2534,6 +2537,7 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             infer_hir_expr_type(inner).unwrap_or(HirType::Any),
         ))),
         HirExpr::Alloc(ty, _) => Some((**ty).clone()),
+        HirExpr::NewInstance(name, _) => Some(HirType::Instance(clean_type_name(name).to_string())),
         HirExpr::Call(callee, _, _) => {
             if let HirExpr::LoadVar(fn_name) = &**callee {
                 if matches!(
@@ -2927,6 +2931,98 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Finish a coroutine poll: release owned locals, transfer a returned local
+    /// out of the frame, and spill the cleared slots so `__coro_drop` cannot
+    /// destroy a value the future result still owns.
+    fn emit_coro_complete_cleanup(&mut self, transferred: Option<&str>) {
+        self.emit_exit_scopes_down_to_non_destructive(0, transferred);
+        if let Some(name) = transferred {
+            self.emit_coro_forget_owned_local(name);
+        }
+        if let Some(frame_slot) = self.coro_frame_slot {
+            let frame_ptr = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(frame_ptr)),
+                src: MachineOperand::StackSlot(frame_slot),
+            });
+            self.emit_coro_spill_live_locals(frame_ptr);
+        }
+    }
+
+    /// Leave a coroutine poll after an uncaught throw: destroy owned locals,
+    /// mark the frame panicked, and return a status the awaiter can observe.
+    fn emit_coro_panic_exit(&mut self) {
+        self.emit_coro_complete_cleanup(None);
+        let Some(frame_slot) = self.coro_frame_slot else {
+            self.emit(MachineInstruction::Return);
+            return;
+        };
+        let frame_ptr = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(frame_ptr)),
+            src: MachineOperand::StackSlot(frame_slot),
+        });
+        let panicked = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(panicked)),
+            src: MachineOperand::Immediate(crate::backends::native::coroutine::CORO_STATE_PANICKED),
+        });
+        self.emit(MachineInstruction::Store {
+            dst: MachineOperand::Memory {
+                base: MachineRegister::Virtual(frame_ptr),
+                offset: crate::backends::native::coroutine::CORO_OFF_STATE,
+                index: None,
+            },
+            src: MachineOperand::Register(MachineRegister::Virtual(panicked)),
+            size: 8,
+        });
+        let ret_phys = self.return_reg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
+            src: MachineOperand::Immediate(crate::backends::native::coroutine::CORO_POLL_PANICKED),
+        });
+        self.emit(MachineInstruction::Return);
+    }
+
+    /// Drop ownership of a returned coroutine local without destroying it.
+    fn emit_coro_forget_owned_local(&mut self, name: &str) {
+        let Some((slot, ty)) = self.local_vars.get(name).cloned() else {
+            return;
+        };
+        if !self.is_owned_handle_type(ty.as_ref()) {
+            return;
+        }
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(slot),
+            src: MachineOperand::Immediate(0),
+        });
+        let Some(frame_slot) = self.coro_frame_slot else {
+            return;
+        };
+        let Some(&(_, frame_off)) = self.coro_live_slots.get(name) else {
+            return;
+        };
+        let frame_ptr = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(frame_ptr)),
+            src: MachineOperand::StackSlot(frame_slot),
+        });
+        let zero = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+            src: MachineOperand::Immediate(0),
+        });
+        self.emit(MachineInstruction::Store {
+            dst: MachineOperand::Memory {
+                base: MachineRegister::Virtual(frame_ptr),
+                offset: frame_off,
+                index: None,
+            },
+            src: MachineOperand::Register(MachineRegister::Virtual(zero)),
+            size: 8,
+        });
+    }
+
     /// Returns true if `spawn <inner>` spawns a native async future (not a legacy sync OS thread).
     fn is_async_spawn_expr(&self, inner: &HirExpr) -> bool {
         if let HirExpr::Call(callee, _, _) = inner
@@ -2940,7 +3036,9 @@ impl<'a> FunctionLoweringContext<'a> {
             {
                 return matches!(
                     spec.ret,
-                    StdlibRetKind::FutureInt | StdlibRetKind::FutureString
+                    StdlibRetKind::FutureInt
+                        | StdlibRetKind::FutureString
+                        | StdlibRetKind::FutureAny
                 );
             }
         }
@@ -4217,6 +4315,9 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         let symbol = format!("{parent}_{method_name}");
         self.emit_call_with_args(&symbol, &arg_regs);
+        if method_name == "__ctor__" {
+            self.emit_call_with_args("aot_mark_parent_complete", &[this_reg]);
+        }
         let out = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(out)),
@@ -4988,6 +5089,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_weak_clone"
                 | "adesh_rt_weak_drop"
                 | "aot_release_handle"
+                | "aot_finish_class_object"
+                | "aot_abort_class_if_exception"
+                | "aot_mark_parent_complete"
+                | "aot_register_class_drop"
                 | "aot_has_exception"
                 | "aot_get_exception"
                 | "aot_clear_exception"
@@ -5418,6 +5523,11 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             Some(HirType::Weak(_)) => {
                 self.emit_call_with_args("adesh_rt_weak_drop", &[vreg]);
+            }
+            Some(HirType::Instance(_) | HirType::Class(_)) => {
+                // Runtime teardown runs the derived-then-base destructor chain
+                // and destroys initialized fields exactly once.
+                self.emit_call_with_args("aot_release_handle", &[vreg]);
             }
             _ => {
                 self.emit_call_with_args("aot_release_handle", &[vreg]);
@@ -7220,7 +7330,11 @@ impl<'a> FunctionLoweringContext<'a> {
             "adesh_rt_free_tracked"
             | "adesh_rt_arc_drop"
             | "adesh_rt_weak_drop"
-            | "aot_release_handle" => ("deallocation", caps.deallocation),
+            | "aot_release_handle"
+            | "aot_finish_class_object"
+            | "aot_abort_class_if_exception"
+            | "aot_mark_parent_complete"
+            | "aot_register_class_drop" => ("deallocation", caps.deallocation),
             "aot_throw_exception"
             | "aot_has_exception"
             | "aot_get_exception"
@@ -7790,6 +7904,22 @@ impl<'a> FunctionLoweringContext<'a> {
         }
 
         self.emit_call_with_args(spec.symbol, &arg_regs);
+        // A successful channel send takes ownership of a unique instance.
+        // Clear the sender slot so scope exit does not destroy it again.
+        if matches!(
+            spec.symbol,
+            "adesh_std_channel_send"
+                | "adesh_std_channel_try_send"
+                | "adesh_std_channel_oneshot_send"
+        ) && let Some(HirExpr::LoadVar(name)) = args.get(1)
+            && let Some(&(slot, ref ty)) = self.local_vars.get(name)
+            && matches!(ty.as_ref(), Some(HirType::Instance(_) | HirType::Class(_)))
+        {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(slot),
+                src: MachineOperand::Immediate(0),
+            });
+        }
         if matches!(spec.ret, StdlibRetKind::Float) {
             let fp_out = self.func.alloc_fp_vreg();
             let ret_phys = self.fp_return_reg();
@@ -7818,6 +7948,9 @@ impl<'a> FunctionLoweringContext<'a> {
     pub fn infer_expr_type(&self, expr: &HirExpr) -> Option<HirType> {
         match expr {
             HirExpr::LoadVar(name) => self.var_type(name),
+            HirExpr::NewInstance(name, _) => {
+                Some(HirType::Instance(self.resolve_instance_class_name(name)))
+            }
             HirExpr::StructLiteral(name, _) => {
                 Some(HirType::Instance(clean_type_name(name).to_string()))
             }
@@ -10162,7 +10295,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     } else {
                         None
                     };
-                    self.emit_exit_scopes_down_to_non_destructive(0, ret_var_name);
+                    self.emit_coro_complete_cleanup(ret_var_name);
                     let frame_ptr = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(frame_ptr)),
@@ -10332,7 +10465,10 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirStmt::Throw(expr) => {
                 let handle = self.lower_to_handle(expr);
-                if self.uses_native_unwind() {
+                // Coroutine poll is an `extern "C"` entry. A native unwind out of
+                // that frame aborts, so async throws stay on the cooperative path
+                // and the awaiter observes `POLL_PANICKED`.
+                if self.uses_native_unwind() && self.coro_frame_slot.is_none() {
                     let sym = if self.in_catch_depth > 0 {
                         "adesh_rt_unwind_rethrow"
                     } else {
@@ -10355,8 +10491,12 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     } else {
                         self.emit_defers_since(0);
-                        self.emit_exit_scopes_down_to_non_destructive(0, None);
-                        self.emit(MachineInstruction::Return);
+                        if self.coro_frame_slot.is_some() {
+                            self.emit_coro_panic_exit();
+                        } else {
+                            self.emit_exit_scopes_down_to_non_destructive(0, None);
+                            self.emit(MachineInstruction::Return);
+                        }
                     }
                 }
             }
@@ -10428,6 +10568,15 @@ impl<'a> FunctionLoweringContext<'a> {
                         is_unsafe: m.is_unsafe,
                     };
                     self.lower_nested_function(&func);
+                }
+                if cls.methods.iter().any(|m| m.name == "drop") {
+                    let name_reg = self.lower_literal(&HirLiteral::String(cls.name.clone()));
+                    let drop_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(drop_reg)),
+                        src: MachineOperand::Symbol(format!("{}_drop", cls.name)),
+                    });
+                    self.emit_call_with_args("aot_register_class_drop", &[name_reg, drop_reg]);
                 }
             }
             HirStmt::If {
@@ -16254,20 +16403,35 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
                 let cls_reg = self.lower_literal(&HirLiteral::String(cls_name.to_string()));
                 self.emit_call_with_args("aot_set_class_tag", &[obj_handle, cls_reg]);
+                // Keep the in-construction handle in an owned slot so a native
+                // unwind out of field defaults or the constructor still destroys
+                // the initialized prefix exactly once.
+                let ctor_slot_size =
+                    self.local_slot_size(Some(&HirType::Instance(cls_name.to_string())));
+                let ctor_slot = {
+                    let slot = self.alloc_stack_slot(ctor_slot_size);
+                    -(slot + ctor_slot_size)
+                };
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(ctor_slot),
+                    src: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
+                });
+                let ctor_guard = format!("__ctor_guard_{ctor_slot}");
+                self.declare_local(
+                    &ctor_guard,
+                    ctor_slot,
+                    Some(HirType::Instance(cls_name.to_string())),
+                );
                 // Apply class field defaults before the constructor body runs,
                 // matching interpreter ClassDecl field initialization.
                 if let Some(fields) = self.scope.class_fields.get(cls_name).cloned() {
                     for (fname, init) in fields {
-                        let val_handle = if let Some(init_expr) = init {
-                            self.lower_to_handle(&init_expr)
-                        } else {
-                            let zero = self.func.alloc_vreg();
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
-                                src: MachineOperand::Immediate(0),
-                            });
-                            zero
+                        // Fields without an initializer stay uninitialized and
+                        // must not be destroyed if construction fails.
+                        let Some(init_expr) = init else {
+                            continue;
                         };
+                        let val_handle = self.lower_to_handle(&init_expr);
                         let str_idx = self.module.add_string(&fname);
                         let sym_name = format!("__str_{}", str_idx);
                         let str_reg = self.func.alloc_vreg();
@@ -16326,7 +16490,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     .cloned();
                 if let Some(ref ctor) = found_ctor {
                     self.emit_call_with_args(ctor, &arg_regs);
+                    self.emit_call_with_args("aot_abort_class_if_exception", &[obj_handle]);
+                } else {
+                    self.emit_call_with_args("aot_finish_class_object", &[obj_handle]);
                 }
+                // Ownership transfers to the caller. Clear the guard so scope
+                // exit and later landing pads do not destroy the instance again.
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(ctor_slot),
+                    src: MachineOperand::Immediate(0),
+                });
                 obj_handle
             }
             HirExpr::Range(start, end, inclusive) => {
@@ -17159,8 +17332,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     (self.coro_frame_slot, self.coro_waker_slot)
                 {
                     use crate::backends::native::coroutine::{
-                        CORO_OFF_CHILD_FUTURE, CORO_OFF_STATE, CORO_POLL_PENDING, CORO_POLL_READY,
-                        CORO_STATE_CANCELLED,
+                        CORO_OFF_CHILD_FUTURE, CORO_OFF_STATE, CORO_POLL_PANICKED,
+                        CORO_POLL_PENDING, CORO_POLL_READY, CORO_STATE_CANCELLED,
                     };
                     let child_reg = self.lower_expression(inner);
                     let state_id = self.coro_next_state;
@@ -17285,6 +17458,28 @@ impl<'a> FunctionLoweringContext<'a> {
                         src: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
                         size: 8,
                     });
+                    let cancel_lbl = self.fresh_label("coro_child_cancel");
+                    self.emit(MachineInstruction::Compare {
+                        lhs: MachineOperand::Register(MachineRegister::Virtual(status_reg)),
+                        rhs: MachineOperand::Immediate(CORO_POLL_PANICKED),
+                    });
+                    self.emit(MachineInstruction::BranchCc {
+                        cc: ConditionCode::NotEqual,
+                        target: cancel_lbl.clone(),
+                    });
+                    // A throwing child leaves the cooperative exception pending.
+                    // Inside `try`, resume at the catch block; otherwise surface
+                    // the panic after owned locals have been destroyed.
+                    self.emit_try_exception_check();
+                    self.emit_coro_panic_exit();
+
+                    let cancel_id = self.func.create_block(&cancel_lbl);
+                    self.current_block_id = cancel_id;
+                    let cancel_frame = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(cancel_frame)),
+                        src: MachineOperand::StackSlot(frame_slot),
+                    });
                     let cancel_st = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(cancel_st)),
@@ -17292,7 +17487,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     self.emit(MachineInstruction::Store {
                         dst: MachineOperand::Memory {
-                            base: MachineRegister::Virtual(c_frame),
+                            base: MachineRegister::Virtual(cancel_frame),
                             offset: CORO_OFF_STATE,
                             index: None,
                         },
@@ -17765,6 +17960,44 @@ fn lower_async_hir_function(
                 src: MachineOperand::Register(MachineRegister::Virtual(cancel_v)),
                 size: 8,
             });
+            // Release owned handles stored in coroutine frame slots exactly once.
+            for (_, frame_off) in plan.frame_slots.iter().rev() {
+                let slot_ptr = ctx.func.alloc_vreg();
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(slot_ptr)),
+                    src: MachineOperand::StackSlot(frame_slot),
+                });
+                let slot_val = ctx.func.alloc_vreg();
+                ctx.emit(MachineInstruction::Load {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(slot_val)),
+                    src: MachineOperand::Memory {
+                        base: MachineRegister::Virtual(slot_ptr),
+                        offset: *frame_off,
+                        index: None,
+                    },
+                    size: 8,
+                });
+                ctx.emit_call_with_args("aot_release_handle", &[slot_val]);
+                let zero_slot = ctx.func.alloc_vreg();
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(zero_slot)),
+                    src: MachineOperand::Immediate(0),
+                });
+                let slot_ptr2 = ctx.func.alloc_vreg();
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(slot_ptr2)),
+                    src: MachineOperand::StackSlot(frame_slot),
+                });
+                ctx.emit(MachineInstruction::Store {
+                    dst: MachineOperand::Memory {
+                        base: MachineRegister::Virtual(slot_ptr2),
+                        offset: *frame_off,
+                        index: None,
+                    },
+                    src: MachineOperand::Register(MachineRegister::Virtual(zero_slot)),
+                    size: 8,
+                });
+            }
             let ret_reg = ctx.return_reg();
             ctx.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
@@ -17915,6 +18148,10 @@ fn lower_async_hir_function(
                 });
             if !last_terminated {
                 ctx.run_defers();
+                // Fallthrough must release owned locals. Frame drop only sees
+                // slots that were live across an await, and a completed poll
+                // otherwise leaves stack-only instances undestroyed.
+                ctx.emit_coro_complete_cleanup(None);
                 let end_fptr = ctx.func.alloc_vreg();
                 ctx.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(end_fptr)),
@@ -18546,42 +18783,69 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
     if declared.is_some() {
         return declared.clone();
     }
-    fn walk(stmts: &[HirStmt], out: &mut Vec<Option<HirType>>) {
+    fn infer_return(expr: &HirExpr, locals: &HashMap<String, HirType>) -> Option<HirType> {
+        if let HirExpr::LoadVar(name) = expr {
+            return locals
+                .get(name)
+                .cloned()
+                .or_else(|| infer_hir_expr_type(expr));
+        }
+        infer_hir_expr_type(expr)
+    }
+    fn walk(
+        stmts: &[HirStmt],
+        locals: &mut HashMap<String, HirType>,
+        out: &mut Vec<Option<HirType>>,
+    ) {
         for s in stmts {
             match s {
-                HirStmt::Return(Some(e)) => out.push(infer_hir_expr_type(e)),
+                HirStmt::Let { name, ty, init, .. } => {
+                    let inferred = ty
+                        .clone()
+                        .or_else(|| init.as_ref().and_then(|expr| infer_return(expr, locals)));
+                    if let Some(inferred) = inferred {
+                        locals.insert(name.clone(), inferred);
+                    }
+                }
+                HirStmt::Return(Some(e)) => out.push(infer_return(e, locals)),
                 HirStmt::Return(None) => out.push(None),
                 HirStmt::If {
                     then_branch,
                     else_branch,
                     ..
                 } => {
-                    walk(std::slice::from_ref(then_branch), out);
+                    walk(std::slice::from_ref(then_branch), locals, out);
                     if let Some(b) = else_branch {
-                        walk(std::slice::from_ref(b), out);
+                        walk(std::slice::from_ref(b), locals, out);
                     }
                 }
                 HirStmt::While { body, .. } | HirStmt::ForIn { body, .. } => {
-                    walk(std::slice::from_ref(body), out)
+                    walk(std::slice::from_ref(body), locals, out)
                 }
-                HirStmt::Block(b) => walk(b, out),
+                HirStmt::Block(b) => walk(b, locals, out),
                 HirStmt::TryCatch {
                     try_block,
                     catch_block,
                     ..
                 } => {
-                    walk(std::slice::from_ref(try_block), out);
-                    walk(std::slice::from_ref(catch_block), out);
+                    walk(std::slice::from_ref(try_block), locals, out);
+                    walk(std::slice::from_ref(catch_block), locals, out);
                 }
-                HirStmt::Unsafe(b) | HirStmt::Defer(b) => walk(std::slice::from_ref(b), out),
+                HirStmt::Unsafe(b) | HirStmt::Defer(b) => {
+                    walk(std::slice::from_ref(b), locals, out)
+                }
                 _ => {}
             }
         }
     }
     let mut rets = Vec::new();
-    walk(body, &mut rets);
+    let mut locals = HashMap::new();
+    walk(body, &mut locals, &mut rets);
     let first = rets.first()?.clone()?;
-    if !matches!(first, HirType::Int | HirType::Bool | HirType::String) {
+    if !matches!(
+        first,
+        HirType::Int | HirType::Bool | HirType::String | HirType::Instance(_) | HirType::Class(_)
+    ) {
         return None;
     }
     rets.iter()

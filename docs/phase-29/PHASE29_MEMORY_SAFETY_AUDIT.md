@@ -19,8 +19,13 @@
 | src/parsing/cfg_borrow/dataflow.rs | Missing AST spans produce synthetic statement positions. MEM formatting clamps positions to one-based and refines unambiguous source-token move/free sites. Ambiguous HIR spans remain advisory. |
 | src/typesystem/value_optimized.rs | Separate raw-pointer reference counting had public pointers and increment-before-overflow checking. Reference construction is now explicit, raw handles private, increments checked before update, and implicit weak release guarded through panic. |
 | src/runtime/arc.rs | Raw ARC headers cannot validate an already-freed pointer without reading invalid memory. Unsafe API callers must obey provenance and ownership. |
-| Closure/unwind/cancellation | Interpreter, MIR, LIR, direct native lowering and task runtime have separate paths. Nested closure capture transfer, partial construction, aggregate cleanup and cancellation lack complete shared semantics. |
+| Class/object lifetime | Instances now track initialization flags and a lifetime id shared by clones. Constructor failure destroys initialized fields only. Derived destructors run before base destructors. |
+| Native coroutine frames | Unused locals previously stayed on the poll stack and were abandoned on suspension. Every declared local now has a frame slot. Returned instances are removed from the frame so completion does not destroy a value the caller still owns. |
+| Native cancellation | Cancelling a scope join previously left the spawned task running. Join cancellation and unfinished drop now abort the task so coroutine cleanup releases owned locals. |
+| Interpreter cancellation | `scope_spawn` still converts a non-native promise to handle `0`, and awaiting a native sleep blocks the interpreter. The cancellation fixture finished the worker instead of destroying it at cancel. |
+| JIT worker destruction | Bridge handle tables were thread-local, so a spawned worker could not destroy an instance. The tables are process-wide. |
+| Channels | Queued instance payloads are released when the channel is dropped. A received instance is released after the receiver finishes with it. |
 
 ## Limits of verified safety
 
-Strong cycles persist until strong edges are explicitly removed. Existing arena and pool raw pointers carry no generation, so address-only stale aliases after reuse cannot be distinguished. Native generational handles are thread-local and type/forgery protections are limited by their ABI. Debug tests establish selected behavior and do not prove memory soundness or replace Miri and sanitizer evidence.
+Strong cycles persist until strong edges are explicitly removed. Existing arena and pool raw pointers carry no generation, so address-only stale aliases after reuse cannot be distinguished. Debug tests establish selected behavior. Miri covered the lifetime unit tests only. AddressSanitizer and ThreadSanitizer were not run. Interpreter cancellation remains incomplete. WASM refuses OS async modules, `spawn`, and `try`/`catch`.

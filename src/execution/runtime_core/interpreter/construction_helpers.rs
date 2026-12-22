@@ -168,5 +168,6 @@ pub(in crate::execution::runtime_core) fn create_user_class(
         field_owner: HashMap::default(),
         field_types: HashMap::default(),
         field_initializers: HashMap::default(),
+        field_order: Vec::new(),
     }
 }

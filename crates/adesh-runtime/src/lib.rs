@@ -23,6 +23,7 @@ pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;
 pub mod net;
+pub mod object_lifetime;
 pub mod panic;
 pub mod platform;
 pub mod plugin;
@@ -888,6 +889,17 @@ pub fn aot_value_as_string(handle: u64) -> Option<String> {
 pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     if !is_handle_tagged(handle) {
         return None;
+    }
+    // Language destructors read fields through the live handle, so class
+    // teardown runs before the handle is removed from the table.
+    if let Some(value) = aot_get_value(handle)
+        && (object_lifetime::is_class_object(handle)
+            || matches!(&value, RuntimeValue::Object(map) if map.contains_key(CLASS_TAG_KEY)))
+    {
+        let residual = object_lifetime::destroy_class_object(handle, value);
+        let _ = lock_shard(handle).remove(&handle);
+        sys_io::release_object_resource_owner(handle);
+        return Some(residual);
     }
     // Drop the shard lock before running resource owners: owners may call
     // processRelease/sys_close which touch other runtime tables.
@@ -1844,16 +1856,19 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
         let value = unpack_aot_arg(val_handle);
 
         if arc_set_object_field(obj_handle, &field_name, &value) {
+            crate::object_lifetime::note_field_init(obj_handle, &field_name);
+            crate::object_lifetime::release_replaced_owned_field(
+                obj_handle,
+                &field_name,
+                val_handle,
+            );
+            crate::object_lifetime::note_owned_field(obj_handle, &field_name, val_handle);
             return obj_handle;
         }
-        match aot_get_value(obj_handle) {
-            Some(RuntimeValue::Object(mut obj)) => {
-                obj.insert(field_name, value);
-                aot_update_value(obj_handle, RuntimeValue::Object(obj));
-                obj_handle
-            }
-            _ => 0,
-        }
+        crate::object_lifetime::release_replaced_owned_field(obj_handle, &field_name, val_handle);
+        let written = write_field(obj_handle, &field_name, value);
+        crate::object_lifetime::note_owned_field(obj_handle, &field_name, val_handle);
+        written
     })
 }
 
@@ -1870,7 +1885,10 @@ pub extern "C" fn aot_set_field_str(
         let Ok(field) = (unsafe { CStr::from_ptr(field_ptr) }).to_str() else {
             return 0;
         };
-        write_field(obj_handle, field, unpack_aot_arg(val_handle))
+        crate::object_lifetime::release_replaced_owned_field(obj_handle, field, val_handle);
+        let written = write_field(obj_handle, field, unpack_aot_arg(val_handle));
+        crate::object_lifetime::note_owned_field(obj_handle, field, val_handle);
+        written
     })
 }
 
@@ -1904,7 +1922,15 @@ fn write_field(handle: u64, field: &str, value: RuntimeValue) -> u64 {
         obj.insert(field.to_string(), value)
     };
     drop(shard);
-    drop(old);
+    crate::object_lifetime::note_field_init(handle, field);
+    if let Some(previous) = old {
+        // Replacing an owned field releases the previous nested handle once.
+        if let RuntimeValue::Int(raw) | RuntimeValue::I64(raw) = previous {
+            crate::object_lifetime::release_owned_word(raw);
+        } else if let RuntimeValue::U64(raw) = previous {
+            crate::object_lifetime::release_owned_word(raw as i64);
+        }
+    }
     handle
 }
 
@@ -2225,6 +2251,26 @@ static EXTERNAL_VALUE_RESOLVER: std::sync::atomic::AtomicPtr<()> =
 /// pass `RuntimeValue` objects/arrays/strings into `adesh_runtime` C-ABI calls.
 pub fn register_external_value_resolver(resolver: ExternalValueResolverFn) {
     EXTERNAL_VALUE_RESOLVER.store(resolver as *mut (), Ordering::Release);
+}
+
+type ExternalHandleReleaserFn = fn(u64);
+
+static EXTERNAL_HANDLE_RELEASER: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Register the host handle releaser used when a channel or future drops a
+/// handle that lives in an in-process JIT table rather than this runtime.
+pub fn register_external_handle_releaser(releaser: ExternalHandleReleaserFn) {
+    EXTERNAL_HANDLE_RELEASER.store(releaser as *mut (), Ordering::Release);
+}
+
+pub(crate) fn release_external_handle(handle: u64) {
+    let ptr = EXTERNAL_HANDLE_RELEASER.load(Ordering::Acquire);
+    if ptr.is_null() {
+        return;
+    }
+    let releaser: ExternalHandleReleaserFn = unsafe { std::mem::transmute(ptr) };
+    releaser(handle);
 }
 
 /// Register optional host callbacks so in-process hosts (such as NJIT) can

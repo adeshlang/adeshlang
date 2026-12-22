@@ -1,41 +1,52 @@
 # Phase 29 test matrix
 
-Observed Windows x86-64 debug evidence. A build or structural emission check is insufficient for runtime certification.
+Observed Linux x86-64 debug evidence. A build or structural emission check is insufficient for runtime certification.
 
 | Suite | Observed result |
 |---|---|
-| adeshlang library | 933 passed, 1 ignored, 0 failed |
-| Phase 29 ownership execution | 3 passed; actual Interpreter/JIT/AOT on positive path, MEM-E001 rejection on all three entry points |
+| Compiler library | 947 passed, 1 ignored |
+| Phase 29 class/async safety | 21 passed; interpreter, NJIT, Adesh JIT, and AOT on native positive paths |
+| Phase 29 ownership execution | 3 passed |
 | Phase 29 ownership stress | 2 passed |
-| Phase 28 allocation stress | 2 passed |
-| Phase 28 bump allocator | 4 passed |
-| Phase 28 certification | 5 passed |
-| Phase 28 resource lifecycle | 10 passed |
-| adesh-runtime library | 165 passed; includes pool, arena and ARC protocol tests |
-| Language ARC shared-object tests | 17 passed (included in library total) |
-| MIR DropFlags transitions | 1 passed (partial initialization, move-out, idempotent destroy) |
-| Scheduler cancellation | 1 passed (cooperative token and explicit join) |
+| adesh-runtime library | 166 passed |
+| Compiler object-lifetime unit tests | 3 passed |
+| Runtime object-lifetime unit test | 1 passed |
+| Handle-slab unit tests | 6 passed |
+| Coroutine unused-local frame plan | 1 passed |
+| Miri lifetime unit tests | 3 compiler tests and 1 runtime test passed |
+
+## Class and async cases
+
+| Case | Interpreter | NJIT | Adesh JIT | AOT | WASM |
+|---|---|---|---|---|---|
+| Derived then base destructor | matched | matched | matched | matched | matched |
+| Constructor failure destroys initialized fields only | matched | matched | matched | matched | refused: `try`/`catch` unsupported |
+| Nested field drops after owner | matched | matched | matched | matched | matched |
+| Channel instance transfer and queued drop | matched | matched | matched | matched | refused: `WASM-ASYNC-E001` |
+| Unused instance survives sleep and drops | matched | matched | matched | matched | refused: `std:async` unsupported |
+| Spawned task destroys owned instance | matched | matched | matched | matched | refused: `spawn` unsupported |
+| Async throw destroys locals and is caught | matched | matched | matched | matched | refused: `try`/`catch` unsupported |
+| Cancelled scope destroys suspended instance | did not cancel | matched | matched | matched | refused: `std:async` unsupported |
+| Use-after-move of instance | `MEM-E001` | `MEM-E001` | `MEM-E001` | not separately recorded | `MEM-E001` |
 
 ## Timing sample
 
-Windows debug, 100,000 operations in a single correctness-oriented run. System allocation includes zero initialization; pool allocation reuses a slot. Bump destruction measures reset of 100,000 payloads and verifies exactly 100,000 destructor calls. These measurements include debug checking and loop overhead and do not establish optimized comparative throughput.
+Linux debug, 100,000 operations in one correctness-oriented run. These measurements include debug checking and do not establish optimized throughput.
 
 | Workload | Elapsed |
 |---|---:|
-| System owned allocation and release | 3.9353 ms |
-| Pool allocation and release | 1.1955 ms |
-| Bump allocation | 6.6135 ms |
-| Bump destructor/reset | 2.0639 ms |
-
-Pool exhaustion also exercised 16 rounds of 4,096 slots with duplicate free attempts.
+| System owned allocation and release | 4.86359 ms |
+| Pool allocation and release | 1.664175 ms |
+| Bump allocation | 8.870477 ms |
+| Bump destructor/reset | 2.552557 ms |
 
 ## Host CI integration
 
-The existing Linux x86-64, macOS x86-64 and Windows host gates now invoke the debug ownership execution and stress fixtures after building the host runtime archive. These steps are local configuration changes and have not been executed on remote runners.
+Linux, macOS x86-64, and Windows host gates invoke the debug ownership execution, stress, and class/async safety fixtures after building the host runtime archive. This change has local Linux debug execution only.
 
 ## Pending evidence
 
-- Full conditional initialization, nested aggregate/enum and constructor failure parity.
-- Repeated task creation and cancellation, exhaustive failure injection, fuzzing and Miri/sanitizer execution (Miri component unavailable on installed nightly).
-- Native executable tests on Linux and macOS.
-- Release certification and release performance validation, deferred under the debug-only development policy.
+- Interpreter scope cancellation and task abort.
+- AddressSanitizer, ThreadSanitizer, and broader Miri execution.
+- Native executable tests on macOS and Windows for the class/async suite.
+- Release certification, deferred under the debug-only development policy.

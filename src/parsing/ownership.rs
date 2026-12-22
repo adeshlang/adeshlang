@@ -94,6 +94,8 @@ pub struct OwnershipContext {
     needs_arc: HashSet<String>,
     /// Variables holding ARC-managed references (`share`, `strong`, `weak`, `upgrade()`)
     arc_vars: HashSet<String>,
+    /// Locals that own class instances, including untyped `new` bindings.
+    instance_vars: HashSet<String>,
     /// Variables that escape their scope (need heap allocation)
     escaping_vars: HashSet<String>,
 }
@@ -106,6 +108,7 @@ impl OwnershipContext {
             scope_depth: 0,
             needs_arc: HashSet::new(),
             arc_vars: HashSet::new(),
+            instance_vars: HashSet::new(),
             escaping_vars: HashSet::new(),
         }
     }
@@ -674,6 +677,16 @@ pub fn check_move_semantics(module: &HirModule) -> Result<(), Vec<OwnershipError
         check_function_moves(func, &mut ctx, &mut errors);
     }
 
+    // Class methods, constructors, and closures nested in those bodies.
+    for class in &module.classes {
+        check_class_moves(class, &mut ctx, &mut errors);
+    }
+    for stmt in &module.statements {
+        if let HirStmt::ClassDef(class) = stmt {
+            check_class_moves(class, &mut ctx, &mut errors);
+        }
+    }
+
     if errors.is_empty() {
         Ok(())
     } else {
@@ -682,6 +695,31 @@ pub fn check_move_semantics(module: &HirModule) -> Result<(), Vec<OwnershipError
 }
 
 /// Check a function body for move violations
+fn check_class_moves(
+    class: &super::hir::HirClass,
+    ctx: &mut OwnershipContext,
+    errors: &mut Vec<OwnershipError>,
+) {
+    for method in class.methods.iter().chain(class.static_methods.iter()) {
+        ctx.enter_scope();
+        if !method.is_static {
+            // `this`/`self` are borrowed receivers. Moving them would invalidate
+            // the caller's unique owner and any outstanding virtual dispatch.
+            ctx.register_owned("this".into());
+            ctx.register_owned("self".into());
+            let _ = ctx.borrow_immut("this", 0);
+            let _ = ctx.borrow_immut("self", 0);
+        }
+        for (param_name, _) in &method.params {
+            ctx.register_owned(param_name.clone());
+        }
+        for stmt in method.body.iter() {
+            check_stmt_moves(stmt, ctx, errors);
+        }
+        ctx.exit_scope();
+    }
+}
+
 fn check_function_moves(
     func: &HirFunction,
     ctx: &mut OwnershipContext,
@@ -730,11 +768,25 @@ fn check_stmt_moves(stmt: &HirStmt, ctx: &mut OwnershipContext, errors: &mut Vec
                 // If init is a LoadVar, it's a move — but ONLY for non-Copy types.
                 // Copy types (numbers, bools, chars, SIMD) and ARC handles are not moved.
                 if let HirExpr::LoadVar(src) = expr {
-                    if !ctx.arc_vars.contains(src) && should_move_on_use(ty.as_ref()) {
+                    let moves_instance = ctx.instance_vars.contains(src)
+                        || matches!(ty.as_ref(), Some(HirType::Instance(_) | HirType::Class(_)));
+                    if !ctx.arc_vars.contains(src)
+                        && (should_move_on_use(ty.as_ref()) || moves_instance)
+                    {
                         if let Err(e) = ctx.move_variable(src, 0) {
                             errors.push(e);
                         }
                     }
+                }
+            }
+            if matches!(init, Some(HirExpr::NewInstance(_, _)))
+                || matches!(ty.as_ref(), Some(HirType::Instance(_) | HirType::Class(_)))
+            {
+                ctx.instance_vars.insert(name.clone());
+            }
+            if let Some(HirExpr::LoadVar(src)) = init {
+                if ctx.instance_vars.contains(src) {
+                    ctx.instance_vars.insert(name.clone());
                 }
             }
         }
@@ -763,6 +815,12 @@ fn check_stmt_moves(stmt: &HirStmt, ctx: &mut OwnershipContext, errors: &mut Vec
                         if let Err(e) = ctx.move_variable(src, 0) {
                             errors.push(e);
                         }
+                    }
+                }
+            } else if let HirExpr::LoadVar(src) = value {
+                if ctx.instance_vars.contains(src) && !ctx.arc_vars.contains(src) {
+                    if let Err(e) = ctx.move_variable(src, 0) {
+                        errors.push(e);
                     }
                 }
             }
@@ -903,9 +961,48 @@ fn check_expr_moves(expr: &HirExpr, ctx: &mut OwnershipContext, errors: &mut Vec
 
         HirExpr::MethodCall(obj, _, args) => {
             check_expr_moves(obj, ctx, errors);
+            // Virtual dispatch requires a live receiver.
+            if let HirExpr::LoadVar(src) = obj.as_ref() {
+                if let Some(OwnershipState::Moved { moved_at }) = ctx.ownership.get(src) {
+                    errors.push(OwnershipError::UseAfterMove {
+                        variable: src.clone(),
+                        moved_at: *moved_at,
+                        used_at: 0,
+                    });
+                }
+            }
             for arg in args {
                 check_expr_moves(arg, ctx, errors);
             }
+        }
+
+        HirExpr::This | HirExpr::Super => {
+            for receiver in ["this", "self"] {
+                if let Some(OwnershipState::Moved { moved_at }) = ctx.ownership.get(receiver) {
+                    errors.push(OwnershipError::UseAfterMove {
+                        variable: receiver.to_string(),
+                        moved_at: *moved_at,
+                        used_at: 0,
+                    });
+                }
+            }
+        }
+
+        HirExpr::NewInstance(_, args) => {
+            for arg in args {
+                check_expr_moves(arg, ctx, errors);
+            }
+        }
+
+        HirExpr::Await(inner) => {
+            check_expr_moves(inner, ctx, errors);
+        }
+
+        HirExpr::Spawn(inner) => {
+            check_expr_moves(inner, ctx, errors);
+            // Transfer unique ownership into the task: call arguments, method
+            // receivers, and class instances captured by a spawned closure.
+            transfer_spawned_instances(inner, ctx, errors);
         }
 
         HirExpr::Index(obj, idx) => {
@@ -988,6 +1085,124 @@ fn check_expr_moves(expr: &HirExpr, ctx: &mut OwnershipContext, errors: &mut Vec
             }
         }
 
+        _ => {}
+    }
+}
+
+fn transfer_spawned_instance(
+    name: &str,
+    ctx: &mut OwnershipContext,
+    errors: &mut Vec<OwnershipError>,
+) {
+    if matches!(name, "this" | "self" | "super") {
+        return;
+    }
+    if ctx.instance_vars.contains(name) && !ctx.arc_vars.contains(name) {
+        if let Err(e) = ctx.move_variable(name, 0) {
+            errors.push(e);
+        }
+    }
+}
+
+fn collect_spawn_captures(expr: &HirExpr, names: &mut Vec<String>) {
+    match expr {
+        HirExpr::LoadVar(name) => {
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.clone());
+            }
+        }
+        HirExpr::Call(func, args, _) => {
+            collect_spawn_captures(func, names);
+            for arg in args {
+                collect_spawn_captures(arg, names);
+            }
+        }
+        HirExpr::MethodCall(obj, _, args) => {
+            collect_spawn_captures(obj, names);
+            for arg in args {
+                collect_spawn_captures(arg, names);
+            }
+        }
+        HirExpr::MemberAccess(obj, _) | HirExpr::UnaryOp(_, obj) | HirExpr::Await(obj) => {
+            collect_spawn_captures(obj, names);
+        }
+        HirExpr::BinaryOp(left, _, right) | HirExpr::Index(left, right) => {
+            collect_spawn_captures(left, names);
+            collect_spawn_captures(right, names);
+        }
+        HirExpr::Lambda(_, body, _) => {
+            for stmt in body.iter() {
+                collect_spawn_stmt_captures(stmt, names);
+            }
+        }
+        HirExpr::Spawn(inner) => collect_spawn_captures(inner, names),
+        _ => {}
+    }
+}
+
+fn collect_spawn_stmt_captures(stmt: &HirStmt, names: &mut Vec<String>) {
+    match stmt {
+        HirStmt::Expr(expr)
+        | HirStmt::Return(Some(expr))
+        | HirStmt::Let {
+            init: Some(expr), ..
+        }
+        | HirStmt::Assign { value: expr, .. } => collect_spawn_captures(expr, names),
+        HirStmt::Block(stmts) => {
+            for nested in stmts {
+                collect_spawn_stmt_captures(nested, names);
+            }
+        }
+        HirStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            collect_spawn_captures(cond, names);
+            collect_spawn_stmt_captures(then_branch, names);
+            if let Some(else_stmt) = else_branch {
+                collect_spawn_stmt_captures(else_stmt, names);
+            }
+        }
+        HirStmt::While { cond, body } => {
+            collect_spawn_captures(cond, names);
+            collect_spawn_stmt_captures(body, names);
+        }
+        _ => {}
+    }
+}
+
+fn transfer_spawned_instances(
+    inner: &HirExpr,
+    ctx: &mut OwnershipContext,
+    errors: &mut Vec<OwnershipError>,
+) {
+    match inner {
+        HirExpr::Call(_, args, _) => {
+            for arg in args {
+                if let HirExpr::LoadVar(src) = arg {
+                    transfer_spawned_instance(src, ctx, errors);
+                }
+            }
+        }
+        HirExpr::MethodCall(receiver, _, args) => {
+            if let HirExpr::LoadVar(src) = receiver.as_ref() {
+                transfer_spawned_instance(src, ctx, errors);
+            }
+            for arg in args {
+                if let HirExpr::LoadVar(src) = arg {
+                    transfer_spawned_instance(src, ctx, errors);
+                }
+            }
+        }
+        HirExpr::Lambda(_, _, _) => {
+            let mut captures = Vec::new();
+            collect_spawn_captures(inner, &mut captures);
+            for name in captures {
+                transfer_spawned_instance(&name, ctx, errors);
+            }
+        }
+        HirExpr::LoadVar(src) => transfer_spawned_instance(src, ctx, errors),
         _ => {}
     }
 }

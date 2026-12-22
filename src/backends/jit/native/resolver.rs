@@ -337,6 +337,22 @@ impl StandardHostSymbolResolver {
             "aot_release_handle".to_string(),
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
         );
+        symbols.insert(
+            "aot_finish_class_object".to_string(),
+            crate::backends::aot::runtime_bridge::aot_finish_class_object as *const u8,
+        );
+        symbols.insert(
+            "aot_abort_class_if_exception".to_string(),
+            crate::backends::aot::runtime_bridge::aot_abort_class_if_exception as *const u8,
+        );
+        symbols.insert(
+            "aot_mark_parent_complete".to_string(),
+            crate::backends::aot::runtime_bridge::aot_mark_parent_complete as *const u8,
+        );
+        symbols.insert(
+            "aot_register_class_drop".to_string(),
+            crate::backends::aot::runtime_bridge::aot_register_class_drop as *const u8,
+        );
 
         // 2. AOT / Runtime bridge print functions
         symbols.insert(
@@ -1105,6 +1121,7 @@ impl StandardHostSymbolResolver {
             // seamlessly pass into Phase 21 C-ABI & unified OOP networking functions.
             adesh_runtime::register_external_string_resolver(jit_external_string_resolver);
             adesh_runtime::register_external_value_resolver(jit_external_value_resolver);
+            adesh_runtime::register_external_handle_releaser(jit_release_channel_handle);
 
             use adesh_runtime::net::c_abi::*;
             let phase21_net_symbols: &[(&str, *const u8)] = &[
@@ -2089,6 +2106,10 @@ fn jit_external_string_resolver(handle: u64) -> Option<Vec<u8>> {
 fn jit_external_value_resolver(handle: u64) -> Option<adesh_runtime::RuntimeValue> {
     crate::backends::aot::runtime_bridge::aot_get_value(handle)
         .map(|v| crate::backends::aot::runtime_bridge::bridge_rv_to_adesh_rv(&v))
+}
+
+fn jit_release_channel_handle(handle: u64) {
+    let _ = crate::backends::jit::native::runtime_bridge::jit_release_handle(handle);
 }
 
 /// Extract UTF-8 bytes from a string handle that may live in either

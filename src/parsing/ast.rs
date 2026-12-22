@@ -1631,6 +1631,8 @@ pub struct UserClass {
     pub field_types: HashMap<String, String>,
     /// Field initializer expressions: field_name -> Expr
     pub field_initializers: HashMap<String, Expr>,
+    /// Declaration order of instance fields, bases first then the most-derived class.
+    pub field_order: Vec<String>,
 }
 
 impl Clone for UserClass {
@@ -1663,6 +1665,7 @@ impl Clone for UserClass {
             field_owner: self.field_owner.clone(),
             field_types: self.field_types.clone(),
             field_initializers: self.field_initializers.clone(),
+            field_order: self.field_order.clone(),
         };
         CLONE_DEPTH.with(|d| d.set(d.get() - 1));
         res
@@ -1708,6 +1711,56 @@ pub struct UserInstance {
     /// falling back to `fields` for unsupported/dynamic entries.
     pub layout: Option<Arc<crate::types::field_layout::FieldLayout>>,
     pub raw: Option<Arc<RwLock<Vec<u8>>>>,
+    /// Field initialization and destruction state shared by aliases of this instance.
+    pub lifetime: Arc<crate::memory::object_lifetime::InstanceLifetime>,
+}
+
+impl UserClass {
+    /// Empty class record used for dummy `this` receivers and tests.
+    pub fn stub(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            methods: HashMap::default(),
+            static_methods: HashMap::default(),
+            static_properties: HashMap::default(),
+            operators: HashMap::default(),
+            getters: HashMap::default(),
+            setters: HashMap::default(),
+            parent: None,
+            implements: Vec::new(),
+            is_abstract: false,
+            is_sealed: false,
+            no_extend: false,
+            field_visibility: HashMap::default(),
+            field_owner: HashMap::default(),
+            field_types: HashMap::default(),
+            field_initializers: HashMap::default(),
+            field_order: Vec::new(),
+        }
+    }
+
+    /// Base-to-derived field declaration order, using `field_order` when present.
+    pub fn declared_field_order(&self) -> Vec<String> {
+        if !self.field_order.is_empty() {
+            return self.field_order.clone();
+        }
+        let mut names = Vec::new();
+        if let Some(parent) = &self.parent {
+            names.extend(parent.declared_field_order());
+        }
+        for name in self.field_owner.keys() {
+            if self
+                .field_owner
+                .get(name)
+                .map(|o| o == &self.name)
+                .unwrap_or(false)
+                && !names.contains(name)
+            {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
 }
 
 // ============================================
@@ -1719,6 +1772,30 @@ pub use crate::memory::arc::shared_object::{
 };
 
 impl UserInstance {
+    /// Allocate a fresh instance with empty fields and a new lifetime record.
+    pub fn allocate(class: UserClass) -> Self {
+        let class_name = class.name.clone();
+        let field_order = class.declared_field_order();
+        Self {
+            class_name,
+            fields: Arc::new(RwLock::new(HashMap::default())),
+            class: Arc::new(class),
+            prop_cache: Arc::new(RwLock::new(HashMap::default())),
+            layout: None,
+            raw: None,
+            lifetime: crate::memory::object_lifetime::InstanceLifetime::new(field_order),
+        }
+    }
+
+    /// Dummy receiver used when a callable has no class instance.
+    pub fn dummy(name: impl Into<String>) -> Self {
+        Self::allocate(UserClass::stub(name))
+    }
+
+    pub fn is_destroyed(&self) -> bool {
+        self.lifetime.is_destroyed()
+    }
+
     /// Initialize optimized packed storage with a given layout.
     /// Allocates a zeroed byte buffer sized to the layout's final size.
     pub fn init_layout(&mut self, layout: Arc<crate::types::field_layout::FieldLayout>) {
@@ -1730,6 +1807,9 @@ impl UserInstance {
     /// Get field value by name using optimized storage when available.
     /// Falls back to `fields` HashMap if layout/raw are missing or type unsupported.
     pub fn get_field(&self, name: &str) -> Option<Value> {
+        if self.lifetime.is_destroyed() {
+            return None;
+        }
         if let (Some(layout), Some(raw)) = (&self.layout, &self.raw) {
             if let Some(fi) = layout.find_field(name) {
                 if let Ok(buf) = raw.read() {
@@ -1747,10 +1827,14 @@ impl UserInstance {
     /// Set field value by name using optimized storage when available.
     /// Falls back to `fields` HashMap if layout/raw are missing or type unsupported.
     pub fn set_field(&self, name: &str, v: Value) -> Result<(), String> {
+        if self.lifetime.is_destroyed() {
+            return Err(format!("use of destroyed instance '{}'", self.class_name));
+        }
         if let (Some(layout), Some(raw)) = (&self.layout, &self.raw) {
             if let Some(fi) = layout.find_field(name) {
                 if let Ok(mut buf) = raw.write() {
                     if Self::write_packed(&mut buf, fi, &v) {
+                        self.lifetime.initialize_field(name);
                         return Ok(());
                     }
                 }
@@ -1759,6 +1843,7 @@ impl UserInstance {
         // Fallback path: regular map update
         if let Ok(mut g) = self.fields.write() {
             g.insert(name.to_string(), v);
+            self.lifetime.initialize_field(name);
             Ok(())
         } else {
             Err("instance fields lock poisoned".to_string())
@@ -1960,6 +2045,7 @@ mod instance_packing_tests {
                 field_owner: HashMap::default(),
                 field_types: HashMap::default(),
                 field_initializers: HashMap::default(),
+                field_order: Vec::new(),
                 static_methods: HashMap::default(),
                 static_properties: HashMap::default(),
                 operators: HashMap::default(),
@@ -1970,6 +2056,7 @@ mod instance_packing_tests {
             prop_cache: Arc::new(RwLock::new(HashMap::default())),
             layout: None,
             raw: None,
+            lifetime: crate::memory::object_lifetime::InstanceLifetime::dummy(),
         };
 
         inst.init_layout(fl.clone());

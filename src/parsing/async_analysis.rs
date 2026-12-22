@@ -78,6 +78,14 @@ pub fn verify_async_semantics(module: &HirModule) -> Vec<HirTypeError> {
                 }
             }
             ctx.check_stmts(&m.body);
+            if m.is_async && !ctx.borrow_vars.is_empty() {
+                reject_borrows_across_await(
+                    &format!("{}::{}", class.name, m.name),
+                    &m.body,
+                    &ctx.borrow_vars,
+                    &mut errors,
+                );
+            }
         }
     }
 
@@ -127,17 +135,41 @@ fn check_function_async(
 
     // Check borrows held live across suspension points inside async functions.
     if func.is_async && !ctx.borrow_vars.is_empty() {
-        let analysis = analyze_async_function(func);
-        for live in &analysis.live_locals {
-            if let Some(bty) = ctx.borrow_vars.get(live) {
-                ctx.errors.push(HirTypeError {
-                    code: "ASYNC-E003",
-                    function: func.name.clone(),
-                    message: format!(
-                        "borrowed local `{live}` of type `{bty:?}` cannot be held live across an `await` suspension point"
-                    ),
-                });
-            }
+        reject_borrows_across_await(&func.name, &func.body, &ctx.borrow_vars, ctx.errors);
+    }
+}
+
+fn reject_borrows_across_await(
+    fn_name: &str,
+    body: &[HirStmt],
+    borrow_vars: &HashMap<String, HirType>,
+    errors: &mut Vec<HirTypeError>,
+) {
+    let normalized = HirFunction {
+        name: fn_name.to_string(),
+        params: Vec::new(),
+        body: std::sync::Arc::new(body.to_vec()),
+        ret_type: None,
+        is_async: true,
+        decorators: Vec::new(),
+        is_exported: false,
+        move_params: Vec::new(),
+        is_test: false,
+        test_ignore: false,
+        test_expect_fail: false,
+        test_timeout: None,
+        is_unsafe: false,
+    };
+    let analysis = analyze_async_function(&normalized);
+    for live in &analysis.live_locals {
+        if let Some(bty) = borrow_vars.get(live) {
+            errors.push(HirTypeError {
+                code: "ASYNC-E003",
+                function: fn_name.to_string(),
+                message: format!(
+                    "borrowed local `{live}` of type `{bty:?}` cannot be held live across an `await` suspension point"
+                ),
+            });
         }
     }
 }
@@ -261,6 +293,9 @@ impl<'a> AsyncCheckCtx<'a> {
                     }
                 }
                 nested.check_stmts(body);
+                if *is_async && !nested.borrow_vars.is_empty() {
+                    reject_borrows_across_await(name, body, &nested.borrow_vars, nested.errors);
+                }
             }
             _ => {}
         }
@@ -293,6 +328,13 @@ impl<'a> AsyncCheckCtx<'a> {
             }
             HirExpr::Spawn(inner) => {
                 // Reject non-Send borrowed references passed across worker thread boundaries.
+                if spawn_captures_borrow(inner, &self.borrow_vars) {
+                    self.errors.push(HirTypeError {
+                        code: "ASYNC-E004",
+                        function: self.fn_name.clone(),
+                        message: "cannot pass a borrowed reference across a `spawn` worker boundary (value is not Send)".to_string(),
+                    });
+                }
                 if let HirExpr::Call(_, args, _) = inner.as_ref() {
                     for arg in args {
                         if self.expr_is_borrow(arg) {
@@ -302,6 +344,18 @@ impl<'a> AsyncCheckCtx<'a> {
                                 message: "cannot pass a borrowed reference across a `spawn` worker boundary (value is not Send)".to_string(),
                             });
                         }
+                    }
+                }
+                if let HirExpr::MethodCall(receiver, _, _) = inner.as_ref() {
+                    if matches!(receiver.as_ref(), HirExpr::This)
+                        || matches!(receiver.as_ref(), HirExpr::LoadVar(name) if matches!(name.as_str(), "this" | "self" | "super"))
+                        || self.expr_is_borrow(receiver)
+                    {
+                        self.errors.push(HirTypeError {
+                            code: "ASYNC-E004",
+                            function: self.fn_name.clone(),
+                            message: "cannot spawn a method on a borrowed receiver across a worker boundary".to_string(),
+                        });
                     }
                 }
                 self.check_expr(inner);
@@ -392,6 +446,15 @@ impl<'a> AsyncCheckCtx<'a> {
                     }
                 }
                 nested.check_stmts(body);
+                if *is_async && !nested.borrow_vars.is_empty() {
+                    let nested_name = nested.fn_name.clone();
+                    reject_borrows_across_await(
+                        &nested_name,
+                        body,
+                        &nested.borrow_vars,
+                        nested.errors,
+                    );
+                }
             }
             _ => {}
         }
@@ -403,6 +466,67 @@ impl<'a> AsyncCheckCtx<'a> {
             HirExpr::LoadVar(name) => self.borrow_vars.contains_key(name),
             _ => false,
         }
+    }
+}
+
+fn spawn_captures_borrow(expr: &HirExpr, borrow_vars: &HashMap<String, HirType>) -> bool {
+    match expr {
+        HirExpr::Borrow(_, _) | HirExpr::BorrowImmut(_) | HirExpr::BorrowMut(_) | HirExpr::This => {
+            true
+        }
+        HirExpr::LoadVar(name) => {
+            matches!(name.as_str(), "this" | "self" | "super") || borrow_vars.contains_key(name)
+        }
+        HirExpr::Call(func, args, _) => {
+            spawn_captures_borrow(func, borrow_vars)
+                || args
+                    .iter()
+                    .any(|arg| spawn_captures_borrow(arg, borrow_vars))
+        }
+        HirExpr::MethodCall(obj, _, args) => {
+            spawn_captures_borrow(obj, borrow_vars)
+                || args
+                    .iter()
+                    .any(|arg| spawn_captures_borrow(arg, borrow_vars))
+        }
+        HirExpr::MemberAccess(obj, _)
+        | HirExpr::Await(obj)
+        | HirExpr::UnaryOp(_, obj)
+        | HirExpr::Spawn(obj) => spawn_captures_borrow(obj, borrow_vars),
+        HirExpr::Lambda(_, body, _) => body
+            .iter()
+            .any(|stmt| spawn_stmt_captures_borrow(stmt, borrow_vars)),
+        _ => false,
+    }
+}
+
+fn spawn_stmt_captures_borrow(stmt: &HirStmt, borrow_vars: &HashMap<String, HirType>) -> bool {
+    match stmt {
+        HirStmt::Expr(expr)
+        | HirStmt::Return(Some(expr))
+        | HirStmt::Let {
+            init: Some(expr), ..
+        }
+        | HirStmt::Assign { value: expr, .. } => spawn_captures_borrow(expr, borrow_vars),
+        HirStmt::Block(stmts) => stmts
+            .iter()
+            .any(|nested| spawn_stmt_captures_borrow(nested, borrow_vars)),
+        HirStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            spawn_captures_borrow(cond, borrow_vars)
+                || spawn_stmt_captures_borrow(then_branch, borrow_vars)
+                || else_branch
+                    .as_ref()
+                    .is_some_and(|branch| spawn_stmt_captures_borrow(branch, borrow_vars))
+        }
+        HirStmt::While { cond, body } => {
+            spawn_captures_borrow(cond, borrow_vars)
+                || spawn_stmt_captures_borrow(body, borrow_vars)
+        }
+        _ => false,
     }
 }
 
