@@ -37,6 +37,41 @@ use crate::parsing::ast::Value;
 use num_traits::ToPrimitive;
 use std::cmp::Ordering;
 
+/// Element removed by `pop()` / `pop(index)`. The method itself still returns
+/// the shortened array so callers can write that array back to the receiver.
+pub fn popped_element(obj: &Value, args: &[Value]) -> Result<Value, String> {
+    let arr_ref = match obj {
+        Value::Array(a) => a.as_slice(),
+        Value::DynArray(da) => da.data.as_slice(),
+        Value::RawArray(_, elems) => elems.as_slice(),
+        _ => return Err(err("array method requires array".to_string())),
+    };
+    if arr_ref.is_empty() {
+        return Err(err("Cannot pop from empty array".to_string()));
+    }
+    let idx = if args.is_empty() {
+        arr_ref.len() - 1
+    } else {
+        let raw = match &args[0] {
+            Value::Number(n) => *n as i64,
+            Value::I64(n) => *n,
+            Value::U64(n) => *n as i64,
+            Value::I32(n) => *n as i64,
+            Value::U32(n) => *n as i64,
+            Value::U8(n) => *n as i64,
+            Value::U16(n) => *n as i64,
+            Value::I8(n) => *n as i64,
+            Value::I16(n) => *n as i64,
+            _ => return Err(err("pop index must be number".to_string())),
+        };
+        if raw < 0 || raw as usize >= arr_ref.len() {
+            return Err(err("index out of bounds".to_string()));
+        }
+        raw as usize
+    };
+    Ok(arr_ref[idx].clone())
+}
+
 /// Call simple array builtin method (no callbacks)
 ///
 /// Methods that require callbacks (map, filter, etc.) must remain in interpreter_core
@@ -150,6 +185,8 @@ pub fn call_simple_array_method(
             } else {
                 result.pop();
             }
+            // Method dispatch writes this shortened array back to the receiver.
+            // The expression result is the removed element; see popped_element.
             Ok(wrap_result(result))
         }
         "shift" => {
@@ -504,6 +541,11 @@ mod tests {
         match result {
             Value::Array(v) => assert_eq!(v.len(), 1),
             _ => panic!("Expected array"),
+        }
+        let popped = popped_element(&arr, &[]).unwrap();
+        match popped {
+            Value::Number(n) => assert_eq!(n, 2.0),
+            other => panic!("Expected number, got {other:?}"),
         }
     }
 

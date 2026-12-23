@@ -296,6 +296,35 @@ fn arg_i64(args: &[RuntimeValue], idx: usize) -> i64 {
     args.get(idx).and_then(|v| v.as_i64()).unwrap_or(0)
 }
 
+/// `ATP.listen` / `ATP.connect` accept either `host, port` or a single
+/// `"host:port"` address. A missing port stays 0 so the OS can assign one.
+fn atp_socket_addr(args: &[RuntimeValue]) -> Result<SocketAddr, String> {
+    if args.len() < 2 {
+        let addr = arg_str(args, 0);
+        if let Ok(parsed) = addr.parse::<SocketAddr>() {
+            return Ok(parsed);
+        }
+        let host = if addr.is_empty() {
+            "127.0.0.1".to_string()
+        } else {
+            addr
+        };
+        return format!("{host}:0")
+            .parse::<SocketAddr>()
+            .map_err(|e| e.to_string());
+    }
+    let host = arg_str(args, 0);
+    let host = if host.is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        host
+    };
+    let port = arg_i64(args, 1).clamp(0, 65_535) as u16;
+    format!("{host}:{port}")
+        .parse::<SocketAddr>()
+        .map_err(|e| e.to_string())
+}
+
 fn arg_bool(args: &[RuntimeValue], idx: usize) -> bool {
     args.get(idx).is_some_and(RuntimeValue::is_truthy)
 }
@@ -2503,57 +2532,42 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         }
 
         // ---- ATP ----
-        "ATP.listen" => {
-            let host = arg_str(args, 0);
-            let port = arg_i64(args, 1).clamp(0, 65_535) as u16;
-            let host = if host.is_empty() {
-                "127.0.0.1".to_string()
-            } else {
-                host
-            };
-            let addr_s = format!("{host}:{port}");
-            match addr_s.parse::<SocketAddr>() {
-                Ok(addr) => match AtpEngine::new_server(addr) {
-                    Ok(engine) => {
+        "ATP.listen" => match atp_socket_addr(args) {
+            Ok(addr) => match AtpEngine::new_server(addr) {
+                Ok(engine) => {
+                    engine.start();
+                    let id = atp_engine_obj_store().insert(engine);
+                    let mut m = make_tagged("AtpServer", id);
+                    m.insert("type".to_string(), RuntimeValue::String("AtpServer".into()));
+                    RuntimeValue::Object(m)
+                }
+                Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
+            },
+            Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e.to_string()),
+        },
+        "ATP.connect" => match atp_socket_addr(args) {
+            Ok(addr) => match AtpEngine::new_client(addr) {
+                Ok(engine) => match engine.ensure_client_handshake() {
+                    Ok(conn_id) => {
                         engine.start();
-                        let id = atp_engine_obj_store().insert(engine);
-                        let mut m = make_tagged("AtpServer", id);
-                        m.insert("type".to_string(), RuntimeValue::String("AtpServer".into()));
+                        let id = atp_conn_obj_store().insert(AtpConnObj { engine, conn_id });
+                        let mut m = make_tagged("AtpConnection", id);
+                        m.insert(
+                            "type".to_string(),
+                            RuntimeValue::String("AtpConnection".into()),
+                        );
+                        m.insert(
+                            "connectionId".to_string(),
+                            RuntimeValue::Int(conn_id.0 as i64),
+                        );
                         RuntimeValue::Object(m)
                     }
                     Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
                 },
-                Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e.to_string()),
-            }
-        }
-        "ATP.connect" => {
-            let host = arg_str(args, 0);
-            let port = arg_i64(args, 1).clamp(0, 65_535) as u16;
-            let addr_s = format!("{host}:{port}");
-            match addr_s.parse::<SocketAddr>() {
-                Ok(addr) => match AtpEngine::new_client(addr) {
-                    Ok(engine) => match engine.ensure_client_handshake() {
-                        Ok(conn_id) => {
-                            engine.start();
-                            let id = atp_conn_obj_store().insert(AtpConnObj { engine, conn_id });
-                            let mut m = make_tagged("AtpConnection", id);
-                            m.insert(
-                                "type".to_string(),
-                                RuntimeValue::String("AtpConnection".into()),
-                            );
-                            m.insert(
-                                "connectionId".to_string(),
-                                RuntimeValue::Int(conn_id.0 as i64),
-                            );
-                            RuntimeValue::Object(m)
-                        }
-                        Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
-                    },
-                    Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
-                },
-                Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e.to_string()),
-            }
-        }
+                Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
+            },
+            Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e.to_string()),
+        },
         "ATP.generateIdentityKey" => {
             let kp = crate::net::atp::IdentityKeyPair::generate();
             let mut m = BTreeMap::new();

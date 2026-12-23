@@ -154,11 +154,11 @@ impl Exec {
                             return false;
                         }
                     } else {
-                        // No type annotation - use smart inference for numeric types
-                        v = crate::execution::runtime_core::interpreter::infer_numeric_type(v);
+                        // Untyped integers stay language integers so bitwise width stays 64-bit.
+                        v = crate::execution::runtime_core::interpreter::untyped_integer(v);
                     }
                 } else {
-                    v = crate::execution::runtime_core::interpreter::infer_numeric_type(v);
+                    v = crate::execution::runtime_core::interpreter::untyped_integer(v);
                 }
                 self.envs[id].insert_value(name.into(), v);
                 return true;

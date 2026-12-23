@@ -1024,6 +1024,94 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
     }
 }
 
+/// Untyped integer bindings stay language integers.
+///
+/// Narrowing them to u8/u16 made shifts and `std` bit intrinsics use the
+/// value's decimal width. Keeping an exact whole `Number` preserves that
+/// 64-bit bitwise width, integer division, and the compact `typeof`/`sizeof`
+/// that literals and the native engines already report. Values outside the
+/// exact `f64` integer range stay `I64`. Floats stay `Number`.
+pub(in crate::execution::runtime_core) fn untyped_integer(v: Value) -> Value {
+    match v {
+        Value::Number(n) if exact_i64(n).is_some() => Value::Number(n),
+        Value::I64(n) if exact_i64(n as f64) == Some(n) => Value::Number(n as f64),
+        other => other,
+    }
+}
+
+fn exact_i64(n: f64) -> Option<i64> {
+    if n.is_finite()
+        && n.fract() == 0.0
+        && n >= i64::MIN as f64
+        && n <= i64::MAX as f64
+        && (n as i64) as f64 == n
+    {
+        Some(n as i64)
+    } else {
+        None
+    }
+}
+
+/// Integer value of a language integer or fixed-width integer operand.
+///
+/// `F32` and `F64` stay outside this set so `5.0 / 2` remains floating division.
+pub(in crate::execution::runtime_core) fn language_integer(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => exact_i64(*n),
+        Value::U8(n) => Some(i64::from(*n)),
+        Value::U16(n) => Some(i64::from(*n)),
+        Value::U32(n) => Some(i64::from(*n)),
+        Value::U64(n) => i64::try_from(*n).ok(),
+        Value::I8(n) => Some(i64::from(*n)),
+        Value::I16(n) => Some(i64::from(*n)),
+        Value::I32(n) => Some(i64::from(*n)),
+        Value::I64(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn language_integer_result(n: i64) -> Value {
+    if exact_i64(n as f64) == Some(n) {
+        Value::Number(n as f64)
+    } else {
+        Value::I64(n)
+    }
+}
+
+/// Truncating division or remainder when a language integer meets another integer.
+///
+/// Returns `None` when either operand is not an integer, so typed float division
+/// and non-numeric operands keep their existing paths.
+pub(in crate::execution::runtime_core) fn language_integer_div(
+    left: &Value,
+    right: &Value,
+) -> Option<Result<Value, String>> {
+    if !matches!(left, Value::Number(_)) && !matches!(right, Value::Number(_)) {
+        return None;
+    }
+    let a = language_integer(left)?;
+    let b = language_integer(right)?;
+    if b == 0 {
+        return Some(Err("Division by zero".to_string()));
+    }
+    Some(Ok(language_integer_result(a / b)))
+}
+
+pub(in crate::execution::runtime_core) fn language_integer_rem(
+    left: &Value,
+    right: &Value,
+) -> Option<Result<Value, String>> {
+    if !matches!(left, Value::Number(_)) && !matches!(right, Value::Number(_)) {
+        return None;
+    }
+    let a = language_integer(left)?;
+    let b = language_integer(right)?;
+    if b == 0 {
+        return Some(Err("Division by zero".to_string()));
+    }
+    Some(Ok(language_integer_result(a % b)))
+}
+
 /// Smart type inference: automatically infer the smallest appropriate fixed-width type
 /// based on the value (positive/negative, integer/float, and range).
 ///

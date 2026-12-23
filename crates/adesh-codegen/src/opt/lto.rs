@@ -317,10 +317,11 @@ impl LtoEngine {
     /// callee virtual register into the caller's numbering and re-bases its
     /// stack slots below the caller's frame.
     ///
-    /// Argument binding needs no extra work in this IR: arguments and the
-    /// return value flow through the *physical* argument/return registers of
-    /// the calling convention, and the caller has already populated them before
-    /// the call instruction.
+    /// Register arguments need no extra binding: they flow through the
+    /// physical argument registers, and the caller has already populated them
+    /// before the call instruction. Stack arguments are different — the callee
+    /// loads them from its own frame pointer — so functions that do that are
+    /// not inlined.
     pub(crate) fn inline_small_functions(module: &mut NativeModule, max_insts: usize) {
         // Find inlinable candidates. The bodies are cloned so the module's
         // functions can be rewritten while the candidates are being consulted.
@@ -388,7 +389,11 @@ impl LtoEngine {
     /// - no `ParallelMove` (its `MoveLocation`s are not `MachineOperand`s the
     ///   specialiser rewrites),
     /// - no `Label` operands (labels refer to blocks *inside the callee* and
-    ///   would dangle in the caller).
+    ///   would dangle in the caller),
+    /// - no memory operand based on a physical register. Incoming stack
+    ///   arguments are loaded from the callee frame pointer (`[rbp+16]` on
+    ///   SysV). Splicing that load into the caller reads the caller's frame
+    ///   instead of the argument the caller stored for the call.
     fn is_inlinable_candidate(f: &MachineFunction, max_insts: usize) -> bool {
         if f.blocks.len() != 1 {
             return false;
@@ -418,10 +423,16 @@ impl LtoEngine {
                 _ => {}
             }
             let mut probe = inst.clone();
-            if operands_mut(&mut probe)
-                .iter()
-                .any(|op| matches!(op, MachineOperand::Label(_)))
-            {
+            if operands_mut(&mut probe).iter().any(|op| {
+                matches!(op, MachineOperand::Label(_))
+                    || matches!(
+                        op,
+                        MachineOperand::Memory {
+                            base: MachineRegister::Physical(_),
+                            ..
+                        }
+                    )
+            }) {
                 return false;
             }
         }

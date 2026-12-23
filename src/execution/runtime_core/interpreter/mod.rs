@@ -57,7 +57,7 @@ pub(super) use promises::{PromiseEntry, PromiseState, ThenHandler};
 pub(super) use property_access::{get_prop, new_instance, set_prop};
 pub(super) use type_checking::{
     ann_matches_value, coerce_and_apply_defaults, coerce_to_fixed_width, element_matches_type,
-    infer_numeric_type,
+    infer_numeric_type, language_integer_div, language_integer_rem, untyped_integer,
 };
 pub use value_utils::sizeof_value;
 pub(super) use value_utils::{is_copy_value, value_type_name};
