@@ -41,6 +41,9 @@ pub fn cmd_init(dir: &str) -> std::io::Result<()> {
     }
 
     println!("Initialized modern Adesh project in: {}", root.display());
+    if root.join(".agents").join("AGENTS.md").is_file() {
+        println!("Copied .agents knowledge notes into the project.");
+    }
     println!("\nNext steps:");
     println!("  cd {}", dir);
     println!("  adl run     # or: adesh run src/main.adesh");

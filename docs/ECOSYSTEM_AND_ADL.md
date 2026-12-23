@@ -29,7 +29,7 @@ The ADL ecosystem is layered so package-management behavior stays separate from 
 
 ### Command Flow
 
-- `adl new` and `adl init` scaffold a project and write `adesh.adl`
+- `adl new` and `adl init` scaffold a project, write `adesh.adl`, and copy the bundled `.agents/` knowledge notes
 - `adl add` and `adl remove` edit dependency declarations in the manifest
 - `adl install`, `adl resolve`, `adl update`, and `adl restore` regenerate `adesh.lock.adl`
 - `adl build`, `adl run`, `adl test`, and `adl check` resolve the project before the existing compiler pipeline runs

@@ -649,6 +649,7 @@ my-project/
 ├── adesh.adl        # Project manifest (name, version, dependencies)
 ├── README.md        # Quick-start notes (adl run / adl build / adl add)
 ├── .gitignore       # Ignores target/, .adl/, adl_modules/ and build artifacts
+├── .agents/         # Bundled knowledge notes copied from the Adesh toolchain
 └── .adl/            # ADL working directories (packages, cache, registry, git,
                      #   downloads, artifacts, bin)
 ```
@@ -731,7 +732,7 @@ had no section in this guide:
 
 | Command / flag | What it does |
 |---|---|
-| `adesh new [dir]` | Project scaffold using the same template as `init` (directory defaults to `my_app`) |
+| `adesh new [dir]` | Project scaffold using the same template as `init` (directory defaults to `my_app`). Copies the bundled `.agents/` notes into the new project. |
 | `adesh check <file>` | Type and ownership check without running; also validates `.adl` manifests and `*.lock.adl` lock files |
 | `adesh lint <file>` | Semantic-index, type and ownership diagnostics, no execution |
 | `adesh clean` | Deletes `.o`/`.obj`/`.a`/`.lib`/`.so`/`.dll`/`.dylib` artifacts in the current directory |

@@ -375,7 +375,8 @@ adl install\n\
 ```\n\n\
 ## 📁 Project Structure\n\
 - `src/` — Main source code files\n\
-- `adesh.adl` — Project configuration and dependency manifest\n"
+- `adesh.adl` — Project configuration and dependency manifest\n\
+- `.agents/` — Bundled knowledge notes copied from the Adesh toolchain\n"
             );
             let _ = fs::write(readme_path, readme_content);
         }
@@ -399,6 +400,12 @@ adl install\n\
                 fs::create_dir_all(self.root.join("packages"))
                     .map_err(|error| error.to_string())?;
             }
+        }
+
+        // Ordinary `adesh new` / `adl new` must not load ADI. Copying the
+        // bundled notes only places reference files other AI tools can read.
+        if let Err(error) = copy_bundled_agents(&self.root) {
+            eprintln!("warning: could not copy .agents knowledge notes: {error}");
         }
 
         Ok(())
@@ -706,9 +713,129 @@ fn classify_binary_path(path: &Path, ext: Option<&str>) -> (BinaryKind, bool) {
     }
 }
 
+/// Locate the toolchain `.agents` tree without initializing ADI.
+///
+/// Search order: `ADESH_HOME` / `ADESHLANG_HOME`, then ancestors of the
+/// running `adesh` or `adl` binary. A source checkout is recognized by the
+/// repository `Cargo.toml`; an install is recognized by `std/` or `bin/adesh`.
+pub fn bundled_agents_dir() -> Option<PathBuf> {
+    for var in ["ADESH_HOME", "ADESHLANG_HOME"] {
+        if let Ok(value) = std::env::var(var)
+            && !value.is_empty()
+        {
+            let agents = PathBuf::from(value).join(".agents");
+            if agents.join("AGENTS.md").is_file() {
+                return Some(agents);
+            }
+        }
+    }
+
+    let exe = std::env::current_exe().ok()?;
+    let mut dir = exe.parent()?.to_path_buf();
+    for _ in 0..8 {
+        let agents = dir.join(".agents");
+        if agents.join("AGENTS.md").is_file() && is_toolchain_root(&dir) {
+            return Some(agents);
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn is_toolchain_root(dir: &Path) -> bool {
+    if dir.join("std").is_dir() {
+        return true;
+    }
+    let adesh = if cfg!(windows) { "adesh.exe" } else { "adesh" };
+    if dir.join("bin").join(adesh).is_file() {
+        return true;
+    }
+    let manifest = dir.join("Cargo.toml");
+    fs::read_to_string(manifest)
+        .map(|text| text.contains("name = \"adeshlang\""))
+        .unwrap_or(false)
+}
+
+/// Copy bundled `.agents` notes into a new project.
+///
+/// Existing files are left unchanged so `adesh init` does not overwrite a
+/// project's own notes. Symlinks are skipped.
+pub fn copy_bundled_agents(project_root: &Path) -> Result<bool, String> {
+    let Some(source) = bundled_agents_dir() else {
+        return Ok(false);
+    };
+    copy_agents_tree(&source, &project_root.join(".agents"))?;
+    Ok(true)
+}
+
+fn copy_agents_tree(source: &Path, dest: &Path) -> Result<(), String> {
+    let source_canon = source
+        .canonicalize()
+        .unwrap_or_else(|_| source.to_path_buf());
+    if dest.exists() {
+        let dest_canon = dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf());
+        if dest_canon == source_canon || dest_canon.starts_with(&source_canon) {
+            return Ok(());
+        }
+    } else if let Some(parent) = dest.parent() {
+        let parent_canon = parent
+            .canonicalize()
+            .unwrap_or_else(|_| parent.to_path_buf());
+        if parent_canon == source_canon || parent_canon.starts_with(&source_canon) {
+            return Ok(());
+        }
+    }
+
+    fs::create_dir_all(dest).map_err(|error| error.to_string())?;
+    for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let file_type = entry.file_type().map_err(|error| error.to_string())?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = dest.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_agents_tree(&entry.path(), &target)?;
+        } else if file_type.is_file() && !target.exists() {
+            fs::copy(entry.path(), &target).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_agents_tree_keeps_existing_project_files() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("adl-agents-copy-{stamp}"));
+        let source = root.join("bundle");
+        let dest = root.join("project").join(".agents");
+        fs::create_dir_all(source.join("language")).unwrap();
+        fs::write(source.join("AGENTS.md"), "bundled notes\n").unwrap();
+        fs::write(source.join("language").join("syntax.md"), "syntax\n").unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("AGENTS.md"), "project notes\n").unwrap();
+
+        copy_agents_tree(&source, &dest).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dest.join("AGENTS.md")).unwrap(),
+            "project notes\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.join("language").join("syntax.md")).unwrap(),
+            "syntax\n"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn test_project_layout_directories() {

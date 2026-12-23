@@ -173,6 +173,9 @@ pub fn dispatch(options: CliOptions) -> Result<(), String> {
                 return Ok(());
             }
             layout.create_template(template, &name)?;
+            if layout.root.join(".agents").join("AGENTS.md").is_file() {
+                println!("Copied .agents knowledge notes into the project.");
+            }
             let is_new = matches!(options.command, AdlCommand::New);
             if is_new {
                 println!(
@@ -828,11 +831,11 @@ fn print_help() {
             &[
                 (
                     "new <name>",
-                    "Create a new Adesh project with boilerplate layout",
+                    "Create a new Adesh project and copy bundled .agents notes",
                 ),
                 (
                     "init [dir]",
-                    "Initialize an Adesh project in existing directory",
+                    "Initialize an Adesh project and copy bundled .agents notes",
                 ),
             ],
         ),

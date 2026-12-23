@@ -187,6 +187,8 @@ Provider calls use configured timeouts, bounded retries for timeouts / rate limi
 
 ## Knowledge and memory
 
+`adesh new`, `adesh init`, `adl new`, and `adl init` copy the bundled `.agents/` tree into the new project. Existing files are left unchanged. Other AI tools can read those notes directly; the copy does not initialize ADI.
+
 `.agents/` contains verified language and compiler notes. Instruction precedence:
 
 1. Built-in ADI safety policies

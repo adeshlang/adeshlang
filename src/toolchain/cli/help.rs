@@ -1267,6 +1267,8 @@ fn init_help() -> String {
 Creates an ADL ecosystem project layout with a manifest and starter sources.
 `init` defaults to the current directory; `new` defaults to my_app and is
 intended for creating a new named project.
+Both commands copy the bundled `.agents/` knowledge notes into the project
+so ADI and other AI tools can use them as reference. Existing files are kept.
 
 Next steps after initialization:
     cd <DIR>
