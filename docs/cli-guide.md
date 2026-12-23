@@ -2764,6 +2764,8 @@ adesh ai index search pyramid
 adesh ai intel ownership broken.adesh
 adesh ai intel ir main.adesh hir
 adesh ai intel ir main.adesh lir
+adesh ai intel ir main.adesh ssa
+adesh ai intel ir main.adesh regalloc
 adesh ai intel trace main.adesh
 adesh ai mcp inspect
 adesh ai a2a card

@@ -222,6 +222,37 @@ impl MemoryStore {
         Ok(())
     }
 
+    pub fn set_expiry(&self, id: &str, expires_at: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memory SET expires_at = ?1, updated_at = ?2 WHERE id = ?3",
+            params![expires_at, Utc::now().to_rfc3339(), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn prune_expired(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let removed = self.conn.execute(
+            "DELETE FROM memory WHERE expires_at IS NOT NULL AND expires_at != '' AND expires_at < ?1",
+            params![now],
+        )?;
+        Ok(removed)
+    }
+
+    pub fn backup_to(&self, dest: &std::path::Path) -> Result<()> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if dest.exists() {
+            std::fs::remove_file(dest)?;
+        }
+        let dest_text = dest.to_string_lossy().into_owned();
+        self.conn
+            .execute("VACUUM INTO ?1", params![dest_text])
+            .map_err(|err| crate::error::AiError::msg(format!("memory backup failed: {err}")))?;
+        Ok(())
+    }
+
     pub fn stats(&self) -> Result<(i64, i64)> {
         let memory: i64 = self
             .conn

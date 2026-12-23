@@ -166,6 +166,12 @@ fn mcp_dual_era_discover_and_tools() {
         .unwrap()
         .unwrap();
     assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    assert!(
+        server
+            .handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .unwrap()
+            .is_none()
+    );
     let tools = server
         .handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#)
         .unwrap()

@@ -693,6 +693,8 @@ fn cmd_memory(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
         "remember" => {
             let content = rest[1..].join(" ");
             let record = store.insert("project", "note", &content, "user")?;
+            let project = crate::memory_layers::project_id(&runtime.project_root);
+            store.set_project(&record.id, &project, "")?;
             println!("{}", record.id);
             Ok(())
         }
@@ -700,13 +702,29 @@ fn cmd_memory(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             let layer = crate::memory_layers::MemoryLayer::parse(rest.get(1).map(|s| s.as_str()).unwrap_or(""))
                 .ok_or_else(|| AiError::msg("usage: adesh ai memory layer <conversation|working|episodic|semantic|procedural|code|agent> <content>"))?;
             let content = rest[2..].join(" ");
-            let record = crate::memory_layers::save_layer(&store, layer, None, &content, "user")?;
+            let project = crate::memory_layers::project_id(&runtime.project_root);
+            let record = crate::memory_layers::save_layer_for_project(
+                &store,
+                layer,
+                None,
+                &content,
+                "user",
+                Some(&project),
+            )?;
             println!("{}", record.id);
             Ok(())
         }
         "retrieve" => {
             let query = rest[1..].join(" ");
-            for hit in crate::memory_layers::retrieve(&store, &query, None, None, 12)? {
+            let project = crate::memory_layers::project_id(&runtime.project_root);
+            for hit in crate::memory_layers::retrieve_for_project(
+                &store,
+                &query,
+                None,
+                None,
+                Some(&project),
+                12,
+            )? {
                 println!("{:.3}\t{}\t{}", hit.score, hit.layer, hit.record.content);
             }
             Ok(())
@@ -725,6 +743,26 @@ fn cmd_memory(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&crate::memory_layers::export_records(&store)?)?
             );
+            Ok(())
+        }
+        "backup" => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let dest = runtime
+                .paths
+                .memory_dir
+                .join("backups")
+                .join(format!("memory-{stamp}.sqlite"));
+            store.backup_to(&dest)?;
+            prune_memory_backups(&runtime.paths.memory_dir.join("backups"), 5)?;
+            println!("{}", dest.display());
+            Ok(())
+        }
+        "retain" => {
+            let removed = store.prune_expired()?;
+            println!("removed {removed} expired memory record(s)");
             Ok(())
         }
         other => Err(AiError::msg(format!("unknown memory subcommand `{other}`"))),
@@ -1171,7 +1209,7 @@ fn cmd_intel(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
         }
         "ir" => {
             let path = rest.get(1).ok_or_else(|| {
-                AiError::msg("usage: adesh ai intel ir <file> ast|hir|mir|lir|vir|machine|cfg")
+                AiError::msg("usage: adesh ai intel ir <file> ast|hir|mir|lir|vir|ssa|machine|cfg|optimize|regalloc|link")
             })?;
             let stage = rest.get(2).map(|s| s.as_str()).unwrap_or("ast");
             let (display, source) = sandbox_source(runtime, path)?;
@@ -1181,11 +1219,15 @@ fn cmd_intel(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
                 "mir" => runtime.compiler.inspect_mir(Some(&display), &source),
                 "lir" => runtime.compiler.inspect_lir(Some(&display), &source),
                 "vir" => runtime.compiler.inspect_vir(Some(&display), &source),
+                "ssa" => runtime.compiler.inspect_ssa(Some(&display), &source),
                 "machine" => runtime.compiler.inspect_machine(Some(&display), &source),
                 "cfg" => runtime.compiler.inspect_cfg(Some(&display), &source),
+                "optimize" => runtime.compiler.inspect_optimize(Some(&display), &source),
+                "regalloc" => runtime.compiler.inspect_regalloc(Some(&display), &source),
+                "link" => runtime.compiler.inspect_link(Some(&display), &source),
                 other => {
                     return Err(AiError::msg(format!(
-                        "unknown IR stage `{other}`; use ast, hir, mir, lir, vir, machine, or cfg"
+                        "unknown IR stage `{other}`; use ast, hir, mir, lir, vir, ssa, machine, cfg, optimize, regalloc, or link"
                     )));
                 }
             }
@@ -1265,7 +1307,7 @@ fn cmd_context(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
     if prompt.trim().is_empty() {
         return Err(AiError::msg("usage: adesh ai context <prompt>"));
     }
-    let budget = ContextBudget::from_chars(runtime.config.budgets.context_chars);
+    let budget = runtime.context_budget();
     let history: Vec<ChatMessage> = Vec::new();
     let packet = context::assemble(
         &["ADI context preview".into()],
@@ -1358,6 +1400,24 @@ fn build_file_prompt(cmd: &str, target: &str) -> Result<String> {
     } else {
         Ok(format!("{cmd}: {target}"))
     }
+}
+
+fn prune_memory_backups(dir: &std::path::Path, keep: usize) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let mut files: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sqlite"))
+        .collect();
+    files.sort();
+    if files.len() > keep {
+        for path in files.iter().take(files.len() - keep) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
 }
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
@@ -1477,8 +1537,10 @@ async fn cmd_mcp(runtime: &AdiRuntime, rest: &[String], assume_yes: bool) -> Res
                     false,
                 );
                 let mut server = server;
+                let _ = server
+                    .handle(r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}"#)?;
                 let response = server
-                    .handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)?
+                    .handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)?
                     .unwrap_or(serde_json::json!({}));
                 println!("{}", serde_json::to_string_pretty(&response)?);
             }

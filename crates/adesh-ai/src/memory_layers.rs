@@ -52,12 +52,30 @@ pub struct RankedMemory {
     pub layer: String,
 }
 
+pub fn project_id(root: &std::path::Path) -> String {
+    root.canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .display()
+        .to_string()
+}
+
 pub fn save_layer(
     store: &MemoryStore,
     layer: MemoryLayer,
     agent_id: Option<&str>,
     content: &str,
     provenance: &str,
+) -> Result<MemoryRecord> {
+    save_layer_for_project(store, layer, agent_id, content, provenance, None)
+}
+
+pub fn save_layer_for_project(
+    store: &MemoryStore,
+    layer: MemoryLayer,
+    agent_id: Option<&str>,
+    content: &str,
+    provenance: &str,
+    project_id: Option<&str>,
 ) -> Result<MemoryRecord> {
     if contains_secret(content) {
         return Err(crate::error::AiError::Guardrail(
@@ -68,7 +86,15 @@ pub fn save_layer(
         (MemoryLayer::Agent, Some(id)) => format!("agent:{id}"),
         (layer, _) => format!("layer:{}", layer.as_str()),
     };
-    store.insert(&scope, layer.as_str(), content, provenance)
+    let record = store.insert(&scope, layer.as_str(), content, provenance)?;
+    if let Some(project_id) = project_id.filter(|value| !value.is_empty()) {
+        store.set_project(&record.id, project_id, agent_id.unwrap_or(""))?;
+        let mut stored = record;
+        stored.project_id = project_id.to_string();
+        stored.agent_id = agent_id.unwrap_or("").to_string();
+        return Ok(stored);
+    }
+    Ok(record)
 }
 
 pub fn retrieve(
@@ -76,6 +102,17 @@ pub fn retrieve(
     query: &str,
     layer: Option<MemoryLayer>,
     agent_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<RankedMemory>> {
+    retrieve_for_project(store, query, layer, agent_id, None, limit)
+}
+
+pub fn retrieve_for_project(
+    store: &MemoryStore,
+    query: &str,
+    layer: Option<MemoryLayer>,
+    agent_id: Option<&str>,
+    project_id: Option<&str>,
     limit: usize,
 ) -> Result<Vec<RankedMemory>> {
     let records = store.list(None)?;
@@ -101,6 +138,12 @@ pub fn retrieve(
             continue;
         }
         if expired(record.expires_at.as_deref()) {
+            continue;
+        }
+        if let Some(project_id) = project_id.filter(|value| !value.is_empty())
+            && !record.project_id.is_empty()
+            && record.project_id != project_id
+        {
             continue;
         }
         let keyword = keyword_score(&record.content, &query_terms);

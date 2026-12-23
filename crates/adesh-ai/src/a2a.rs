@@ -317,6 +317,37 @@ impl PreparedTask {
             &self.text,
         )
     }
+
+    pub async fn execute_async(&self) -> Result<String> {
+        if self.flag.load(Ordering::SeqCst) {
+            return Err(AiError::Cancelled);
+        }
+        if extract_adesh_path(&self.text).is_some() {
+            return self.execute();
+        }
+        match crate::runtime::AdiRuntime::open_at(
+            self.compiler.clone(),
+            self.paths.clone(),
+            self.project_root.clone(),
+        ) {
+            Ok(runtime) if runtime.config.is_configured() => {
+                if self.flag.load(Ordering::SeqCst) {
+                    return Err(AiError::Cancelled);
+                }
+                let checkpoint =
+                    crate::agent_loop::run_agent(&runtime, "research", &self.text, false, None)
+                        .await?;
+                if self.flag.load(Ordering::SeqCst) {
+                    return Err(AiError::Cancelled);
+                }
+                Ok(format!(
+                    "ADI entered the research agent runtime.\ncheckpoint={} state={}\n{}",
+                    checkpoint.id, checkpoint.state, checkpoint.report
+                ))
+            }
+            _ => self.execute(),
+        }
+    }
 }
 
 fn task_json(task: &A2aTask) -> Value {

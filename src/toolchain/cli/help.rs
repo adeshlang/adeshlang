@@ -1621,13 +1621,14 @@ ADI COMMANDS:
     review / optimize / refactor / document
     knowledge             index|update|search|verify|status
     rag                   index|search|status|rebuild
-    memory                show|search|inspect|edit|delete|rebuild|stats
+    memory                show|search|inspect|edit|delete|rebuild|stats|backup|retain
     agent                 list|inspect|run|exec|validate|create|checkpoints|cancel
     project               analyze|understand|map|plan
     permissions           show|set
     security scan         Deterministic source scan plus compiler diagnostics
     index                 update|search|deps|calls|status
     intel                 explain|ownership|ir|trace|async|backends|memory
+                          ir stages include ssa, optimize, regalloc, and link
     context <prompt>      Preview the token-budgeted context packet
     bench                 Local indexing, retrieval, and context timings
     mcp                   list|add|remove|start|status|tools|inspect

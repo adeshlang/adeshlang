@@ -168,6 +168,7 @@ impl McpServer {
         match request.method.as_str() {
             "server/discover" => {
                 self.era = "modern";
+                self.initialized = true;
                 Ok(discover_result())
             }
             "initialize" => {
@@ -190,6 +191,15 @@ impl McpServer {
                 }))
             }
             "ping" => Ok(json!({})),
+            "tools/list" | "tools/call" | "resources/list" | "resources/read" | "prompts/list"
+            | "prompts/get"
+                if !self.initialized =>
+            {
+                Err((
+                    -32002,
+                    "MCP server is not initialized; complete server/discover or initialize plus notifications/initialized".into(),
+                ))
+            }
             "tools/list" => Ok(json!({"tools": list_tools()})),
             "tools/call" => self.call_tool(&request.params),
             "resources/list" => Ok(json!({"resources": list_resources()})),
@@ -278,8 +288,12 @@ fn list_tools() -> Vec<Value> {
                     | "inspect_mir"
                     | "inspect_lir"
                     | "inspect_vir"
+                    | "inspect_ssa"
                     | "inspect_machine"
                     | "inspect_cfg"
+                    | "inspect_optimize"
+                    | "inspect_regalloc"
+                    | "inspect_link"
                     | "trace_pipeline"
                     | "analyze_ownership"
                     | "analyze_async"
@@ -442,12 +456,30 @@ pub async fn client_stdio_request(
     method: &str,
     params: Value,
 ) -> Result<Value> {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        client_stdio_request_inner(command, args, method, params),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(AiError::Timeout("mcp stdio".into())),
+    }
+}
+
+async fn client_stdio_request_inner(
+    command: &str,
+    args: &[String],
+    method: &str,
+    params: Value,
+) -> Result<Value> {
     use tokio::process::Command;
     let mut child = Command::new(command)
         .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
     let mut stdin = child
         .stdin
@@ -529,12 +561,37 @@ pub async fn client_http_request(
             token,
         )
         .await?;
+        post_http_notify(&client, url, "notifications/initialized", token).await?;
     }
     let response = post_http(&client, url, 3, method, params, token).await?;
     if let Some(error) = response.get("error") {
         return Err(AiError::msg(error.to_string()));
     }
     Ok(response.get("result").cloned().unwrap_or(Value::Null))
+}
+
+async fn post_http_notify(
+    client: &reqwest::Client,
+    url: &str,
+    method: &str,
+    token: Option<&str>,
+) -> Result<()> {
+    let mut req = client
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", PROTOCOL_LEGACY)
+        .json(&json!({"jsonrpc":"2.0","method": method}));
+    if let Some(token) = token {
+        req = req.bearer_auth(token);
+    }
+    let response = req.send().await.map_err(|e| AiError::Http(e.to_string()))?;
+    if !response.status().is_success() && response.status().as_u16() != 202 {
+        return Err(AiError::Http(format!(
+            "MCP notification `{method}` failed with {}",
+            response.status()
+        )));
+    }
+    Ok(())
 }
 
 async fn post_http(

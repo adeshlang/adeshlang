@@ -40,6 +40,19 @@ fn inspect_lir_vir_and_cfg_use_real_compiler() {
     let trace = host.trace_pipeline(Some("add.adesh"), src).expect("trace");
     assert!(trace.contains("ast:"));
     assert!(trace.contains("mir:"));
+    let ssa = host.inspect_ssa(Some("add.adesh"), src).expect("ssa");
+    assert!(ssa.contains("compiler fact: VIR SSA"));
+    assert!(ssa.contains("fn add") || ssa.contains("add"));
+    let optimized = host
+        .inspect_optimize(Some("add.adesh"), src)
+        .expect("optimize");
+    assert!(optimized.contains("compiler fact: native optimization"));
+    let allocated = host
+        .inspect_regalloc(Some("add.adesh"), src)
+        .expect("regalloc");
+    assert!(allocated.contains("compiler fact: register allocation"));
+    let linked = host.inspect_link(Some("add.adesh"), src).expect("link");
+    assert!(linked.contains("compiler fact: object emission"));
 }
 
 #[test]

@@ -12,8 +12,14 @@ pub struct DashboardTask {
     pub id: String,
     pub agent: String,
     pub status: String,
+    pub state: String,
     pub task: String,
+    pub tool_calls: u32,
+    pub parent_id: Option<String>,
+    pub pending_approvals: Vec<String>,
     pub changed_files: Vec<String>,
+    pub events: usize,
+    pub last_event: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -35,12 +41,22 @@ pub fn snapshot(paths: &AdiPaths) -> Result<Dashboard> {
             if let Ok(checkpoint) =
                 serde_json::from_slice::<agent_loop::Checkpoint>(&std::fs::read(&path)?)
             {
+                let events = load_events(paths, &checkpoint.id).unwrap_or_default();
+                let last_event = events
+                    .last()
+                    .map(|event| format!("{} {} {}", event.kind, event.state, event.detail));
                 tasks.push(DashboardTask {
                     id: checkpoint.id,
                     agent: checkpoint.agent,
                     status: checkpoint.status,
+                    state: checkpoint.state,
                     task: checkpoint.task,
+                    tool_calls: checkpoint.tool_calls,
+                    parent_id: checkpoint.parent_id,
+                    pending_approvals: checkpoint.pending_approvals,
                     changed_files: checkpoint.changed_files,
+                    events: events.len(),
+                    last_event,
                 });
             }
         }
@@ -71,11 +87,21 @@ pub fn render(paths: &AdiPaths) -> Result<String> {
     }
     for task in dash.tasks {
         out.push_str(&format!(
-            "- {} [{}] {} :: {}\n",
-            task.id, task.status, task.agent, task.task
+            "- {} [{} / {}] {} tools={} :: {}\n",
+            task.id, task.status, task.state, task.agent, task.tool_calls, task.task
         ));
-        if let Ok(events) = load_events(paths, &task.id) {
-            out.push_str(&format!("  events: {}\n", events.len()));
+        out.push_str(&format!("  events: {}\n", task.events));
+        if let Some(parent) = &task.parent_id {
+            out.push_str(&format!("  parent: {parent}\n"));
+        }
+        if let Some(event) = &task.last_event {
+            out.push_str(&format!("  last event: {event}\n"));
+        }
+        if !task.pending_approvals.is_empty() {
+            out.push_str(&format!(
+                "  waiting for approval: {}\n",
+                task.pending_approvals.join("; ")
+            ));
         }
         if !task.changed_files.is_empty() {
             out.push_str(&format!("  files: {}\n", task.changed_files.join(", ")));

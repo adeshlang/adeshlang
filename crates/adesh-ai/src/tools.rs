@@ -166,8 +166,12 @@ pub fn execute_tool(ctx: &ToolContext<'_>, call: &ToolCall) -> Result<ToolResult
         "inspect_mir" => inspect(ctx, &sandbox, &args, InspectKind::Mir)?,
         "inspect_lir" => inspect(ctx, &sandbox, &args, InspectKind::Lir)?,
         "inspect_vir" => inspect(ctx, &sandbox, &args, InspectKind::Vir)?,
+        "inspect_ssa" => inspect(ctx, &sandbox, &args, InspectKind::Ssa)?,
         "inspect_machine" => inspect(ctx, &sandbox, &args, InspectKind::Machine)?,
         "inspect_cfg" => inspect(ctx, &sandbox, &args, InspectKind::Cfg)?,
+        "inspect_optimize" => inspect(ctx, &sandbox, &args, InspectKind::Optimize)?,
+        "inspect_regalloc" => inspect(ctx, &sandbox, &args, InspectKind::Regalloc)?,
+        "inspect_link" => inspect(ctx, &sandbox, &args, InspectKind::Link)?,
         "trace_pipeline" => {
             let path = required_str(&args, "path")?;
             let source = sandbox.read_file(path)?;
@@ -237,22 +241,26 @@ pub fn execute_tool(ctx: &ToolContext<'_>, call: &ToolCall) -> Result<ToolResult
                 optional_str(&args, "layer").unwrap_or("working"),
             )
             .unwrap_or(crate::memory_layers::MemoryLayer::Working);
-            let record = crate::memory_layers::save_layer(
+            let project = crate::memory_layers::project_id(ctx.project_root);
+            let record = crate::memory_layers::save_layer_for_project(
                 &store,
                 layer,
                 None,
                 required_str(&args, "content")?,
                 "tool",
+                Some(&project),
             )?;
             record.id
         }
         "memory_search" => {
             let store = crate::store::MemoryStore::open(ctx.paths)?;
-            let hits = crate::memory_layers::retrieve(
+            let project = crate::memory_layers::project_id(ctx.project_root);
+            let hits = crate::memory_layers::retrieve_for_project(
                 &store,
                 required_str(&args, "query")?,
                 None,
                 None,
+                Some(&project),
                 8,
             )?;
             hits.into_iter()
@@ -351,8 +359,12 @@ enum InspectKind {
     Mir,
     Lir,
     Vir,
+    Ssa,
     Machine,
     Cfg,
+    Optimize,
+    Regalloc,
+    Link,
 }
 
 fn inspect(
@@ -369,8 +381,12 @@ fn inspect(
         InspectKind::Mir => ctx.compiler.inspect_mir(Some(path), &source),
         InspectKind::Lir => ctx.compiler.inspect_lir(Some(path), &source),
         InspectKind::Vir => ctx.compiler.inspect_vir(Some(path), &source),
+        InspectKind::Ssa => ctx.compiler.inspect_ssa(Some(path), &source),
         InspectKind::Machine => ctx.compiler.inspect_machine(Some(path), &source),
         InspectKind::Cfg => ctx.compiler.inspect_cfg(Some(path), &source),
+        InspectKind::Optimize => ctx.compiler.inspect_optimize(Some(path), &source),
+        InspectKind::Regalloc => ctx.compiler.inspect_regalloc(Some(path), &source),
+        InspectKind::Link => ctx.compiler.inspect_link(Some(path), &source),
     }
     .map_err(AiError::msg)?;
     Ok(clip_output(&rendered))
@@ -432,15 +448,38 @@ pub fn tool_specs(allowed: &[String]) -> Vec<crate::types::ToolSpec> {
 }
 
 fn git_in_workspace(root: &Path, args: &[&str]) -> Result<String> {
-    let output = std::process::Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()?;
+    let output = run_with_timeout("git", args, root, std::time::Duration::from_secs(15))?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.status.success() {
         text.push_str(&String::from_utf8_lossy(&output.stderr));
     }
     Ok(text)
+}
+
+fn run_with_timeout(
+    program: &str,
+    args: &[&str],
+    root: &Path,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let started = std::time::Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(child.wait_with_output()?);
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(AiError::Timeout(format!("{program} {}", args.join(" "))));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 fn run_approved_tests(root: &Path, command: &str) -> Result<String> {
@@ -468,10 +507,7 @@ fn run_approved_tests(root: &Path, command: &str) -> Result<String> {
             "only `adesh test|check` and `cargo test|check` are approved".into(),
         ));
     }
-    let output = std::process::Command::new(program)
-        .args(&args)
-        .current_dir(root)
-        .output()?;
+    let output = run_with_timeout(program, &args, root, std::time::Duration::from_secs(30))?;
     Ok(format!(
         "status={}\n{}{}",
         output.status,

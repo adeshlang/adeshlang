@@ -23,6 +23,22 @@ pub trait CompilerHost: Send + Sync {
         let _ = (path, source);
         Err("CFG inspection is not available on this compiler host".into())
     }
+    fn inspect_ssa(&self, path: Option<&str>, source: &str) -> Result<String, String> {
+        let _ = (path, source);
+        Err("SSA inspection is not available on this compiler host".into())
+    }
+    fn inspect_optimize(&self, path: Option<&str>, source: &str) -> Result<String, String> {
+        let _ = (path, source);
+        Err("optimization inspection is not available on this compiler host".into())
+    }
+    fn inspect_regalloc(&self, path: Option<&str>, source: &str) -> Result<String, String> {
+        let _ = (path, source);
+        Err("register allocation inspection is not available on this compiler host".into())
+    }
+    fn inspect_link(&self, path: Option<&str>, source: &str) -> Result<String, String> {
+        let _ = (path, source);
+        Err("linking inspection is not available on this compiler host".into())
+    }
     fn analyze_ownership(&self, path: Option<&str>, source: &str) -> Result<String, String> {
         let report = self.diagnose_source(path, source);
         Ok(crate::intel::explain_ownership_from_report(&report))
@@ -55,7 +71,11 @@ pub trait CompilerHost: Send + Sync {
             ("mir", self.inspect_mir(path, source)),
             ("lir", self.inspect_lir(path, source)),
             ("vir", self.inspect_vir(path, source)),
+            ("ssa", self.inspect_ssa(path, source)),
             ("machine", self.inspect_machine(path, source)),
+            ("optimize", self.inspect_optimize(path, source)),
+            ("regalloc", self.inspect_regalloc(path, source)),
+            ("link", self.inspect_link(path, source)),
         ] {
             match result {
                 Ok(text) => out.push_str(&format!(

@@ -255,3 +255,156 @@ fn a2a_tasks_survive_reload_and_can_be_cancelled_before_finish() {
     }));
     assert_eq!(got["result"]["status"]["state"], "TASK_STATE_COMPLETED");
 }
+
+#[test]
+fn mcp_tools_require_handshake() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let paths = AdiPaths::from_home(home.path().to_path_buf()).unwrap();
+    let mut server = adesh_ai::mcp::McpServer::new(
+        Arc::new(StaticCompilerHost),
+        project.path().to_path_buf(),
+        paths,
+        false,
+    );
+    let blocked = server
+        .handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)
+        .unwrap()
+        .unwrap();
+    assert!(blocked.get("error").is_some());
+    let discover = server
+        .handle(r#"{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{}}"#)
+        .unwrap()
+        .unwrap();
+    assert_eq!(discover["result"]["resultType"], "complete");
+    let tools = server
+        .handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#)
+        .unwrap()
+        .unwrap();
+    assert!(tools["result"]["tools"].as_array().unwrap().len() > 3);
+}
+
+#[test]
+fn legacy_mcp_initialize_requires_initialized_notification() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let paths = AdiPaths::from_home(home.path().to_path_buf()).unwrap();
+    let mut server = adesh_ai::mcp::McpServer::new(
+        Arc::new(StaticCompilerHost),
+        project.path().to_path_buf(),
+        paths,
+        false,
+    );
+    let init = server
+        .handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#)
+        .unwrap()
+        .unwrap();
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    let blocked = server
+        .handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)
+        .unwrap()
+        .unwrap();
+    assert!(blocked.get("error").is_some());
+    server
+        .handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        .unwrap();
+    let tools = server
+        .handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#)
+        .unwrap()
+        .unwrap();
+    assert!(tools.get("result").is_some());
+}
+
+#[test]
+fn memory_retrieval_hides_other_projects() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AdiPaths::from_home(home.path().to_path_buf()).unwrap();
+    let store = MemoryStore::open(&paths).unwrap();
+    memory_layers::save_layer_for_project(
+        &store,
+        MemoryLayer::Semantic,
+        None,
+        "borrow checker rejects use after move",
+        "test",
+        Some("/proj/a"),
+    )
+    .unwrap();
+    memory_layers::save_layer_for_project(
+        &store,
+        MemoryLayer::Semantic,
+        None,
+        "borrow checker notes from another tree",
+        "test",
+        Some("/proj/b"),
+    )
+    .unwrap();
+    let hits = memory_layers::retrieve_for_project(
+        &store,
+        "borrow checker move",
+        None,
+        None,
+        Some("/proj/a"),
+        5,
+    )
+    .unwrap();
+    assert!(hits.iter().any(|hit| hit.record.project_id == "/proj/a"));
+    assert!(hits.iter().all(|hit| hit.record.project_id != "/proj/b"));
+}
+
+#[test]
+fn memory_backup_and_expired_retention() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AdiPaths::from_home(home.path().to_path_buf()).unwrap();
+    let store = MemoryStore::open(&paths).unwrap();
+    let record = store
+        .insert("project", "note", "keep this ownership note", "test")
+        .unwrap();
+    store
+        .set_expiry(&record.id, "2000-01-01T00:00:00Z")
+        .unwrap();
+    assert_eq!(store.prune_expired().unwrap(), 1);
+    store
+        .insert("project", "note", "still current", "test")
+        .unwrap();
+    let dest = home.path().join("backup.sqlite");
+    store.backup_to(&dest).unwrap();
+    assert!(dest.exists());
+}
+
+#[test]
+fn context_budget_uses_tokens() {
+    let budget = adesh_ai::context::ContextBudget::from_tokens(800);
+    assert_eq!(budget.total_tokens, 800);
+    let clipped = adesh_ai::context::clip_tokens(&"token ".repeat(400), 20);
+    assert!(adesh_ai::context::ContextBudget::estimate_tokens(&clipped) <= 21);
+}
+
+#[test]
+fn dashboard_reports_checkpoint_state() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = AdiPaths::from_home(home.path().to_path_buf()).unwrap();
+    paths.ensure().unwrap();
+    let checkpoint = Checkpoint {
+        id: "dash1".into(),
+        status: "running".into(),
+        agent: "research".into(),
+        task: "inspect".into(),
+        step: 1,
+        messages: Vec::new(),
+        changed_files: Vec::new(),
+        report: String::new(),
+        state: "EXECUTING".into(),
+        tool_calls: 2,
+        parent_id: Some("parent".into()),
+        version: 2,
+        session_id: String::new(),
+        pending_approvals: vec!["write needs approval".into()],
+        executed_calls: Vec::new(),
+        checksum: String::new(),
+    };
+    agent_loop::save_checkpoint(&paths, &checkpoint).unwrap();
+    let rendered = adesh_ai::dashboard::render(&paths).unwrap();
+    assert!(rendered.contains("EXECUTING"));
+    assert!(rendered.contains("waiting for approval"));
+    assert!(rendered.contains("parent"));
+}

@@ -109,10 +109,42 @@ impl CompilerHost for AdeshCompilerHost {
     }
 
     fn inspect_vir(&self, path: Option<&str>, source: &str) -> Result<String, String> {
-        let hir = parse_hir(path, source)?;
-        let mir = crate::ir::mir::lower::lower_hir_to_mir(&hir)?;
-        let vir = crate::ir::vir::lower::lower_mir_to_vir(&mir)?;
+        let vir = lower_vir(path, source)?;
         Ok(vir.to_string())
+    }
+
+    fn inspect_ssa(&self, path: Option<&str>, source: &str) -> Result<String, String> {
+        let vir = lower_vir(path, source)?;
+        let mut out = String::from("compiler fact: VIR SSA\n");
+        for func in &vir.functions {
+            let phis: usize = func.blocks.iter().map(|block| block.phis.len()).sum();
+            let values: usize = func
+                .blocks
+                .iter()
+                .map(|block| block.instructions.len())
+                .sum();
+            out.push_str(&format!(
+                "fn {} blocks={} phis={} instructions={} locals={} async={}\n",
+                func.name,
+                func.blocks.len(),
+                phis,
+                values,
+                func.locals.len(),
+                func.is_async
+            ));
+            for block in &func.blocks {
+                for phi in &block.phis {
+                    out.push_str(&format!(
+                        "  bb{} phi dest={} incoming={}\n",
+                        block.id,
+                        phi.dest,
+                        phi.incoming.len()
+                    ));
+                }
+            }
+        }
+        out.push_str(&vir.to_string());
+        Ok(out)
     }
 
     fn inspect_machine(&self, path: Option<&str>, source: &str) -> Result<String, String> {
@@ -136,6 +168,158 @@ impl CompilerHost for AdeshCompilerHost {
             ));
         }
         out.push_str(&format!("{module:#?}"));
+        Ok(out)
+    }
+
+    fn inspect_optimize(&self, path: Option<&str>, source: &str) -> Result<String, String> {
+        let mut module = lower_machine(path, source)?;
+        let before = count_instructions(&module);
+        let mut pipeline = adesh_codegen::OptimizationPipeline::new(adesh_codegen::OptLevel::O2);
+        pipeline
+            .optimize_module_pre_alloc(&mut module)
+            .map_err(|err| format!("{err:?}"))?;
+        let after = count_instructions(&module);
+        let mut out = format!(
+            "compiler fact: native optimization O2\ninstructions_before={} instructions_after={} reported_before={} reported_after={} moves_eliminated={}\n",
+            before,
+            after,
+            pipeline.report.total_instructions_before,
+            pipeline.report.total_instructions_after,
+            pipeline.report.total_moves_eliminated
+        );
+        for (name, passes) in &pipeline.report.function_reports {
+            out.push_str(&format!("fn {name}\n"));
+            for pass in passes {
+                out.push_str(&format!(
+                    "  pass {} before={} after={} changes={}\n",
+                    pass.pass_name,
+                    pass.instructions_before,
+                    pass.instructions_after,
+                    pass.changes_made
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    fn inspect_regalloc(&self, path: Option<&str>, source: &str) -> Result<String, String> {
+        let mut module = lower_machine(path, source)?;
+        let target = adesh_object::TargetDescriptor::host();
+        let mut pipeline = adesh_codegen::OptimizationPipeline::new(adesh_codegen::OptLevel::O2);
+        pipeline
+            .optimize_module_pre_alloc(&mut module)
+            .map_err(|err| format!("{err:?}"))?;
+        let mut out = format!(
+            "compiler fact: register allocation target={}\n",
+            target.triple_string()
+        );
+        allocate_module(&target, &mut module, &mut out)?;
+        Ok(out)
+    }
+
+    fn inspect_link(&self, path: Option<&str>, source: &str) -> Result<String, String> {
+        let module = lower_machine(path, source)?;
+        let target = adesh_object::TargetDescriptor::host();
+        let mut backend = adesh_codegen::targets::create_backend(target.clone())
+            .map_err(|err| format!("{err:?}"))?;
+        let lowered = backend
+            .lower_module(&module)
+            .map_err(|err| format!("{err:?}"))?;
+        let object = backend
+            .emit_object(&lowered)
+            .map_err(|err| format!("{err:?}"))?;
+        adesh_object::validator::AdobValidator::validate(&object)
+            .map_err(|err| format!("ADOB validation failed: {err:?}"))?;
+        let bytes = adesh_object::writer::AdobWriter::write(&object)
+            .map_err(|err| format!("ADOB encoding failed: {err:?}"))?;
+        let dir = std::env::temp_dir().join(format!("adesh-adi-link-{}", uuid_stamp()));
+        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        let adob_path = dir.join("inspect.adob");
+        let exe_path = dir.join(if cfg!(windows) {
+            "inspect.exe"
+        } else {
+            "inspect"
+        });
+        std::fs::write(&adob_path, &bytes).map_err(|err| err.to_string())?;
+        let triple = target.triple_string();
+        let mut out = format!(
+            "compiler fact: object emission target={triple} adob_bytes={} symbols={} sections={}\n",
+            bytes.len(),
+            object.symbols.len(),
+            object.sections.len()
+        );
+        let mut link_inputs = vec![adob_path.clone()];
+        if adesh_codegen::stdlib_builder::StdlibAdobBuilder::is_native_target_supported(&target) {
+            let referenced_std: Vec<&str> = object
+                .symbols
+                .iter()
+                .filter(|symbol| {
+                    symbol.section_index.is_none() && symbol.name.starts_with("adesh_std_")
+                })
+                .map(|symbol| symbol.name.as_str())
+                .collect();
+            if !referenced_std.is_empty() {
+                match adesh_codegen::stdlib_builder::StdlibAdobBuilder::new(target.clone())
+                    .emit_adob_for_imports(&referenced_std)
+                {
+                    Ok(std_adob) => match adesh_object::writer::AdobWriter::write(&std_adob) {
+                        Ok(std_bytes) => {
+                            let std_path = dir.join("stdlib.adob");
+                            if std::fs::write(&std_path, std_bytes).is_ok() {
+                                out.push_str(&format!(
+                                        "compiler fact: stdlib object covers {} imported std symbol(s)\n",
+                                        referenced_std.len()
+                                    ));
+                                link_inputs.push(std_path);
+                            }
+                        }
+                        Err(err) => out.push_str(&format!(
+                            "compiler fact: stdlib object encoding failed: {err:?}\n"
+                        )),
+                    },
+                    Err(err) => {
+                        out.push_str(&format!(
+                            "compiler fact: stdlib object emit failed: {err}\n"
+                        ));
+                    }
+                }
+            }
+        }
+        match crate::backends::aot::cranelift_impl::linking::get_static_runtime_lib(
+            &target_lexicon::Triple::host(),
+        ) {
+            Ok(runtime) => {
+                out.push_str(&format!(
+                    "compiler fact: linking with runtime archive {}\n",
+                    runtime.display()
+                ));
+                link_inputs.push(runtime);
+            }
+            Err(err) => {
+                out.push_str(&format!(
+                    "compiler fact: runtime archive was not available: {err}\n"
+                ));
+            }
+        }
+        let mut link_config = adesh_linker::config::LinkConfig::new(
+            exe_path.clone(),
+            adesh_linker::target::Target::host(),
+        );
+        link_config.dynamic = true;
+        match adesh_linker::Linker::link(&link_inputs, link_config) {
+            Ok(()) => {
+                let exe_bytes = std::fs::metadata(&exe_path)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                out.push_str(&format!(
+                    "compiler fact: linker produced an executable of {exe_bytes} bytes; the binary was not executed\n"
+                ));
+            }
+            Err(err) => {
+                out.push_str(&format!("compiler fact: linker reported {err}\n"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(out)
     }
 
@@ -226,6 +410,109 @@ impl CompilerHost for AdeshCompilerHost {
         out.push_str(&adesh_ai::intel::explain_report(&report, source));
         Ok(out)
     }
+}
+
+fn lower_vir(path: Option<&str>, source: &str) -> Result<crate::ir::vir::VirModule, String> {
+    let hir = parse_hir(path, source)?;
+    let mir = crate::ir::mir::lower::lower_hir_to_mir(&hir)?;
+    crate::ir::vir::lower::lower_mir_to_vir(&mir)
+}
+
+fn lower_machine(
+    path: Option<&str>,
+    source: &str,
+) -> Result<adesh_codegen::machine_ir::NativeModule, String> {
+    let hir = parse_hir(path, source)?;
+    let target = adesh_object::TargetDescriptor::host();
+    crate::backends::native::lower_hir_module(&hir, &target).map_err(|err| format!("{err:?}"))
+}
+
+fn count_instructions(module: &adesh_codegen::machine_ir::NativeModule) -> usize {
+    module
+        .functions
+        .iter()
+        .map(|func| {
+            func.blocks
+                .iter()
+                .map(|block| block.instructions.len())
+                .sum::<usize>()
+        })
+        .sum()
+}
+
+fn allocate_module(
+    target: &adesh_object::TargetDescriptor,
+    module: &mut adesh_codegen::machine_ir::NativeModule,
+    out: &mut String,
+) -> Result<(), String> {
+    use adesh_object::Architecture;
+    match &target.architecture {
+        Architecture::X86_64 => {
+            let file =
+                adesh_codegen::targets::x86_64::X86_64RegisterFile::for_os(target.operating_system);
+            allocate_with(module, &file, out)
+        }
+        Architecture::AArch64 => {
+            let file = adesh_codegen::targets::aarch64::AArch64RegisterFile;
+            allocate_with(module, &file, out)
+        }
+        other => Err(format!(
+            "register allocation inspection is not wired for architecture {other:?}"
+        )),
+    }
+}
+
+fn allocate_with(
+    module: &mut adesh_codegen::machine_ir::NativeModule,
+    file: &dyn adesh_codegen::register_alloc::RegisterFile,
+    out: &mut String,
+) -> Result<(), String> {
+    let allocator = adesh_codegen::register_alloc::LinearScanAllocator::new(file);
+    for func in &mut module.functions {
+        let before_vregs = func.vreg_count;
+        match allocator.allocate(func) {
+            Ok(result) => {
+                out.push_str(&format!(
+                    "fn {} vregs_before={} assigned={} spilled={} spill_bytes={} remaining_virtual_refs={}\n",
+                    func.name,
+                    before_vregs,
+                    result.vreg_map.len(),
+                    result.spill_map.len(),
+                    result.total_spill_bytes,
+                    count_virtual_refs(func)
+                ));
+            }
+            Err(err) => {
+                out.push_str(&format!("fn {} allocation failed: {err:?}\n", func.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn count_virtual_refs(func: &adesh_codegen::machine_ir::MachineFunction) -> usize {
+    let mut count = 0;
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            for reg in inst.defs().into_iter().chain(inst.uses()) {
+                if matches!(reg, adesh_codegen::MachineRegister::Virtual(_)) {
+                    count += 1;
+                }
+            }
+        }
+    }
+    count
+}
+
+fn uuid_stamp() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    )
 }
 
 fn parse_hir(path: Option<&str>, source: &str) -> Result<crate::parsing::hir::HirModule, String> {

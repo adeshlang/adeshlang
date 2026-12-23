@@ -196,7 +196,7 @@ async fn handle_a2a_conn(
             let mut guard = server.lock().await;
             guard.begin_message(&body)?
         };
-        let output = prepared.execute();
+        let output = prepared.execute_async().await;
         let mut guard = server.lock().await;
         guard.finish_message(prepared, output)
     } else {
