@@ -154,7 +154,7 @@ impl Exec {
                             return false;
                         }
                     } else {
-                        // Untyped integers stay 64-bit so bitwise width stays 64-bit.
+                        // Untyped integers stay language integers so bitwise width stays 64-bit.
                         v = crate::execution::runtime_core::interpreter::untyped_integer(v);
                     }
                 } else {

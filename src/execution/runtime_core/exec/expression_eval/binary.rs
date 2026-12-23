@@ -137,12 +137,30 @@ impl Exec {
                 TokenKind::Minus => return Ok(Value::Number(a - b)),
                 TokenKind::Star => return Ok(Value::Number(a * b)),
                 TokenKind::Slash => {
+                    if let Some(result) =
+                        crate::execution::runtime_core::interpreter::language_integer_div(
+                            &Value::Number(*a),
+                            &Value::Number(*b),
+                        )
+                    {
+                        return result;
+                    }
                     if *b == 0.0 {
                         return Err(err("Division by zero"));
                     }
                     return Ok(Value::Number(a / b));
                 }
-                TokenKind::Percent => return Ok(Value::Number(a % b)),
+                TokenKind::Percent => {
+                    if let Some(result) =
+                        crate::execution::runtime_core::interpreter::language_integer_rem(
+                            &Value::Number(*a),
+                            &Value::Number(*b),
+                        )
+                    {
+                        return result;
+                    }
+                    return Ok(Value::Number(a % b));
+                }
                 TokenKind::Less => return Ok(Value::Bool(a < b)),
                 TokenKind::LessEqual => return Ok(Value::Bool(a <= b)),
                 TokenKind::Greater => return Ok(Value::Bool(a > b)),
@@ -325,8 +343,24 @@ impl Exec {
             TokenKind::Plus => abi_add(&lv, &rv).map_err(|e| e.message),
             TokenKind::Minus => abi_sub(&lv, &rv).map_err(|e| e.message),
             TokenKind::Star => abi_mul(&lv, &rv).map_err(|e| e.message),
-            TokenKind::Slash => abi_div(&lv, &rv).map_err(|e| e.message),
-            TokenKind::Percent => abi_mod(&lv, &rv).map_err(|e| e.message),
+            TokenKind::Slash => {
+                if let Some(result) =
+                    crate::execution::runtime_core::interpreter::language_integer_div(&lv, &rv)
+                {
+                    result
+                } else {
+                    abi_div(&lv, &rv).map_err(|e| e.message)
+                }
+            }
+            TokenKind::Percent => {
+                if let Some(result) =
+                    crate::execution::runtime_core::interpreter::language_integer_rem(&lv, &rv)
+                {
+                    result
+                } else {
+                    abi_mod(&lv, &rv).map_err(|e| e.message)
+                }
+            }
             TokenKind::StarStar => {
                 // Handle BigInt exponentiation
                 if matches!(&lv, Value::BigInt(_)) || matches!(&rv, Value::BigInt(_)) {

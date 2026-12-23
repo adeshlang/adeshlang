@@ -226,9 +226,9 @@ use super::interpreter::{
     arc_manager, coerce_and_apply_defaults, coerce_to_fixed_width, create_user_class,
     create_user_fn, err, err_styled_type, err_with_span, find_method_in_class_chain,
     find_method_with_visibility, format_input_type_error, get_prop, in_unsafe_context,
-    infer_numeric_type, is_copy_value, is_field_accessible, is_method_accessible, new_instance,
-    select_best_overload, set_prop, sizeof_value, untyped_integer, value_type_name,
-    wrap_foreign_function,
+    infer_numeric_type, is_copy_value, is_field_accessible, is_method_accessible,
+    language_integer_div, language_integer_rem, new_instance, select_best_overload, set_prop,
+    sizeof_value, untyped_integer, value_type_name, wrap_foreign_function,
 };
 
 // Import utility functions from interpreter_impl modules
@@ -5278,8 +5278,8 @@ impl Interpreter {
                             return false;
                         }
                     } else {
-                        // Untyped integers stay 64-bit so division truncates and
-                        // bitwise width is not the value's decimal size.
+                        // Untyped integers stay language integers so division
+                        // truncates and bitwise width is not the decimal size.
                         v = untyped_integer(v);
                     }
                 } else {
@@ -6996,8 +6996,8 @@ impl Interpreter {
                         )));
                     }
                 } else {
-                    // Untyped integers stay 64-bit so division truncates and
-                    // bitwise width is not the value's decimal size.
+                    // Untyped integers stay language integers so division
+                    // truncates and bitwise width is not the decimal size.
                     v = untyped_integer(v);
                 }
 
@@ -11884,8 +11884,22 @@ impl Interpreter {
                         TokenKind::Plus => return Ok(Value::Number(ln + rn)),
                         TokenKind::Minus => return Ok(Value::Number(ln - rn)),
                         TokenKind::Star => return Ok(Value::Number(ln * rn)),
-                        TokenKind::Slash => return Ok(Value::Number(ln / rn)),
-                        TokenKind::Percent => return Ok(Value::Number(ln % rn)),
+                        TokenKind::Slash => {
+                            if let Some(result) =
+                                language_integer_div(&Value::Number(*ln), &Value::Number(*rn))
+                            {
+                                return result.map_err(err);
+                            }
+                            return Ok(Value::Number(ln / rn));
+                        }
+                        TokenKind::Percent => {
+                            if let Some(result) =
+                                language_integer_rem(&Value::Number(*ln), &Value::Number(*rn))
+                            {
+                                return result.map_err(err);
+                            }
+                            return Ok(Value::Number(ln % rn));
+                        }
                         TokenKind::Less => return Ok(Value::Bool(ln < rn)),
                         TokenKind::LessEqual => return Ok(Value::Bool(ln <= rn)),
                         TokenKind::Greater => return Ok(Value::Bool(ln > rn)),
@@ -12125,6 +12139,8 @@ impl Interpreter {
                             let a = promote_to_big(lv)?;
                             let b = promote_to_big(rv)?;
                             Ok(Value::BigInt(a / b))
+                        } else if let Some(result) = language_integer_div(&lv, &rv) {
+                            result
                         } else {
                             bin_num(lv, rv, |a, b| a / b)
                         }
@@ -12134,6 +12150,8 @@ impl Interpreter {
                             let a = promote_to_big(lv)?;
                             let b = promote_to_big(rv)?;
                             Ok(Value::BigInt(a % b))
+                        } else if let Some(result) = language_integer_rem(&lv, &rv) {
+                            result
                         } else {
                             bin_num(lv, rv, |a, b| a % b)
                         }
@@ -19843,8 +19861,8 @@ impl ExecLegacy {
                         return Err(err(msg));
                     }
                 }
-                // Untyped integers stay 64-bit. Narrowing them to u8/u16 made
-                // `std.rotate_left` and shifts use the value's decimal width.
+                // Untyped integers stay language integers. Narrowing them to
+                // u8/u16 made `std.rotate_left` and shifts use the decimal width.
                 if type_ann.is_none() {
                     val = untyped_integer(val);
                 }
@@ -21017,6 +21035,8 @@ impl ExecLegacy {
                             let a = promote_to_big(lv)?;
                             let b = promote_to_big(rv)?;
                             Ok(Value::BigInt(a / b))
+                        } else if let Some(result) = language_integer_div(&lv, &rv) {
+                            result
                         } else {
                             bin_num(lv, rv, |a, b| a / b)
                         }
@@ -21026,6 +21046,8 @@ impl ExecLegacy {
                             let a = promote_to_big(lv)?;
                             let b = promote_to_big(rv)?;
                             Ok(Value::BigInt(a % b))
+                        } else if let Some(result) = language_integer_rem(&lv, &rv) {
+                            result
                         } else {
                             bin_num(lv, rv, |a, b| a % b)
                         }
@@ -22832,7 +22854,7 @@ impl ExecLegacy {
                             return false;
                         }
                     } else {
-                        // Untyped integers stay 64-bit so bitwise width stays 64-bit.
+                        // Untyped integers stay language integers so bitwise width stays 64-bit.
                         v = untyped_integer(v);
                     }
                 } else {
