@@ -25,6 +25,8 @@ pub struct AdiPaths {
     pub runtime_log: PathBuf,
     pub health_file: PathBuf,
     pub checkpoints_dir: PathBuf,
+    pub changes_dir: PathBuf,
+    pub events_dir: PathBuf,
 }
 
 impl AdiPaths {
@@ -59,6 +61,8 @@ impl AdiPaths {
             runtime_log: audit_dir.join("runtime.jsonl"),
             health_file: home.join("health.json"),
             checkpoints_dir: home.join("checkpoints"),
+            changes_dir: home.join("changes"),
+            events_dir: home.join("events"),
             home,
             config_dir,
             indexes_dir,
@@ -82,6 +86,8 @@ impl AdiPaths {
             &self.audit_dir,
             &self.cache_dir,
             &self.checkpoints_dir,
+            &self.changes_dir,
+            &self.events_dir,
         ] {
             std::fs::create_dir_all(dir)?;
         }

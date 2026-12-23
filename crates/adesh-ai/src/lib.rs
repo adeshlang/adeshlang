@@ -3,29 +3,38 @@
 //! Provider-independent, compiler-aware AI subsystem. Ordinary compilation
 //! never initializes this crate; the `adesh ai` CLI is the only user entry point.
 
+pub mod a2a;
 pub mod agent_loop;
+pub mod agent_runtime;
 pub mod agents;
 pub mod audit;
 pub mod bench;
+pub mod changes;
 pub mod cli;
 pub mod codeindex;
 pub mod compiler;
 pub mod config;
 pub mod context;
 pub mod credentials;
+pub mod dashboard;
 pub mod embeddings;
 pub mod error;
 pub mod fs_sandbox;
 pub mod guardrails;
+pub mod http_serve;
 pub mod intel;
 pub mod knowledge;
 pub mod logging;
+pub mod mcp;
+pub mod memory_layers;
+pub mod orchestrator;
 pub mod patches;
 pub mod paths;
 pub mod permissions;
 pub mod providers;
 pub mod rag;
 pub mod redact;
+pub mod registry;
 pub mod reliability;
 pub mod routing;
 pub mod runtime;
@@ -79,6 +88,11 @@ pub fn is_adi_command(args: &[String]) -> bool {
             | "intel"
             | "context"
             | "bench"
+            | "mcp"
+            | "a2a"
+            | "change"
+            | "dashboard"
+            | "orchestrate"
     )
 }
 

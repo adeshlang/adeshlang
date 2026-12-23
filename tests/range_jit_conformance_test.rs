@@ -163,3 +163,72 @@ accumulate(1, 5);
     assert_eq!(interpreter, "7 9\n7 9\n7 9\n5 4\n15 19\n5 4");
     assert_jit_parity(file.path(), &interpreter);
 }
+
+#[test]
+fn constant_step_range_loop_does_not_sum_the_index() {
+    let mut file = tempfile::Builder::new()
+        .suffix(".adesh")
+        .tempfile()
+        .unwrap();
+    file.write_all(
+        br#"
+fn main() {
+    let n = 0;
+    for i in 0..100 {
+        n = n + 1;
+    }
+    print(n);
+}
+main();
+"#,
+    )
+    .unwrap();
+    file.flush().unwrap();
+    let interpreter = run_backend(file.path(), "--backend=interpreter");
+    assert_eq!(interpreter, "100");
+    assert_jit_parity(file.path(), &interpreter);
+}
+
+#[test]
+fn induction_bitwise_range_loops_match_jit() {
+    let mut file = tempfile::Builder::new()
+        .suffix(".adesh")
+        .tempfile()
+        .unwrap();
+    file.write_all(
+        br#"
+fn main() {
+    let y = 0;
+    for i in 0..5 {
+        y = y ^ i;
+    }
+    print(y);
+
+    let z = 7;
+    for i in 0..5 {
+        z = z & i;
+    }
+    print(z);
+
+    let w = 0;
+    for i in 0..5 {
+        w = w | i;
+    }
+    print(w);
+
+    let h = 0;
+    for i in 0..4 {
+        h = h ^ 1;
+    }
+    print(h);
+}
+main();
+"#,
+    )
+    .unwrap();
+    file.flush().unwrap();
+    let interpreter = run_backend(file.path(), "--backend=interpreter");
+    // 0^1^2^3^4 = 4; 7&0&1&2&3&4 = 0; 0|1|2|3|4 = 7; four XOR-1 steps return 0.
+    assert_eq!(interpreter, "4\n0\n7\n0");
+    assert_jit_parity(file.path(), &interpreter);
+}

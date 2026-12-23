@@ -92,6 +92,7 @@ impl AiProvider for OpenAiProvider {
         let mut buffer = String::new();
         let mut content = String::new();
         let mut usage = TokenUsage::default();
+        let mut tool_acc: Vec<ToolCall> = Vec::new();
         while let Some(item) = stream.next().await {
             let bytes = item.map_err(|e| AiError::Http(e.to_string()))?;
             buffer.push_str(&String::from_utf8_lossy(&bytes));
@@ -99,13 +100,13 @@ impl AiProvider for OpenAiProvider {
                 if data == "[DONE]" {
                     on_chunk(StreamChunk {
                         delta: String::new(),
-                        tool_calls: Vec::new(),
+                        tool_calls: tool_acc.clone(),
                         done: true,
                         usage: Some(usage.clone()),
                     });
                     return Ok(ChatResponse {
                         content,
-                        tool_calls: Vec::new(),
+                        tool_calls: tool_acc,
                         usage,
                         provider: self.id.clone(),
                         model: request.model.clone(),
@@ -125,6 +126,18 @@ impl AiProvider for OpenAiProvider {
                         usage: None,
                     });
                 }
+                if let Some(calls) = value
+                    .pointer("/choices/0/delta/tool_calls")
+                    .and_then(|v| v.as_array())
+                {
+                    assemble_stream_tool_calls(&mut tool_acc, calls);
+                    on_chunk(StreamChunk {
+                        delta: String::new(),
+                        tool_calls: tool_acc.clone(),
+                        done: false,
+                        usage: None,
+                    });
+                }
                 if let Some(u) = value.get("usage") {
                     usage = parse_usage(u);
                 }
@@ -132,7 +145,7 @@ impl AiProvider for OpenAiProvider {
         }
         Ok(ChatResponse {
             content,
-            tool_calls: Vec::new(),
+            tool_calls: tool_acc,
             usage,
             provider: self.id.clone(),
             model: request.model,
@@ -223,6 +236,28 @@ fn openai_body(request: &ChatRequest, stream: bool) -> Value {
         );
     }
     body
+}
+
+fn assemble_stream_tool_calls(acc: &mut Vec<ToolCall>, deltas: &[Value]) {
+    for item in deltas {
+        let index = item.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        while acc.len() <= index {
+            acc.push(ToolCall {
+                id: String::new(),
+                name: String::new(),
+                arguments: String::new(),
+            });
+        }
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+            acc[index].id = id.to_string();
+        }
+        if let Some(name) = item.pointer("/function/name").and_then(|v| v.as_str()) {
+            acc[index].name.push_str(name);
+        }
+        if let Some(arguments) = item.pointer("/function/arguments").and_then(|v| v.as_str()) {
+            acc[index].arguments.push_str(arguments);
+        }
+    }
 }
 
 fn parse_openai_chat(provider: &str, model: &str, value: &Value) -> Result<ChatResponse> {

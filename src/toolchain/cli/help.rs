@@ -1267,6 +1267,8 @@ fn init_help() -> String {
 Creates an ADL ecosystem project layout with a manifest and starter sources.
 `init` defaults to the current directory; `new` defaults to my_app and is
 intended for creating a new named project.
+Both commands copy the bundled `.agents/` knowledge notes into the project
+so ADI and other AI tools can use them as reference. Existing files are kept.
 
 Next steps after initialization:
     cd <DIR>
@@ -1621,15 +1623,21 @@ ADI COMMANDS:
     review / optimize / refactor / document
     knowledge             index|update|search|verify|status
     rag                   index|search|status|rebuild
-    memory                show|search|inspect|edit|delete|rebuild|stats
+    memory                show|search|inspect|edit|delete|rebuild|stats|backup|retain
     agent                 list|inspect|run|exec|validate|create|checkpoints|cancel
     project               analyze|understand|map|plan
     permissions           show|set
     security scan         Deterministic source scan plus compiler diagnostics
     index                 update|search|deps|calls|status
-    intel                 explain|ownership|ir|backends|memory
+    intel                 explain|ownership|ir|trace|async|backends|memory
+                          ir stages include ssa, optimize, regalloc, and link
     context <prompt>      Preview the token-budgeted context packet
     bench                 Local indexing, retrieval, and context timings
+    mcp                   list|add|remove|start|status|tools|inspect
+    a2a                   card|serve|discover|send|add|list
+    change                list|propose|preview|approve|reject|apply|rollback
+    dashboard             Active checkpoints, approvals, and changed files
+    orchestrate <task>    Plan specialized agents (`--yes` to run)
     audit / stats / usage / cost
     sessions              list|show|resume|delete
     workflow              list|inspect|run|resume

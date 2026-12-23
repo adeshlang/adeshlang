@@ -752,6 +752,286 @@ fn analyze_scev_expression(e: &Expr, var_name: &str, start: i64, limit: i64) -> 
     }
 }
 
+fn apply_i64_accum_op(cur: i64, rhs: i64, op: TokenKind) -> i64 {
+    match op {
+        TokenKind::Plus => cur.wrapping_add(rhs),
+        TokenKind::Minus => cur.wrapping_sub(rhs),
+        TokenKind::Star => cur.wrapping_mul(rhs),
+        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
+        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
+        TokenKind::Caret => cur ^ rhs,
+        TokenKind::Ampersand => cur & rhs,
+        TokenKind::Pipe => cur | rhs,
+        TokenKind::ShiftLeft => {
+            if (0..64).contains(&rhs) {
+                cur.wrapping_shl(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        TokenKind::ShiftRight => {
+            if (0..64).contains(&rhs) {
+                cur.wrapping_shr(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        _ => cur,
+    }
+}
+
+fn apply_u64_accum_op(cur: u64, rhs: u64, op: TokenKind) -> u64 {
+    match op {
+        TokenKind::Plus => cur.wrapping_add(rhs),
+        TokenKind::Minus => cur.wrapping_sub(rhs),
+        TokenKind::Star => cur.wrapping_mul(rhs),
+        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
+        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
+        TokenKind::Caret => cur ^ rhs,
+        TokenKind::Ampersand => cur & rhs,
+        TokenKind::Pipe => cur | rhs,
+        TokenKind::ShiftLeft => {
+            if rhs < 64 {
+                cur.wrapping_shl(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        TokenKind::ShiftRight => {
+            if rhs < 64 {
+                cur.wrapping_shr(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        _ => cur,
+    }
+}
+
+fn fold_i64_range(orig: i64, start: i64, limit: i64, step: Option<i64>, op: TokenKind) -> i64 {
+    let iters = (limit - start).max(0);
+    if let Some(n) = step {
+        match op {
+            TokenKind::Plus => orig.wrapping_add(iters.wrapping_mul(n)),
+            TokenKind::Minus => orig.wrapping_sub(iters.wrapping_mul(n)),
+            _ => {
+                let mut cur = orig;
+                for _ in 0..iters {
+                    cur = apply_i64_accum_op(cur, n, op);
+                }
+                cur
+            }
+        }
+    } else {
+        let mut cur = orig;
+        for c in start..limit {
+            cur = apply_i64_accum_op(cur, c, op);
+        }
+        cur
+    }
+}
+
+fn fold_u64_range(orig: u64, start: i64, limit: i64, step: Option<u64>, op: TokenKind) -> u64 {
+    let iters = (limit - start).max(0) as u64;
+    if let Some(n) = step {
+        match op {
+            TokenKind::Plus => orig.wrapping_add(iters.wrapping_mul(n)),
+            TokenKind::Minus => orig.wrapping_sub(iters.wrapping_mul(n)),
+            _ => {
+                let mut cur = orig;
+                for _ in 0..iters {
+                    cur = apply_u64_accum_op(cur, n, op);
+                }
+                cur
+            }
+        }
+    } else {
+        let mut cur = orig;
+        for c in start..limit {
+            cur = apply_u64_accum_op(cur, c as u64, op);
+        }
+        cur
+    }
+}
+
+fn fold_narrow_int_range<T, F, C>(
+    orig: T,
+    start: i64,
+    limit: i64,
+    step: Option<T>,
+    op: TokenKind,
+    apply: F,
+    cast: C,
+) -> T
+where
+    T: Copy,
+    F: Fn(T, T, TokenKind) -> T,
+    C: Fn(i64) -> T,
+{
+    let iters = (limit - start).max(0);
+    if let Some(n) = step {
+        // Plus/minus on narrow integers previously widened, so keep that
+        // closed form in the caller. Other ops wrap at the value width.
+        let mut cur = orig;
+        for _ in 0..iters {
+            cur = apply(cur, n, op);
+        }
+        cur
+    } else {
+        let mut cur = orig;
+        let mut c = start;
+        while c < limit {
+            cur = apply(cur, cast(c), op);
+            c += 1;
+        }
+        cur
+    }
+}
+
+fn apply_i8_accum_op(cur: i8, rhs: i8, op: TokenKind) -> i8 {
+    match op {
+        TokenKind::Plus => cur.wrapping_add(rhs),
+        TokenKind::Minus => cur.wrapping_sub(rhs),
+        TokenKind::Star => cur.wrapping_mul(rhs),
+        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
+        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
+        TokenKind::Caret => cur ^ rhs,
+        TokenKind::Ampersand => cur & rhs,
+        TokenKind::Pipe => cur | rhs,
+        TokenKind::ShiftLeft => {
+            if (0..8).contains(&(rhs as i64)) {
+                cur.wrapping_shl(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        TokenKind::ShiftRight => {
+            if (0..8).contains(&(rhs as i64)) {
+                cur.wrapping_shr(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        _ => cur,
+    }
+}
+
+fn apply_i16_accum_op(cur: i16, rhs: i16, op: TokenKind) -> i16 {
+    match op {
+        TokenKind::Plus => cur.wrapping_add(rhs),
+        TokenKind::Minus => cur.wrapping_sub(rhs),
+        TokenKind::Star => cur.wrapping_mul(rhs),
+        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
+        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
+        TokenKind::Caret => cur ^ rhs,
+        TokenKind::Ampersand => cur & rhs,
+        TokenKind::Pipe => cur | rhs,
+        TokenKind::ShiftLeft => {
+            if (0..16).contains(&(rhs as i64)) {
+                cur.wrapping_shl(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        TokenKind::ShiftRight => {
+            if (0..16).contains(&(rhs as i64)) {
+                cur.wrapping_shr(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        _ => cur,
+    }
+}
+
+fn apply_i32_accum_op(cur: i32, rhs: i32, op: TokenKind) -> i32 {
+    match op {
+        TokenKind::Plus => cur.wrapping_add(rhs),
+        TokenKind::Minus => cur.wrapping_sub(rhs),
+        TokenKind::Star => cur.wrapping_mul(rhs),
+        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
+        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
+        TokenKind::Caret => cur ^ rhs,
+        TokenKind::Ampersand => cur & rhs,
+        TokenKind::Pipe => cur | rhs,
+        TokenKind::ShiftLeft => {
+            if (0..32).contains(&(rhs as i64)) {
+                cur.wrapping_shl(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        TokenKind::ShiftRight => {
+            if (0..32).contains(&(rhs as i64)) {
+                cur.wrapping_shr(rhs as u32)
+            } else {
+                cur
+            }
+        }
+        _ => cur,
+    }
+}
+
+fn apply_f64_accum_op(cur: f64, rhs: f64, op: TokenKind) -> f64 {
+    match op {
+        TokenKind::Plus => cur + rhs,
+        TokenKind::Minus => cur - rhs,
+        TokenKind::Star => cur * rhs,
+        TokenKind::Slash => {
+            if rhs != 0.0 {
+                cur / rhs
+            } else {
+                cur
+            }
+        }
+        TokenKind::Percent => {
+            if rhs != 0.0 {
+                cur % rhs
+            } else {
+                cur
+            }
+        }
+        _ => {
+            if rhs.is_finite() && rhs.fract() == 0.0 {
+                integral_bitwise(cur, rhs as i64, op).unwrap_or(cur)
+            } else {
+                cur
+            }
+        }
+    }
+}
+
+fn integral_bitwise(value: f64, operand: i64, op: TokenKind) -> Option<f64> {
+    if !value.is_finite() || value.fract() != 0.0 {
+        return None;
+    }
+    if value < i64::MIN as f64 || value >= i64::MAX as f64 {
+        return None;
+    }
+    let current = value as i64;
+    let result = match op {
+        TokenKind::Caret => current ^ operand,
+        TokenKind::Ampersand => current & operand,
+        TokenKind::Pipe => current | operand,
+        TokenKind::ShiftLeft => {
+            if (0..64).contains(&operand) {
+                current << (operand as u32)
+            } else {
+                return None;
+            }
+        }
+        TokenKind::ShiftRight => {
+            if (0..64).contains(&operand) {
+                current >> (operand as u32)
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    Some(result as f64)
+}
+
 fn apply_accumulated_op_preserving_type(
     orig: Option<&Value>,
     operand: i64,
@@ -862,7 +1142,9 @@ fn apply_accumulated_op_preserving_type(
                         *x
                     }
                 }
-                _ => *x,
+                _ => integral_bitwise(*x as f64, operand, op)
+                    .map(|value| value as f32)
+                    .unwrap_or(*x),
             };
             Value::F32(res)
         }
@@ -886,7 +1168,7 @@ fn apply_accumulated_op_preserving_type(
                         *x
                     }
                 }
-                _ => *x,
+                _ => integral_bitwise(*x, operand, op).unwrap_or(*x),
             };
             Value::F64(res)
         }
@@ -910,7 +1192,7 @@ fn apply_accumulated_op_preserving_type(
                         *x
                     }
                 }
-                _ => *x,
+                _ => integral_bitwise(*x, operand, op).unwrap_or(*x),
             };
             Value::Number(res)
         }
@@ -950,6 +1232,10 @@ fn apply_accumulated_add_preserving_type(orig: Option<&Value>, total_add: i64) -
     apply_accumulated_op_preserving_type(orig, total_add, TokenKind::Plus)
 }
 
+fn literal_i64(lit: &Value) -> i64 {
+    crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
+}
+
 fn eval_accumulator_preserving_type(
     orig: Option<&Value>,
     start: i64,
@@ -959,289 +1245,167 @@ fn eval_accumulator_preserving_type(
 ) -> Value {
     match orig {
         Some(Value::U8(x)) => {
-            if let Some(lit) = step {
-                let n = match lit {
-                    Value::U8(v) => *v as i64,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
-                    }
-                };
-                let iters = (limit - start).max(0);
-                let res = match op {
-                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
-                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
-                    _ => *x as i64,
-                };
-                u8::try_from(res).map(Value::U8).unwrap_or(Value::I64(res))
-            } else {
-                let mut cur = *x as i64;
-                for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c),
-                        TokenKind::Minus => cur.wrapping_sub(c),
-                        TokenKind::Star => cur.wrapping_mul(c),
-                        _ => cur,
-                    };
-                }
-                u8::try_from(cur).map(Value::U8).unwrap_or(Value::I64(cur))
-            }
+            let step_n = step.map(|lit| match lit {
+                Value::U8(v) => *v as i64,
+                _ => literal_i64(lit),
+            });
+            let res = fold_i64_range(*x as i64, start, limit, step_n, op);
+            u8::try_from(res).map(Value::U8).unwrap_or(Value::I64(res))
         }
         Some(Value::U16(x)) => {
-            if let Some(lit) = step {
-                let n = match lit {
-                    Value::U16(v) => *v as i64,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
-                    }
-                };
-                let iters = (limit - start).max(0);
-                let res = match op {
-                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
-                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
-                    _ => *x as i64,
-                };
-                u16::try_from(res)
-                    .map(Value::U16)
-                    .unwrap_or(Value::I64(res))
-            } else {
-                let mut cur = *x as i64;
-                for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c),
-                        TokenKind::Minus => cur.wrapping_sub(c),
-                        TokenKind::Star => cur.wrapping_mul(c),
-                        _ => cur,
-                    };
-                }
-                u16::try_from(cur)
-                    .map(Value::U16)
-                    .unwrap_or(Value::I64(cur))
-            }
+            let step_n = step.map(|lit| match lit {
+                Value::U16(v) => *v as i64,
+                _ => literal_i64(lit),
+            });
+            let res = fold_i64_range(*x as i64, start, limit, step_n, op);
+            u16::try_from(res)
+                .map(Value::U16)
+                .unwrap_or(Value::I64(res))
         }
         Some(Value::U32(x)) => {
-            if let Some(lit) = step {
-                let n = match lit {
-                    Value::U32(v) => *v as i64,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
-                    }
-                };
-                let iters = (limit - start).max(0);
-                let res = match op {
-                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n)),
-                    TokenKind::Minus => (*x as i64).wrapping_sub(iters.wrapping_mul(n)),
-                    _ => *x as i64,
-                };
-                u32::try_from(res)
-                    .map(Value::U32)
-                    .unwrap_or(Value::I64(res))
-            } else {
-                let mut cur = *x as i64;
-                for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c),
-                        TokenKind::Minus => cur.wrapping_sub(c),
-                        TokenKind::Star => cur.wrapping_mul(c),
-                        _ => cur,
-                    };
-                }
-                u32::try_from(cur)
-                    .map(Value::U32)
-                    .unwrap_or(Value::I64(cur))
-            }
+            let step_n = step.map(|lit| match lit {
+                Value::U32(v) => *v as i64,
+                _ => literal_i64(lit),
+            });
+            let res = fold_i64_range(*x as i64, start, limit, step_n, op);
+            u32::try_from(res)
+                .map(Value::U32)
+                .unwrap_or(Value::I64(res))
         }
         Some(Value::U64(x)) => {
-            let mut cur = *x;
-            if let Some(lit) = step {
-                let n = match lit {
-                    Value::U64(v) => *v,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as u64
-                    }
-                };
-                let iters = (limit - start).max(0) as u64;
-                let res = match op {
-                    TokenKind::Plus => x.wrapping_add(iters.wrapping_mul(n)),
-                    TokenKind::Minus => x.wrapping_sub(iters.wrapping_mul(n)),
-                    _ => *x,
-                };
-                Value::U64(res)
-            } else {
-                for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as u64),
-                        TokenKind::Minus => cur.wrapping_sub(c as u64),
-                        TokenKind::Star => cur.wrapping_mul(c as u64),
-                        _ => cur,
-                    };
-                }
-                Value::U64(cur)
-            }
+            let step_n = step.map(|lit| match lit {
+                Value::U64(v) => *v,
+                _ => literal_i64(lit) as u64,
+            });
+            Value::U64(fold_u64_range(*x, start, limit, step_n, op))
         }
         Some(Value::I8(x)) => {
-            let mut cur = *x;
-            if let Some(lit) = step {
-                let n = match lit {
-                    Value::I8(v) => *v,
-                    _ => crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i8,
-                };
+            let step_n = step.map(|lit| match lit {
+                Value::I8(v) => *v,
+                _ => literal_i64(lit) as i8,
+            });
+            if let (Some(n), TokenKind::Plus | TokenKind::Minus) = (step_n, op) {
                 let iters = (limit - start).max(0);
                 let res = match op {
                     TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n as i64)) as i8,
-                    TokenKind::Minus => {
-                        (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i8
-                    }
-                    _ => *x,
+                    _ => (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i8,
                 };
                 Value::I8(res)
             } else {
-                for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as i8),
-                        TokenKind::Minus => cur.wrapping_sub(c as i8),
-                        TokenKind::Star => cur.wrapping_mul(c as i8),
-                        _ => cur,
-                    };
-                }
-                Value::I8(cur)
+                Value::I8(fold_narrow_int_range(
+                    *x,
+                    start,
+                    limit,
+                    step_n,
+                    op,
+                    apply_i8_accum_op,
+                    |c| c as i8,
+                ))
             }
         }
         Some(Value::I16(x)) => {
-            let mut cur = *x;
-            if let Some(lit) = step {
-                let n = match lit {
-                    Value::I16(v) => *v,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i16
-                    }
-                };
+            let step_n = step.map(|lit| match lit {
+                Value::I16(v) => *v,
+                _ => literal_i64(lit) as i16,
+            });
+            if let (Some(n), TokenKind::Plus | TokenKind::Minus) = (step_n, op) {
                 let iters = (limit - start).max(0);
                 let res = match op {
                     TokenKind::Plus => {
                         (*x as i64).wrapping_add(iters.wrapping_mul(n as i64)) as i16
                     }
-                    TokenKind::Minus => {
-                        (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i16
-                    }
-                    _ => *x,
+                    _ => (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i16,
                 };
                 Value::I16(res)
             } else {
-                for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as i16),
-                        TokenKind::Minus => cur.wrapping_sub(c as i16),
-                        TokenKind::Star => cur.wrapping_mul(c as i16),
-                        _ => cur,
-                    };
-                }
-                Value::I16(cur)
+                Value::I16(fold_narrow_int_range(
+                    *x,
+                    start,
+                    limit,
+                    step_n,
+                    op,
+                    apply_i16_accum_op,
+                    |c| c as i16,
+                ))
             }
         }
         Some(Value::I32(x)) => {
-            let mut cur = *x;
-            if let Some(lit) = step {
-                let n = match lit {
-                    Value::I32(v) => *v,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i32
-                    }
-                };
+            let step_n = step.map(|lit| match lit {
+                Value::I32(v) => *v,
+                _ => literal_i64(lit) as i32,
+            });
+            if let (Some(n), TokenKind::Plus | TokenKind::Minus) = (step_n, op) {
                 let iters = (limit - start).max(0);
                 let res = match op {
                     TokenKind::Plus => {
                         (*x as i64).wrapping_add(iters.wrapping_mul(n as i64)) as i32
                     }
-                    TokenKind::Minus => {
-                        (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i32
-                    }
-                    _ => *x,
+                    _ => (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i32,
                 };
                 Value::I32(res)
             } else {
-                for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c as i32),
-                        TokenKind::Minus => cur.wrapping_sub(c as i32),
-                        TokenKind::Star => cur.wrapping_mul(c as i32),
-                        _ => cur,
-                    };
-                }
-                Value::I32(cur)
+                Value::I32(fold_narrow_int_range(
+                    *x,
+                    start,
+                    limit,
+                    step_n,
+                    op,
+                    apply_i32_accum_op,
+                    |c| c as i32,
+                ))
             }
         }
         Some(Value::I64(x)) => {
-            let mut cur = *x;
-            if let Some(lit) = step {
-                let n = match lit {
-                    Value::I64(v) => *v,
-                    _ => {
-                        crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
-                    }
-                };
-                let iters = (limit - start).max(0);
-                let res = match op {
-                    TokenKind::Plus => x.wrapping_add(iters.wrapping_mul(n)),
-                    TokenKind::Minus => x.wrapping_sub(iters.wrapping_mul(n)),
-                    _ => *x,
-                };
-                Value::I64(res)
-            } else {
-                for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur.wrapping_add(c),
-                        TokenKind::Minus => cur.wrapping_sub(c),
-                        TokenKind::Star => cur.wrapping_mul(c),
-                        _ => cur,
-                    };
-                }
-                Value::I64(cur)
-            }
+            let step_n = step.map(|lit| match lit {
+                Value::I64(v) => *v,
+                _ => literal_i64(lit),
+            });
+            Value::I64(fold_i64_range(*x, start, limit, step_n, op))
         }
         Some(Value::F32(x)) => {
-            let mut cur = *x;
+            let iters = (limit - start).max(0);
             if let Some(lit) = step {
                 let n = crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as f32;
-                let iters = (limit - start).max(0) as f32;
                 let res = match op {
-                    TokenKind::Plus => *x + iters * n,
-                    TokenKind::Minus => *x - iters * n,
-                    _ => *x,
+                    TokenKind::Plus => *x + (iters as f32) * n,
+                    TokenKind::Minus => *x - (iters as f32) * n,
+                    _ => {
+                        let mut cur = *x as f64;
+                        for _ in 0..iters {
+                            cur = apply_f64_accum_op(cur, n as f64, op);
+                        }
+                        cur as f32
+                    }
                 };
                 Value::F32(res)
             } else {
+                let mut cur = *x as f64;
                 for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur + c as f32,
-                        TokenKind::Minus => cur - c as f32,
-                        TokenKind::Star => cur * c as f32,
-                        TokenKind::Slash => cur / c as f32,
-                        _ => cur,
-                    };
+                    cur = apply_f64_accum_op(cur, c as f64, op);
                 }
-                Value::F32(cur)
+                Value::F32(cur as f32)
             }
         }
         Some(Value::F64(x)) => {
-            let mut cur = *x;
+            let iters = (limit - start).max(0);
             if let Some(lit) = step {
                 let n = crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0);
-                let iters = (limit - start).max(0) as f64;
                 let res = match op {
-                    TokenKind::Plus => *x + iters * n,
-                    TokenKind::Minus => *x - iters * n,
-                    _ => *x,
+                    TokenKind::Plus => *x + (iters as f64) * n,
+                    TokenKind::Minus => *x - (iters as f64) * n,
+                    _ => {
+                        let mut cur = *x;
+                        for _ in 0..iters {
+                            cur = apply_f64_accum_op(cur, n, op);
+                        }
+                        cur
+                    }
                 };
                 Value::F64(res)
             } else {
+                let mut cur = *x;
                 for c in start..limit {
-                    cur = match op {
-                        TokenKind::Plus => cur + c as f64,
-                        TokenKind::Minus => cur - c as f64,
-                        TokenKind::Star => cur * c as f64,
-                        TokenKind::Slash => cur / c as f64,
-                        _ => cur,
-                    };
+                    cur = apply_f64_accum_op(cur, c as f64, op);
                 }
                 Value::F64(cur)
             }
@@ -1274,17 +1438,31 @@ fn eval_accumulator_preserving_type(
         _ => {
             if let Some(v) = orig {
                 if let Ok(n) = crate::execution::runtime_core::ops::num(v.clone()) {
-                    let mut a = n;
-                    for c in start..limit {
-                        a = match op {
-                            TokenKind::Plus => a + c as f64,
-                            TokenKind::Minus => a - c as f64,
-                            TokenKind::Star => a * c as f64,
-                            TokenKind::Slash => a / c as f64,
-                            _ => a,
-                        };
+                    let iters = (limit - start).max(0);
+                    if let Some(lit) = step {
+                        // `acc = acc + 1` must apply the constant once per
+                        // iteration. Summing the induction variable here made
+                        // `for i in 0..100 { n = n + 1 }` produce 4950.
+                        let step_n =
+                            crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0);
+                        let mut a = n;
+                        match op {
+                            TokenKind::Plus => a += (iters as f64) * step_n,
+                            TokenKind::Minus => a -= (iters as f64) * step_n,
+                            _ => {
+                                for _ in 0..iters {
+                                    a = apply_f64_accum_op(a, step_n, op);
+                                }
+                            }
+                        }
+                        Value::Number(a)
+                    } else {
+                        let mut a = n;
+                        for c in start..limit {
+                            a = apply_f64_accum_op(a, c as f64, op);
+                        }
+                        Value::Number(a)
                     }
-                    Value::Number(a)
                 } else {
                     v.clone()
                 }

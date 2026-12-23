@@ -108,6 +108,27 @@ async fn dispatch(args: &[String], compiler: Arc<dyn CompilerHost>) -> Result<()
         "intel" => cmd_intel(&runtime, rest),
         "context" => cmd_context(&runtime, rest),
         "bench" => cmd_bench(&runtime, json),
+        "mcp" => cmd_mcp(&runtime, rest, assume_yes).await,
+        "a2a" => cmd_a2a(&runtime, rest, assume_yes).await,
+        "change" => cmd_change(&runtime, rest, assume_yes),
+        "dashboard" => {
+            print!("{}", crate::dashboard::render(&runtime.paths)?);
+            Ok(())
+        }
+        "orchestrate" => {
+            let task = positional(rest).join(" ");
+            if task.trim().is_empty() {
+                return Err(AiError::msg("usage: adesh ai orchestrate <task> [--yes]"));
+            }
+            let report = crate::orchestrator::run(&runtime, &task, assume_yes).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report.status == "approval-required" {
+                return Err(AiError::ApprovalRequired(
+                    "orchestration requires --yes after you review the plan".into(),
+                ));
+            }
+            Ok(())
+        }
         other => Err(AiError::msg(format!(
             "unknown ADI command `{other}`. Run `adesh ai --help`."
         ))),
@@ -672,7 +693,76 @@ fn cmd_memory(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
         "remember" => {
             let content = rest[1..].join(" ");
             let record = store.insert("project", "note", &content, "user")?;
+            let project = crate::memory_layers::project_id(&runtime.project_root);
+            store.set_project(&record.id, &project, "")?;
             println!("{}", record.id);
+            Ok(())
+        }
+        "layer" => {
+            let layer = crate::memory_layers::MemoryLayer::parse(rest.get(1).map(|s| s.as_str()).unwrap_or(""))
+                .ok_or_else(|| AiError::msg("usage: adesh ai memory layer <conversation|working|episodic|semantic|procedural|code|agent> <content>"))?;
+            let content = rest[2..].join(" ");
+            let project = crate::memory_layers::project_id(&runtime.project_root);
+            let record = crate::memory_layers::save_layer_for_project(
+                &store,
+                layer,
+                None,
+                &content,
+                "user",
+                Some(&project),
+            )?;
+            println!("{}", record.id);
+            Ok(())
+        }
+        "retrieve" => {
+            let query = rest[1..].join(" ");
+            let project = crate::memory_layers::project_id(&runtime.project_root);
+            for hit in crate::memory_layers::retrieve_for_project(
+                &store,
+                &query,
+                None,
+                None,
+                Some(&project),
+                12,
+            )? {
+                println!("{:.3}\t{}\t{}", hit.score, hit.layer, hit.record.content);
+            }
+            Ok(())
+        }
+        "consolidate" => {
+            let layer = crate::memory_layers::MemoryLayer::parse(
+                rest.get(1).map(|s| s.as_str()).unwrap_or("semantic"),
+            )
+            .ok_or_else(|| AiError::msg("unknown memory layer"))?;
+            let removed = crate::memory_layers::consolidate(&store, layer)?;
+            println!("removed {removed} duplicate record(s)");
+            Ok(())
+        }
+        "export" => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&crate::memory_layers::export_records(&store)?)?
+            );
+            Ok(())
+        }
+        "backup" => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let dest = runtime
+                .paths
+                .memory_dir
+                .join("backups")
+                .join(format!("memory-{stamp}.sqlite"));
+            store.backup_to(&dest)?;
+            prune_memory_backups(&runtime.paths.memory_dir.join("backups"), 5)?;
+            println!("{}", dest.display());
+            Ok(())
+        }
+        "retain" => {
+            let removed = store.prune_expired()?;
+            println!("removed {removed} expired memory record(s)");
             Ok(())
         }
         other => Err(AiError::msg(format!("unknown memory subcommand `{other}`"))),
@@ -1118,18 +1208,26 @@ fn cmd_intel(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             Ok(())
         }
         "ir" => {
-            let path = rest
-                .get(1)
-                .ok_or_else(|| AiError::msg("usage: adesh ai intel ir <file> ast|hir|mir"))?;
+            let path = rest.get(1).ok_or_else(|| {
+                AiError::msg("usage: adesh ai intel ir <file> ast|hir|mir|lir|vir|ssa|machine|cfg|optimize|regalloc|link")
+            })?;
             let stage = rest.get(2).map(|s| s.as_str()).unwrap_or("ast");
             let (display, source) = sandbox_source(runtime, path)?;
             let rendered = match stage {
                 "ast" => runtime.compiler.inspect_ast(Some(&display), &source),
                 "hir" => runtime.compiler.inspect_hir(Some(&display), &source),
                 "mir" => runtime.compiler.inspect_mir(Some(&display), &source),
+                "lir" => runtime.compiler.inspect_lir(Some(&display), &source),
+                "vir" => runtime.compiler.inspect_vir(Some(&display), &source),
+                "ssa" => runtime.compiler.inspect_ssa(Some(&display), &source),
+                "machine" => runtime.compiler.inspect_machine(Some(&display), &source),
+                "cfg" => runtime.compiler.inspect_cfg(Some(&display), &source),
+                "optimize" => runtime.compiler.inspect_optimize(Some(&display), &source),
+                "regalloc" => runtime.compiler.inspect_regalloc(Some(&display), &source),
+                "link" => runtime.compiler.inspect_link(Some(&display), &source),
                 other => {
                     return Err(AiError::msg(format!(
-                        "unknown IR stage `{other}`; use ast, hir, or mir"
+                        "unknown IR stage `{other}`; use ast, hir, mir, lir, vir, ssa, machine, cfg, optimize, regalloc, or link"
                     )));
                 }
             }
@@ -1139,6 +1237,48 @@ fn cmd_intel(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
         }
         "backends" => {
             print!("{}", intel::backend_notes(&runtime.project_root));
+            Ok(())
+        }
+        "trace" => {
+            let path = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai intel trace <file>"))?;
+            let (display, source) = sandbox_source(runtime, path)?;
+            print!(
+                "{}",
+                runtime
+                    .compiler
+                    .trace_pipeline(Some(&display), &source)
+                    .map_err(AiError::msg)?
+            );
+            Ok(())
+        }
+        "ownership-mir" => {
+            let path = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai intel ownership-mir <file>"))?;
+            let (display, source) = sandbox_source(runtime, path)?;
+            print!(
+                "{}",
+                runtime
+                    .compiler
+                    .analyze_ownership(Some(&display), &source)
+                    .map_err(AiError::msg)?
+            );
+            Ok(())
+        }
+        "async" => {
+            let path = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai intel async <file>"))?;
+            let (display, source) = sandbox_source(runtime, path)?;
+            print!(
+                "{}",
+                runtime
+                    .compiler
+                    .analyze_async(Some(&display), &source)
+                    .map_err(AiError::msg)?
+            );
             Ok(())
         }
         "memory" => {
@@ -1167,7 +1307,7 @@ fn cmd_context(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
     if prompt.trim().is_empty() {
         return Err(AiError::msg("usage: adesh ai context <prompt>"));
     }
-    let budget = ContextBudget::from_chars(runtime.config.budgets.context_chars);
+    let budget = runtime.context_budget();
     let history: Vec<ChatMessage> = Vec::new();
     let packet = context::assemble(
         &["ADI context preview".into()],
@@ -1262,6 +1402,24 @@ fn build_file_prompt(cmd: &str, target: &str) -> Result<String> {
     }
 }
 
+fn prune_memory_backups(dir: &std::path::Path, keep: usize) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let mut files: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sqlite"))
+        .collect();
+    files.sort();
+    if files.len() > keep {
+        for path in files.iter().take(files.len() - keep) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
 fn flag_value(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
@@ -1287,6 +1445,284 @@ fn positional(args: &[String]) -> Vec<String> {
         out.push(arg.clone());
     }
     out
+}
+
+async fn cmd_mcp(runtime: &AdiRuntime, rest: &[String], assume_yes: bool) -> Result<()> {
+    match rest.first().map(|s| s.as_str()).unwrap_or("list") {
+        "list" | "status" => {
+            print!(
+                "{}",
+                crate::mcp::inspect_status(&runtime.paths, &runtime.project_root)?
+            );
+            Ok(())
+        }
+        "add" => {
+            let name = rest.get(1).ok_or_else(|| {
+                AiError::msg("usage: adesh ai mcp add <name> --command <bin>|--url <url>")
+            })?;
+            let command = flag_value(rest, "--command");
+            let url = flag_value(rest, "--url");
+            let transport = if url.is_some() { "http" } else { "stdio" };
+            crate::mcp::add_server(
+                &runtime.paths,
+                &runtime.project_root,
+                crate::mcp::McpServerConfig {
+                    name: name.clone(),
+                    command,
+                    args: rest
+                        .iter()
+                        .skip_while(|a| *a != "--arg")
+                        .skip(1)
+                        .take_while(|a| !a.starts_with("--"))
+                        .cloned()
+                        .collect(),
+                    url,
+                    transport: transport.into(),
+                    env: Default::default(),
+                    enabled: true,
+                },
+                rest.iter().any(|a| a == "--project"),
+            )?;
+            println!("registered MCP server {name}");
+            Ok(())
+        }
+        "remove" => {
+            let name = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("missing MCP server name"))?;
+            crate::mcp::remove_server(&runtime.paths, &runtime.project_root, name)?;
+            println!("removed MCP server {name}");
+            Ok(())
+        }
+        "start" => {
+            let server = crate::mcp::McpServer::new(
+                runtime.compiler.clone(),
+                runtime.project_root.clone(),
+                runtime.paths.clone(),
+                assume_yes,
+            );
+            if let Some(bind) = flag_value(rest, "--http") {
+                crate::mcp::serve_http(server, &bind, std::env::var("ADESH_AI_MCP_TOKEN").ok())
+                    .await
+            } else {
+                crate::mcp::serve_stdio(server).await
+            }
+        }
+        "tools" => {
+            if let Some(name) = rest.get(1) {
+                let config = crate::mcp::load_mcp_config(&runtime.paths, &runtime.project_root)?;
+                let server = config.servers.get(name).ok_or_else(|| {
+                    AiError::msg(format!("MCP server `{name}` is not registered"))
+                })?;
+                let result = if let Some(url) = &server.url {
+                    crate::mcp::client_http_request(url, "tools/list", serde_json::json!({}), None)
+                        .await?
+                } else if let Some(command) = &server.command {
+                    crate::mcp::client_stdio_request(
+                        command,
+                        &server.args,
+                        "tools/list",
+                        serde_json::json!({}),
+                    )
+                    .await?
+                } else {
+                    return Err(AiError::msg("MCP server needs a command or url"));
+                };
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                let server = crate::mcp::McpServer::new(
+                    runtime.compiler.clone(),
+                    runtime.project_root.clone(),
+                    runtime.paths.clone(),
+                    false,
+                );
+                let mut server = server;
+                let _ = server
+                    .handle(r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}"#)?;
+                let response = server
+                    .handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)?
+                    .unwrap_or(serde_json::json!({}));
+                println!("{}", serde_json::to_string_pretty(&response)?);
+            }
+            Ok(())
+        }
+        "inspect" => {
+            let server = crate::mcp::McpServer::new(
+                runtime.compiler.clone(),
+                runtime.project_root.clone(),
+                runtime.paths.clone(),
+                false,
+            );
+            let mut server = server;
+            let response = server
+                .handle(r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}"#)?
+                .unwrap_or(serde_json::json!({}));
+            println!("{}", serde_json::to_string_pretty(&response)?);
+            print!(
+                "{}",
+                crate::mcp::inspect_status(&runtime.paths, &runtime.project_root)?
+            );
+            Ok(())
+        }
+        other => Err(AiError::msg(format!("unknown mcp subcommand `{other}`"))),
+    }
+}
+
+async fn cmd_a2a(runtime: &AdiRuntime, rest: &[String], _assume_yes: bool) -> Result<()> {
+    match rest.first().map(|s| s.as_str()).unwrap_or("card") {
+        "card" => {
+            let bind = flag_value(rest, "--bind").unwrap_or_else(|| "127.0.0.1:8766".into());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&crate::a2a::agent_card(&format!(
+                    "http://{bind}/a2a"
+                )))?
+            );
+            Ok(())
+        }
+        "serve" => {
+            let bind = flag_value(rest, "--bind").unwrap_or_else(|| "127.0.0.1:8766".into());
+            let server = crate::a2a::A2aServer::new(
+                runtime.compiler.clone(),
+                runtime.project_root.clone(),
+                runtime.paths.clone(),
+            );
+            crate::a2a::serve(server, &bind, std::env::var("ADESH_AI_A2A_TOKEN").ok()).await
+        }
+        "discover" => {
+            let url = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai a2a discover <url>"))?;
+            let card = crate::a2a::discover(url).await?;
+            println!("{}", serde_json::to_string_pretty(&card)?);
+            Ok(())
+        }
+        "send" => {
+            let url = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("usage: adesh ai a2a send <url> <task>"))?;
+            let task = rest[2..].join(" ");
+            let result = crate::a2a::send_message(url, &task, None).await?;
+            crate::a2a::validate_remote_result(&result)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            Ok(())
+        }
+        "add" => {
+            let name = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("missing remote agent name"))?;
+            let url = rest
+                .get(2)
+                .ok_or_else(|| AiError::msg("missing remote agent url"))?;
+            let mut config = crate::a2a::load_config(&runtime.paths)?;
+            config.agents.insert(
+                name.clone(),
+                crate::a2a::A2aRemote {
+                    name: name.clone(),
+                    url: url.clone(),
+                    token_env: flag_value(rest, "--token-env"),
+                },
+            );
+            crate::a2a::save_config(&runtime.paths, &config)?;
+            println!("registered A2A agent {name}");
+            Ok(())
+        }
+        "list" => {
+            let config = crate::a2a::load_config(&runtime.paths)?;
+            for (name, agent) in config.agents {
+                println!("{name}\t{}", agent.url);
+            }
+            Ok(())
+        }
+        other => Err(AiError::msg(format!("unknown a2a subcommand `{other}`"))),
+    }
+}
+
+fn cmd_change(runtime: &AdiRuntime, rest: &[String], assume_yes: bool) -> Result<()> {
+    let sandbox = FsSandbox::new(
+        runtime.project_root.clone(),
+        PermissionProfile::load(&AdiPaths::project_permissions(&runtime.project_root))?,
+        false,
+        assume_yes,
+    )?;
+    match rest.first().map(|s| s.as_str()).unwrap_or("list") {
+        "list" => {
+            for change in crate::changes::list_changes(&runtime.paths)? {
+                println!(
+                    "{}\t{:?}\t{}",
+                    change.id,
+                    change.approval,
+                    change.files.len()
+                );
+            }
+            Ok(())
+        }
+        "propose" => {
+            let path = rest.get(1).ok_or_else(|| {
+                AiError::msg(
+                    "usage: adesh ai change propose <path> --contents <text> [--reason <text>]",
+                )
+            })?;
+            let contents = flag_value(rest, "--contents")
+                .ok_or_else(|| AiError::msg("change propose requires --contents"))?;
+            let reason = flag_value(rest, "--reason").unwrap_or_else(|| "cli proposal".into());
+            let change = crate::changes::propose(
+                &runtime.paths,
+                &sandbox,
+                "cli",
+                "cli",
+                path,
+                &contents,
+                &reason,
+            )?;
+            print!("{}", change.preview());
+            println!("id={}", change.id);
+            Ok(())
+        }
+        "preview" => {
+            let id = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("missing change id"))?;
+            print!(
+                "{}",
+                crate::changes::load_change(&runtime.paths, id)?.preview()
+            );
+            Ok(())
+        }
+        "approve" => {
+            let id = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("missing change id"))?;
+            let change = crate::changes::approve(&runtime.paths, id)?;
+            println!("approved {}", change.id);
+            Ok(())
+        }
+        "reject" => {
+            let id = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("missing change id"))?;
+            let change = crate::changes::reject(&runtime.paths, id)?;
+            println!("rejected {}", change.id);
+            Ok(())
+        }
+        "apply" => {
+            let id = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("missing change id"))?;
+            let change = crate::changes::apply(&runtime.paths, &sandbox, id, assume_yes)?;
+            println!("applied {}", change.id);
+            Ok(())
+        }
+        "rollback" => {
+            let id = rest
+                .get(1)
+                .ok_or_else(|| AiError::msg("missing change id"))?;
+            let change = crate::changes::rollback_change(&runtime.paths, &sandbox, id, assume_yes)?;
+            println!("rolled back {}", change.id);
+            Ok(())
+        }
+        other => Err(AiError::msg(format!("unknown change subcommand `{other}`"))),
+    }
 }
 
 fn repo_root() -> Option<PathBuf> {

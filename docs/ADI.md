@@ -41,8 +41,10 @@ ADI is a separate crate (`crates/adesh-ai`). The `adesh` binary implements `Comp
 | Context | `context.rs`, `rag.rs`, `sessions.rs` | Budgeted assembly, summarization, prior sessions |
 | Code intelligence | `codeindex.rs` | Incremental symbol, import, and call index |
 | Compiler intelligence | `intel.rs`, `compiler.rs` | Diagnostics, ownership notes, AST/HIR/MIR |
-| Agents | `agents.rs`, `agent_loop.rs`, `tools.rs` | Allowlisted tools, checkpoints, delegation |
-| Workflow | `workflow.rs` | PLAN → INSPECT → IMPLEMENT → COMPILE → TEST → REVIEW → REPORT |
+| Agents | `agents.rs`, `agent_loop.rs`, `agent_runtime.rs`, `orchestrator.rs`, `tools.rs` | State machine, budgets, allowlisted tools, checkpoints, delegation |
+| Protocols | `mcp.rs`, `a2a.rs` | MCP client/server and A2A 1.0 task delegation |
+| Changes | `changes.rs` | Preview, approve, apply, and rollback of multi-file proposals |
+| Workflow | `workflow.rs` | Requirement analysis through final report, with skipped-stage reasons |
 | Safety | `fs_sandbox.rs`, `permissions.rs`, `guardrails.rs`, `redact.rs` | Workspace confinement, approvals, secret redaction |
 | Reliability | `reliability.rs`, `logging.rs`, `schema.rs` | Retries, rate limits, health, structured logs, SQLite versioning |
 
@@ -89,6 +91,14 @@ adesh ai diagnose broken.adesh
 adesh ai intel explain broken.adesh
 adesh ai intel ownership broken.adesh
 adesh ai intel ir examples/01_Basics/main.adesh mir
+adesh ai intel ir examples/01_Basics/main.adesh lir
+adesh ai intel ir examples/01_Basics/main.adesh ssa
+adesh ai intel ir examples/01_Basics/main.adesh regalloc
+adesh ai intel trace examples/01_Basics/main.adesh
+adesh ai mcp inspect
+adesh ai a2a card
+adesh ai dashboard
+adesh ai change list
 adesh ai explain examples/01_Basics/main.adesh
 adesh ai fix broken.adesh
 adesh ai index update
@@ -113,6 +123,7 @@ Built-in agents share one execution protocol and the same sandboxed tools:
 - debugger / debugging
 - testing, documentation, security
 - syntax, compiler, memory-safety, async, performance, project
+- reviewer, manager
 
 `adesh ai agent run` is a single completion. `adesh ai agent exec` runs the bounded tool loop, writes a checkpoint, and can resume or cancel that checkpoint. Mutation tools stay blocked in the loop. File writes require the approved CLI apply path.
 
@@ -127,10 +138,28 @@ Without `--yes`, ADI prints a plan and inspected symbols, then stops. With `--ye
 
 ## Context, index, and RAG
 
-- Conversation history is compacted to the configured character budget. Dropped turns are summarized.
+- Conversation history is compacted to the configured token budget, using the active model `context_window` when it is set. Dropped turns are summarized.
 - Relevant earlier sessions can be retrieved by keyword overlap.
 - `adesh ai index update` builds an incremental SQLite symbol index over `.adesh` and `.rs` files.
 - `adesh ai knowledge index` / `rag` keep the hybrid retrieval index. Retrieved text is wrapped as untrusted context.
+
+## MCP and A2A
+
+MCP provides tools, resources, and prompts. A2A provides agent discovery and task delegation. They are separate protocols.
+
+```bash
+adesh ai mcp list
+adesh ai mcp add local-fs --command some-mcp-server
+adesh ai mcp start
+adesh ai mcp start --http 127.0.0.1:8765
+adesh ai mcp tools
+adesh ai mcp inspect
+adesh ai a2a card
+adesh ai a2a serve --bind 127.0.0.1:8766
+adesh ai a2a discover http://127.0.0.1:8766
+```
+
+The MCP server implements dual-era negotiation: `server/discover` for 2026-07-28 and `initialize` for 2025-11-25. Tool, resource, and prompt methods stay unavailable until discovery succeeds or the client sends `notifications/initialized`. The A2A server publishes `/.well-known/agent-card.json` and accepts `SendMessage`, `GetTask`, and `CancelTask`, plus the 0.3 method names. When ADI is configured, an A2A task without a workspace `.adesh` path enters the research agent runtime.
 
 ## Security model
 
@@ -157,6 +186,8 @@ Without `--yes`, ADI prints a plan and inspected symbols, then stops. With `--ye
 Provider calls use configured timeouts, bounded retries for timeouts / rate limits / HTTP failures, and a per-runtime request rate limit. `adesh ai providers test` records health.
 
 ## Knowledge and memory
+
+`adesh new`, `adesh init`, `adl new`, and `adl init` copy the bundled `.agents/` tree into the new project. Existing files are left unchanged. Other AI tools can read those notes directly; the copy does not initialize ADI.
 
 `.agents/` contains verified language and compiler notes. Instruction precedence:
 
@@ -193,8 +224,16 @@ Compiler diagnostics from the real toolchain are the source of truth for validit
 - Custom third-party plugins are not loaded.
 - OS keyring storage is not used; credentials stay in environment variables or the credentials directory.
 - Custom agents are local JSON specs under `~/.adesh/agents/` and cannot override built-in agent ids.
-- CompilerHost currently inspects AST, HIR, and MIR. Machine IR is produced by native backends and is not exposed as an ADI inspect stage.
+- CompilerHost inspects AST, HIR, MIR, LIR, VIR SSA, CFG/dominators, native Machine IR, the O2 optimization pipeline, register allocation, and linking from the current compiler. Linking reports object and linker facts and does not execute the produced binary. Runtime execution is reported only when that stage actually runs.
 - Backend compatibility notes come from `.agents/runtime/backends.md` and a frontend diagnose pass. ADI does not automatically execute every backend.
 - First repository index of a large checkout is slower than incremental updates.
-- Streaming responses currently print text deltas; native streamed tool-call assembly is incomplete, so the agent loop uses non-streaming completions.
-- The agent loop does not apply file writes. Operators apply patches with `fix --apply --yes`.
+- OpenAI-compatible streaming assembles native `tool_calls` deltas. Other providers still rely on non-streaming tool calls or `TOOL` lines.
+- The agent loop does not apply file writes. Operators preview proposals with `adesh ai change` and apply them with `--yes`, or use `fix --apply --yes`.
+- MCP and A2A servers bind to localhost only. Mutating MCP tools stay disabled unless the server is started with `--yes`.
+- MCP Streamable HTTP accepts POST JSON-RPC and a GET `text/event-stream` session response. Independent client certification is still pending.
+- A2A tasks are persisted and cancellation is checked before a result is published. Configured servers run non-file tasks through the research agent. Streaming and push notifications stay unadvertised.
+- Memory retrieval can filter by project. `adesh ai memory backup` writes a SQLite backup and keeps the newest five copies. `adesh ai memory retain` deletes expired records.
+- MCP stdio clients time out after 30 seconds. Approved test and git tools also have process timeouts.
+- Tool arguments must be valid JSON objects that match the registered schema. Malformed arguments are rejected.
+- Filesystem writes use unique temporary files, hash checks, and path revalidation. Create and write use separate permissions.
+- Live provider, Windows, and macOS verification remain environment-dependent. Debug builds are the validation path; release certification stays pending.

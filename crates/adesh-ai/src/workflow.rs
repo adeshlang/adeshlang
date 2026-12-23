@@ -16,6 +16,14 @@ pub struct EngineeringReport {
     pub tests: String,
     pub review: String,
     pub status: String,
+    #[serde(default)]
+    pub stages: Vec<String>,
+    #[serde(default)]
+    pub skipped: Vec<String>,
+    #[serde(default)]
+    pub security: String,
+    #[serde(default)]
+    pub performance: String,
 }
 
 pub async fn run_engineering_workflow(
@@ -34,11 +42,34 @@ pub async fn run_engineering_workflow(
             tests: "not run; approval required".into(),
             review: "review the plan, then re-run with --yes".into(),
             status: "approval-required".into(),
+            stages: vec![
+                "REQUIREMENT ANALYSIS".into(),
+                "ARCHITECTURE PLANNING".into(),
+            ],
+            skipped: vec![
+                "IMPLEMENT skipped: approval required".into(),
+                "COMPILATION skipped: approval required".into(),
+                "TEST EXECUTION skipped: approval required".into(),
+                "SECURITY REVIEW skipped: approval required".into(),
+                "CODE REVIEW skipped: approval required".into(),
+            ],
+            security: "not run; approval required".into(),
+            performance: "not run; approval required".into(),
         });
     }
+    let mut stages = vec![
+        "REQUIREMENT ANALYSIS".into(),
+        "ARCHITECTURE PLANNING".into(),
+        "TASK DECOMPOSITION".into(),
+        "REPOSITORY RESEARCH".into(),
+    ];
+    let mut skipped = Vec::new();
     let checkpoint = if runtime.config.is_configured() {
+        stages.push("AGENT ASSIGNMENT".into());
+        stages.push("IMPLEMENTATION".into());
         agent_loop::run_agent(runtime, "coding", task, assume_yes, None).await?
     } else {
+        skipped.push("IMPLEMENTATION skipped: ADI is not configured".into());
         Checkpoint {
             id: "offline".into(),
             status: "completed".into(),
@@ -49,12 +80,71 @@ pub async fn run_engineering_workflow(
             changed_files: Vec::new(),
             report: "ADI is not configured; the workflow stopped after planning and inspection."
                 .into(),
+            state: "COMPLETED".into(),
+            tool_calls: 0,
+            parent_id: None,
+            version: 2,
+            session_id: "offline".into(),
+            pending_approvals: Vec::new(),
+            executed_calls: Vec::new(),
+            checksum: String::new(),
         }
     };
+    stages.push("FILE CHANGE VALIDATION".into());
+    if checkpoint.changed_files.is_empty() {
+        skipped.push(
+            "no files were modified; write operations stay on the approved change/apply path"
+                .into(),
+        );
+    }
+    stages.push("COMPILATION".into());
     let compile = compile_changed(runtime, &checkpoint.changed_files)?;
-    let tests = "No automatic test runner is invoked unless the operator names a test command. Compiler diagnostics are the default gate.".into();
-    let review = checkpoint.report.clone();
-    let status = if compile.contains("compiler accepted") || checkpoint.changed_files.is_empty() {
+    stages.push("TEST EXECUTION".into());
+    let tests = match approved_test_command(task) {
+        Some(command) => crate::tools::execute_tool(
+            &crate::tools::ToolContext {
+                paths: &runtime.paths,
+                project_root: &runtime.project_root,
+                compiler: runtime.compiler.clone(),
+                assume_yes: true,
+                allowed_tools: &["run_tests".into()],
+            },
+            &crate::types::ToolCall {
+                id: "tests".into(),
+                name: "run_tests".into(),
+                arguments: serde_json::json!({"command": command}).to_string(),
+            },
+        )
+        .map(|result| result.output)
+        .unwrap_or_else(|err| format!("test command failed: {err}")),
+        None => {
+            skipped.push(
+                "TEST EXECUTION skipped: the operator did not name an approved test command".into(),
+            );
+            "No automatic test runner is invoked unless the operator names a test command. Compiler diagnostics are the default gate.".into()
+        }
+    };
+    stages.push("SECURITY REVIEW".into());
+    let security = security_review(runtime);
+    stages.push("CODE REVIEW".into());
+    let review = if runtime.config.is_configured() {
+        match agent_loop::run_agent(runtime, "reviewer", task, assume_yes, None).await {
+            Ok(reviewed) => reviewed.report,
+            Err(err) => {
+                skipped.push(format!("CODE REVIEW skipped: {err}"));
+                checkpoint.report.clone()
+            }
+        }
+    } else {
+        skipped.push("CODE REVIEW skipped: ADI is not configured".into());
+        checkpoint.report.clone()
+    };
+    stages.push("PERFORMANCE REVIEW".into());
+    let performance = crate::intel::backend_notes(&runtime.project_root);
+    stages.push("FINAL REPORT".into());
+    let status = if !skipped.is_empty() && compile.contains("compiler rejected") {
+        "needs-review"
+    } else if compile.contains("compiler accepted") || checkpoint.changed_files.is_empty() {
         "completed"
     } else {
         "needs-review"
@@ -67,7 +157,54 @@ pub async fn run_engineering_workflow(
         tests,
         review,
         status: status.into(),
+        stages,
+        skipped,
+        security,
+        performance,
     })
+}
+
+fn security_review(runtime: &AdiRuntime) -> String {
+    let mut findings = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&runtime.project_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("adesh") {
+                continue;
+            }
+            if let Ok(source) = std::fs::read_to_string(&path) {
+                let display = path.display().to_string();
+                findings.extend(crate::security::scan_source(&display, &source));
+                let report = runtime.compiler.diagnose_source(Some(&display), &source);
+                if !report.ok {
+                    findings.push(crate::security::SecurityFinding {
+                        severity: "error".into(),
+                        kind: "compiler".into(),
+                        message: format!("{display}: {}", report.summary),
+                        verified: true,
+                    });
+                }
+            }
+        }
+    }
+    if findings.is_empty() {
+        "security scan reported no findings in top-level .adesh files".into()
+    } else {
+        findings
+            .into_iter()
+            .map(|f| format!("[{}] {} {}", f.severity, f.kind, f.message))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn approved_test_command(task: &str) -> Option<String> {
+    for token in ["adesh test", "adesh check", "cargo test", "cargo check"] {
+        if task.contains(token) {
+            return Some(token.to_string());
+        }
+    }
+    None
 }
 
 fn plan_task(runtime: &AdiRuntime, task: &str) -> Result<Vec<String>> {

@@ -66,6 +66,21 @@ impl AdiRuntime {
         })
     }
 
+    pub fn context_budget(&self) -> ContextBudget {
+        let window = self
+            .config
+            .current_model
+            .as_ref()
+            .and_then(|name| self.config.models.get(name))
+            .and_then(|model| model.context_window);
+        let configured = self.config.budgets.context_tokens.max(256);
+        let tokens = match window {
+            Some(window) => configured.min(window as usize).max(256),
+            None => configured,
+        };
+        ContextBudget::from_tokens(tokens)
+    }
+
     pub fn reload(&mut self) -> Result<()> {
         self.config = AiConfig::load(&self.paths, Some(&self.project_root))?;
         self.registry = if self.config.providers.is_empty() {
@@ -167,7 +182,7 @@ impl AdiRuntime {
         {
             retrieval.push(prior);
         }
-        let budget = ContextBudget::from_chars(self.config.budgets.context_chars);
+        let budget = self.context_budget();
         let packet = context::assemble(&system_parts, &retrieval, history, &cleaned, &budget);
 
         let delay = self

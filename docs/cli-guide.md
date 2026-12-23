@@ -649,6 +649,7 @@ my-project/
 ├── adesh.adl        # Project manifest (name, version, dependencies)
 ├── README.md        # Quick-start notes (adl run / adl build / adl add)
 ├── .gitignore       # Ignores target/, .adl/, adl_modules/ and build artifacts
+├── .agents/         # Bundled knowledge notes copied from the Adesh toolchain
 └── .adl/            # ADL working directories (packages, cache, registry, git,
                      #   downloads, artifacts, bin)
 ```
@@ -731,7 +732,7 @@ had no section in this guide:
 
 | Command / flag | What it does |
 |---|---|
-| `adesh new [dir]` | Project scaffold using the same template as `init` (directory defaults to `my_app`) |
+| `adesh new [dir]` | Project scaffold using the same template as `init` (directory defaults to `my_app`). Copies the bundled `.agents/` notes into the new project. |
 | `adesh check <file>` | Type and ownership check without running; also validates `.adl` manifests and `*.lock.adl` lock files |
 | `adesh lint <file>` | Semantic-index, type and ownership diagnostics, no execution |
 | `adesh clean` | Deletes `.o`/`.obj`/`.a`/`.lib`/`.so`/`.dll`/`.dylib` artifacts in the current directory |
@@ -2763,6 +2764,14 @@ adesh ai index update
 adesh ai index search pyramid
 adesh ai intel ownership broken.adesh
 adesh ai intel ir main.adesh hir
+adesh ai intel ir main.adesh lir
+adesh ai intel ir main.adesh ssa
+adesh ai intel ir main.adesh regalloc
+adesh ai intel trace main.adesh
+adesh ai mcp inspect
+adesh ai a2a card
+adesh ai dashboard
+adesh ai orchestrate "inspect ownership diagnostics"
 adesh ai context "explain this diagnostic"
 adesh ai bench
 adesh ai memory show
@@ -2781,7 +2790,7 @@ adesh ai audit
 adesh ai stats
 ```
 
-Built-in agents: architect, syntax, compiler, debugger, memory-safety, async, performance, testing, security, documentation, project, research, coding. Aliases include `debugging` and `architecture`.
+Built-in agents: architect, syntax, compiler, debugger, memory-safety, async, performance, testing, security, documentation, project, research, coding, reviewer, manager. Aliases include `debugging` and `architecture`.
 
 Custom agents are JSON `AgentSpec` files stored under `~/.adesh/agents/`. They cannot replace a built-in id, and every tool name must be on the ADI allowlist. Chat sessions persist to disk and resume with `--session`. Context assembly keeps recent turns and summarizes older ones. `workflow resume` re-runs the last recorded workflow. The `engineer` workflow prints a plan first and requires `--yes` before the agent loop runs. Agent file writes stay blocked; apply patches with `fix --apply --yes`.
 

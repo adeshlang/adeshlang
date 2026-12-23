@@ -192,7 +192,8 @@ fn tool_parser_and_mutation_block() {
     let calls = tools::parse_tool_calls(
         r#"TOOL {"name":"read_file","args":{"path":"main.adesh"}}"#,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(calls[0].name, "read_file");
     let native = vec![ToolCall {
         id: "1".into(),
@@ -200,9 +201,10 @@ fn tool_parser_and_mutation_block() {
         arguments: r#"{"path":"main.adesh"}"#.into(),
     }];
     assert_eq!(
-        tools::parse_tool_calls("ignored", &native)[0].name,
+        tools::parse_tool_calls("ignored", &native).unwrap()[0].name,
         "diagnose"
     );
+    assert!(tools::parse_tool_calls("TOOL {not-json", &[]).is_err());
 
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
@@ -362,6 +364,14 @@ fn cancelled_checkpoint_roundtrip() {
         messages: Vec::new(),
         changed_files: Vec::new(),
         report: String::new(),
+        state: "EXECUTING".into(),
+        tool_calls: 0,
+        parent_id: None,
+        version: 2,
+        session_id: "abc123".into(),
+        pending_approvals: Vec::new(),
+        executed_calls: Vec::new(),
+        checksum: String::new(),
     };
     agent_loop::save_checkpoint(&paths, &checkpoint).unwrap();
     let cancelled = agent_loop::cancel_checkpoint(&paths, "abc123").unwrap();

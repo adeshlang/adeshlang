@@ -69,29 +69,42 @@ pub fn unified_diff(path: &str, original: &str, updated: &str) -> String {
 pub fn apply_patch_set(sandbox: &FsSandbox, patch: &PatchSet) -> Result<Vec<PathBuf>> {
     let mut written = Vec::new();
     for file in &patch.files {
-        let current = if sandbox.resolve(&file.path)?.exists() {
-            sandbox.read_file(&file.path).unwrap_or_default()
+        let exists = sandbox.resolve(&file.path)?.exists();
+        let current = if exists {
+            sandbox.read_file(&file.path)?
         } else {
             String::new()
         };
-        if current != file.original && sandbox.resolve(&file.path)?.exists() {
+        if current != file.original {
             return Err(AiError::msg(format!(
                 "conflict: `{}` changed since the patch was generated",
                 file.path
             )));
         }
-        sandbox.write_file(&file.path, &file.updated)?;
+        if exists {
+            sandbox.write_file_if_hash(
+                &file.path,
+                &file.updated,
+                &crate::changes::hash_text(&file.original),
+            )?;
+        } else {
+            sandbox.create_file(&file.path, &file.updated)?;
+        }
         written.push(PathBuf::from(&file.path));
     }
     Ok(written)
 }
 
 pub fn rollback(sandbox: &FsSandbox, patch: &PatchSet) -> Result<()> {
-    for file in &patch.files {
+    for file in patch.files.iter().rev() {
         if file.original.is_empty() && !file.updated.is_empty() {
-            let _ = sandbox.delete_file(&file.path);
-        } else {
+            if sandbox.resolve(&file.path)?.exists() {
+                sandbox.delete_file(&file.path)?;
+            }
+        } else if sandbox.resolve(&file.path)?.exists() {
             sandbox.write_file(&file.path, &file.original)?;
+        } else {
+            sandbox.create_file(&file.path, &file.original)?;
         }
     }
     Ok(())

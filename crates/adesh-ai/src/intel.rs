@@ -14,6 +14,7 @@ pub fn explain_file(compiler: &Arc<dyn CompilerHost>, path: &Path) -> Result<Str
 
 pub fn explain_report(report: &crate::types::CompilerReport, source: &str) -> String {
     let mut out = String::new();
+    out.push_str("compiler fact:\n");
     out.push_str(&format!("compiler result: {}\n", report.summary));
     if report.ok {
         out.push_str("The compiler accepted this source. ADI does not add extra language rules.\n");
@@ -31,7 +32,7 @@ pub fn explain_report(report: &crate::types::CompilerReport, source: &str) -> St
             }
         }
         out.push_str(&format!(
-            "  grounded note: {}\n",
+            "  explanation (not a compiler diagnostic): {}\n",
             phase_note(&diag.phase, &diag.message)
         ));
         for help in &diag.helps {
@@ -81,15 +82,26 @@ pub fn inspect_ir(compiler: &Arc<dyn CompilerHost>, path: &Path, stage: &str) ->
         "ast" => compiler.inspect_ast(Some(&path.display().to_string()), &source),
         "hir" => compiler.inspect_hir(Some(&path.display().to_string()), &source),
         "mir" => compiler.inspect_mir(Some(&path.display().to_string()), &source),
+        "lir" => compiler.inspect_lir(Some(&path.display().to_string()), &source),
+        "vir" => compiler.inspect_vir(Some(&path.display().to_string()), &source),
+        "ssa" => compiler.inspect_ssa(Some(&path.display().to_string()), &source),
+        "machine" | "mir-machine" => {
+            compiler.inspect_machine(Some(&path.display().to_string()), &source)
+        }
+        "cfg" => compiler.inspect_cfg(Some(&path.display().to_string()), &source),
+        "optimize" => compiler.inspect_optimize(Some(&path.display().to_string()), &source),
+        "regalloc" => compiler.inspect_regalloc(Some(&path.display().to_string()), &source),
+        "link" => compiler.inspect_link(Some(&path.display().to_string()), &source),
+        "trace" => compiler.trace_pipeline(Some(&path.display().to_string()), &source),
         other => {
             return Err(AiError::msg(format!(
-                "unknown IR stage `{other}`; use ast, hir, or mir"
+                "unknown IR stage `{other}`; use ast, hir, mir, lir, vir, ssa, machine, cfg, optimize, regalloc, link, or trace"
             )));
         }
     }
     .map_err(AiError::msg)?;
     Ok(format!(
-        "IR stage `{stage}` from the current compiler:\n{}",
+        "compiler fact: IR stage `{stage}` from the current compiler:\n{}",
         clip(&rendered, 8_000)
     ))
 }
@@ -157,6 +169,6 @@ fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         text.to_string()
     } else {
-        format!("{}…", &text[..max])
+        format!("{}…", crate::agent_runtime::clip_utf8(text, max))
     }
 }

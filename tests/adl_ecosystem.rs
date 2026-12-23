@@ -55,6 +55,15 @@ fn scaffold_creates_project_local_layout() {
     assert!(layout.packages_dir().exists());
     assert!(layout.cache_dir().exists());
     assert!(layout.artifacts_dir().exists());
+    if adeshlang::ecosystem::project::bundled_agents_dir().is_some() {
+        assert!(root.join(".agents").join("AGENTS.md").is_file());
+        assert!(
+            root.join(".agents")
+                .join("language")
+                .join("syntax.md")
+                .is_file()
+        );
+    }
 
     fs::remove_dir_all(&root).unwrap();
 }
