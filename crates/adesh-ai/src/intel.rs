@@ -81,9 +81,16 @@ pub fn inspect_ir(compiler: &Arc<dyn CompilerHost>, path: &Path, stage: &str) ->
         "ast" => compiler.inspect_ast(Some(&path.display().to_string()), &source),
         "hir" => compiler.inspect_hir(Some(&path.display().to_string()), &source),
         "mir" => compiler.inspect_mir(Some(&path.display().to_string()), &source),
+        "lir" => compiler.inspect_lir(Some(&path.display().to_string()), &source),
+        "vir" => compiler.inspect_vir(Some(&path.display().to_string()), &source),
+        "machine" | "mir-machine" => {
+            compiler.inspect_machine(Some(&path.display().to_string()), &source)
+        }
+        "cfg" => compiler.inspect_cfg(Some(&path.display().to_string()), &source),
+        "trace" => compiler.trace_pipeline(Some(&path.display().to_string()), &source),
         other => {
             return Err(AiError::msg(format!(
-                "unknown IR stage `{other}`; use ast, hir, or mir"
+                "unknown IR stage `{other}`; use ast, hir, mir, lir, vir, machine, cfg, or trace"
             )));
         }
     }

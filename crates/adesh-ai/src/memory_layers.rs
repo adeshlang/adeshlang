@@ -1,0 +1,203 @@
+//! Layered memory on top of the existing SQLite store.
+
+use crate::embeddings::embed_local;
+use crate::error::Result;
+use crate::redact::contains_secret;
+use crate::store::{MemoryRecord, MemoryStore};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryLayer {
+    Conversation,
+    Working,
+    Episodic,
+    Semantic,
+    Procedural,
+    Code,
+    Agent,
+}
+
+impl MemoryLayer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Conversation => "conversation",
+            Self::Working => "working",
+            Self::Episodic => "episodic",
+            Self::Semantic => "semantic",
+            Self::Procedural => "procedural",
+            Self::Code => "code",
+            Self::Agent => "agent",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "conversation" => Some(Self::Conversation),
+            "working" => Some(Self::Working),
+            "episodic" => Some(Self::Episodic),
+            "semantic" => Some(Self::Semantic),
+            "procedural" => Some(Self::Procedural),
+            "code" => Some(Self::Code),
+            "agent" => Some(Self::Agent),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RankedMemory {
+    pub record: MemoryRecord,
+    pub score: f32,
+    pub layer: String,
+}
+
+pub fn save_layer(
+    store: &MemoryStore,
+    layer: MemoryLayer,
+    agent_id: Option<&str>,
+    content: &str,
+    provenance: &str,
+) -> Result<MemoryRecord> {
+    if contains_secret(content) {
+        return Err(crate::error::AiError::Guardrail(
+            "refusing to persist content that looks like a secret".into(),
+        ));
+    }
+    let scope = match (layer, agent_id) {
+        (MemoryLayer::Agent, Some(id)) => format!("agent:{id}"),
+        (layer, _) => format!("layer:{}", layer.as_str()),
+    };
+    store.insert(&scope, layer.as_str(), content, provenance)
+}
+
+pub fn retrieve(
+    store: &MemoryStore,
+    query: &str,
+    layer: Option<MemoryLayer>,
+    agent_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<RankedMemory>> {
+    let records = store.list(None)?;
+    let query_vec = embed_local(query);
+    let query_terms: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .filter(|t| t.len() > 2)
+        .collect();
+    let mut ranked = Vec::new();
+    for record in records {
+        if let Some(layer) = layer
+            && record.kind != layer.as_str()
+            && record.scope != format!("layer:{}", layer.as_str())
+        {
+            continue;
+        }
+        if let Some(agent_id) = agent_id {
+            if record.scope.starts_with("agent:") && record.scope != format!("agent:{agent_id}") {
+                continue;
+            }
+        } else if record.scope.starts_with("agent:") {
+            continue;
+        }
+        let keyword = keyword_score(&record.content, &query_terms);
+        let semantic = cosine(&query_vec, &embed_local(&record.content));
+        let recency = recency_score(&record.created_at);
+        let score = keyword * 0.45 + semantic * 0.40 + recency * 0.15;
+        if score > 0.02 {
+            ranked.push(RankedMemory {
+                layer: record.kind.clone(),
+                record,
+                score,
+            });
+        }
+    }
+    ranked.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    ranked.truncate(limit.max(1));
+    Ok(ranked)
+}
+
+pub fn consolidate(store: &MemoryStore, layer: MemoryLayer) -> Result<usize> {
+    let records = store.list(None)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut removed = 0;
+    for record in records {
+        if record.kind != layer.as_str() {
+            continue;
+        }
+        let key = record.content.trim().to_ascii_lowercase();
+        if !seen.insert(key) {
+            store.delete(&record.id)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+pub fn export_records(store: &MemoryStore) -> Result<Vec<MemoryRecord>> {
+    store.list(None)
+}
+
+pub fn contradictions(records: &[MemoryRecord]) -> Vec<(String, String)> {
+    let mut hits = Vec::new();
+    for (i, left) in records.iter().enumerate() {
+        for right in records.iter().skip(i + 1) {
+            if looks_contradictory(&left.content, &right.content) {
+                hits.push((left.id.clone(), right.id.clone()));
+            }
+        }
+    }
+    hits
+}
+
+fn looks_contradictory(a: &str, b: &str) -> bool {
+    let a = a.to_ascii_lowercase();
+    let b = b.to_ascii_lowercase();
+    (a.contains("must not") && b.contains("must ") && overlap(&a, &b))
+        || (a.contains("never") && b.contains("always") && overlap(&a, &b))
+}
+
+fn overlap(a: &str, b: &str) -> bool {
+    a.split_whitespace()
+        .filter(|t| t.len() > 4)
+        .any(|term| b.contains(term))
+}
+
+fn keyword_score(content: &str, terms: &[String]) -> f32 {
+    if terms.is_empty() {
+        return 0.0;
+    }
+    let lower = content.to_ascii_lowercase();
+    let hits = terms.iter().filter(|t| lower.contains(t.as_str())).count();
+    hits as f32 / terms.len() as f32
+}
+
+fn recency_score(created_at: &str) -> f32 {
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(created_at) else {
+        return 0.2;
+    };
+    let age_hours = (chrono::Utc::now() - parsed.with_timezone(&chrono::Utc))
+        .num_hours()
+        .max(0) as f32;
+    (1.0 / (1.0 + age_hours / 24.0)).clamp(0.05, 1.0)
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let mut dot = 0.0;
+    let mut na = 0.0;
+    let mut nb = 0.0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        (dot / (na.sqrt() * nb.sqrt())).clamp(0.0, 1.0)
+    }
+}

@@ -2763,6 +2763,12 @@ adesh ai index update
 adesh ai index search pyramid
 adesh ai intel ownership broken.adesh
 adesh ai intel ir main.adesh hir
+adesh ai intel ir main.adesh lir
+adesh ai intel trace main.adesh
+adesh ai mcp inspect
+adesh ai a2a card
+adesh ai dashboard
+adesh ai orchestrate "inspect ownership diagnostics"
 adesh ai context "explain this diagnostic"
 adesh ai bench
 adesh ai memory show
@@ -2781,7 +2787,7 @@ adesh ai audit
 adesh ai stats
 ```
 
-Built-in agents: architect, syntax, compiler, debugger, memory-safety, async, performance, testing, security, documentation, project, research, coding. Aliases include `debugging` and `architecture`.
+Built-in agents: architect, syntax, compiler, debugger, memory-safety, async, performance, testing, security, documentation, project, research, coding, reviewer, manager. Aliases include `debugging` and `architecture`.
 
 Custom agents are JSON `AgentSpec` files stored under `~/.adesh/agents/`. They cannot replace a built-in id, and every tool name must be on the ADI allowlist. Chat sessions persist to disk and resume with `--session`. Context assembly keeps recent turns and summarizes older ones. `workflow resume` re-runs the last recorded workflow. The `engineer` workflow prints a plan first and requires `--yes` before the agent loop runs. Agent file writes stay blocked; apply patches with `fix --apply --yes`.
 

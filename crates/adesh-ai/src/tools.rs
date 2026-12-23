@@ -94,6 +94,7 @@ pub fn execute_tool(ctx: &ToolContext<'_>, call: &ToolCall) -> Result<ToolResult
     }
     let args: Value =
         serde_json::from_str(&call.arguments).unwrap_or(Value::Object(Default::default()));
+    crate::registry::ToolRegistry::builtin().validate_call(&call.name, &args, ctx.allowed_tools)?;
     let perms = PermissionProfile::load(&crate::paths::AdiPaths::project_permissions(
         ctx.project_root,
     ))?;
@@ -129,6 +130,119 @@ pub fn execute_tool(ctx: &ToolContext<'_>, call: &ToolCall) -> Result<ToolResult
         "inspect_ast" => inspect(ctx, &sandbox, &args, InspectKind::Ast)?,
         "inspect_hir" => inspect(ctx, &sandbox, &args, InspectKind::Hir)?,
         "inspect_mir" => inspect(ctx, &sandbox, &args, InspectKind::Mir)?,
+        "inspect_lir" => inspect(ctx, &sandbox, &args, InspectKind::Lir)?,
+        "inspect_vir" => inspect(ctx, &sandbox, &args, InspectKind::Vir)?,
+        "inspect_machine" => inspect(ctx, &sandbox, &args, InspectKind::Machine)?,
+        "inspect_cfg" => inspect(ctx, &sandbox, &args, InspectKind::Cfg)?,
+        "trace_pipeline" => {
+            let path = required_str(&args, "path")?;
+            let source = sandbox.read_file(path)?;
+            ctx.compiler
+                .trace_pipeline(Some(path), &source)
+                .map_err(AiError::msg)?
+        }
+        "analyze_ownership" => {
+            let path = required_str(&args, "path")?;
+            let source = sandbox.read_file(path)?;
+            ctx.compiler
+                .analyze_ownership(Some(path), &source)
+                .map_err(AiError::msg)?
+        }
+        "analyze_async" => {
+            let path = required_str(&args, "path")?;
+            let source = sandbox.read_file(path)?;
+            ctx.compiler
+                .analyze_async(Some(path), &source)
+                .map_err(AiError::msg)?
+        }
+        "compare_files" => {
+            let left = sandbox.read_file(required_str(&args, "left")?)?;
+            let right = sandbox.read_file(required_str(&args, "right")?)?;
+            crate::patches::unified_diff("compare", &left, &right)
+        }
+        "diff_file" => {
+            let path = required_str(&args, "path")?;
+            let original = if sandbox.resolve(path)?.exists() {
+                sandbox.read_file(path)?
+            } else {
+                String::new()
+            };
+            let contents = required_str(&args, "contents")?;
+            crate::patches::unified_diff(path, &original, contents)
+        }
+        "propose_change" => {
+            let change = crate::changes::propose(
+                ctx.paths,
+                &sandbox,
+                "agent",
+                "tool",
+                required_str(&args, "path")?,
+                required_str(&args, "contents")?,
+                optional_str(&args, "reason").unwrap_or("agent proposal"),
+            )?;
+            change.preview()
+        }
+        "create_directory" => {
+            return Err(AiError::ApprovalRequired(
+                "directory creation requires an approved CLI apply path".into(),
+            ));
+        }
+        "git_status" => git_in_workspace(ctx.project_root, &["status", "--porcelain"])?,
+        "git_diff" => git_in_workspace(ctx.project_root, &["diff", "--stat"])?,
+        "run_tests" => {
+            if !ctx.assume_yes {
+                return Err(AiError::ApprovalRequired(
+                    "running tests requires --yes".into(),
+                ));
+            }
+            run_approved_tests(ctx.project_root, required_str(&args, "command")?)?
+        }
+        "memory_save" => {
+            let store = crate::store::MemoryStore::open(ctx.paths)?;
+            let layer = crate::memory_layers::MemoryLayer::parse(
+                optional_str(&args, "layer").unwrap_or("working"),
+            )
+            .unwrap_or(crate::memory_layers::MemoryLayer::Working);
+            let record = crate::memory_layers::save_layer(
+                &store,
+                layer,
+                None,
+                required_str(&args, "content")?,
+                "tool",
+            )?;
+            record.id
+        }
+        "memory_search" => {
+            let store = crate::store::MemoryStore::open(ctx.paths)?;
+            let hits = crate::memory_layers::retrieve(
+                &store,
+                required_str(&args, "query")?,
+                None,
+                None,
+                8,
+            )?;
+            hits.into_iter()
+                .map(|hit| format!("{:.3} {} {}", hit.score, hit.layer, hit.record.content))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        "memory_delete" => {
+            let store = crate::store::MemoryStore::open(ctx.paths)?;
+            store.delete(required_str(&args, "id")?)?;
+            "deleted".into()
+        }
+        "mcp_list" => {
+            let config = crate::mcp::load_mcp_config(ctx.paths, ctx.project_root)?;
+            let server = required_str(&args, "server")?;
+            match config.servers.get(server) {
+                Some(entry) => serde_json::to_string_pretty(entry)?,
+                None => {
+                    return Err(AiError::msg(format!(
+                        "MCP server `{server}` is not registered"
+                    )));
+                }
+            }
+        }
         "search_symbols" => {
             let index = CodeIndex::open(ctx.paths)?;
             let hits = index.search(required_str(&args, "query")?, 20)?;
@@ -198,6 +312,10 @@ enum InspectKind {
     Ast,
     Hir,
     Mir,
+    Lir,
+    Vir,
+    Machine,
+    Cfg,
 }
 
 fn inspect(
@@ -212,6 +330,10 @@ fn inspect(
         InspectKind::Ast => ctx.compiler.inspect_ast(Some(path), &source),
         InspectKind::Hir => ctx.compiler.inspect_hir(Some(path), &source),
         InspectKind::Mir => ctx.compiler.inspect_mir(Some(path), &source),
+        InspectKind::Lir => ctx.compiler.inspect_lir(Some(path), &source),
+        InspectKind::Vir => ctx.compiler.inspect_vir(Some(path), &source),
+        InspectKind::Machine => ctx.compiler.inspect_machine(Some(path), &source),
+        InspectKind::Cfg => ctx.compiler.inspect_cfg(Some(path), &source),
     }
     .map_err(AiError::msg)?;
     Ok(clip_output(&rendered))
@@ -247,15 +369,75 @@ fn clip_output(text: &str) -> String {
 }
 
 pub fn tool_specs(allowed: &[String]) -> Vec<crate::types::ToolSpec> {
+    let registry = crate::registry::ToolRegistry::builtin();
     allowed
         .iter()
-        .map(|name| crate::types::ToolSpec {
-            name: name.clone(),
-            description: format!("ADI tool `{name}`"),
-            parameters: serde_json::json!({
-                "type": "object",
-                "additionalProperties": true
-            }),
+        .map(|name| {
+            if let Some(tool) = registry.get(name) {
+                crate::types::ToolSpec {
+                    name: tool.name.clone(),
+                    description: tool.description.clone(),
+                    parameters: tool.parameters.clone(),
+                }
+            } else {
+                crate::types::ToolSpec {
+                    name: name.clone(),
+                    description: format!("ADI tool `{name}`"),
+                    parameters: serde_json::json!({
+                        "type": "object",
+                        "additionalProperties": true
+                    }),
+                }
+            }
         })
         .collect()
+}
+
+fn git_in_workspace(root: &Path, args: &[&str]) -> Result<String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.status.success() {
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    Ok(text)
+}
+
+fn run_approved_tests(root: &Path, command: &str) -> Result<String> {
+    if command.contains('|')
+        || command.contains(';')
+        || command.contains('&')
+        || command.contains('>')
+        || command.contains('<')
+        || command.contains('`')
+        || command.contains('\n')
+    {
+        return Err(AiError::Guardrail(
+            "test commands may not use shell metacharacters".into(),
+        ));
+    }
+    let mut parts = command.split_whitespace();
+    let program = parts.next().unwrap_or("");
+    let args: Vec<&str> = parts.collect();
+    let allowed = matches!(program, "adesh" | "cargo")
+        && args
+            .first()
+            .is_some_and(|arg| *arg == "test" || *arg == "check");
+    if !allowed {
+        return Err(AiError::Permission(
+            "only `adesh test|check` and `cargo test|check` are approved".into(),
+        ));
+    }
+    let output = std::process::Command::new(program)
+        .args(&args)
+        .current_dir(root)
+        .output()?;
+    Ok(format!(
+        "status={}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ))
 }

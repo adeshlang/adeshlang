@@ -362,6 +362,9 @@ fn cancelled_checkpoint_roundtrip() {
         messages: Vec::new(),
         changed_files: Vec::new(),
         report: String::new(),
+        state: "EXECUTING".into(),
+        tool_calls: 0,
+        parent_id: None,
     };
     agent_loop::save_checkpoint(&paths, &checkpoint).unwrap();
     let cancelled = agent_loop::cancel_checkpoint(&paths, "abc123").unwrap();

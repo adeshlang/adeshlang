@@ -264,12 +264,12 @@ fn bundled_agents_are_discovered_for_installed_toolchains() {
 #[test]
 fn custom_agents_are_stored_and_cannot_override_builtins() {
     let dir = tempfile::tempdir().unwrap();
-    let spec_path = dir.path().join("reviewer.json");
+    let spec_path = dir.path().join("local-reviewer.json");
     std::fs::write(
         &spec_path,
         r#"{
-            "id": "reviewer",
-            "name": "Reviewer",
+            "id": "local-reviewer",
+            "name": "Local Reviewer",
             "responsibility": "Review Adesh source",
             "tools": ["read_file", "diagnose"],
             "instructions": "Prefer compiler diagnostics."
@@ -278,10 +278,12 @@ fn custom_agents_are_stored_and_cannot_override_builtins() {
     .unwrap();
     let spec = load_custom_agent_file(&spec_path).unwrap();
     let stored = save_custom_agent(dir.path(), &spec).unwrap();
-    assert!(stored.ends_with("reviewer.json"));
+    assert!(stored.ends_with("local-reviewer.json"));
     assert_eq!(
-        find_agent_with_custom(dir.path(), "reviewer").unwrap().name,
-        "Reviewer"
+        find_agent_with_custom(dir.path(), "local-reviewer")
+            .unwrap()
+            .name,
+        "Local Reviewer"
     );
 
     let builtin = AgentSpec {

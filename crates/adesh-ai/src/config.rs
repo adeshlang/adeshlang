@@ -157,6 +157,16 @@ pub struct BudgetConfig {
     pub max_cost_usd: Option<f64>,
     #[serde(default = "default_rpm")]
     pub requests_per_minute: u32,
+    #[serde(default = "default_delegates")]
+    pub max_delegated_agents: u32,
+    #[serde(default = "default_depth")]
+    pub max_delegation_depth: u32,
+    #[serde(default = "default_tool_calls")]
+    pub max_tool_calls: u32,
+    #[serde(default = "default_tool_output")]
+    pub max_tool_output: usize,
+    #[serde(default = "default_context_tokens")]
+    pub context_tokens: usize,
 }
 
 fn default_rpm() -> u32 {
@@ -171,6 +181,26 @@ fn default_context() -> usize {
     24_000
 }
 
+fn default_delegates() -> u32 {
+    8
+}
+
+fn default_depth() -> u32 {
+    3
+}
+
+fn default_tool_calls() -> u32 {
+    32
+}
+
+fn default_tool_output() -> usize {
+    32_000
+}
+
+fn default_context_tokens() -> usize {
+    8_000
+}
+
 impl Default for BudgetConfig {
     fn default() -> Self {
         Self {
@@ -179,6 +209,11 @@ impl Default for BudgetConfig {
             context_chars: default_context(),
             max_cost_usd: None,
             requests_per_minute: default_rpm(),
+            max_delegated_agents: default_delegates(),
+            max_delegation_depth: default_depth(),
+            max_tool_calls: default_tool_calls(),
+            max_tool_output: default_tool_output(),
+            context_tokens: default_context_tokens(),
         }
     }
 }

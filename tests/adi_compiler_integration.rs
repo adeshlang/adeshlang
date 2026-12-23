@@ -28,6 +28,21 @@ fn diagnose_reports_invalid_syntax() {
 }
 
 #[test]
+fn inspect_lir_vir_and_cfg_use_real_compiler() {
+    let host = AdeshCompilerHost;
+    let src = "fn add(a: i64, b: i64): i64 {\n    return a + b;\n}\n";
+    let lir = host.inspect_lir(Some("add.adesh"), src).expect("lir");
+    assert!(lir.contains("add") || lir.contains("Lir"));
+    let vir = host.inspect_vir(Some("add.adesh"), src).expect("vir");
+    assert!(!vir.is_empty());
+    let cfg = host.inspect_cfg(Some("add.adesh"), src).expect("cfg");
+    assert!(cfg.contains("bb") || cfg.contains("function"));
+    let trace = host.trace_pipeline(Some("add.adesh"), src).expect("trace");
+    assert!(trace.contains("ast:"));
+    assert!(trace.contains("mir:"));
+}
+
+#[test]
 fn inspect_ast_uses_real_parser() {
     let host = AdeshCompilerHost;
     let ast = host

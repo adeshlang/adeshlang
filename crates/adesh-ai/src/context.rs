@@ -30,7 +30,17 @@ impl ContextBudget {
     }
 
     pub fn estimate_tokens(text: &str) -> usize {
-        text.chars().count().div_ceil(CHARS_PER_TOKEN)
+        let words = text.split_whitespace().count();
+        let chars = text.chars().count().div_ceil(CHARS_PER_TOKEN);
+        words.max(chars)
+    }
+
+    pub fn from_model_window(window: Option<u32>, fallback_chars: usize) -> Self {
+        if let Some(tokens) = window {
+            Self::from_chars((tokens as usize).saturating_mul(CHARS_PER_TOKEN).max(2_000))
+        } else {
+            Self::from_chars(fallback_chars)
+        }
     }
 }
 

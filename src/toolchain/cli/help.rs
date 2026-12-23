@@ -1627,9 +1627,14 @@ ADI COMMANDS:
     permissions           show|set
     security scan         Deterministic source scan plus compiler diagnostics
     index                 update|search|deps|calls|status
-    intel                 explain|ownership|ir|backends|memory
+    intel                 explain|ownership|ir|trace|async|backends|memory
     context <prompt>      Preview the token-budgeted context packet
     bench                 Local indexing, retrieval, and context timings
+    mcp                   list|add|remove|start|status|tools|inspect
+    a2a                   card|serve|discover|send|add|list
+    change                list|propose|preview|approve|reject|apply|rollback
+    dashboard             Active checkpoints, approvals, and changed files
+    orchestrate <task>    Plan specialized agents (`--yes` to run)
     audit / stats / usage / cost
     sessions              list|show|resume|delete
     workflow              list|inspect|run|resume
