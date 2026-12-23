@@ -121,6 +121,7 @@ pub struct McpServer {
     pub allow_writes: bool,
     initialized: bool,
     era: &'static str,
+    session_id: String,
 }
 
 impl McpServer {
@@ -137,7 +138,12 @@ impl McpServer {
             allow_writes,
             initialized: false,
             era: "unknown",
+            session_id: uuid::Uuid::new_v4().to_string(),
         }
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
     }
 
     pub fn handle(&mut self, raw: &str) -> Result<Option<Value>> {
@@ -491,7 +497,10 @@ pub async fn client_http_request(
     params: Value,
     token: Option<&str>,
 ) -> Result<Value> {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| AiError::Http(e.to_string()))?;
     // Probe modern discover first.
     let discover = post_http(&client, url, 1, "server/discover", json!({
         "_meta": {

@@ -14,6 +14,7 @@ pub fn explain_file(compiler: &Arc<dyn CompilerHost>, path: &Path) -> Result<Str
 
 pub fn explain_report(report: &crate::types::CompilerReport, source: &str) -> String {
     let mut out = String::new();
+    out.push_str("compiler fact:\n");
     out.push_str(&format!("compiler result: {}\n", report.summary));
     if report.ok {
         out.push_str("The compiler accepted this source. ADI does not add extra language rules.\n");
@@ -31,7 +32,7 @@ pub fn explain_report(report: &crate::types::CompilerReport, source: &str) -> St
             }
         }
         out.push_str(&format!(
-            "  grounded note: {}\n",
+            "  explanation (not a compiler diagnostic): {}\n",
             phase_note(&diag.phase, &diag.message)
         ));
         for help in &diag.helps {
@@ -96,7 +97,7 @@ pub fn inspect_ir(compiler: &Arc<dyn CompilerHost>, path: &Path, stage: &str) ->
     }
     .map_err(AiError::msg)?;
     Ok(format!(
-        "IR stage `{stage}` from the current compiler:\n{}",
+        "compiler fact: IR stage `{stage}` from the current compiler:\n{}",
         clip(&rendered, 8_000)
     ))
 }
@@ -164,6 +165,6 @@ fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         text.to_string()
     } else {
-        format!("{}…", &text[..max])
+        format!("{}…", crate::agent_runtime::clip_utf8(text, max))
     }
 }

@@ -167,6 +167,10 @@ pub struct BudgetConfig {
     pub max_tool_output: usize,
     #[serde(default = "default_context_tokens")]
     pub context_tokens: usize,
+    #[serde(default = "default_provider_requests")]
+    pub max_provider_requests: u32,
+    #[serde(default = "default_total_tokens")]
+    pub max_total_tokens: u64,
 }
 
 fn default_rpm() -> u32 {
@@ -201,6 +205,14 @@ fn default_context_tokens() -> usize {
     8_000
 }
 
+fn default_provider_requests() -> u32 {
+    32
+}
+
+fn default_total_tokens() -> u64 {
+    120_000
+}
+
 impl Default for BudgetConfig {
     fn default() -> Self {
         Self {
@@ -214,6 +226,8 @@ impl Default for BudgetConfig {
             max_tool_calls: default_tool_calls(),
             max_tool_output: default_tool_output(),
             context_tokens: default_context_tokens(),
+            max_provider_requests: default_provider_requests(),
+            max_total_tokens: default_total_tokens(),
         }
     }
 }

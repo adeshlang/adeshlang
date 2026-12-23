@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +133,9 @@ pub struct AgentBudgets {
     pub max_context_tokens: usize,
     pub max_tool_calls: u32,
     pub max_tool_output: usize,
+    pub max_provider_requests: u32,
+    pub max_total_tokens: u64,
+    pub max_cost_usd: Option<f64>,
 }
 
 impl AgentBudgets {
@@ -143,7 +148,55 @@ impl AgentBudgets {
             max_context_tokens: budgets.context_tokens.max(256),
             max_tool_calls: budgets.max_tool_calls.max(1),
             max_tool_output: budgets.max_tool_output.max(1_024),
+            max_provider_requests: budgets.max_provider_requests.max(1),
+            max_total_tokens: budgets.max_total_tokens.max(256),
+            max_cost_usd: budgets.max_cost_usd,
         }
+    }
+}
+
+#[derive(Debug, Default)]
+struct SharedCounters {
+    iterations: u32,
+    tool_calls: u32,
+    delegated: u32,
+    provider_requests: u32,
+    tokens: u64,
+    cost_usd: f64,
+    agents: u32,
+}
+
+#[derive(Clone)]
+pub struct SharedBudget {
+    limits: AgentBudgets,
+    counters: Arc<Mutex<SharedCounters>>,
+    cancel: Arc<AtomicBool>,
+    started: Instant,
+}
+
+impl SharedBudget {
+    pub fn new(limits: AgentBudgets) -> Self {
+        Self {
+            limits,
+            counters: Arc::new(Mutex::new(SharedCounters {
+                agents: 1,
+                ..SharedCounters::default()
+            })),
+            cancel: Arc::new(AtomicBool::new(false)),
+            started: Instant::now(),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    pub fn limits(&self) -> &AgentBudgets {
+        &self.limits
     }
 }
 
@@ -196,10 +249,21 @@ pub struct AgentSession {
     pub delegated: u32,
     pub started: Instant,
     pub ancestors: HashSet<String>,
+    pub shared: SharedBudget,
+    pub transitions: Vec<String>,
 }
 
 impl AgentSession {
     pub fn new(identity: AgentIdentity, budgets: AgentBudgets) -> Self {
+        let shared = SharedBudget::new(budgets.clone());
+        Self::with_shared(identity, budgets, shared)
+    }
+
+    pub fn with_shared(
+        identity: AgentIdentity,
+        budgets: AgentBudgets,
+        shared: SharedBudget,
+    ) -> Self {
         Self {
             identity,
             state: AgentState::Idle,
@@ -209,10 +273,36 @@ impl AgentSession {
             delegated: 0,
             started: Instant::now(),
             ancestors: HashSet::new(),
+            shared,
+            transitions: Vec::new(),
         }
     }
 
+    pub fn child_session(&self, identity: AgentIdentity) -> Result<Self> {
+        {
+            let mut counters = self
+                .shared
+                .counters
+                .lock()
+                .map_err(|_| AiError::msg("budget lock poisoned"))?;
+            counters.agents += 1;
+            if counters.agents > self.budgets.max_delegated_agents.saturating_add(1) {
+                return Err(AiError::msg("total agent budget exhausted"));
+            }
+        }
+        let mut child = Self::with_shared(identity, self.budgets.clone(), self.shared.clone());
+        child.ancestors = self.ancestors.clone();
+        Ok(child)
+    }
+
+    pub fn cancel(&self) {
+        self.shared.cancel();
+    }
+
     pub fn transition(&mut self, next: AgentState) -> Result<()> {
+        if self.shared.is_cancelled() && next != AgentState::Cancelled {
+            return Err(AiError::Cancelled);
+        }
         if !self.state.can_transition(next) {
             return Err(AiError::msg(format!(
                 "illegal agent transition {} -> {}",
@@ -220,22 +310,79 @@ impl AgentSession {
                 next.as_str()
             )));
         }
+        let record = format!("{} -> {}", self.state.as_str(), next.as_str());
         self.state = next;
+        self.transitions.push(record);
         Ok(())
     }
 
+    pub fn note_iteration(&mut self) -> Result<()> {
+        self.iterations += 1;
+        let mut counters = self
+            .shared
+            .counters
+            .lock()
+            .map_err(|_| AiError::msg("budget lock poisoned"))?;
+        counters.iterations += 1;
+        counters.provider_requests += 1;
+        drop(counters);
+        self.check_limits()
+    }
+
+    pub fn note_tool_call(&mut self) -> Result<()> {
+        self.tool_calls += 1;
+        let mut counters = self
+            .shared
+            .counters
+            .lock()
+            .map_err(|_| AiError::msg("budget lock poisoned"))?;
+        counters.tool_calls += 1;
+        drop(counters);
+        self.check_limits()
+    }
+
+    pub fn note_tokens(&self, tokens: u64) -> Result<()> {
+        let mut counters = self
+            .shared
+            .counters
+            .lock()
+            .map_err(|_| AiError::msg("budget lock poisoned"))?;
+        counters.tokens = counters.tokens.saturating_add(tokens);
+        drop(counters);
+        self.check_limits()
+    }
+
     pub fn check_limits(&self) -> Result<()> {
-        if self.started.elapsed() > self.budgets.max_duration {
+        if self.shared.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
+        if self.shared.started.elapsed() > self.budgets.max_duration {
             return Err(AiError::Timeout("agent".into()));
         }
-        if self.iterations > self.budgets.max_iterations {
+        let counters = self
+            .shared
+            .counters
+            .lock()
+            .map_err(|_| AiError::msg("budget lock poisoned"))?;
+        if counters.iterations > self.budgets.max_iterations {
             return Err(AiError::msg("agent iteration budget exhausted"));
         }
-        if self.tool_calls > self.budgets.max_tool_calls {
+        if counters.tool_calls > self.budgets.max_tool_calls {
             return Err(AiError::msg("agent tool-call budget exhausted"));
         }
-        if self.delegated > self.budgets.max_delegated_agents {
+        if counters.delegated > self.budgets.max_delegated_agents {
             return Err(AiError::msg("agent delegation budget exhausted"));
+        }
+        if counters.provider_requests > self.budgets.max_provider_requests {
+            return Err(AiError::msg("provider request budget exhausted"));
+        }
+        if counters.tokens > self.budgets.max_total_tokens {
+            return Err(AiError::msg("token budget exhausted"));
+        }
+        if let Some(limit) = self.budgets.max_cost_usd
+            && counters.cost_usd > limit
+        {
+            return Err(AiError::msg("cost budget exhausted"));
         }
         if self.identity.depth > self.budgets.max_delegation_depth {
             return Err(AiError::msg("agent delegation depth exceeded"));
@@ -255,9 +402,16 @@ impl AgentSession {
             )));
         }
         self.delegated += 1;
-        if self.delegated > self.budgets.max_delegated_agents {
+        let mut counters = self
+            .shared
+            .counters
+            .lock()
+            .map_err(|_| AiError::msg("budget lock poisoned"))?;
+        counters.delegated += 1;
+        if counters.delegated > self.budgets.max_delegated_agents {
             return Err(AiError::msg("delegation budget exhausted"));
         }
+        drop(counters);
         let child = self.identity.child(role);
         Ok(child)
     }
@@ -274,10 +428,21 @@ impl AgentSession {
     }
 }
 
+pub fn clip_utf8(output: &str, max: usize) -> String {
+    if output.len() <= max {
+        return output.to_string();
+    }
+    let mut end = max.min(output.len());
+    while end > 0 && !output.is_char_boundary(end) {
+        end -= 1;
+    }
+    output[..end].to_string()
+}
+
 pub fn clip_tool_output(output: &str, max: usize) -> String {
     if output.len() <= max {
         output.to_string()
     } else {
-        format!("{}…", &output[..max])
+        format!("{}…", clip_utf8(output, max))
     }
 }

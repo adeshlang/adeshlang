@@ -100,11 +100,22 @@ pub fn retrieve(
         } else if record.scope.starts_with("agent:") {
             continue;
         }
+        if expired(record.expires_at.as_deref()) {
+            continue;
+        }
         let keyword = keyword_score(&record.content, &query_terms);
         let semantic = cosine(&query_vec, &embed_local(&record.content));
+        if keyword == 0.0 && semantic < 0.35 {
+            continue;
+        }
         let recency = recency_score(&record.created_at);
-        let score = keyword * 0.45 + semantic * 0.40 + recency * 0.15;
-        if score > 0.02 {
+        let importance = if record.importance == 0.0 {
+            0.5
+        } else {
+            record.importance
+        };
+        let score = keyword * 0.40 + semantic * 0.35 + recency * 0.15 + importance * 0.10;
+        if score > 0.18 {
             ranked.push(RankedMemory {
                 layer: record.kind.clone(),
                 record,
@@ -130,7 +141,14 @@ pub fn consolidate(store: &MemoryStore, layer: MemoryLayer) -> Result<usize> {
             continue;
         }
         let key = record.content.trim().to_ascii_lowercase();
-        if !seen.insert(key) {
+        if !seen.insert(key.clone()) {
+            let conflicts = contradictions(&store.list(None)?);
+            if conflicts
+                .iter()
+                .any(|(left, right)| left == &record.id || right == &record.id)
+            {
+                continue;
+            }
             store.delete(&record.id)?;
             removed += 1;
         }
@@ -174,6 +192,15 @@ fn keyword_score(content: &str, terms: &[String]) -> f32 {
     let lower = content.to_ascii_lowercase();
     let hits = terms.iter().filter(|t| lower.contains(t.as_str())).count();
     hits as f32 / terms.len() as f32
+}
+
+fn expired(expires_at: Option<&str>) -> bool {
+    let Some(expires_at) = expires_at.filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    chrono::DateTime::parse_from_rfc3339(expires_at)
+        .map(|when| when.with_timezone(&chrono::Utc) < chrono::Utc::now())
+        .unwrap_or(false)
 }
 
 fn recency_score(created_at: &str) -> f32 {

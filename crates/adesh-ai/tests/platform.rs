@@ -227,20 +227,25 @@ fn orchestration_plan_is_dependency_safe() {
     assert!(plan.iter().any(|t| t.agent == "memory-safety"));
     assert!(ready_batches(&plan).unwrap().len() >= 2);
     let conflicted = vec![
-        Subtask {
-            id: "a".into(),
-            agent: "coding".into(),
-            task: "x".into(),
-            depends_on: vec![],
-            files: vec!["main.adesh".into()],
-        },
-        Subtask {
-            id: "b".into(),
-            agent: "reviewer".into(),
-            task: "x".into(),
-            depends_on: vec![],
-            files: vec!["main.adesh".into()],
-        },
+        conflict_task("a", "coding", "main.adesh"),
+        conflict_task("b", "architect", "main.adesh"),
     ];
     assert!(!file_conflicts(&conflicted).is_empty());
+}
+
+fn conflict_task(id: &str, agent: &str, file: &str) -> Subtask {
+    Subtask {
+        id: id.into(),
+        agent: agent.into(),
+        task: "x".into(),
+        depends_on: vec![],
+        files: vec![file.into()],
+        objective: "edit".into(),
+        expected_output: "diff".into(),
+        required_tools: vec![],
+        risk: "medium".into(),
+        completion_criteria: "done".into(),
+        validation: "review".into(),
+        read_only: false,
+    }
 }

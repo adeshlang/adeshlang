@@ -190,7 +190,7 @@ pub fn apply(
     }
     for file in &change.files {
         let current = if sandbox.resolve(&file.path)?.exists() {
-            sandbox.read_file(&file.path).unwrap_or_default()
+            sandbox.read_file(&file.path)?
         } else {
             String::new()
         };
@@ -239,7 +239,7 @@ pub fn detect_conflicts(sandbox: &FsSandbox, change: &ChangeSet) -> Result<Vec<S
     let mut conflicts = Vec::new();
     for file in &change.files {
         let current = if sandbox.resolve(&file.path)?.exists() {
-            sandbox.read_file(&file.path).unwrap_or_default()
+            sandbox.read_file(&file.path)?
         } else {
             String::new()
         };

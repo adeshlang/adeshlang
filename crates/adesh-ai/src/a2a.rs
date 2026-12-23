@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct A2aRemote {
@@ -81,16 +82,50 @@ pub struct A2aServer {
     pub project_root: PathBuf,
     pub paths: AdiPaths,
     tasks: BTreeMap<String, A2aTask>,
+    cancel_flags: BTreeMap<String, Arc<AtomicBool>>,
 }
 
 impl A2aServer {
     pub fn new(compiler: Arc<dyn CompilerHost>, project_root: PathBuf, paths: AdiPaths) -> Self {
-        Self {
+        let mut server = Self {
             compiler,
             project_root,
             paths,
             tasks: BTreeMap::new(),
+            cancel_flags: BTreeMap::new(),
+        };
+        let _ = server.load_tasks();
+        server
+    }
+
+    fn task_dir(&self) -> PathBuf {
+        self.paths.home.join("a2a-tasks")
+    }
+
+    fn load_tasks(&mut self) -> Result<()> {
+        let dir = self.task_dir();
+        if !dir.exists() {
+            return Ok(());
         }
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let task: A2aTask = serde_json::from_slice(&std::fs::read(path)?)?;
+            self.tasks.insert(task.id.clone(), task);
+        }
+        Ok(())
+    }
+
+    fn persist_task(&self, task: &A2aTask) -> Result<()> {
+        let dir = self.task_dir();
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.json", task.id));
+        let tmp = dir.join(format!("{}.{}.tmp", task.id, uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(task)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
     }
 
     pub fn handle(&mut self, request: &Value) -> Value {
@@ -117,8 +152,9 @@ impl A2aServer {
         }
     }
 
-    fn send_message(&mut self, params: &Value) -> Result<Value> {
-        let text = extract_text(params);
+    pub fn begin_message(&mut self, request: &Value) -> Result<PreparedTask> {
+        let params = request.get("params").cloned().unwrap_or(json!({}));
+        let text = extract_text(&params);
         if text.trim().is_empty() {
             return Err(AiError::msg("A2A message text is required"));
         }
@@ -128,25 +164,66 @@ impl A2aServer {
             .and_then(|v| v.as_str())
             .unwrap_or(&task_id)
             .to_string();
-        let output = self.execute_local(&text)?;
+        let flag = Arc::new(AtomicBool::new(false));
+        self.cancel_flags.insert(task_id.clone(), flag.clone());
         let task = A2aTask {
             id: task_id.clone(),
-            context_id: context_id.clone(),
-            state: "TASK_STATE_COMPLETED".into(),
-            input: text,
-            output: output.clone(),
+            context_id,
+            state: "TASK_STATE_WORKING".into(),
+            input: text.clone(),
+            output: String::new(),
         };
+        self.persist_task(&task)?;
         self.tasks.insert(task_id.clone(), task);
-        Ok(json!({
-            "id": task_id,
-            "contextId": context_id,
-            "status": {"state": "TASK_STATE_COMPLETED", "message": {"role": "ROLE_AGENT", "parts": [{"text": output.clone()}], "messageId": uuid::Uuid::new_v4().to_string()}},
-            "artifacts": [{
-                "artifactId": uuid::Uuid::new_v4().to_string(),
-                "name": "result",
-                "parts": [{"text": output}]
-            }]
-        }))
+        Ok(PreparedTask {
+            request_id: request.get("id").cloned().unwrap_or(Value::Null),
+            task_id,
+            text,
+            flag,
+            compiler: self.compiler.clone(),
+            project_root: self.project_root.clone(),
+            paths: self.paths.clone(),
+        })
+    }
+
+    pub fn finish_message(&mut self, prepared: PreparedTask, output: Result<String>) -> Value {
+        let mut task = self
+            .tasks
+            .get(&prepared.task_id)
+            .cloned()
+            .unwrap_or(A2aTask {
+                id: prepared.task_id.clone(),
+                context_id: prepared.task_id.clone(),
+                state: "TASK_STATE_WORKING".into(),
+                input: prepared.text.clone(),
+                output: String::new(),
+            });
+        if prepared.flag.load(Ordering::SeqCst) || task.state == "TASK_STATE_CANCELED" {
+            task.state = "TASK_STATE_CANCELED".into();
+            task.output = "task cancelled".into();
+        } else {
+            match output {
+                Ok(text) => {
+                    task.state = "TASK_STATE_COMPLETED".into();
+                    task.output = text;
+                }
+                Err(err) => {
+                    task.state = "TASK_STATE_FAILED".into();
+                    task.output = err.to_string();
+                }
+            }
+        }
+        let _ = self.persist_task(&task);
+        self.tasks.insert(task.id.clone(), task.clone());
+        json!({"jsonrpc":"2.0","id": prepared.request_id, "result": task_json(&task)})
+    }
+
+    fn send_message(&mut self, params: &Value) -> Result<Value> {
+        let request = json!({"params": params, "id": Value::Null});
+        let prepared = self.begin_message(&request)?;
+        let output = prepared.execute();
+        let response = self.finish_message(prepared, output);
+        Ok(response.get("result").cloned().unwrap_or(Value::Null))
     }
 
     fn get_task(&self, params: &Value) -> Result<Value> {
@@ -166,6 +243,9 @@ impl A2aServer {
             .get("id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| AiError::msg("task id is required"))?;
+        if let Some(flag) = self.cancel_flags.get(id) {
+            flag.store(true, Ordering::SeqCst);
+        }
         let task = self
             .tasks
             .get_mut(id)
@@ -180,28 +260,62 @@ impl A2aServer {
             return Err(AiError::msg("task is already terminal"));
         }
         task.state = "TASK_STATE_CANCELED".into();
-        Ok(task_json(task))
+        let snapshot = task.clone();
+        self.persist_task(&snapshot)?;
+        Ok(task_json(&snapshot))
     }
+}
 
-    fn execute_local(&self, text: &str) -> Result<String> {
-        let sandbox = FsSandbox::new(
-            self.project_root.clone(),
-            PermissionProfile::load(&AdiPaths::project_permissions(&self.project_root))?,
-            false,
-            false,
-        )?;
-        if let Some(path) = extract_adesh_path(text) {
-            let source = sandbox.read_file(&path)?;
-            let report = self.compiler.diagnose_source(Some(&path), &source);
-            let mut out = crate::intel::explain_report(&report, &source);
-            if text.to_ascii_lowercase().contains("ownership") {
-                out.push_str(&crate::intel::explain_ownership_from_report(&report));
-            }
-            return Ok(out);
+fn execute_local(
+    compiler: Arc<dyn CompilerHost>,
+    project_root: &Path,
+    paths: &AdiPaths,
+    text: &str,
+) -> Result<String> {
+    let sandbox = FsSandbox::new(
+        project_root.to_path_buf(),
+        PermissionProfile::load(&AdiPaths::project_permissions(project_root))?,
+        false,
+        false,
+    )?;
+    if let Some(path) = extract_adesh_path(text) {
+        let source = sandbox.read_file(&path)?;
+        let report = compiler.diagnose_source(Some(&path), &source);
+        let mut out = crate::intel::explain_report(&report, &source);
+        if text.to_ascii_lowercase().contains("ownership") {
+            out.push_str(&crate::intel::explain_ownership_from_report(&report));
         }
-        Ok(format!(
-            "ADI accepted the A2A task. No workspace `.adesh` path was present, so the compiler was not invoked.\nrequest: {text}"
-        ))
+        return Ok(out);
+    }
+    let index = crate::codeindex::CodeIndex::open(paths)?;
+    let hits = index.search(text, 8).unwrap_or_default();
+    Ok(format!(
+        "ADI accepted the A2A task and entered the local research path. No workspace `.adesh` path was present, so the compiler was not invoked.\nindexed hits: {}\nrequest: {text}",
+        hits.len()
+    ))
+}
+
+pub struct PreparedTask {
+    request_id: Value,
+    task_id: String,
+    text: String,
+    flag: Arc<AtomicBool>,
+    compiler: Arc<dyn CompilerHost>,
+    project_root: PathBuf,
+    paths: AdiPaths,
+}
+
+impl PreparedTask {
+    pub fn execute(&self) -> Result<String> {
+        if self.flag.load(Ordering::SeqCst) {
+            return Err(AiError::Cancelled);
+        }
+        execute_local(
+            self.compiler.clone(),
+            &self.project_root,
+            &self.paths,
+            &self.text,
+        )
     }
 }
 
@@ -246,7 +360,13 @@ pub async fn discover(url: &str) -> Result<Value> {
     } else {
         format!("{}/.well-known/agent-card.json", url.trim_end_matches('/'))
     };
-    let response = reqwest::get(&card_url)
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| AiError::Http(e.to_string()))?;
+    let response = client
+        .get(&card_url)
+        .send()
         .await
         .map_err(|e| AiError::Http(e.to_string()))?;
     let value = response
@@ -265,7 +385,10 @@ pub async fn send_message(url: &str, text: &str, token: Option<&str>) -> Result<
     } else {
         format!("{}/a2a", url.trim_end_matches('/'))
     };
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| AiError::Http(e.to_string()))?;
     let mut req = client
         .post(endpoint)
         .header("A2A-Version", "1.0")

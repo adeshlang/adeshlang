@@ -27,74 +27,108 @@ pub struct ToolResult {
     pub output: String,
 }
 
-pub fn parse_tool_calls(response_content: &str, native: &[ToolCall]) -> Vec<ToolCall> {
+pub fn parse_tool_calls(response_content: &str, native: &[ToolCall]) -> Result<Vec<ToolCall>> {
     if !native.is_empty() {
-        return native.to_vec();
+        for call in native {
+            validate_tool_call_id(&call.id)?;
+            parse_arguments(&call.arguments)?;
+        }
+        return Ok(native.to_vec());
     }
     let mut calls = Vec::new();
     for line in response_content.lines() {
         let trimmed = line.trim();
-        if let Some(json) = trimmed.strip_prefix("TOOL ")
-            && let Ok(value) = serde_json::from_str::<Value>(json)
-        {
-            calls.push(tool_from_value(&value));
+        if let Some(json) = trimmed.strip_prefix("TOOL ") {
+            let value = serde_json::from_str::<Value>(json)
+                .map_err(|err| AiError::msg(format!("malformed TOOL JSON was rejected: {err}")))?;
+            calls.push(tool_from_value(&value)?);
         }
     }
     if calls.is_empty()
         && let Some(start) = response_content.find("```tool")
         && let Some(rest) = response_content.get(start + 7..)
         && let Some(end) = rest.find("```")
-        && let Ok(value) = serde_json::from_str::<Value>(rest[..end].trim())
     {
+        let value = serde_json::from_str::<Value>(rest[..end].trim()).map_err(|err| {
+            AiError::msg(format!("malformed tool block JSON was rejected: {err}"))
+        })?;
         if let Some(arr) = value.as_array() {
             for item in arr {
-                calls.push(tool_from_value(item));
+                calls.push(tool_from_value(item)?);
             }
         } else {
-            calls.push(tool_from_value(&value));
+            calls.push(tool_from_value(&value)?);
         }
     }
-    calls
+    Ok(calls)
 }
 
-fn tool_from_value(value: &Value) -> ToolCall {
-    ToolCall {
-        id: value
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("call")
-            .to_string(),
-        name: value
-            .get("name")
-            .or_else(|| value.get("tool"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        arguments: value
-            .get("arguments")
-            .or_else(|| value.get("args"))
-            .map(|v| {
-                if let Some(s) = v.as_str() {
-                    s.to_string()
-                } else {
-                    v.to_string()
-                }
-            })
-            .unwrap_or_else(|| "{}".into()),
+fn tool_from_value(value: &Value) -> Result<ToolCall> {
+    let id = value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("call")
+        .to_string();
+    validate_tool_call_id(&id)?;
+    let name = value
+        .get("name")
+        .or_else(|| value.get("tool"))
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| AiError::msg("tool call is missing a name"))?
+        .to_string();
+    let arguments = match value.get("arguments").or_else(|| value.get("args")) {
+        Some(Value::String(text)) => {
+            parse_arguments(text)?;
+            text.clone()
+        }
+        Some(other) if other.is_object() => other.to_string(),
+        Some(_) => {
+            return Err(AiError::msg("tool arguments must be a JSON object"));
+        }
+        None => "{}".into(),
+    };
+    Ok(ToolCall {
+        id,
+        name,
+        arguments,
+    })
+}
+
+pub fn parse_arguments(raw: &str) -> Result<Value> {
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|err| AiError::msg(format!("malformed tool arguments were rejected: {err}")))?;
+    if !value.is_object() {
+        return Err(AiError::msg("tool arguments must be a JSON object"));
     }
+    Ok(value)
+}
+
+fn validate_tool_call_id(id: &str) -> Result<()> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(AiError::msg("tool call id is missing or too long"));
+    }
+    if !id
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+    {
+        return Err(AiError::msg("tool call id contains unsupported characters"));
+    }
+    Ok(())
 }
 
 pub fn execute_tool(ctx: &ToolContext<'_>, call: &ToolCall) -> Result<ToolResult> {
     reject_unsafe_tool_name(&call.name)?;
+    validate_tool_call_id(&call.id)?;
     if !ctx.allowed_tools.is_empty() && !ctx.allowed_tools.iter().any(|t| t == &call.name) {
         return Err(AiError::Permission(format!(
             "agent is not allowed to call `{}`",
             call.name
         )));
     }
-    let args: Value =
-        serde_json::from_str(&call.arguments).unwrap_or(Value::Object(Default::default()));
-    crate::registry::ToolRegistry::builtin().validate_call(&call.name, &args, ctx.allowed_tools)?;
+    let args = parse_arguments(&call.arguments)?;
+    let registry = crate::registry::ToolRegistry::builtin();
+    let _descriptor = registry.validate_call(&call.name, &args, ctx.allowed_tools)?;
     let perms = PermissionProfile::load(&crate::paths::AdiPaths::project_permissions(
         ctx.project_root,
     ))?;
@@ -304,7 +338,10 @@ pub fn execute_tool(ctx: &ToolContext<'_>, call: &ToolCall) -> Result<ToolResult
     Ok(ToolResult {
         name: call.name.clone(),
         ok: true,
-        output,
+        output: format!(
+            "tool={} id={} provenance=registry\n{}",
+            call.name, call.id, output
+        ),
     })
 }
 
@@ -364,7 +401,7 @@ fn clip_output(text: &str) -> String {
     if text.len() <= MAX {
         text.to_string()
     } else {
-        format!("{}…", &text[..MAX])
+        format!("{}…", crate::agent_runtime::clip_utf8(text, MAX))
     }
 }
 
@@ -382,10 +419,11 @@ pub fn tool_specs(allowed: &[String]) -> Vec<crate::types::ToolSpec> {
             } else {
                 crate::types::ToolSpec {
                     name: name.clone(),
-                    description: format!("ADI tool `{name}`"),
+                    description: format!("Unregistered tool `{name}` is not executable"),
                     parameters: serde_json::json!({
                         "type": "object",
-                        "additionalProperties": true
+                        "properties": {},
+                        "additionalProperties": false
                     }),
                 }
             }

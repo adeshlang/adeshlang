@@ -83,6 +83,11 @@ pub async fn run_engineering_workflow(
             state: "COMPLETED".into(),
             tool_calls: 0,
             parent_id: None,
+            version: 2,
+            session_id: "offline".into(),
+            pending_approvals: Vec::new(),
+            executed_calls: Vec::new(),
+            checksum: String::new(),
         }
     };
     stages.push("FILE CHANGE VALIDATION".into());

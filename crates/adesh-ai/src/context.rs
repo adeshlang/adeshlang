@@ -89,8 +89,11 @@ pub fn compact_history(
         if message.role == Role::System {
             continue;
         }
-        let len = message.content.chars().count();
-        if used + len > budget_chars && !kept.is_empty() {
+        let critical = message.role == Role::Tool
+            || message.content.contains("needs approval")
+            || message.content.contains("pending approval");
+        let len = ContextBudget::estimate_tokens(&message.content).max(1);
+        if used + len > budget_chars && !kept.is_empty() && !critical {
             break;
         }
         kept.push(message.clone());

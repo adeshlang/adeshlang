@@ -226,4 +226,8 @@ Compiler diagnostics from the real toolchain are the source of truth for validit
 - OpenAI-compatible streaming assembles native `tool_calls` deltas. Other providers still rely on non-streaming tool calls or `TOOL` lines.
 - The agent loop does not apply file writes. Operators preview proposals with `adesh ai change` and apply them with `--yes`, or use `fix --apply --yes`.
 - MCP and A2A servers bind to localhost only. Mutating MCP tools stay disabled unless the server is started with `--yes`.
+- MCP Streamable HTTP accepts POST JSON-RPC and a GET `text/event-stream` session response. Independent client certification is still pending.
+- A2A tasks are persisted and cancellation is checked before a result is published. Streaming and push notifications stay unadvertised.
+- Tool arguments must be valid JSON objects that match the registered schema. Malformed arguments are rejected.
+- Filesystem writes use unique temporary files, hash checks, and path revalidation. Create and write use separate permissions.
 - Live provider, Windows, and macOS verification remain environment-dependent. Debug builds are the validation path; release certification stays pending.

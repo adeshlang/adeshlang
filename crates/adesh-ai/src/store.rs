@@ -15,6 +15,22 @@ pub struct MemoryRecord {
     pub content: String,
     pub provenance: String,
     pub created_at: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub last_accessed: String,
+    #[serde(default)]
+    pub importance: f32,
+    #[serde(default)]
+    pub confidence: f32,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub tags: String,
 }
 
 pub struct MemoryStore {
@@ -25,6 +41,9 @@ impl MemoryStore {
     pub fn open(paths: &AdiPaths) -> Result<Self> {
         paths.ensure()?;
         let conn = Connection::open(&paths.memory_db)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "busy_timeout", 5_000)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS memory (
@@ -48,6 +67,26 @@ impl MemoryStore {
             );
             ",
         )?;
+        crate::schema::migrate(&conn, 2, |conn, version| {
+            if version == 2 {
+                for statement in [
+                    "ALTER TABLE memory ADD COLUMN project_id TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE memory ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE memory ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE memory ADD COLUMN last_accessed TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE memory ADD COLUMN importance REAL NOT NULL DEFAULT 0.5",
+                    "ALTER TABLE memory ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5",
+                    "ALTER TABLE memory ADD COLUMN expires_at TEXT",
+                    "ALTER TABLE memory ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+                    "CREATE INDEX IF NOT EXISTS memory_scope_idx ON memory(scope)",
+                    "CREATE INDEX IF NOT EXISTS memory_project_idx ON memory(project_id)",
+                    "CREATE INDEX IF NOT EXISTS memory_kind_idx ON memory(kind)",
+                ] {
+                    let _ = conn.execute(statement, []);
+                }
+            }
+            Ok(())
+        })?;
         Ok(Self { conn })
     }
 
@@ -63,49 +102,65 @@ impl MemoryStore {
                 "refusing to persist content that looks like a secret".into(),
             ));
         }
+        let now = Utc::now().to_rfc3339();
         let record = MemoryRecord {
             id: uuid::Uuid::new_v4().to_string(),
             scope: scope.to_string(),
             kind: kind.to_string(),
             content: redact(content),
             provenance: provenance.to_string(),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now.clone(),
+            project_id: String::new(),
+            agent_id: String::new(),
+            updated_at: now.clone(),
+            last_accessed: now,
+            importance: 0.5,
+            confidence: 0.5,
+            expires_at: None,
+            tags: String::new(),
         };
         self.conn.execute(
-            "INSERT INTO memory (id, scope, kind, content, provenance, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO memory (id, scope, kind, content, provenance, created_at, project_id, agent_id, updated_at, last_accessed, importance, confidence, expires_at, tags)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 record.id,
                 record.scope,
                 record.kind,
                 record.content,
                 record.provenance,
-                record.created_at
+                record.created_at,
+                record.project_id,
+                record.agent_id,
+                record.updated_at,
+                record.last_accessed,
+                record.importance,
+                record.confidence,
+                record.expires_at,
+                record.tags
             ],
         )?;
         Ok(record)
     }
 
+    pub fn set_project(&self, id: &str, project_id: &str, agent_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE memory SET project_id = ?1, agent_id = ?2, updated_at = ?3 WHERE id = ?4",
+            params![project_id, agent_id, Utc::now().to_rfc3339(), id],
+        )?;
+        Ok(())
+    }
+
     pub fn list(&self, scope: Option<&str>) -> Result<Vec<MemoryRecord>> {
         let mut stmt = if scope.is_some() {
             self.conn.prepare(
-                "SELECT id, scope, kind, content, provenance, created_at FROM memory WHERE scope = ?1 ORDER BY created_at DESC",
+                "SELECT id, scope, kind, content, provenance, created_at, project_id, agent_id, updated_at, last_accessed, importance, confidence, expires_at, tags FROM memory WHERE scope = ?1 ORDER BY created_at DESC",
             )?
         } else {
             self.conn.prepare(
-                "SELECT id, scope, kind, content, provenance, created_at FROM memory ORDER BY created_at DESC",
+                "SELECT id, scope, kind, content, provenance, created_at, project_id, agent_id, updated_at, last_accessed, importance, confidence, expires_at, tags FROM memory ORDER BY created_at DESC",
             )?
         };
-        let mapper = |row: &rusqlite::Row| {
-            Ok(MemoryRecord {
-                id: row.get(0)?,
-                scope: row.get(1)?,
-                kind: row.get(2)?,
-                content: row.get(3)?,
-                provenance: row.get(4)?,
-                created_at: row.get(5)?,
-            })
-        };
+        let mapper = map_memory_row;
         let rows = if let Some(scope) = scope {
             stmt.query_map(params![scope], mapper)?
         } else {
@@ -120,19 +175,10 @@ impl MemoryStore {
 
     pub fn search(&self, query: &str) -> Result<Vec<MemoryRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, scope, kind, content, provenance, created_at FROM memory WHERE content LIKE ?1 ORDER BY created_at DESC",
+            "SELECT id, scope, kind, content, provenance, created_at, project_id, agent_id, updated_at, last_accessed, importance, confidence, expires_at, tags FROM memory WHERE content LIKE ?1 ORDER BY created_at DESC",
         )?;
         let like = format!("%{query}%");
-        let rows = stmt.query_map(params![like], |row| {
-            Ok(MemoryRecord {
-                id: row.get(0)?,
-                scope: row.get(1)?,
-                kind: row.get(2)?,
-                content: row.get(3)?,
-                provenance: row.get(4)?,
-                created_at: row.get(5)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![like], map_memory_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -142,18 +188,11 @@ impl MemoryStore {
 
     pub fn get(&self, id: &str) -> Result<Option<MemoryRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, scope, kind, content, provenance, created_at FROM memory WHERE id = ?1",
+            "SELECT id, scope, kind, content, provenance, created_at, project_id, agent_id, updated_at, last_accessed, importance, confidence, expires_at, tags FROM memory WHERE id = ?1",
         )?;
         let mut rows = stmt.query(params![id])?;
         if let Some(row) = rows.next()? {
-            Ok(Some(MemoryRecord {
-                id: row.get(0)?,
-                scope: row.get(1)?,
-                kind: row.get(2)?,
-                content: row.get(3)?,
-                provenance: row.get(4)?,
-                created_at: row.get(5)?,
-            }))
+            Ok(Some(map_memory_row(row)?))
         } else {
             Ok(None)
         }
@@ -166,8 +205,8 @@ impl MemoryStore {
             ));
         }
         self.conn.execute(
-            "UPDATE memory SET content = ?1 WHERE id = ?2",
-            params![redact(content), id],
+            "UPDATE memory SET content = ?1, updated_at = ?2 WHERE id = ?3",
+            params![redact(content), Utc::now().to_rfc3339(), id],
         )?;
         Ok(())
     }
@@ -220,4 +259,23 @@ impl MemoryStore {
         )?;
         Ok(())
     }
+}
+
+fn map_memory_row(row: &rusqlite::Row) -> rusqlite::Result<MemoryRecord> {
+    Ok(MemoryRecord {
+        id: row.get(0)?,
+        scope: row.get(1)?,
+        kind: row.get(2)?,
+        content: row.get(3)?,
+        provenance: row.get(4)?,
+        created_at: row.get(5)?,
+        project_id: row.get::<_, String>(6).unwrap_or_default(),
+        agent_id: row.get::<_, String>(7).unwrap_or_default(),
+        updated_at: row.get::<_, String>(8).unwrap_or_default(),
+        last_accessed: row.get::<_, String>(9).unwrap_or_default(),
+        importance: row.get::<_, f32>(10).unwrap_or(0.5),
+        confidence: row.get::<_, f32>(11).unwrap_or(0.5),
+        expires_at: row.get(12).ok(),
+        tags: row.get::<_, String>(13).unwrap_or_default(),
+    })
 }

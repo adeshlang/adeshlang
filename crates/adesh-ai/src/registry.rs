@@ -16,6 +16,14 @@ pub struct ToolDescriptor {
     pub permissions: Vec<String>,
     pub timeout_ms: u64,
     pub mutating: bool,
+    #[serde(default)]
+    pub output_schema: Value,
+    #[serde(default)]
+    pub risk: String,
+    #[serde(default)]
+    pub approval_required: bool,
+    #[serde(default)]
+    pub executes_commands: bool,
 }
 
 impl ToolDescriptor {
@@ -35,6 +43,10 @@ impl ToolDescriptor {
             permissions: permissions.iter().map(|p| p.to_string()).collect(),
             timeout_ms: 30_000,
             mutating,
+            output_schema: serde_json::json!({ "type": "string" }),
+            risk: if mutating { "high" } else { "low" }.into(),
+            approval_required: mutating,
+            executes_commands: name == "run_tests" || name == "git_status" || name == "git_diff",
         }
     }
 
@@ -100,30 +112,66 @@ impl ToolRegistry {
 }
 
 pub fn validate_arguments(schema: &Value, arguments: &Value) -> Result<()> {
-    if !arguments.is_object() && !arguments.is_null() {
+    if !arguments.is_object() {
         return Err(AiError::msg("tool arguments must be a JSON object"));
     }
-    let args = arguments.as_object();
+    let args = arguments
+        .as_object()
+        .ok_or_else(|| AiError::msg("tool arguments must be a JSON object"))?;
+    let props = schema.get("properties").and_then(|v| v.as_object());
+    let additional = schema
+        .get("additionalProperties")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !additional {
+        for key in args.keys() {
+            if props.is_none_or(|known| !known.contains_key(key)) {
+                return Err(AiError::msg(format!(
+                    "tool argument `{key}` is not allowed by the schema"
+                )));
+            }
+        }
+    }
     if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
         for key in required {
             let Some(name) = key.as_str() else { continue };
             let present = args
-                .and_then(|map| map.get(name))
+                .get(name)
                 .is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
             if !present {
                 return Err(AiError::msg(format!("tool argument `{name}` is required")));
             }
         }
     }
-    if let (Some(props), Some(args)) = (schema.get("properties").and_then(|v| v.as_object()), args)
-    {
+    if let Some(props) = props {
         for (key, value) in args {
-            if let Some(prop) = props.get(key)
-                && let Some(expected) = prop.get("type").and_then(|v| v.as_str())
+            let Some(prop) = props.get(key) else { continue };
+            if let Some(expected) = prop.get("type").and_then(|v| v.as_str())
                 && !type_matches(expected, value)
             {
                 return Err(AiError::msg(format!(
                     "tool argument `{key}` must be of type {expected}"
+                )));
+            }
+            if let Some(min) = prop.get("minLength").and_then(|v| v.as_u64())
+                && value.as_str().is_some_and(|text| (text.len() as u64) < min)
+            {
+                return Err(AiError::msg(format!(
+                    "tool argument `{key}` is shorter than {min}"
+                )));
+            }
+            if let Some(max) = prop.get("maxLength").and_then(|v| v.as_u64())
+                && value.as_str().is_some_and(|text| (text.len() as u64) > max)
+            {
+                return Err(AiError::msg(format!(
+                    "tool argument `{key}` is longer than {max}"
+                )));
+            }
+            if let Some(allowed) = prop.get("enum").and_then(|v| v.as_array())
+                && !allowed.iter().any(|item| item == value)
+            {
+                return Err(AiError::msg(format!(
+                    "tool argument `{key}` is not one of the allowed values"
                 )));
             }
         }
@@ -134,11 +182,12 @@ pub fn validate_arguments(schema: &Value, arguments: &Value) -> Result<()> {
 fn type_matches(expected: &str, value: &Value) -> bool {
     match expected {
         "string" => value.is_string(),
-        "number" | "integer" => value.is_number(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+        "number" => value.is_number(),
         "boolean" => value.is_boolean(),
         "object" => value.is_object(),
         "array" => value.is_array(),
-        _ => true,
+        _ => false,
     }
 }
 
@@ -151,7 +200,7 @@ fn object_schema(required: &[&str], properties: &[(&str, &str)]) -> Value {
         "type": "object",
         "properties": props,
         "required": required,
-        "additionalProperties": true
+        "additionalProperties": false
     })
 }
 
