@@ -29,7 +29,7 @@
 - ⚡ **First-Class Automatic Reference Counting (ARC)**: Built-in `share`, `strong`, and `weak` keywords (`src/parsing/lexer.rs:1076-1078`) with `.strong_count()`, `.weak_count()`, `.is_alive()`, and safe `.upgrade()` mechanics to break reference cycles. The four introspection methods are dispatched as interpreter built-in methods (`src/execution/runtime_core/exec/expression_eval/builtin_methods.rs:25`) — treat them as an Interpreter/JIT facility, not a guarantee under AOT or WASM.
 - 🚀 **Four Execution Runtimes**: Write once and run through `--backend=…` — **Interpreter** (`interpreter`, the default; broadest feature coverage and the only runtime that resolves `extern`/`$cImport` through libffi), **JIT** (`njit`, also accepted as `native-jit` / `jit-native`; Cranelift emits native code at run time and is the fastest runtime path on compute benchmarks), **AOT** (`aot` / `native`; the bundled Machine-IR codegen and `adeshlink` linker produce standalone executables with no external toolchain), and **WASM** (`wasm`, with a real WASI Preview 1 ABI and linker-defined function table for `call_indirect`). Any other `--backend` value fails with `Invalid backend`. Feature coverage varies by runtime; semantic parity is a goal, not a guarantee (see [backends-guide.md](backends-guide.md)). Execution-verified today: Windows PE, Linux ELF and WASM on two engines; Mach-O, AArch64 and RISC-V are emission-tested only (see [../TARGET_MATRIX.md](../TARGET_MATRIX.md)).
 - 🎨 **Cross-Platform TUI Editor (`adesh editor`)**: Keyboard-driven terminal IDE inspired by Neovim, featuring syntax highlighting, multi-buffer tabs, integrated output panel, file explorer, command palette, and backend runner.
-- 🤖 **Specialized AdeshLang AI/LLM (`adesh ai`)**: Lightweight, compiler-verified local language model specialized in understanding, generating, explaining, debugging, and completing AdeshLang code (`ai/`).
+- 🤖 **Adesh Intelligence (`adesh ai`)**: Optional, compiler-grounded AI subsystem. Installers bundle `.agents/` knowledge notes and, when staged, the local `adesh-coder-0.5b` model. See [ADI.md](ADI.md).
 - 🧠 **Expressive Modern Type System**: Flow-sensitive type inference, generics, sum types (`Option<T>`, `Result<T, E>`), structural tuples, type aliases — including **scalar aliases and member types** via the `type` keyword, now working across all four runtimes — union types, and numeric types (`i8`–`i64`, `u8`–`u64`, `f32`, `f64`). Generic parameters must be **bare identifiers**: the parser rejects bounds such as `<T: Ord>` (`src/parsing/parser/functions.rs:24-37`).
 - 🏛️ **Modern Object-Oriented Programming**: Full class hierarchy, granular access modifiers (`private`, `protected`, `public`), first-class properties with `get`/`set` accessors, abstract classes, interfaces, and `@sealed` inheritance controls.
 - 🌐 **Rich Standard Library & Networking**: Built-ins in [`src/stdlib/`](../src/stdlib/) covering TLS (client `connect`/`wrap`, server `bindServer`/`Server`, ALPN query), HTTP request/response over an injected transport — **HTTP/1.1 is the protocol actually implemented; the `HttpVersion` class names `HTTP/2.0`/`HTTP/3.0` but ships no frame layer, no HPACK and no QUIC** — WebSockets, Cryptography (SHA-1/2/3, BLAKE3, Argon2id, AES-GCM, ChaCha20-Poly1305, Ed25519, RSA, ECDSA, JWT, UUID), Compression (DEFLATE, Gzip, Zlib, Brotli, Zstandard, LZ4, XZ/LZMA — see [`src/runtime/stdlib_src/compression/codecs.rs`](../src/runtime/stdlib_src/compression/codecs.rs)), Random generation, URL parsing, Time, Path, Env, Process and System.
@@ -75,15 +75,19 @@ adesh toolchain install --system --build-mlir-source   # optional MLIR GPU tools
 Installers are provided for Windows (setup EXE + MSI + portable ZIP), Linux
 (tarball + install script, .deb, .rpm), and macOS (.pkg + .dmg).
 
-#### Bundled AdeshLang AI Model
+#### Bundled Adesh Intelligence knowledge and AI model
 
-Every installer and the portable archives also bundle the default AdeshLang
+Every installer and the portable archives bundle the official ADI knowledge
+tree at `<ADESH_HOME>/.agents/`. They also bundle the default AdeshLang
 AI model (`adesh-coder-0.5b`, Q4_0 quantization, ~275 MB) under
 `<ADESH_HOME>\ai\models\` next to the Ollama/OpenRouter deployment configs,
-so `adesh ai status`, `adesh ai generate`, `adesh ai explain`, and
-`adesh ai fix` work offline immediately after installation. Larger
-quantizations (Q8_0 and F16) remain opt-in downloads via `adesh ai setup`,
+so the legacy `adesh ai status`, `adesh ai generate`, `adesh ai explain`, and
+`adesh ai fix` commands can work offline immediately after installation.
+Larger quantizations (Q8_0 and F16) remain opt-in downloads via `adesh ai setup`,
 pinned and SHA-256-verified by `ai/models/manifest.json`.
+
+Configure multi-provider ADI with `adesh ai setup --provider ...`. See
+[ADI.md](ADI.md) and the [CLI guide](cli-guide.md#adesh-intelligence-adesh-ai).
 
 #### Building From Source
 
@@ -146,7 +150,8 @@ This folder is AdeshLang's documentation hub. Explore our comprehensive guides:
 - **[Memory Safety Guide](memory-safety-guide.md)**: Ownership, borrowing, lifetimes, ARC, and Zero-GC architecture
 - **[Execution Backends](backends-guide.md)**: In-depth breakdown of Interpreter, VM, JIT, NJIT, AOT, WASM
 - **[Native Linker Roadmap](NATIVE_LINKER_ROADMAP.md)**: Design and milestones for toolchain-free AOT builds (first-party ELF/PE linker, syscall runtime, differential testing)
-- **[AdeshLang AI & Specialized LLM Guide](AI_MODEL_GUIDE.md)**: Architecture, dataset pipeline, compiler validation, training, and `adesh ai` CLI integration
+- **[Adesh Intelligence](ADI.md)**: Optional `adesh ai` subsystem, bundled `.agents/` knowledge, providers, and safety
+- **[AdeshLang AI & Specialized LLM Guide](AI_MODEL_GUIDE.md)**: Architecture, dataset pipeline, compiler validation, training, and the legacy GGUF `adesh ai` path
 
 ---
 

@@ -9,7 +9,7 @@ use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use crate::register_alloc::LivenessAnalysis;
+use crate::register_alloc::{LiveRange, LivenessAnalysis};
 use std::collections::HashMap;
 
 pub struct MoveCoalescingPass;
@@ -132,6 +132,59 @@ impl MoveCoalescingPass {
             })
         })
     }
+
+    fn resolve_reg(
+        merge_map: &HashMap<VirtualRegister, VirtualRegister>,
+        mut reg: VirtualRegister,
+    ) -> VirtualRegister {
+        // Coalescing chains are short; the step cap only guards a corrupt cycle.
+        for _ in 0..64 {
+            match merge_map.get(&reg).copied() {
+                Some(next) if next != reg => reg = next,
+                _ => break,
+            }
+        }
+        reg
+    }
+
+    fn class_members(
+        merge_map: &HashMap<VirtualRegister, VirtualRegister>,
+        interval_map: &HashMap<VirtualRegister, LiveRange>,
+        root: VirtualRegister,
+    ) -> Vec<VirtualRegister> {
+        let mut members: Vec<VirtualRegister> = interval_map
+            .keys()
+            .copied()
+            .filter(|vreg| Self::resolve_reg(merge_map, *vreg) == root)
+            .collect();
+        if !members.contains(&root) {
+            members.push(root);
+        }
+        members
+    }
+
+    fn copy_positions_between(
+        copy_positions: &HashMap<(VirtualRegister, VirtualRegister), Vec<usize>>,
+        left: VirtualRegister,
+        right: VirtualRegister,
+    ) -> &[usize] {
+        let key = if left.0 <= right.0 {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        copy_positions.get(&key).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Two values interfere unless every overlap is confined to a copy between them.
+    fn interferes(left: &LiveRange, right: &LiveRange, copy_positions: &[usize]) -> bool {
+        if !left.overlaps(right) {
+            return false;
+        }
+        !copy_positions
+            .iter()
+            .any(|&pos| !Self::overlaps_outside_copy(left, right, pos))
+    }
 }
 
 impl MachinePass for MoveCoalescingPass {
@@ -150,6 +203,8 @@ impl MachinePass for MoveCoalescingPass {
 
         let mut merge_map: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
         let mut coalesced_count = 0;
+        let mut copy_positions: HashMap<(VirtualRegister, VirtualRegister), Vec<usize>> =
+            HashMap::new();
 
         for block in &func.blocks {
             for (local_idx, inst) in block.instructions.iter().enumerate() {
@@ -159,25 +214,84 @@ impl MachinePass for MoveCoalescingPass {
                 } = inst
                     && dst_v != src_v
                 {
-                    let r1 = interval_map.get(dst_v);
-                    let r2 = interval_map.get(src_v);
-
                     let copy_position = liveness
                         .inst_index_map
                         .get(&(block.id, local_idx))
                         .copied()
                         .unwrap_or(usize::MAX);
-                    if let (Some(iv1), Some(iv2)) = (r1, r2)
-                        && iv1.class == iv2.class
-                        && !Self::overlaps_outside_copy(iv1, iv2, copy_position)
-                        && !Self::has_unsupported_reference(func, *dst_v)
-                        && !Self::has_unsupported_reference(func, *src_v)
-                    {
-                        // Safe to coalesce!
-                        let target_v = merge_map.get(src_v).copied().unwrap_or(*src_v);
-                        merge_map.insert(*dst_v, target_v);
-                        coalesced_count += 1;
+                    let key = if dst_v.0 <= src_v.0 {
+                        (*dst_v, *src_v)
+                    } else {
+                        (*src_v, *dst_v)
+                    };
+                    copy_positions.entry(key).or_default().push(copy_position);
+                }
+            }
+        }
+
+        for block in &func.blocks {
+            for inst in block.instructions.iter() {
+                if let MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(src_v)),
+                } = inst
+                    && dst_v != src_v
+                {
+                    let root_dst = Self::resolve_reg(&merge_map, *dst_v);
+                    let root_src = Self::resolve_reg(&merge_map, *src_v);
+                    if root_dst == root_src {
+                        continue;
                     }
+                    let (Some(dst_iv), Some(src_iv)) =
+                        (interval_map.get(&root_dst), interval_map.get(&root_src))
+                    else {
+                        continue;
+                    };
+                    if dst_iv.class != src_iv.class {
+                        continue;
+                    }
+
+                    let dst_members = Self::class_members(&merge_map, &interval_map, root_dst);
+                    let src_members = Self::class_members(&merge_map, &interval_map, root_src);
+                    if dst_members
+                        .iter()
+                        .chain(src_members.iter())
+                        .any(|vreg| Self::has_unsupported_reference(func, *vreg))
+                    {
+                        continue;
+                    }
+
+                    // A copy may name a temporary that was already merged into a
+                    // loop-carried value. Recheck the whole coalesced classes so
+                    // `h1 = temp; temp = h0` cannot collapse `h0` and `h1`.
+                    let mut blocked = false;
+                    for &left in &dst_members {
+                        let Some(left_iv) = interval_map.get(&left) else {
+                            blocked = true;
+                            break;
+                        };
+                        for &right in &src_members {
+                            let Some(right_iv) = interval_map.get(&right) else {
+                                blocked = true;
+                                break;
+                            };
+                            let positions =
+                                Self::copy_positions_between(&copy_positions, left, right);
+                            if Self::interferes(left_iv, right_iv, positions) {
+                                blocked = true;
+                                break;
+                            }
+                        }
+                        if blocked {
+                            break;
+                        }
+                    }
+                    if blocked {
+                        continue;
+                    }
+
+                    merge_map.insert(root_dst, root_src);
+                    coalesced_count += 1;
                 }
             }
         }
@@ -194,8 +308,8 @@ impl MachinePass for MoveCoalescingPass {
                     src: MachineOperand::Register(MachineRegister::Virtual(src_v)),
                 } = inst
                 {
-                    let d = merge_map.get(dst_v).copied().unwrap_or(*dst_v);
-                    let s = merge_map.get(src_v).copied().unwrap_or(*src_v);
+                    let d = Self::resolve_reg(&merge_map, *dst_v);
+                    let s = Self::resolve_reg(&merge_map, *src_v);
                     if d == s {
                         return false; // Eliminate coalesced self-move!
                     }
@@ -204,21 +318,17 @@ impl MachinePass for MoveCoalescingPass {
                 // Rewrite virtual registers in operands
                 let rewrite_op = |op: &mut MachineOperand| match op {
                     MachineOperand::Register(MachineRegister::Virtual(v)) => {
-                        if let Some(&merged) = merge_map.get(v) {
-                            *v = merged;
-                        }
+                        *v = Self::resolve_reg(&merge_map, *v);
                     }
                     MachineOperand::Memory { base, index, .. } => {
-                        if let MachineRegister::Virtual(v) = base
-                            && let Some(&merged) = merge_map.get(v)
-                        {
-                            *base = MachineRegister::Virtual(merged);
+                        if let MachineRegister::Virtual(v) = base {
+                            *base = MachineRegister::Virtual(Self::resolve_reg(&merge_map, *v));
                         }
                         if let Some((index_reg, _)) = index
                             && let MachineRegister::Virtual(v) = index_reg
-                            && let Some(&merged) = merge_map.get(v)
                         {
-                            *index_reg = MachineRegister::Virtual(merged);
+                            *index_reg =
+                                MachineRegister::Virtual(Self::resolve_reg(&merge_map, *v));
                         }
                     }
                     _ => {}
@@ -406,5 +516,80 @@ mod tests {
                 src: MachineOperand::Register(MachineRegister::Virtual(_)),
             }
         )));
+    }
+
+    #[test]
+    fn refuses_to_merge_loop_carried_values_through_a_temporary() {
+        // Recurrence step:
+        //   next = h0 + h1
+        //   tmp = h0
+        //   h1 = tmp
+        //   h0 = next
+        // Coalescing `tmp` into `h0` is legal, but then coalescing `h1` into
+        // `tmp` must not also rewrite `h1` to `h0`.
+        let mut func = MachineFunction::new("loop_carried_copy_chain");
+        let h0 = func.alloc_vreg();
+        let h1 = func.alloc_vreg();
+        let next = func.alloc_vreg();
+        let tmp = func.alloc_vreg();
+        let entry = func.entry_block_mut();
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(h0)),
+            src: MachineOperand::Immediate(1),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(h1)),
+            src: MachineOperand::Immediate(0),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(next)),
+            src: MachineOperand::Register(MachineRegister::Virtual(h0)),
+        });
+        entry.push(MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(next)),
+            src: MachineOperand::Register(MachineRegister::Virtual(h1)),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(tmp)),
+            src: MachineOperand::Register(MachineRegister::Virtual(h0)),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(h1)),
+            src: MachineOperand::Register(MachineRegister::Virtual(tmp)),
+        });
+        entry.push(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(h0)),
+            src: MachineOperand::Register(MachineRegister::Virtual(next)),
+        });
+        entry.push(MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(h0)),
+            src: MachineOperand::Register(MachineRegister::Virtual(h1)),
+        });
+        entry.push(MachineInstruction::Return);
+
+        let mut pass = MoveCoalescingPass::new();
+        let _ = pass.run_on_function(&mut func).unwrap();
+
+        let last_add = func.blocks[0]
+            .instructions
+            .iter()
+            .rev()
+            .find_map(|inst| match inst {
+                MachineInstruction::Add { dst, src } => Some((dst.clone(), src.clone())),
+                _ => None,
+            })
+            .expect("final add");
+        match last_add {
+            (
+                MachineOperand::Register(MachineRegister::Virtual(dst)),
+                MachineOperand::Register(MachineRegister::Virtual(src)),
+            ) => {
+                assert_ne!(
+                    dst, src,
+                    "coalescing collapsed distinct loop-carried history values"
+                );
+            }
+            other => panic!("expected register add, got {other:?}"),
+        }
     }
 }

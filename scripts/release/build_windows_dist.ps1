@@ -13,6 +13,7 @@
 # checkout when present; otherwise it is downloaded from the URL pinned in
 # ai\models\manifest.json and verified against that manifest's SHA-256. Set
 # -SkipAiModel (or ADESH_SKIP_AI_MODEL=1) to build a model-less distribution.
+# The official ADI knowledge tree is always staged under .agents\.
 
 param(
     [ValidateSet("x86_64", "arm64", "aarch64")]
@@ -257,6 +258,19 @@ if ($SkipAiModel) {
     }
 }
 
+# 3b2. Bundle the official ADI knowledge tree. Independent of the GGUF model.
+$AgentsSource = Join-Path $RootDir ".agents"
+$AgentsManifest = Join-Path $AgentsSource "AGENTS.md"
+if (-not (Test-Path -LiteralPath $AgentsManifest)) {
+    throw ".agents\AGENTS.md is missing; ADI knowledge cannot be bundled."
+}
+$AgentsDest = Join-Path $DistDir ".agents"
+if (Test-Path -LiteralPath $AgentsDest) {
+    Remove-Item -LiteralPath $AgentsDest -Recurse -Force
+}
+Copy-Item -LiteralPath $AgentsSource -Destination $AgentsDest -Recurse -Force
+Write-Host "      Bundled ADI knowledge tree (.agents\)." -ForegroundColor Green
+
 # 3c. Verify the self-contained native toolchain payload before packaging.
 Write-Host "[3c/6] Verifying bundled native toolchain components..." -ForegroundColor Yellow
 $RequiredBinaries = @("$DistDir\bin\adesh.exe", "$DistDir\bin\adeshlink.exe")
@@ -303,7 +317,10 @@ if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
 Write-Host "[4/6] Packaging AdeshLang-$Version-$Arch-windows-portable.zip..." -ForegroundColor Yellow
 $ZipPath = "$RootDir\dist\AdeshLang-$Version-$Arch-windows-portable.zip"
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
-Compress-Archive -Path "$DistDir\*" -DestinationPath $ZipPath -Force
+# ZipFile includes hidden directories such as `.agents`. Compress-Archive's
+# `"$DistDir\*"` wildcard can omit those names on some PowerShell versions.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($DistDir, $ZipPath)
 Write-Host "      Portable package created at: $ZipPath" -ForegroundColor Green
 
 # Also expose standalone executables in dist\ for direct download (x86_64)

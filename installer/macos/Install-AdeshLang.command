@@ -47,6 +47,8 @@ sudo /usr/bin/ditto "$SRC_DIR/bin" "$DEST_DIR/bin"
 [[ -d "$SRC_DIR/std" ]] && sudo /usr/bin/ditto "$SRC_DIR/std" "$DEST_DIR/std"
 [[ -d "$SRC_DIR/config" ]] && sudo /usr/bin/ditto "$SRC_DIR/config" "$DEST_DIR/config"
 [[ -d "$SRC_DIR/licenses" ]] && sudo /usr/bin/ditto "$SRC_DIR/licenses" "$DEST_DIR/licenses"
+[[ -d "$SRC_DIR/ai" ]] && sudo /usr/bin/ditto "$SRC_DIR/ai" "$DEST_DIR/ai"
+[[ -d "$SRC_DIR/.agents" ]] && sudo /usr/bin/ditto "$SRC_DIR/.agents" "$DEST_DIR/.agents"
 
 # 2. Symlink the CLI tools into /usr/local/bin (idempotent).
 sudo /bin/mkdir -p "$LINK_DIR"

@@ -443,6 +443,12 @@ if [[ ! -f "$install_dir/ai/models/adesh-coder-0.5b-q4_0.gguf" ]]; then
   printf ' • AI model training additionally needs Python 3.12:\n'
   printf '     (e.g., sudo apt install python3 python3-pip / sudo dnf install python3)\n'
 fi
+if [[ -f "$install_dir/.agents/AGENTS.md" ]]; then
+  printf ' • ADI knowledge bundled: %s/.agents\n' "$install_dir"
+  printf ' • Configure a provider: adesh ai setup --provider ollama --model llama3\n'
+else
+  printf ' • Warning: ADI knowledge tree (.agents) is missing from this install.\n'
+fi
 printf ' • Verify health & native toolchain: adesh doctor | adesh toolchain check\n'
 printf ' • Optional external LLVM bridge:  adesh gpu-check --external-linker\n'
 printf ' • Documentation & Guides:          https://adeshlang.org\n\n'

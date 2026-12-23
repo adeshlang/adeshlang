@@ -263,11 +263,12 @@ fn phase19_11_concurrent_arc_and_weak_race_stress() {
             w.join().expect("arc/weak worker panicked");
         }
 
-        // Drop the initial strong ref. Once strong == 0, clone is a no-op (never revives) & upgrade returns 0.
+        // Drop the initial strong ref. Once strong == 0, clone fails closed
+        // (returns 0 and never revives) and upgrade returns 0.
         adesh_rt_arc_drop(arc_id);
         assert_eq!(adesh_rt_arc_strong_count(arc_id), 0);
         assert_eq!(adesh_rt_arc_weak_count(arc_id), 0);
-        assert_eq!(adesh_rt_arc_clone(arc_id), arc_id);
+        assert_eq!(adesh_rt_arc_clone(arc_id), 0);
         assert_eq!(adesh_rt_arc_strong_count(arc_id), 0);
         assert_eq!(adesh_rt_weak_upgrade(arc_id), 0);
     }

@@ -16,6 +16,7 @@ members = [
     "crates/adesh-monitor-cli",
     "crates/adesh-monitor-tui",
     "crates/adesh-monitor-desktop",
+    "crates/adesh-ai",
 ]
 resolver = "2"
 
@@ -135,6 +136,9 @@ der = "0.7"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # rsa 0.10 / RustCrypto rng stack (SysRng) — distinct from the wasm32 getrandom 0.2 shim.
 getrandom = { version = "0.4", features = ["sys_rng"] }
+# ADI is native-only and initialized solely by `adesh ai`. Compiler backends
+# never depend on it.
+adesh-ai = { path = "crates/adesh-ai" }
 # `uuid` v4/v7 need an RNG backend that wasm32-unknown-unknown cannot supply
 # without wasm-bindgen glue; its only use (ARO session IDs) is native-only.
 uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
@@ -185,8 +189,8 @@ cranelift-object = "0.123"
 cranelift-jit = "0.123"
 cranelift-native = "0.123"
 target-lexicon = "0.13"
-# Stay on wasmtime 36.x; 36.0.24+ clears Dec 2026 Cranelift/WASI advisories.
-wasmtime = "36.0.24"
+# Stay on wasmtime 36.x; 36.0.25+ clears RUSTSEC-2026-0691 and RUSTSEC-2026-0693.
+wasmtime = "36.0.25"
 # Component Model encoding — pin to the wasm-tools line wasmtime 36 vendors (0.236).
 wasm-encoder = { version = "0.236.1", default-features = true }
 wit-parser = "0.236.1"
