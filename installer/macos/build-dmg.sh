@@ -150,6 +150,16 @@ elif [[ -f "$ROOT/ai/models/manifest.json" ]]; then
     echo "warning: $DIST_DIR has no ai/ payload; the dmg will not bundle the AI model." >&2
 fi
 
+# .agents/ — official ADI knowledge notes staged by package_unix.sh.
+if [[ -d "$DIST_DIR/.agents" ]]; then
+    /usr/bin/ditto "$DIST_DIR/.agents" "$STAGE/.agents"
+elif [[ -f "$ROOT/.agents/AGENTS.md" ]]; then
+    /usr/bin/ditto "$ROOT/.agents" "$STAGE/.agents"
+else
+    echo "error: .agents/ is missing; the dmg cannot bundle ADI knowledge." >&2
+    exit 1
+fi
+
 # The Finder-double-clickable installer (offline install from this DMG).
 cp "$ROOT/installer/macos/Install-AdeshLang.command" "$STAGE/Install-AdeshLang.command"
 chmod +x "$STAGE/Install-AdeshLang.command"

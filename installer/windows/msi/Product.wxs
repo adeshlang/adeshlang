@@ -36,6 +36,8 @@
           <Directory Id="AIMODELSDIR" Name="models" />
           <Directory Id="AIDEPLOYDIR" Name="deploy" />
         </Directory>
+        <!-- Official ADI knowledge notes used by `adesh ai`. -->
+        <Directory Id="AGENTSDIR" Name=".agents" />
       </Directory>
     </StandardDirectory>
 
@@ -55,6 +57,7 @@
       <Files Include="$(var.SourceDir)\config\**" Directory="CONFIGDIR" />
       <Files Include="$(var.SourceDir)\licenses\**" Directory="LICENSEDIR" />
       <Files Include="$(var.SourceDir)\ai\**" Directory="AIDIR" />
+      <Files Include="$(var.SourceDir)\.agents\**" Directory="AGENTSDIR" />
     </ComponentGroup>
 
     <!-- Explicit GUID: this component's keypath is the directory (no file),

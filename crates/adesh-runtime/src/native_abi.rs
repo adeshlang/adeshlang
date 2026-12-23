@@ -226,11 +226,42 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
     })
 }
 
-fn aot_numeric_operand(raw: u64) -> RuntimeValue {
+/// Raw `0` is unboxed integer 0. Boxed `null` carries `HANDLE_TAG`.
+fn unpack_numeric_operand(raw: u64) -> RuntimeValue {
     if raw == 0 {
         RuntimeValue::Int(0)
     } else {
         unpack_aot_arg(raw)
+    }
+}
+
+fn runtime_as_f64(value: &RuntimeValue) -> Option<f64> {
+    match value {
+        RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
+        RuntimeValue::F32(f) => Some(*f as f64),
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n as f64),
+        RuntimeValue::I32(n) => Some(*n as f64),
+        RuntimeValue::I16(n) => Some(*n as f64),
+        RuntimeValue::I8(n) => Some(*n as f64),
+        RuntimeValue::U64(n) => Some(*n as f64),
+        RuntimeValue::U32(n) => Some(*n as f64),
+        RuntimeValue::U16(n) => Some(*n as f64),
+        RuntimeValue::U8(n) => Some(*n as f64),
+        _ => None,
+    }
+}
+
+fn runtime_as_i64(value: &RuntimeValue) -> Option<i64> {
+    match value {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n),
+        RuntimeValue::I32(n) => Some(*n as i64),
+        RuntimeValue::I16(n) => Some(*n as i64),
+        RuntimeValue::I8(n) => Some(*n as i64),
+        RuntimeValue::U64(n) => i64::try_from(*n).ok(),
+        RuntimeValue::U32(n) => Some(*n as i64),
+        RuntimeValue::U16(n) => Some(*n as i64),
+        RuntimeValue::U8(n) => Some(*n as i64),
+        _ => None,
     }
 }
 
@@ -240,30 +271,11 @@ fn aot_value_numeric_binop(
     int_op: fn(i64, i64) -> i64,
     float_op: fn(f64, f64) -> f64,
 ) -> u64 {
-    let left = aot_numeric_operand(left_handle);
-    let right = aot_numeric_operand(right_handle);
-    let as_int = |value: &RuntimeValue| -> Option<i64> {
-        match value {
-            RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n),
-            RuntimeValue::I32(n) => Some(i64::from(*n)),
-            RuntimeValue::I16(n) => Some(i64::from(*n)),
-            RuntimeValue::I8(n) => Some(i64::from(*n)),
-            RuntimeValue::U8(n) => Some(i64::from(*n)),
-            RuntimeValue::U16(n) => Some(i64::from(*n)),
-            RuntimeValue::U32(n) => Some(i64::from(*n)),
-            _ => None,
-        }
-    };
-    let as_float = |value: &RuntimeValue| -> Option<f64> {
-        match value {
-            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
-            RuntimeValue::F32(f) => Some(f64::from(*f)),
-            other => as_int(other).map(|n| n as f64),
-        }
-    };
-    let res = match (as_int(&left), as_int(&right)) {
+    let left = unpack_numeric_operand(left_handle);
+    let right = unpack_numeric_operand(right_handle);
+    let res = match (runtime_as_i64(&left), runtime_as_i64(&right)) {
         (Some(a), Some(b)) => RuntimeValue::Int(int_op(a, b)),
-        _ => match (as_float(&left), as_float(&right)) {
+        _ => match (runtime_as_f64(&left), runtime_as_f64(&right)) {
             (Some(a), Some(b)) => RuntimeValue::Float(float_op(a, b)),
             _ => RuntimeValue::Null,
         },
@@ -271,7 +283,7 @@ fn aot_value_numeric_binop(
     aot_store_value(res)
 }
 
-/// Dynamic `-` operator for untyped AOT numeric values.
+/// Dynamic `-` for untyped AOT values.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_sub(left_handle: u64, right_handle: u64) -> u64 {
     crate::ffi_guard(0, || {
@@ -279,7 +291,7 @@ pub extern "C" fn aot_value_sub(left_handle: u64, right_handle: u64) -> u64 {
     })
 }
 
-/// Dynamic `*` operator for untyped AOT numeric values.
+/// Dynamic `*` for untyped AOT values.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_mul(left_handle: u64, right_handle: u64) -> u64 {
     crate::ffi_guard(0, || {
@@ -287,28 +299,13 @@ pub extern "C" fn aot_value_mul(left_handle: u64, right_handle: u64) -> u64 {
     })
 }
 
-/// Dynamic `/` operator for untyped AOT numeric values.
+/// Dynamic `/` for untyped AOT values. Matches the interpreter: division is floating-point.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_div(left_handle: u64, right_handle: u64) -> u64 {
     crate::ffi_guard(0, || {
-        let left = aot_numeric_operand(left_handle);
-        let right = aot_numeric_operand(right_handle);
-        let as_float = |value: &RuntimeValue| -> Option<f64> {
-            match value {
-                RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n as f64),
-                RuntimeValue::I32(n) => Some(f64::from(*n)),
-                RuntimeValue::I16(n) => Some(f64::from(*n)),
-                RuntimeValue::I8(n) => Some(f64::from(*n)),
-                RuntimeValue::U64(n) => Some(*n as f64),
-                RuntimeValue::U32(n) => Some(f64::from(*n)),
-                RuntimeValue::U16(n) => Some(f64::from(*n)),
-                RuntimeValue::U8(n) => Some(f64::from(*n)),
-                RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
-                RuntimeValue::F32(f) => Some(f64::from(*f)),
-                _ => None,
-            }
-        };
-        let res = match (as_float(&left), as_float(&right)) {
+        let left = unpack_numeric_operand(left_handle);
+        let right = unpack_numeric_operand(right_handle);
+        let res = match (runtime_as_f64(&left), runtime_as_f64(&right)) {
             (Some(a), Some(b)) if b != 0.0 => RuntimeValue::Float(a / b),
             _ => RuntimeValue::Null,
         };

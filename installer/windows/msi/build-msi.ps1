@@ -200,6 +200,16 @@ if (Test-Path -LiteralPath $AiDir) {
     New-Item -ItemType Directory -Force -Path (Join-Path $SourceDir "ai") | Out-Null
 }
 
+$AgentsDir = Join-Path $DistDir ".agents"
+if (-not (Test-Path -LiteralPath (Join-Path $AgentsDir "AGENTS.md"))) {
+    throw "Distribution staging is missing .agents\AGENTS.md. Run scripts\release\build_windows_dist.ps1 first."
+}
+Copy-Item `
+    -LiteralPath $AgentsDir `
+    -Destination $SourceDir `
+    -Recurse `
+    -Force
+
 # ==============================================================================
 # LOCATE WIX
 # ==============================================================================

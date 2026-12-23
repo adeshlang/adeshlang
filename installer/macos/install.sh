@@ -232,6 +232,16 @@ elif [[ -d "$PAYLOAD_DIR/THIRD_PARTY_LICENSES" ]]; then
     run_root /usr/bin/ditto "$PAYLOAD_DIR/THIRD_PARTY_LICENSES" "$INSTALL_DIR/licenses"
 fi
 
+if [[ -d "$PAYLOAD_DIR/ai" ]]; then
+    run_root /usr/bin/ditto "$PAYLOAD_DIR/ai" "$INSTALL_DIR/ai"
+fi
+
+if [[ -d "$PAYLOAD_DIR/.agents" ]]; then
+    run_root /usr/bin/ditto "$PAYLOAD_DIR/.agents" "$INSTALL_DIR/.agents"
+else
+    echo "warning: the release archive contains no .agents/ (ADI knowledge);" >&2
+fi
+
 # --- Link the CLI tools -------------------------------------------------------
 echo "==> Linking CLI tools into $BIN_LINK_DIR"
 run_root /bin/mkdir -p "$BIN_LINK_DIR"
@@ -321,6 +331,12 @@ if [[ ! -f "$INSTALL_DIR/ai/models/adesh-coder-0.5b-q4_0.gguf" ]]; then
     echo " • To download and set up the default offline AI coder model (~275 MB):"
     echo "     adesh ai setup"
     echo " • Custom AI training requires Python 3.12 (brew install python@3.12)"
+fi
+if [[ -f "$INSTALL_DIR/.agents/AGENTS.md" ]]; then
+    echo " • ADI knowledge bundled: $INSTALL_DIR/.agents"
+    echo " • Configure a provider: adesh ai setup --provider ollama --model llama3"
+else
+    echo " • Warning: ADI knowledge tree (.agents) is missing from this install."
 fi
 echo " • Quick Start: adesh doctor | adesh edit | adesh run hello.adesh"
 echo " • Native check: adesh toolchain check | GPU: adesh gpu-check"

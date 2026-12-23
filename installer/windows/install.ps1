@@ -84,6 +84,9 @@ try {
     Write-Host " AdeshLang $Version successfully installed!" -ForegroundColor Green
     Write-Host " Location: $InstallDir" -ForegroundColor Green
     Write-Host " Run 'adesh help' or 'adesh doctor' to begin." -ForegroundColor Green
+    if (Test-Path (Join-Path $InstallDir ".agents\AGENTS.md")) {
+        Write-Host " ADI knowledge bundled at $InstallDir\.agents" -ForegroundColor Green
+    }
     Write-Host "==========================================" -ForegroundColor Green
 }
 finally {

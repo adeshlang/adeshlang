@@ -30,6 +30,11 @@ PROFILE
         echo "Note: AI neural models are not bundled in this package."
         echo "To download and set up the default local AI coder model (~275 MB), run: adesh ai setup"
     fi
+    if [ -f "$prefix/.agents/AGENTS.md" ]; then
+        echo "ADI knowledge bundled at $prefix/.agents"
+    else
+        echo "Warning: ADI knowledge tree (.agents) is missing from this package."
+    fi
 
     # Self-verify the bundled native toolchain (fast; no downloads).
     if [ -x "$prefix/bin/adesh" ]; then

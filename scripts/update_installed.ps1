@@ -173,6 +173,18 @@ if (Test-Path $StdSrc) {
     }
 }
 
+# Official ADI knowledge notes. `-Force` includes the hidden `.agents` tree.
+$AgentsSrc = Join-Path $WorkspaceRoot ".agents"
+if (Test-Path -LiteralPath (Join-Path $AgentsSrc "AGENTS.md")) {
+    Get-ChildItem -LiteralPath $AgentsSrc -Recurse -File -Force | ForEach-Object {
+        $relPath = $_.FullName.Substring($AgentsSrc.Length).TrimStart('\', '/')
+        $FileMappings += @{
+            Source = $_.FullName
+            Dest   = Join-Path "$TargetDir\.agents" $relPath
+        }
+    }
+}
+
 # 4. Helper for File Hash Comparison
 function Get-FileSha256($path) {
     if (-not (Test-Path $path)) { return $null }

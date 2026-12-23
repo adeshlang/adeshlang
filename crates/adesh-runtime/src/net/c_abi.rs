@@ -3055,3 +3055,184 @@ pub extern "C" fn adesh_atp_close(handle: i64) -> i64 {
 pub extern "C" fn adesh_atp_module() -> u64 {
     crate::aot_store_value(crate::net::obj_bridge::build_atp_module())
 }
+
+/// Method dispatch for raw C-ABI ATP handles.
+///
+/// Standalone AOT lowers `ATP.listen` / `ATP.connect` to integer handles.
+/// The OOP example then calls `server.localPort()` and `conn.receive()` on
+/// those integers, which the object bridge never sees. Return the same
+/// shapes the object bridge uses so `typeof conn == "object"` holds.
+pub(crate) fn dispatch_raw_atp_method(
+    id: i64,
+    method: &str,
+    args: &[crate::RuntimeValue],
+) -> Option<crate::RuntimeValue> {
+    if id <= 0 {
+        return None;
+    }
+    // Connection and engine stores allocate ids independently, so `close`
+    // prefers a live connection and only then a listen engine.
+    if matches!(method, "send" | "receive" | "recv" | "close" | "ping")
+        && atp_conn_store().with_ref(id, |_| ()).is_some()
+    {
+        return Some(dispatch_raw_atp_conn(id, method, args));
+    }
+    if matches!(
+        method,
+        "accept" | "close" | "port" | "localPort" | "local_port"
+    ) && atp_engine_store().with_ref(id, |_| ()).is_some()
+    {
+        return Some(dispatch_raw_atp_server(id, method));
+    }
+    None
+}
+
+pub(crate) fn dispatch_raw_atp_server_method(id: i64, method: &str) -> Option<crate::RuntimeValue> {
+    atp_engine_store().with_ref(id, |_| ())?;
+    Some(dispatch_raw_atp_server(id, method))
+}
+
+pub(crate) fn dispatch_raw_atp_conn_method(
+    id: i64,
+    method: &str,
+    args: &[crate::RuntimeValue],
+) -> Option<crate::RuntimeValue> {
+    atp_conn_store().with_ref(id, |_| ())?;
+    Some(dispatch_raw_atp_conn(id, method, args))
+}
+
+fn tagged_atp(kind: &str, id: i64) -> crate::RuntimeValue {
+    let mut map = std::collections::BTreeMap::new();
+    map.insert(
+        "__net_kind".to_string(),
+        crate::RuntimeValue::String(kind.to_string()),
+    );
+    map.insert("__net_id".to_string(), crate::RuntimeValue::Int(id));
+    map.insert(
+        "type".to_string(),
+        crate::RuntimeValue::String(kind.to_string()),
+    );
+    crate::RuntimeValue::Object(map)
+}
+
+fn dispatch_raw_atp_server(id: i64, method: &str) -> crate::RuntimeValue {
+    match method {
+        "accept" => {
+            let Some(engine) = atp_engine_store().with_ref(id, Arc::clone) else {
+                return crate::RuntimeValue::Null;
+            };
+            engine.poll_once();
+            for delivery in engine.poll_deliveries() {
+                if let Delivery::Connected { connection_id } = delivery {
+                    let conn_id = atp_conn_store().insert(AtpConnRef {
+                        engine: Arc::clone(&engine),
+                        conn_id: connection_id,
+                    });
+                    let mut map = match tagged_atp("AtpConnection", conn_id) {
+                        crate::RuntimeValue::Object(map) => map,
+                        _ => return crate::RuntimeValue::Null,
+                    };
+                    map.insert(
+                        "connectionId".to_string(),
+                        crate::RuntimeValue::Int(connection_id.0 as i64),
+                    );
+                    return crate::RuntimeValue::Object(map);
+                }
+            }
+            crate::RuntimeValue::Null
+        }
+        "close" => {
+            if let Some(engine) = atp_engine_store().remove(id) {
+                engine.stop();
+            }
+            crate::RuntimeValue::Bool(true)
+        }
+        "port" | "localPort" | "local_port" => crate::RuntimeValue::Int(
+            atp_engine_store()
+                .with_ref(id, |engine| {
+                    engine
+                        .local_addr()
+                        .map(|addr| addr.port() as i64)
+                        .unwrap_or(-1)
+                })
+                .unwrap_or(-1),
+        ),
+        _ => crate::RuntimeValue::Null,
+    }
+}
+
+fn dispatch_raw_atp_conn(
+    id: i64,
+    method: &str,
+    args: &[crate::RuntimeValue],
+) -> crate::RuntimeValue {
+    match method {
+        "send" => {
+            let Some(conn) = atp_conn_store().with_ref(id, |conn| AtpConnRef {
+                engine: Arc::clone(&conn.engine),
+                conn_id: conn.conn_id,
+            }) else {
+                return crate::RuntimeValue::Bool(false);
+            };
+            let data = args
+                .first()
+                .map(|value| value.as_string().into_bytes())
+                .unwrap_or_default();
+            let stream_id = if conn.engine.is_server { 2 } else { 1 };
+            conn.engine.submit_request(SendRequest::Message {
+                connection_id: conn.conn_id,
+                stream_id,
+                data,
+                reliable: true,
+                ordered: true,
+            });
+            crate::RuntimeValue::Bool(true)
+        }
+        "receive" | "recv" => {
+            let Some(conn) = atp_conn_store().with_ref(id, |conn| AtpConnRef {
+                engine: Arc::clone(&conn.engine),
+                conn_id: conn.conn_id,
+            }) else {
+                return crate::RuntimeValue::Null;
+            };
+            conn.engine.poll_once();
+            for delivery in conn.engine.poll_deliveries() {
+                let matched = match &delivery {
+                    Delivery::Connected { connection_id }
+                    | Delivery::Closed { connection_id, .. }
+                    | Delivery::Message { connection_id, .. }
+                    | Delivery::Datagram { connection_id, .. }
+                    | Delivery::StreamOpen { connection_id, .. }
+                    | Delivery::StreamClose { connection_id, .. } => *connection_id == conn.conn_id,
+                    Delivery::Error { connection_id, .. } => {
+                        connection_id.map(|c| c == conn.conn_id).unwrap_or(true)
+                    }
+                };
+                if matched {
+                    return crate::net::obj_bridge::delivery_to_runtime(&delivery);
+                }
+            }
+            crate::RuntimeValue::Null
+        }
+        "close" => {
+            if let Some(conn) = atp_conn_store().remove(id) {
+                conn.engine.submit_request(SendRequest::Close {
+                    connection_id: conn.conn_id,
+                });
+            }
+            crate::RuntimeValue::Bool(true)
+        }
+        "ping" => {
+            if let Some(conn) = atp_conn_store().with_ref(id, |conn| AtpConnRef {
+                engine: Arc::clone(&conn.engine),
+                conn_id: conn.conn_id,
+            }) {
+                conn.engine.submit_request(SendRequest::Ping {
+                    connection_id: conn.conn_id,
+                });
+            }
+            crate::RuntimeValue::Bool(true)
+        }
+        _ => crate::RuntimeValue::Null,
+    }
+}

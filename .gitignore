@@ -55,7 +55,9 @@ test.o
 /docs-website/build
 /docs-website/.docusaurus
 /docs-website/node_modules
-.agents
+# Local editor/agent caches. The official ADI knowledge tree lives in `.agents/`
+# and is version-controlled.
+.agents/local/
 /.adesh_cache
 .adl
 /droid-wiki

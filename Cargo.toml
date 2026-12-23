@@ -16,6 +16,7 @@ members = [
     "crates/adesh-monitor-cli",
     "crates/adesh-monitor-tui",
     "crates/adesh-monitor-desktop",
+    "crates/adesh-ai",
 ]
 resolver = "2"
 
@@ -135,6 +136,9 @@ der = "0.7"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # rsa 0.10 / RustCrypto rng stack (SysRng) — distinct from the wasm32 getrandom 0.2 shim.
 getrandom = { version = "0.4", features = ["sys_rng"] }
+# ADI is native-only and initialized solely by `adesh ai`. Compiler backends
+# never depend on it.
+adesh-ai = { path = "crates/adesh-ai" }
 # `uuid` v4/v7 need an RNG backend that wasm32-unknown-unknown cannot supply
 # without wasm-bindgen glue; its only use (ARO session IDs) is native-only.
 uuid = { version = "1.29", features = ["v4", "v7", "serde"] }

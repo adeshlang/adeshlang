@@ -183,6 +183,16 @@ elif [[ -f "$ROOT/ai/models/manifest.json" ]]; then
     echo "warning: $DIST_DIR has no ai/ payload; the pkg will not bundle the AI model." >&2
 fi
 
+# .agents/ — official ADI knowledge notes staged by package_unix.sh.
+if [[ -d "$DIST_DIR/.agents" ]]; then
+    /usr/bin/ditto "$DIST_DIR/.agents" "$PAYLOAD/.agents"
+elif [[ -f "$ROOT/.agents/AGENTS.md" ]]; then
+    /usr/bin/ditto "$ROOT/.agents" "$PAYLOAD/.agents"
+else
+    echo "error: .agents/ is missing; the pkg cannot bundle ADI knowledge." >&2
+    exit 1
+fi
+
 # ---------------------------------------------------------------------------
 # 2. Stage package scripts (single core component; the native toolchain is
 #    bundled in the payload, so there is no separate toolchain package).
