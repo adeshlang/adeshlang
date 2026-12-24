@@ -282,12 +282,27 @@ pub(crate) fn runtime_push(args: &[RuntimeValue]) -> RuntimeValue {
                     return args[0].clone();
                 }
             }
+            let fits = element_fits(&args[1], concrete_type);
+            // `[u8]` is a declared element type, `u8` one inferred from the
+            // elements so far.
+            if !fits && concrete_type.starts_with('[') {
+                set_array_error(&format!(
+                    "value is out of range for {}",
+                    concrete_type.trim_matches(['[', ']'])
+                ));
+                return args[0].clone();
+            }
             let mut new_data = data.clone();
             new_data.push(args[1].clone());
+            let (element_type, concrete_type) = if fits {
+                (element_type.clone(), concrete_type.clone())
+            } else {
+                infer_array_type(&new_data)
+            };
             RuntimeValue::DynArray {
                 data: new_data,
-                element_type: element_type.clone(),
-                concrete_type: concrete_type.clone(),
+                element_type,
+                concrete_type,
                 tracked_capacity: *tracked_capacity,
             }
         }
@@ -347,6 +362,44 @@ pub(crate) fn runtime_pop(args: &[RuntimeValue]) -> RuntimeValue {
             RuntimeValue::Array(new_arr)
         }
         _ => RuntimeValue::Null,
+    }
+}
+
+/// `items.pop()` or `items.pop(index)`: take one element out and return it.
+pub(crate) fn pop_element(
+    items: &mut Vec<RuntimeValue>,
+    index: Option<&RuntimeValue>,
+) -> Result<RuntimeValue, &'static str> {
+    let Some(last) = items.len().checked_sub(1) else {
+        return Err("Cannot pop from empty array");
+    };
+    let index = match index {
+        None => last,
+        Some(index) => index
+            .as_int()
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|i| *i <= last)
+            .ok_or("index out of bounds")?,
+    };
+    Ok(items.remove(index))
+}
+
+/// The `pop` method. Unlike the other mutating methods it returns an element
+/// rather than the new array. `None` if this is not a `pop` on an array.
+pub(crate) fn pop_method(
+    receiver: &mut RuntimeValue,
+    method: &str,
+    index: Option<&RuntimeValue>,
+) -> Option<Result<RuntimeValue, &'static str>> {
+    if method != "pop" {
+        return None;
+    }
+    match receiver {
+        RuntimeValue::Array(items) | RuntimeValue::DynArray { data: items, .. } => {
+            Some(pop_element(items, index))
+        }
+        RuntimeValue::RawArray(..) => Some(Err("Cannot pop from raw array (fixed size)")),
+        _ => None,
     }
 }
 
@@ -800,9 +853,37 @@ pub(crate) fn runtime_set_index(args: &[RuntimeValue]) -> RuntimeValue {
     match try_set_index(&mut updated, index, value.clone()) {
         Ok(()) => updated,
         Err(message) => {
-            set_array_error(message);
+            set_array_error(&message);
             updated
         }
+    }
+}
+
+/// Value range of an integer element type, or `None` for any other type.
+fn int_element_range(element_type: &str) -> Option<std::ops::RangeInclusive<i128>> {
+    Some(match element_type.trim_matches(['[', ']']) {
+        "u8" => 0..=i128::from(u8::MAX),
+        "u16" => 0..=i128::from(u16::MAX),
+        "u32" => 0..=i128::from(u32::MAX),
+        "u64" => 0..=i128::from(u64::MAX),
+        "i8" => i128::from(i8::MIN)..=i128::from(i8::MAX),
+        "i16" => i128::from(i16::MIN)..=i128::from(i16::MAX),
+        "i32" => i128::from(i32::MIN)..=i128::from(i32::MAX),
+        _ => return None,
+    })
+}
+
+/// Whether an array of `element_type` can hold `value` without changing it.
+/// Only integers are judged; mixed arrays keep other values as they are.
+pub(crate) fn element_fits(value: &RuntimeValue, element_type: &str) -> bool {
+    let Some(range) = int_element_range(element_type) else {
+        return true;
+    };
+    match value {
+        RuntimeValue::U64(n) => range.contains(&i128::from(*n)),
+        _ => value
+            .as_int()
+            .is_none_or(|n| range.contains(&i128::from(n))),
     }
 }
 
@@ -811,12 +892,40 @@ pub(crate) fn try_set_index(
     container: &mut RuntimeValue,
     index: &RuntimeValue,
     value: RuntimeValue,
-) -> Result<(), &'static str> {
+) -> Result<(), std::borrow::Cow<'static, str>> {
+    let element_type = match &*container {
+        RuntimeValue::RawArray(ty, _) => ty.as_str(),
+        RuntimeValue::DynArray {
+            concrete_type,
+            element_type,
+            ..
+        } => {
+            if concrete_type.is_empty() {
+                element_type
+            } else {
+                concrete_type
+            }
+        }
+        _ => "",
+    };
+    // Reads convert to the element type, so a value outside it would come
+    // back as a different number.
+    let range_error = (!element_fits(&value, element_type)).then(|| {
+        format!(
+            "{} out of range for {}",
+            value.as_string(),
+            element_type.trim_matches(['[', ']'])
+        )
+    });
     match container {
         RuntimeValue::Array(items)
         | RuntimeValue::RawArray(_, items)
         | RuntimeValue::DynArray { data: items, .. } => {
-            *slot_at(items, index)? = value;
+            let slot = slot_at(items, index)?;
+            if let Some(message) = range_error {
+                return Err(message.into());
+            }
+            *slot = value;
             Ok(())
         }
         RuntimeValue::Object(fields) => {
@@ -827,7 +936,7 @@ pub(crate) fn try_set_index(
             fields.insert(key, value);
             Ok(())
         }
-        _ => Err(adesh_runtime::ERR_NOT_INDEX_ASSIGNABLE),
+        _ => Err(adesh_runtime::ERR_NOT_INDEX_ASSIGNABLE.into()),
     }
 }
 

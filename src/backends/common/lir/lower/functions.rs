@@ -4,6 +4,7 @@
 //! and lambda capture analysis.
 
 use super::super::{LirFunction, LirInst, LirModule, LirType};
+use super::checked_int::declared_int;
 use super::core::{LowerCtx, is_block_terminated};
 use super::expressions::lower_expr;
 use super::memory::{emit_all_defers, emit_defers_until_depth, record_var_kind};
@@ -893,6 +894,8 @@ pub(super) fn lower_hir_function(
         try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
         boxed_vars: HashSet::new(),
+        int_vars: std::collections::HashMap::new(),
+        int_values: std::collections::HashMap::new(),
     };
     ctx.boxed_vars = compute_boxed_vars(&hir_func.body);
 
@@ -900,6 +903,9 @@ pub(super) fn lower_hir_function(
     for (param_name, param_type, _) in &hir_func.params {
         if let Some(ty) = param_type {
             record_var_kind(&mut ctx, param_name, ty);
+            if let Some(int) = declared_int(ty) {
+                ctx.int_vars.insert(param_name.clone(), int);
+            }
         }
     }
     if has_rest_param {
@@ -953,6 +959,7 @@ pub(super) fn lower_hir_function(
     if func.ret_type == LirType::Void {
         let mut inferred_type = None;
         let mut can_infer = true;
+        let mut has_unknown = false;
         for block in &func.blocks {
             if block.label == "unhandled_exception_exit" {
                 continue;
@@ -961,13 +968,12 @@ pub(super) fn lower_hir_function(
                 match inst {
                     LirInst::Return(Some(value)) => {
                         if let Some(value_type) = ctx.value_types.get(value) {
-                            if inferred_type.is_some_and(|current| current != *value_type) {
-                                can_infer = false;
-                            } else {
-                                inferred_type = Some(*value_type);
-                            }
+                            inferred_type = Some(match inferred_type {
+                                Some(current) => super::types::join_types(current, *value_type),
+                                None => *value_type,
+                            });
                         } else {
-                            can_infer = false;
+                            has_unknown = true;
                         }
                     }
                     LirInst::Return(None) => can_infer = false,
@@ -976,7 +982,11 @@ pub(super) fn lower_hir_function(
             }
         }
         if can_infer {
-            if let Some(value_type) = inferred_type {
+            // A handle can carry the values of unknown type, a raw scalar
+            // cannot.
+            if let Some(value_type) = inferred_type
+                && (!has_unknown || value_type == LirType::Ptr)
+            {
                 func.ret_type = value_type;
             }
         }

@@ -31,6 +31,7 @@ use std::collections::HashMap;
 
 use crate::backends::aot::cranelift::AotValueType;
 use crate::backends::aot::lir::{LirInst, ValueId};
+use crate::backends::common::lir::{CheckedOp, LirType};
 
 /// Fixed-width lane info for native bitwise lowering: `(bits, is_signed)`.
 ///
@@ -150,6 +151,67 @@ fn ensure_i64(builder: &mut FunctionBuilder, val: Value) -> Value {
     }
 }
 
+/// Smallest and largest value of a narrow type, as 64-bit words.
+fn narrow_range(ty: LirType) -> Option<(i64, i64)> {
+    Some(match ty {
+        LirType::I8 => (i8::MIN.into(), i8::MAX.into()),
+        LirType::I16 => (i16::MIN.into(), i16::MAX.into()),
+        LirType::I32 => (i32::MIN.into(), i32::MAX.into()),
+        LirType::U8 => (0, u8::MAX.into()),
+        LirType::U16 => (0, u16::MAX.into()),
+        LirType::U32 => (0, u32::MAX.into()),
+        _ => return None,
+    })
+}
+
+/// Whether the 64-bit word `v` lies outside `lo..=hi`.
+fn outside_range(builder: &mut FunctionBuilder, v: Value, (lo, hi): (i64, i64)) -> Value {
+    let from_lo = builder.ins().iadd_imm(v, lo.wrapping_neg());
+    builder.ins().icmp_imm(
+        cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThan,
+        from_lo,
+        hi.wrapping_sub(lo),
+    )
+}
+
+/// Integer operand as a 64-bit word that holds its value.
+fn int_word(builder: &mut FunctionBuilder, val: Value, ty: Option<&AotValueType>) -> Value {
+    let unsigned = matches!(native_width(ty), Some((_, false)));
+    let clif = builder.func.dfg.value_type(val);
+    if unsigned && clif.is_int() && clif.bits() < 64 {
+        builder.ins().uextend(types::I64, val)
+    } else {
+        ensure_i64(builder, val)
+    }
+}
+
+fn lower_checked_int(
+    builder: &mut FunctionBuilder,
+    op: CheckedOp,
+    a: Value,
+    b: Value,
+    ty: LirType,
+) -> (Value, Value) {
+    if let Some(range) = narrow_range(ty) {
+        // Products of 32-bit values fit 64 bits. The product of two `u32`
+        // values can have the top bit set, which the range check also rejects.
+        let v = match op {
+            CheckedOp::Add => builder.ins().iadd(a, b),
+            CheckedOp::Sub => builder.ins().isub(a, b),
+            CheckedOp::Mul => builder.ins().imul(a, b),
+        };
+        return (v, outside_range(builder, v, range));
+    }
+    match (op, ty == LirType::U64) {
+        (CheckedOp::Add, false) => builder.ins().sadd_overflow(a, b),
+        (CheckedOp::Sub, false) => builder.ins().ssub_overflow(a, b),
+        (CheckedOp::Mul, false) => builder.ins().smul_overflow(a, b),
+        (CheckedOp::Add, true) => builder.ins().uadd_overflow(a, b),
+        (CheckedOp::Sub, true) => builder.ins().usub_overflow(a, b),
+        (CheckedOp::Mul, true) => builder.ins().umul_overflow(a, b),
+    }
+}
+
 pub fn lower_arithmetic_instruction(
     builder: &mut FunctionBuilder,
     value_map: &mut HashMap<ValueId, Value>,
@@ -157,6 +219,52 @@ pub fn lower_arithmetic_instruction(
     inst: &LirInst,
 ) -> Result<bool, String> {
     match inst {
+        LirInst::CheckedInt {
+            op,
+            dst,
+            overflow,
+            a,
+            b,
+            ty,
+        } => {
+            let va = *value_map
+                .get(a)
+                .ok_or_else(|| format!("Value {} not found", a))?;
+            let vb = *value_map
+                .get(b)
+                .ok_or_else(|| format!("Value {} not found", b))?;
+            let va = int_word(builder, va, value_types.get(a));
+            let vb = int_word(builder, vb, value_types.get(b));
+            let (v, failed) = lower_checked_int(builder, *op, va, vb, *ty);
+            value_map.insert(*dst, v);
+            let result_ty = match ty {
+                LirType::U64 => AotValueType::U64,
+                _ => AotValueType::I64,
+            };
+            value_types.insert(*dst, result_ty);
+            value_map.insert(*overflow, failed);
+            value_types.insert(*overflow, AotValueType::Bool);
+            Ok(true)
+        }
+
+        LirInst::IntOutOfRange {
+            overflow,
+            value,
+            ty,
+        } => {
+            let v = *value_map
+                .get(value)
+                .ok_or_else(|| format!("Value {} not found", value))?;
+            let v = int_word(builder, v, value_types.get(value));
+            // Between `i64` and `u64` only the words with the top bit set
+            // have a different value.
+            let range = narrow_range(*ty).unwrap_or((0, i64::MAX));
+            let failed = outside_range(builder, v, range);
+            value_map.insert(*overflow, failed);
+            value_types.insert(*overflow, AotValueType::Bool);
+            Ok(true)
+        }
+
         // Integer arithmetic
         LirInst::AddI64(dst, a, b) => {
             let va = value_map

@@ -3,6 +3,7 @@
 //! This module provides the transformation from HIR to LIR representation.
 //! It has been modularized into focused submodules for maintainability:
 //!
+//! - `checked_int`: Overflow and range checks
 //! - `core`: Main entry point, context structures, and initialization
 //! - `functions`: Function and decorator lowering
 //! - `statements`: Statement lowering
@@ -10,6 +11,7 @@
 //! - `types`: Type conversion and manipulation
 //! - `memory`: Memory management and drop handling
 
+mod checked_int;
 mod core;
 mod expressions;
 mod functions;

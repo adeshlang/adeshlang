@@ -32,9 +32,33 @@ pub enum LirType {
     Void,
 }
 
+/// Operation of a [`LirInst::CheckedInt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckedOp {
+    Add,
+    Sub,
+    Mul,
+}
+
 /// LIR Instruction
 #[derive(Debug, Clone)]
 pub enum LirInst {
+    /// Integer arithmetic in type `ty`. `overflow` is true when the exact
+    /// result does not fit `ty`; `dst` then holds an unspecified value.
+    CheckedInt {
+        op: CheckedOp,
+        dst: ValueId,
+        overflow: ValueId,
+        a: ValueId,
+        b: ValueId,
+        ty: LirType,
+    },
+    /// `overflow` is true when the integer `value` does not fit `ty`.
+    IntOutOfRange {
+        overflow: ValueId,
+        value: ValueId,
+        ty: LirType,
+    },
     /// Load integer constant
     ConstI64(ValueId, i64),
     /// Load float constant

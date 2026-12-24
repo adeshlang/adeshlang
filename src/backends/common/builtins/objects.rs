@@ -952,28 +952,17 @@ pub(crate) fn runtime_array_to_raw(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
-/// Whether every element survives conversion to integer type `ty` unchanged.
+/// Whether every integer element is in the range of element type `ty`.
 pub(crate) fn elements_fit(array: &RuntimeValue, ty: &str) -> bool {
-    let range = match ty {
-        "u8" => 0..=i128::from(u8::MAX),
-        "u16" => 0..=i128::from(u16::MAX),
-        "u32" => 0..=i128::from(u32::MAX),
-        "u64" => 0..=i128::from(u64::MAX),
-        "i8" => i128::from(i8::MIN)..=i128::from(i8::MAX),
-        "i16" => i128::from(i16::MIN)..=i128::from(i16::MAX),
-        "i32" => i128::from(i32::MIN)..=i128::from(i32::MAX),
-        _ => return true,
-    };
     let (RuntimeValue::Array(items)
     | RuntimeValue::RawArray(_, items)
     | RuntimeValue::DynArray { data: items, .. }) = array
     else {
         return true;
     };
-    items.iter().all(|item| match item {
-        RuntimeValue::U64(n) => range.contains(&i128::from(*n)),
-        _ => item.as_int().is_none_or(|n| range.contains(&i128::from(n))),
-    })
+    items
+        .iter()
+        .all(|item| super::arrays::element_fits(item, ty))
 }
 
 /// Convert an array to a dynamic array

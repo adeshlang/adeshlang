@@ -187,7 +187,7 @@ pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
     }
 }
 
-fn whole_number(v: &RuntimeValue) -> Option<i128> {
+pub(crate) fn whole_number(v: &RuntimeValue) -> Option<i128> {
     Some(match v {
         RuntimeValue::Bool(b) => i128::from(*b),
         RuntimeValue::Int(n) | RuntimeValue::I64(n) => i128::from(*n),
@@ -203,7 +203,7 @@ fn whole_number(v: &RuntimeValue) -> Option<i128> {
     })
 }
 
-fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
+pub(crate) fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
     Some(match v {
         RuntimeValue::Bool(b) => u8::from(*b) as f64,
         RuntimeValue::Int(n) | RuntimeValue::I64(n) => *n as f64,

@@ -296,6 +296,21 @@ impl RuntimeValue {
         }
     }
 
+    /// Truth value in a condition; the same rule as `Value::truthy`.
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            RuntimeValue::Null => false,
+            RuntimeValue::Char(_) => true,
+            RuntimeValue::String(s) => !s.is_empty(),
+            RuntimeValue::Array(items)
+            | RuntimeValue::RawArray(_, items)
+            | RuntimeValue::DynArray { data: items, .. }
+            | RuntimeValue::Tuple(items)
+            | RuntimeValue::Set(items) => !items.is_empty(),
+            _ => self.as_bool().unwrap_or(true),
+        }
+    }
+
     pub fn as_promise(&self) -> Option<PromiseId> {
         match self {
             RuntimeValue::Promise(id) => Some(*id),

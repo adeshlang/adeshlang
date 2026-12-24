@@ -75,6 +75,11 @@ pub(super) struct LowerCtx {
     /// Stored as 1-element array "cells" so captures share the binding
     /// (interpreter-style by-reference capture) instead of by-value copies.
     pub(super) boxed_vars: HashSet<String>,
+    /// Variables declared with an integer type.
+    pub(super) int_vars: std::collections::HashMap<String, LirType>,
+    /// Integer type of values that came from a declared variable or from
+    /// checked arithmetic. Other values count as `i64`.
+    pub(super) int_values: std::collections::HashMap<ValueId, LirType>,
 }
 
 pub(super) fn default_enum_variants() -> std::collections::HashMap<String, (String, String)> {
@@ -460,6 +465,8 @@ fn lower_main(
         try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
         boxed_vars: HashSet::new(),
+        int_vars: std::collections::HashMap::new(),
+        int_values: std::collections::HashMap::new(),
     };
 
     // First, lower class definitions so class variables are available

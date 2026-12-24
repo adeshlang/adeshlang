@@ -3,11 +3,12 @@
 //! This module handles lowering of HIR expressions to LIR instructions,
 //! including literals, operators, function calls, and complex expressions.
 
-use super::super::{LirFunction, LirInst, LirModule, LirType, ValueId};
+use super::super::{CheckedOp, LirFunction, LirInst, LirModule, LirType, ValueId};
+use super::checked_int::{check_store, emit_checked, emit_int_binary};
 use super::core::{LowerCtx, has_return, is_builtin, is_namespace, next_lambda_name};
 use super::functions::{collect_free_vars, insert_exception_check};
 use super::statements::lower_stmt;
-use super::types::elem_size_from_hir_type;
+use super::types::{elem_size_from_hir_type, join_types};
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirPattern, HirStmt, HirType, UnaryOp};
 use crate::parsing::hir_lower::clean_type_name;
 use std::collections::HashSet;
@@ -510,18 +511,22 @@ pub(super) fn lower_expr(
                 HirLiteral::U8(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstU8(val, *n));
                     ctx.value_types.insert(val, LirType::U8);
+                    ctx.int_values.insert(val, LirType::U8);
                 }
                 HirLiteral::U16(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstU16(val, *n));
                     ctx.value_types.insert(val, LirType::U16);
+                    ctx.int_values.insert(val, LirType::U16);
                 }
                 HirLiteral::U32(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstU32(val, *n));
                     ctx.value_types.insert(val, LirType::U32);
+                    ctx.int_values.insert(val, LirType::U32);
                 }
                 HirLiteral::U64(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstU64(val, *n));
                     ctx.value_types.insert(val, LirType::U64);
+                    ctx.int_values.insert(val, LirType::U64);
                 }
                 HirLiteral::U128(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstU128(val, *n));
@@ -531,18 +536,22 @@ pub(super) fn lower_expr(
                 HirLiteral::I8(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstI8(val, *n));
                     ctx.value_types.insert(val, LirType::I8);
+                    ctx.int_values.insert(val, LirType::I8);
                 }
                 HirLiteral::I16(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstI16(val, *n));
                     ctx.value_types.insert(val, LirType::I16);
+                    ctx.int_values.insert(val, LirType::I16);
                 }
                 HirLiteral::I32(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstI32(val, *n));
                     ctx.value_types.insert(val, LirType::I32);
+                    ctx.int_values.insert(val, LirType::I32);
                 }
                 HirLiteral::I64(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(val, *n));
                     ctx.value_types.insert(val, LirType::I64);
+                    ctx.int_values.insert(val, LirType::I64);
                 }
                 HirLiteral::I128(n) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstI128(val, *n));
@@ -624,6 +633,9 @@ pub(super) fn lower_expr(
             } else {
                 cell_or_val
             };
+            if let Some(declared) = ctx.int_vars.get(name) {
+                ctx.int_values.insert(val, *declared);
+            }
             // Track the type of this loaded value if we know the variable's type
             if let Some(var_type) = ctx.var_types.get(name) {
                 ctx.value_types.insert(val, *var_type);
@@ -633,6 +645,7 @@ pub(super) fn lower_expr(
 
         HirExpr::StoreVar(name, value) => {
             let val = lower_expr(lir, func, ctx, value)?;
+            check_store(lir, func, ctx, name, val)?;
             if ctx.boxed_vars.contains(name) {
                 let cell = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
@@ -662,15 +675,10 @@ pub(super) fn lower_expr(
                 let tmp_var = format!("__sc_{tmp_id}");
                 let rhs_block = func.create_block(format!("sc_rhs_{tmp_id}"));
                 let merge_block = func.create_block(format!("sc_merge_{tmp_id}"));
-                let short_val = func.alloc_value();
-                let short_const = matches!(op, BinOp::Or);
+                // The result is the operand that decided it, not a boolean.
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::ConstBool(short_val, short_const),
-                );
-                func.push_to_block(
-                    ctx.current_block,
-                    LirInst::StoreVar(tmp_var.clone(), short_val),
+                    LirInst::StoreVar(tmp_var.clone(), left_val),
                 );
                 if matches!(op, BinOp::And) {
                     func.push_to_block(
@@ -695,7 +703,12 @@ pub(super) fn lower_expr(
                 ctx.current_block = merge_block;
                 let result = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::LoadVar(result, tmp_var));
-                ctx.value_types.insert(result, LirType::Bool);
+                if let (Some(&l), Some(&r)) = (
+                    ctx.value_types.get(&left_val),
+                    ctx.value_types.get(&right_val),
+                ) {
+                    ctx.value_types.insert(result, join_types(l, r));
+                }
                 return Ok(result);
             }
 
@@ -745,14 +758,23 @@ pub(super) fn lower_expr(
                         return Ok(result);
                     }
 
-                    let inst = if is_float {
-                        LirInst::AddF64(result, left_val, right_val)
-                    } else {
-                        LirInst::AddI64(result, left_val, right_val)
-                    };
-                    func.push_to_block(ctx.current_block, inst.clone());
-                    ctx.value_types
-                        .insert(result, if is_float { LirType::F64 } else { left_type });
+                    if !is_float {
+                        let result = emit_int_binary(
+                            lir,
+                            func,
+                            ctx,
+                            op,
+                            (left, left_val),
+                            (right, right_val),
+                        )?;
+                        ctx.value_types.insert(result, left_type);
+                        return Ok(result);
+                    }
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::AddF64(result, left_val, right_val),
+                    );
+                    ctx.value_types.insert(result, LirType::F64);
                     return Ok(result);
                 }
                 BinOp::Sub => {
@@ -768,15 +790,23 @@ pub(super) fn lower_expr(
                         ctx.value_types.insert(result, LirType::Ptr);
                         return Ok(result);
                     }
-                    let inst = if is_float {
-                        LirInst::SubF64(result, left_val, right_val)
-                    } else {
-                        LirInst::SubI64(result, left_val, right_val)
-                    };
-                    func.push_to_block(ctx.current_block, inst.clone());
-                    // Track the result type
-                    ctx.value_types
-                        .insert(result, if is_float { LirType::F64 } else { left_type });
+                    if !is_float {
+                        let result = emit_int_binary(
+                            lir,
+                            func,
+                            ctx,
+                            op,
+                            (left, left_val),
+                            (right, right_val),
+                        )?;
+                        ctx.value_types.insert(result, left_type);
+                        return Ok(result);
+                    }
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::SubF64(result, left_val, right_val),
+                    );
+                    ctx.value_types.insert(result, LirType::F64);
                     return Ok(result);
                 }
                 BinOp::Mul => {
@@ -792,15 +822,23 @@ pub(super) fn lower_expr(
                         ctx.value_types.insert(result, LirType::Ptr);
                         return Ok(result);
                     }
-                    let inst = if is_float {
-                        LirInst::MulF64(result, left_val, right_val)
-                    } else {
-                        LirInst::MulI64(result, left_val, right_val)
-                    };
-                    func.push_to_block(ctx.current_block, inst.clone());
-                    // Track the result type
-                    ctx.value_types
-                        .insert(result, if is_float { LirType::F64 } else { left_type });
+                    if !is_float {
+                        let result = emit_int_binary(
+                            lir,
+                            func,
+                            ctx,
+                            op,
+                            (left, left_val),
+                            (right, right_val),
+                        )?;
+                        ctx.value_types.insert(result, left_type);
+                        return Ok(result);
+                    }
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::MulF64(result, left_val, right_val),
+                    );
+                    ctx.value_types.insert(result, LirType::F64);
                     return Ok(result);
                 }
                 BinOp::Div => {
@@ -822,17 +860,15 @@ pub(super) fn lower_expr(
                             )
                         )
                     };
-                    let rhs_is_zero = matches!(
-                        unwrap_hir_expr(right),
-                        HirExpr::Literal(
-                            HirLiteral::Int(0)
-                                | HirLiteral::I64(0)
-                                | HirLiteral::I32(0)
-                                | HirLiteral::U64(0)
-                                | HirLiteral::U32(0)
-                        )
-                    );
-                    if !rhs_is_zero && is_int(&left_val) && is_int(&right_val) {
+                    if is_int(&left_val) && is_int(&right_val) {
+                        super::checked_int::check_division(
+                            lir,
+                            func,
+                            ctx,
+                            (left, left_val),
+                            (right, right_val),
+                            false,
+                        )?;
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::DivI64(result, left_val, right_val),
@@ -861,7 +897,29 @@ pub(super) fn lower_expr(
                     ctx.value_types.insert(result, LirType::I64);
                     return Ok(result);
                 }
+                BinOp::Mod if is_float => {
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            result,
+                            "__float_mod".to_string(),
+                            vec![left_val, right_val],
+                        ),
+                    );
+                    ctx.value_types.insert(result, LirType::F64);
+                    return Ok(result);
+                }
                 BinOp::Mod => {
+                    if super::checked_int::is_int(ctx, right_val) {
+                        super::checked_int::check_division(
+                            lir,
+                            func,
+                            ctx,
+                            (left, left_val),
+                            (right, right_val),
+                            true,
+                        )?;
+                    }
                     let inst = LirInst::ModI64(result, left_val, right_val);
                     func.push_to_block(ctx.current_block, inst);
                     ctx.value_types.insert(result, LirType::I64);
@@ -1042,6 +1100,17 @@ pub(super) fn lower_expr(
 
         HirExpr::UnaryOp(op, operand) => {
             let operand_val = lower_expr(lir, func, ctx, operand)?;
+            if matches!(op, UnaryOp::Neg)
+                && matches!(
+                    ctx.int_values.get(&operand_val),
+                    Some(LirType::I8 | LirType::I16 | LirType::I32 | LirType::I64)
+                )
+            {
+                let ty = ctx.int_values[&operand_val];
+                let zero = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                return emit_checked(lir, func, ctx, CheckedOp::Sub, zero, operand_val, ty);
+            }
             let result = func.alloc_value();
 
             let inst = match op {
@@ -1239,6 +1308,8 @@ pub(super) fn lower_expr(
                                 .filter(|v| ctx.boxed_vars.contains(*v))
                                 .cloned()
                                 .collect(),
+                            int_vars: std::collections::HashMap::new(),
+                            int_values: std::collections::HashMap::new(),
                         };
 
                         for stmt in body.iter() {
@@ -1939,6 +2010,12 @@ pub(super) fn lower_expr(
                     vec![(then_end_block, then_val), (else_end_block, else_val)],
                 ),
             );
+            if let (Some(&then_ty), Some(&else_ty)) = (
+                ctx.value_types.get(&then_val),
+                ctx.value_types.get(&else_val),
+            ) {
+                ctx.value_types.insert(result, join_types(then_ty, else_ty));
+            }
 
             Ok(result)
         }
@@ -2033,6 +2110,8 @@ pub(super) fn lower_expr(
                     .filter(|v| ctx.boxed_vars.contains(*v))
                     .cloned()
                     .collect(),
+                int_vars: std::collections::HashMap::new(),
+                int_values: std::collections::HashMap::new(),
             };
             for (name, value, ty) in capture_types {
                 lambda_ctx.value_types.insert(value, ty);
@@ -2145,6 +2224,26 @@ pub(super) fn lower_expr(
 
             // Regular object method call
             let obj_val = lower_expr(lir, func, ctx, obj)?;
+            if let (Some(operation), [arg]) = (
+                adesh_runtime::explicit_int::ExplicitIntOp::from_method(method),
+                args.as_slice(),
+            ) && (super::checked_int::is_int(ctx, obj_val)
+                || !lir
+                    .functions
+                    .iter()
+                    .any(|f| f.name.ends_with(&format!("_{method}"))))
+            {
+                let arg_val = lower_expr(lir, func, ctx, arg)?;
+                return super::checked_int::emit_explicit(
+                    lir,
+                    func,
+                    ctx,
+                    method,
+                    operation,
+                    (obj, obj_val),
+                    arg_val,
+                );
+            }
             // Check for array and ARC handle builtin methods
             match method.as_str() {
                 "metadata_size" => {
@@ -2276,6 +2375,7 @@ pub(super) fn lower_expr(
             // handle in place for mutating array methods while returning a
             // fresh handle, so rebinding `var_name = result` would alias `a`
             // and `b` in `let b = a.insert(...); b.remove(...)`.
+            super::statements::write_back_nested(lir, func, ctx, obj, obj_val)?;
             Ok(result)
         }
 
@@ -2354,6 +2454,8 @@ pub(super) fn lower_expr(
                 let name = var_name.clone();
                 func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), result));
                 func.set_var(name, result);
+            } else {
+                super::statements::write_back_nested(lir, func, ctx, obj, result)?;
             }
 
             Ok(val_val)
@@ -2618,19 +2720,34 @@ pub(super) fn lower_expr(
             let one_val = func.alloc_value();
             func.push_to_block(ctx.current_block, LirInst::ConstI64(one_val, 1));
 
-            // Compute the new value using AddI64 or SubI64
-            let new_val = func.alloc_value();
-            if *is_increment {
-                func.push_to_block(
-                    ctx.current_block,
-                    LirInst::AddI64(new_val, target_val, one_val),
-                );
+            let op = if *is_increment {
+                CheckedOp::Add
             } else {
+                CheckedOp::Sub
+            };
+            let is_float = matches!(
+                ctx.value_types.get(&target_val),
+                Some(LirType::F32 | LirType::F64)
+            );
+            let new_val = if is_float {
+                let result = func.alloc_value();
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::SubI64(new_val, target_val, one_val),
+                    match op {
+                        CheckedOp::Add => LirInst::AddF64(result, target_val, one_val),
+                        _ => LirInst::SubF64(result, target_val, one_val),
+                    },
                 );
-            }
+                ctx.value_types.insert(result, LirType::F64);
+                result
+            } else {
+                let ty = ctx
+                    .int_values
+                    .get(&target_val)
+                    .copied()
+                    .unwrap_or(LirType::I64);
+                emit_checked(lir, func, ctx, op, target_val, one_val, ty)?
+            };
 
             // Store back to the variable (if target is a variable)
             if let HirExpr::LoadVar(var_name) = target.as_ref() {
@@ -2929,12 +3046,15 @@ fn lower_match_expr(
     ctx.current_block = merge_block;
     let result = func.alloc_value();
     func.push_to_block(ctx.current_block, LirInst::Phi(result, phi_sources));
-    // Propagate a uniform arm type to the phi result so consumers (print,
+    // Give the phi the joined type of its arms so consumers (print,
     // let-bindings) do not misinterpret e.g. string pointers as integers.
-    if let Some(Some(first)) = arm_types.first()
-        && arm_types.iter().all(|t| t.as_ref() == Some(first))
+    if let Some(ty) = arm_types
+        .iter()
+        .copied()
+        .reduce(|a, b| Some(join_types(a?, b?)))
+        .flatten()
     {
-        ctx.value_types.insert(result, *first);
+        ctx.value_types.insert(result, ty);
     }
     Ok(result)
 }

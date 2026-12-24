@@ -355,3 +355,28 @@ pub(super) fn apply_type_conversion(
         }
     }
 }
+
+/// The type of a value that has type `a` on one path and `b` on another.
+/// Values with different machine representations are held as handles.
+pub(super) fn join_types(a: LirType, b: LirType) -> LirType {
+    let is_int = |ty| {
+        matches!(
+            ty,
+            LirType::I8
+                | LirType::I16
+                | LirType::I32
+                | LirType::I64
+                | LirType::U8
+                | LirType::U16
+                | LirType::U32
+                | LirType::U64
+        )
+    };
+    if a == b {
+        a
+    } else if is_int(a) && is_int(b) {
+        LirType::I64
+    } else {
+        LirType::Ptr
+    }
+}

@@ -584,6 +584,18 @@ pub extern "C" fn jit_wrap_i64(value: i64) -> u64 {
     store_value(RuntimeValue::Int(value))
 }
 
+/// Box a word that the compiler knows only as "integer". Such a word can also
+/// be a handle that went through an untyped call or enum payload.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_box_word(value: i64) -> u64 {
+    let word = value as u64;
+    if adesh_runtime::is_handle_tagged(word) && get_value(word).is_some() {
+        word
+    } else {
+        store_value(RuntimeValue::Int(value))
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_wrap_fixed_i64(value: i64) -> u64 {
     store_value(RuntimeValue::I64(value))
@@ -4778,7 +4790,7 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
         }
     };
     if let Err(message) = result {
-        set_array_error(message);
+        set_array_error(&message);
     }
     handle
 }
@@ -5148,6 +5160,19 @@ pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
             return len as i64;
         }
     }
+    // Library collections are objects whose members are their methods.
+    let is_collection = JIT_NATIVE_MODULES.with(|mods| {
+        matches!(
+            mods.borrow().get(&arr_handle),
+            Some(crate::parsing::ast::Value::Object(methods)) if methods.contains_key("len")
+        )
+    });
+    if is_collection {
+        let name = store_value(RuntimeValue::String("len".to_string()));
+        let len = jit_unwrap_i64(jit_call_method(arr_handle, name, 0, 0, 0, 0, 0));
+        remove_value(name);
+        return len;
+    }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_len(&[arr]);
     match res {
@@ -5350,7 +5375,7 @@ pub extern "C" fn jit_call_method(
     // callbacks here so elements convert back to the JIT's raw ABI.
     if matches!(
         method_name.as_str(),
-        "map" | "filter" | "reduce" | "forEach"
+        "map" | "filter" | "reduce" | "forEach" | "some" | "every" | "find" | "findIndex"
     ) {
         let callback_ptr = resolve_jit_callback_ptr(a0);
         let items = match &obj {
@@ -5375,6 +5400,9 @@ pub extern "C" fn jit_call_method(
                 for item in items.into_iter().skip(start_idx) {
                     let elem = runtime_value_to_raw_or_handle(item);
                     acc = callback(acc, elem);
+                    if jit_has_exception() != 0 {
+                        return store_value(RuntimeValue::Null);
+                    }
                 }
                 return if let Some(v) = get_value(acc) {
                     let _ = v;
@@ -5389,33 +5417,47 @@ pub extern "C" fn jit_call_method(
                 for item in items {
                     let raw = runtime_value_to_raw_or_handle(item);
                     let _ = callback(raw);
+                    if jit_has_exception() != 0 {
+                        break;
+                    }
                 }
                 return store_value(RuntimeValue::Null);
             }
-            if method_name == "map" {
-                let mapped = items
-                    .into_iter()
-                    .map(|item| {
-                        let raw = runtime_value_to_raw_or_handle(item);
-                        let result = callback(raw);
-                        if let Some(v) = get_value(result) {
-                            v
-                        } else {
-                            RuntimeValue::Int(result as i64)
-                        }
-                    })
-                    .collect();
-                return store_value(RuntimeValue::Array(mapped));
+            if matches!(
+                method_name.as_str(),
+                "some" | "every" | "find" | "findIndex"
+            ) {
+                let every = method_name == "every";
+                let mut found = None;
+                for (index, item) in items.into_iter().enumerate() {
+                    let result = callback(runtime_value_to_raw_or_handle(item.clone()));
+                    if jit_has_exception() != 0 {
+                        return store_value(RuntimeValue::Null);
+                    }
+                    if (jit_is_truthy(result) != 0) != every {
+                        found = Some((index, item));
+                        break;
+                    }
+                }
+                return store_value(match method_name.as_str() {
+                    "find" => found.map_or(RuntimeValue::Null, |(_, item)| item),
+                    "findIndex" => RuntimeValue::Int(found.map_or(-1, |(index, _)| index as i64)),
+                    _ => RuntimeValue::Bool(found.is_some() != every),
+                });
             }
-
-            let filtered = items
-                .into_iter()
-                .filter(|item| {
-                    let raw = runtime_value_to_raw_or_handle(item.clone());
-                    callback(raw) != 0
-                })
-                .collect();
-            return store_value(RuntimeValue::Array(filtered));
+            let mut results = Vec::with_capacity(items.len());
+            for item in items {
+                let result = callback(runtime_value_to_raw_or_handle(item.clone()));
+                if jit_has_exception() != 0 {
+                    return store_value(RuntimeValue::Null);
+                }
+                if method_name == "map" {
+                    results.push(get_value(result).unwrap_or(RuntimeValue::Int(result as i64)));
+                } else if jit_is_truthy(result) != 0 {
+                    results.push(item);
+                }
+            }
+            return store_value(RuntimeValue::Array(results));
         }
     }
 
@@ -5432,6 +5474,25 @@ pub extern "C" fn jit_call_method(
         && !matches!(field, RuntimeValue::Function(_) | RuntimeValue::Null)
     {
         return store_value(field.clone());
+    }
+
+    let mut obj = obj;
+    let index = (count > 0).then(|| unpack_jit_arg(raw_args[0]));
+    if let Some(result) = crate::backends::common::builtins::arrays::pop_method(
+        &mut obj,
+        &method_name,
+        index.as_ref(),
+    ) {
+        return match result {
+            Ok(element) => {
+                update_value(obj_handle, obj);
+                store_value(element)
+            }
+            Err(message) => {
+                set_pending_exception(message.to_string());
+                store_value(RuntimeValue::Null)
+            }
+        };
     }
 
     let mut method_args = Vec::with_capacity(2 + count);
@@ -5474,7 +5535,7 @@ pub extern "C" fn jit_call_method(
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_is_truthy(val: u64) -> i64 {
     if let Some(rv) = get_value(val) {
-        if rv.as_bool().unwrap_or(false) { 1 } else { 0 }
+        i64::from(rv.is_truthy())
     } else if val != 0 {
         1
     } else {
@@ -5924,6 +5985,10 @@ pub extern "C" fn jit_call_builtin(
 /// Get all runtime bridge function pointers for registration with JIT
 pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
     vec![
+        (
+            "aot_float_mod_bits",
+            adesh_runtime::native_abi::aot_float_mod_bits as *const u8,
+        ),
         ("jit_runtime_input", jit_runtime_input as *const u8),
         (
             "jit_runtime_input_generic",
@@ -5950,6 +6015,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_unbox_f64", jit_unbox_f64 as *const u8),
         ("jit_wrap_i64", jit_wrap_i64 as *const u8),
         ("jit_wrap_fixed_i64", jit_wrap_fixed_i64 as *const u8),
+        ("jit_box_word", jit_box_word as *const u8),
         ("jit_wrap_i8", jit_wrap_i8 as *const u8),
         ("jit_wrap_i16", jit_wrap_i16 as *const u8),
         ("jit_wrap_i32", jit_wrap_i32 as *const u8),
@@ -6120,6 +6186,10 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_ptr_set_index", jit_ptr_set_index as *const u8),
         ("jit_unwrap_i64", jit_unwrap_i64 as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
+        (
+            "aot_explicit_int_op",
+            adesh_runtime::explicit_int::aot_explicit_int_op as *const u8,
+        ),
         ("jit_unwrap_f64", jit_unwrap_f64 as *const u8),
         ("jit_bigint_from_str", jit_bigint_from_str as *const u8),
         ("jit_bigint_add", jit_bigint_add as *const u8),
