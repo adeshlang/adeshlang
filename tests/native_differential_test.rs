@@ -18,6 +18,10 @@ struct Generator {
     ints: Vec<String>,
     names: usize,
     loops: usize,
+    /// Whether the statement being written is inside a loop.
+    in_loop: bool,
+    /// The number of the function being written, which can call earlier ones.
+    function: usize,
 }
 
 impl Generator {
@@ -55,7 +59,7 @@ impl Generator {
                 self.ints[i].clone()
             };
         }
-        match self.below(12) {
+        match self.below(17) {
             0..=6 => {
                 let op = self.pick(&["+", "+", "-", "-", "*", "*", "&", "|", "^"]);
                 self.binary(op, depth - 1)
@@ -71,6 +75,26 @@ impl Generator {
                 format!("({condition} ? a + {a} : b - {b})")
             }
             10 => format!("xs[{} % 6]", self.int(depth - 1)),
+            11 => {
+                // Seven is outside the array until something is pushed twice.
+                let mask = self.pick(&["3", "3", "5", "7"]);
+                format!("xs[({} & {mask})]", self.int(depth - 1))
+            }
+            12 => format!(
+                "grid[({} & 1)][({} & 1)]",
+                self.int(depth - 1),
+                self.int(depth - 1)
+            ),
+            13 => format!(
+                "((a + {} & 65535) << ({} & 15))",
+                self.pick(&["0", "1", "77"]),
+                self.int(depth - 1)
+            ),
+            14 => format!("(({} + b) >> ({} & 15))", self.int(depth - 1), self.int(0)),
+            15 if self.function > 0 => {
+                let callee = self.below(self.function);
+                format!("h{callee}({}, b, acc)", self.value(depth - 1))
+            }
             _ => {
                 let variable = self.below(self.ints.len());
                 let (a, b) = (self.ints[variable].clone(), self.int(depth - 1));
@@ -124,7 +148,7 @@ impl Generator {
 
     fn statement(&mut self, out: &mut String, indent: usize, depth: usize) {
         let pad = "    ".repeat(indent);
-        match self.below(if depth == 0 { 5 } else { 9 }) {
+        match self.below(if depth == 0 { 9 } else { 14 }) {
             0 | 1 => {
                 let (name, value) = (self.name(), self.value(2));
                 writeln!(out, "{pad}let {name}: i64 = {value};").unwrap();
@@ -139,7 +163,29 @@ impl Generator {
                 let value = self.int(2);
                 writeln!(out, "{pad}f = f * 0.5 + {value};").unwrap();
             }
-            5 | 6 => {
+            5 => writeln!(out, "{pad}xs.push({});", self.value(1)).unwrap(),
+            6 => {
+                let (row, column) = (self.int(1), self.int(1));
+                let value = self.value(1);
+                writeln!(out, "{pad}grid[({row} & 1)][({column} & 1)] = {value};").unwrap();
+            }
+            7 if self.in_loop => {
+                let leave = self.pick(&["break", "continue"]);
+                writeln!(out, "{pad}if {} {{ {leave}; }}", self.condition(1)).unwrap();
+            }
+            8 if self.below(3) == 0 => {
+                let condition = self.condition(1);
+                writeln!(out, "{pad}if {condition} {{ throw \"stop\"; }}").unwrap();
+            }
+            7 | 8 => writeln!(out, "{pad}acc = acc + {};", self.int(1)).unwrap(),
+            9 => {
+                writeln!(out, "{pad}try {{").unwrap();
+                self.block(out, indent + 1, depth - 1);
+                writeln!(out, "{pad}}} catch (e) {{").unwrap();
+                self.block(out, indent + 1, depth - 1);
+                writeln!(out, "{pad}}}").unwrap();
+            }
+            10 | 11 => {
                 writeln!(out, "{pad}if {} {{", self.condition(1)).unwrap();
                 self.block(out, indent + 1, depth - 1);
                 writeln!(out, "{pad}}} else {{").unwrap();
@@ -155,7 +201,9 @@ impl Generator {
                 // Advanced first, so that every path makes progress.
                 writeln!(out, "{pad}    {name} = {name} + 1;").unwrap();
                 self.ints.push(name);
+                let outer = std::mem::replace(&mut self.in_loop, true);
                 self.block(out, indent + 1, depth - 1);
+                self.in_loop = outer;
                 self.ints.pop();
                 writeln!(out, "{pad}}}").unwrap();
             }
@@ -168,19 +216,41 @@ impl Generator {
             ints: Vec::new(),
             names: 0,
             loops: 0,
+            in_loop: false,
+            function: 0,
         };
         let mut out = String::new();
         for k in 0..20 {
+            // A small function without errors of its own but overflow.
+            writeln!(
+                out,
+                "fn h{k}(p: i64, q: i64, r: i64) -> i64 {{ return (p {} q) {} (r & {}); }}",
+                g.pick(&["+", "-", "^", "|"]),
+                g.pick(&["+", "-", "&"]),
+                g.below(100)
+            )
+            .unwrap();
+            g.function = k + 1;
             g.ints = vec!["a".into(), "b".into(), "acc".into()];
             writeln!(out, "fn f{k}(a: i64, b: i64) -> i64 {{").unwrap();
             writeln!(out, "    let xs: [i64] = [a, b, 3, 4, 5, 6];").unwrap();
             writeln!(out, "    let acc: i64 = 1;\n    let f: f64 = 0.5;").unwrap();
+            writeln!(out, "    let grid: [[i64]] = [[a, 1], [2, b]];").unwrap();
+            // More values than registers, alive until the end of the function.
+            let kept: Vec<String> = (0..g.below(18)).map(|_| g.name()).collect();
+            for (i, name) in kept.iter().enumerate() {
+                writeln!(out, "    let {name}: i64 = a - {i};").unwrap();
+            }
+            g.ints.extend(kept.iter().cloned());
             for _ in 0..5 {
                 g.statement(&mut out, 1, 2);
             }
+            for name in &kept {
+                writeln!(out, "    acc = acc ^ {name};").unwrap();
+            }
             writeln!(
                 out,
-                "    print(xs, f > 0.0);\n    print(f);\n    return acc;\n}}"
+                "    print(xs, f > 0.0);\n    print(grid);\n    print(f);\n    return acc;\n}}"
             )
             .unwrap();
             // The engines word some errors differently.
@@ -273,7 +343,7 @@ fn check(seed: u64) -> Result<(), String> {
             clean(&output.stderr),
         )
     };
-    let modes = ["interpreter", "-O0", "-O2", "-O3"];
+    let modes = ["interpreter", "-O0", "-O1", "-O2", "-O3"];
     let results: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = modes
             .map(|mode| {
@@ -285,6 +355,21 @@ fn check(seed: u64) -> Result<(), String> {
             .into();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    // A program that only fails, or never does, would compare little.
+    let ends = |error: bool| {
+        let calls = calls(&results[0].1);
+        let last = calls.iter().filter_map(|call| call.last());
+        last.filter(|line| line.ends_with(" error") == error)
+            .count()
+    };
+    if ends(false) < 20 || ends(true) == 0 {
+        return Err(format!(
+            "seed {seed}: {} calls return and {} fail on the interpreter\n{source}\n{}",
+            ends(false),
+            ends(true),
+            results[0].1
+        ));
+    }
     for (i, (mode, result)) in modes.iter().zip(&results).enumerate() {
         if !result.0 || !agree(&results[0].1, &result.1) || (i > 1 && result.1 != results[1].1) {
             return Err(format!(
