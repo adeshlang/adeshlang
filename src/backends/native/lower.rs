@@ -44,6 +44,35 @@ pub struct LoopContext {
     pub tracked_scope_mark: usize,
 }
 
+/// Sum of `constant + scale * i` over a range, if it fits an `i64` and no
+/// partial sum lies outside the range between zero and the total.
+fn constant_loop_total(
+    first: i64,
+    limit: i64,
+    inclusive: bool,
+    constant: i64,
+    scale: i64,
+) -> Option<i64> {
+    let (first, last) = (
+        i128::from(first),
+        i128::from(limit) - i128::from(!inclusive),
+    );
+    if last < first {
+        return Some(0);
+    }
+    let term = |i: i128| {
+        i128::from(scale)
+            .checked_mul(i)?
+            .checked_add(constant.into())
+    };
+    let (low, high) = (term(first)?, term(last)?);
+    if (low < 0 && high > 0) || (low > 0 && high < 0) {
+        return None;
+    }
+    let doubled = low.checked_add(high)?.checked_mul(last - first + 1)?;
+    i64::try_from(doubled / 2).ok()
+}
+
 pub fn is_float_type(ty: Option<&HirType>) -> bool {
     matches!(ty, Some(HirType::Float | HirType::F64 | HirType::F32))
 }
@@ -3677,6 +3706,27 @@ impl<'a> FunctionLoweringContext<'a> {
         inclusive: bool,
         body: &HirStmt,
     ) -> bool {
+        // Ranges count in whole numbers: a float bound loses its fraction.
+        let whole = |ctx: &Self, bound: &HirExpr| {
+            if is_float_type(ctx.infer_expr_type(bound).as_ref()) {
+                HirExpr::Cast(Box::new(bound.clone()), HirType::I64)
+            } else {
+                bound.clone()
+            }
+        };
+        let (start, end) = (whole(self, start), whole(self, end));
+        self.lower_for_range_loop(var, &start, &end, inclusive, body, true)
+    }
+
+    fn lower_for_range_loop(
+        &mut self,
+        var: &str,
+        start: &HirExpr,
+        end: &HirExpr,
+        inclusive: bool,
+        body: &HirStmt,
+        may_fold: bool,
+    ) -> bool {
         fn is_int_ty(ty: Option<&HirType>) -> bool {
             matches!(
                 ty,
@@ -3715,7 +3765,9 @@ impl<'a> FunctionLoweringContext<'a> {
             return false;
         }
 
-        // Fast path A: exact closed-form accumulator folding (O(1))
+        // Fast path A: a loop with constant bounds that only adds up a constant
+        // or its own variable has a constant total. If adding it overflows, the
+        // loop runs instead, so the error leaves the same partial sum behind.
         let single_stmt: Option<&HirStmt> = match body {
             HirStmt::Block(stmts) if stmts.len() == 1 => Some(&stmts[0]),
             HirStmt::Block(_) => None,
@@ -3733,243 +3785,81 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 _ => None,
             };
-            if let Some((target_name, rhs)) = assign_opt {
-                if target_name != var
-                    && !self.captured_vars.contains_key(target_name)
-                    && let Some(&(target_slot, ref target_ty)) = self.local_vars.get(target_name)
-                    && is_int_ty(target_ty.as_ref())
-                    && let HirExpr::BinaryOp(lhs_bin, op, rhs_bin) = rhs
-                    && matches!(op, BinOp::Add | BinOp::Sub)
-                    && let HirExpr::LoadVar(lhs_name) = lhs_bin.as_ref()
-                    && lhs_name == target_name
+            if let Some((target_name, rhs)) = assign_opt
+                && may_fold
+                && target_name != var
+                && !self.local_vars.contains_key(var)
+                && !self.captured_vars.contains_key(target_name)
+                && let Some(&(target_slot, ref target_ty)) = self.local_vars.get(target_name)
+                && matches!(target_ty, Some(HirType::Int | HirType::I64))
+                && let HirExpr::BinaryOp(lhs_bin, op, rhs_bin) = rhs
+                && matches!(op, BinOp::Add | BinOp::Sub)
+                && matches!(lhs_bin.as_ref(), HirExpr::LoadVar(name) if name == target_name)
+                && let (Some(first), Some(limit)) = (extract_int_lit(start), extract_int_lit(end))
+            {
+                // Each term as `constant + scale * variable`.
+                let term = match rhs_bin.as_ref() {
+                    HirExpr::LoadVar(name) if name == var => Some((0, 1)),
+                    HirExpr::BinaryOp(a, BinOp::Mul, b) => match (a.as_ref(), b.as_ref()) {
+                        (HirExpr::LoadVar(name), k) | (k, HirExpr::LoadVar(name))
+                            if name == var =>
+                        {
+                            extract_int_lit(k).map(|k| (0, k))
+                        }
+                        _ => None,
+                    },
+                    other => extract_int_lit(other).map(|k| (k, 0)),
+                };
+                if let Some((constant, scale)) = term
+                    && let Some(total) =
+                        constant_loop_total(first, limit, inclusive, constant, scale)
                 {
-                    let is_add = *op == BinOp::Add;
-                    enum FoldKind {
-                        Const(i64),
-                        LinearVar(i64),
-                    }
-                    let fold = if let Some(k) = extract_int_lit(rhs_bin.as_ref()) {
-                        Some(FoldKind::Const(k))
+                    let slow_lbl = self.fresh_label("range_fold_slow");
+                    let store_lbl = self.fresh_label("range_fold_store");
+                    let done_lbl = self.fresh_label("range_fold_done");
+                    let total_reg = self.emit_imm_vreg(total);
+                    let acc =
+                        MachineOperand::Register(MachineRegister::Virtual(self.func.alloc_vreg()));
+                    self.emit(MachineInstruction::Move {
+                        dst: acc.clone(),
+                        src: MachineOperand::StackSlot(target_slot),
+                    });
+                    let src = MachineOperand::Register(MachineRegister::Virtual(total_reg));
+                    self.emit(if *op == BinOp::Add {
+                        MachineInstruction::Add {
+                            dst: acc.clone(),
+                            src,
+                        }
                     } else {
-                        match rhs_bin.as_ref() {
-                            HirExpr::LoadVar(vname) if vname == var => Some(FoldKind::LinearVar(1)),
-                            HirExpr::BinaryOp(v1, BinOp::Mul, v2) => {
-                                match (v1.as_ref(), v2.as_ref()) {
-                                    (HirExpr::LoadVar(vname), other) if vname == var => {
-                                        extract_int_lit(other).map(FoldKind::LinearVar)
-                                    }
-                                    (other, HirExpr::LoadVar(vname)) if vname == var => {
-                                        extract_int_lit(other).map(FoldKind::LinearVar)
-                                    }
-                                    _ => None,
-                                }
-                            }
-                            _ => None,
+                        MachineInstruction::Sub {
+                            dst: acc.clone(),
+                            src,
                         }
-                    };
-
-                    if let Some(kind) = fold {
-                        let s_reg = self.lower_expression(start);
-                        let e_reg = self.lower_expression(end);
-                        let count_reg = self.func.alloc_vreg();
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
-                            src: MachineOperand::Register(MachineRegister::Virtual(e_reg)),
-                        });
-                        self.emit(MachineInstruction::Sub {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
-                            src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
-                        });
-                        if inclusive {
-                            self.emit(MachineInstruction::Add {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        }
-
-                        let apply_lbl = self.fresh_label("range_fold_apply");
-                        let done_lbl = self.fresh_label("range_fold_done");
-                        self.emit(MachineInstruction::Compare {
-                            lhs: MachineOperand::Register(MachineRegister::Virtual(count_reg)),
-                            rhs: MachineOperand::Immediate(0),
-                        });
-                        self.emit(MachineInstruction::BranchCc {
-                            cc: ConditionCode::LessOrEqual,
-                            target: done_lbl.clone(),
-                        });
-                        self.emit(MachineInstruction::Branch {
-                            target: apply_lbl.clone(),
-                        });
-
-                        let apply_id = self.func.create_block(&apply_lbl);
-                        self.current_block_id = apply_id;
-
-                        let delta_reg = match kind {
-                            FoldKind::Const(k) => {
-                                if k == 1 {
-                                    count_reg
-                                } else {
-                                    let d = self.func.alloc_vreg();
-                                    let k_reg = self.func.alloc_vreg();
-                                    self.emit(MachineInstruction::Move {
-                                        dst: MachineOperand::Register(MachineRegister::Virtual(
-                                            k_reg,
-                                        )),
-                                        src: MachineOperand::Immediate(k),
-                                    });
-                                    self.emit(MachineInstruction::Move {
-                                        dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                                        src: MachineOperand::Register(MachineRegister::Virtual(
-                                            count_reg,
-                                        )),
-                                    });
-                                    self.emit(MachineInstruction::Mul {
-                                        dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                                        src: MachineOperand::Register(MachineRegister::Virtual(
-                                            k_reg,
-                                        )),
-                                    });
-                                    d
-                                }
-                            }
-                            FoldKind::LinearVar(scale) => {
-                                // sum(i for i in start..start+N) = N * (2*start + N - 1) / 2
-                                // Halve whichever factor is even to avoid unnecessary overflow.
-                                let t1 = self.func.alloc_vreg();
-                                self.emit(MachineInstruction::Move {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(t1)),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(
-                                        count_reg,
-                                    )),
-                                });
-                                let t2 = self.func.alloc_vreg();
-                                self.emit(MachineInstruction::Move {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
-                                });
-                                self.emit(MachineInstruction::Add {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
-                                });
-                                self.emit(MachineInstruction::Add {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(
-                                        count_reg,
-                                    )),
-                                });
-                                self.emit(MachineInstruction::Sub {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
-                                    src: MachineOperand::Immediate(1),
-                                });
-
-                                let parity = self.func.alloc_vreg();
-                                self.emit(MachineInstruction::Move {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(parity)),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(t1)),
-                                });
-                                self.emit(MachineInstruction::And {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(parity)),
-                                    src: MachineOperand::Immediate(1),
-                                });
-                                let halve_t1_lbl = self.fresh_label("range_halve_t1");
-                                let halve_t2_lbl = self.fresh_label("range_halve_t2");
-                                let mul_lbl = self.fresh_label("range_sum_mul");
-                                self.emit(MachineInstruction::Compare {
-                                    lhs: MachineOperand::Register(MachineRegister::Virtual(parity)),
-                                    rhs: MachineOperand::Immediate(0),
-                                });
-                                self.emit(MachineInstruction::BranchCc {
-                                    cc: ConditionCode::Equal,
-                                    target: halve_t1_lbl.clone(),
-                                });
-                                self.emit(MachineInstruction::Branch {
-                                    target: halve_t2_lbl.clone(),
-                                });
-
-                                let h1_id = self.func.create_block(&halve_t1_lbl);
-                                self.current_block_id = h1_id;
-                                self.emit(MachineInstruction::Sar {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(t1)),
-                                    src: MachineOperand::Immediate(1),
-                                });
-                                self.emit(MachineInstruction::Branch {
-                                    target: mul_lbl.clone(),
-                                });
-
-                                let h2_id = self.func.create_block(&halve_t2_lbl);
-                                self.current_block_id = h2_id;
-                                self.emit(MachineInstruction::Sar {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(t2)),
-                                    src: MachineOperand::Immediate(1),
-                                });
-                                self.emit(MachineInstruction::Branch {
-                                    target: mul_lbl.clone(),
-                                });
-
-                                let mul_id = self.func.create_block(&mul_lbl);
-                                self.current_block_id = mul_id;
-                                let sum_reg = self.func.alloc_vreg();
-                                self.emit(MachineInstruction::Move {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(
-                                        sum_reg,
-                                    )),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(t1)),
-                                });
-                                self.emit(MachineInstruction::Mul {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(
-                                        sum_reg,
-                                    )),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(t2)),
-                                });
-                                if scale != 1 {
-                                    let scale_reg = self.func.alloc_vreg();
-                                    self.emit(MachineInstruction::Move {
-                                        dst: MachineOperand::Register(MachineRegister::Virtual(
-                                            scale_reg,
-                                        )),
-                                        src: MachineOperand::Immediate(scale),
-                                    });
-                                    self.emit(MachineInstruction::Mul {
-                                        dst: MachineOperand::Register(MachineRegister::Virtual(
-                                            sum_reg,
-                                        )),
-                                        src: MachineOperand::Register(MachineRegister::Virtual(
-                                            scale_reg,
-                                        )),
-                                    });
-                                }
-                                sum_reg
-                            }
-                        };
-
-                        let acc_reg = self.func.alloc_vreg();
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(acc_reg)),
-                            src: MachineOperand::StackSlot(target_slot),
-                        });
-                        if is_add {
-                            self.emit(MachineInstruction::Add {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(acc_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(delta_reg)),
-                            });
-                        } else {
-                            self.emit(MachineInstruction::Sub {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(acc_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(delta_reg)),
-                            });
-                        }
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::StackSlot(target_slot),
-                            src: MachineOperand::Register(MachineRegister::Virtual(acc_reg)),
-                        });
-                        self.emit(MachineInstruction::Branch {
-                            target: done_lbl.clone(),
-                        });
-
-                        let done_id = self.func.create_block(&done_lbl);
-                        self.current_block_id = done_id;
-                        return true;
-                    }
+                    });
+                    self.emit(MachineInstruction::BranchCc {
+                        cc: ConditionCode::Overflow,
+                        target: slow_lbl.clone(),
+                    });
+                    self.emit(MachineInstruction::Branch {
+                        target: store_lbl.clone(),
+                    });
+                    self.current_block_id = self.func.create_block(&store_lbl);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::StackSlot(target_slot),
+                        src: acc,
+                    });
+                    self.emit(MachineInstruction::Branch {
+                        target: done_lbl.clone(),
+                    });
+                    self.current_block_id = self.func.create_block(&slow_lbl);
+                    let lowered =
+                        self.lower_for_range_loop(var, start, end, inclusive, body, false);
+                    debug_assert!(lowered);
+                    self.emit(MachineInstruction::Branch {
+                        target: done_lbl.clone(),
+                    });
+                    self.current_block_id = self.func.create_block(&done_lbl);
+                    return true;
                 }
             }
         }
