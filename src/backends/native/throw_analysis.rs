@@ -4,7 +4,7 @@
 //! whether the callee threw. That question is only worth asking when the answer
 //! can be yes.
 
-use crate::parsing::hir::{HirExpr, HirFunction, HirModule, HirStmt};
+use crate::parsing::hir::{BinOp, HirExpr, HirFunction, HirModule, HirStmt, UnaryOp};
 use std::collections::HashSet;
 
 /// Names of module functions that provably never throw.
@@ -91,7 +91,13 @@ impl Check<'_> {
     fn expr(&mut self, expr: &HirExpr) -> bool {
         match expr {
             HirExpr::Literal(_) | HirExpr::LoadVar(_) => true,
-            // Division by zero and overflow end the process; they do not throw.
+            // Overflow and division by zero throw.
+            HirExpr::BinaryOp(
+                _,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod,
+                _,
+            )
+            | HirExpr::UnaryOp(UnaryOp::Neg, _) => false,
             HirExpr::BinaryOp(l, _, r) => self.expr(l) && self.expr(r),
             HirExpr::UnaryOp(_, e) | HirExpr::StoreVar(_, e) => self.expr(e),
             HirExpr::Conditional(c, a, b) => self.expr(c) && self.expr(a) && self.expr(b),

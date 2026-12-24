@@ -1021,6 +1021,42 @@ pub extern "C" fn aot_set_field_str(
     obj_handle
 }
 
+/// Store a container back into the field it was read from, after compiled code
+/// changed it. Fields that already have a stable handle are up to date.
+pub extern "C" fn aot_write_back_field(
+    owner: u64,
+    field: *const std::ffi::c_char,
+    child: u64,
+) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(owner) {
+        return adesh_runtime::aot_write_back_field(owner, field, child);
+    }
+    if field.is_null() {
+        return 0;
+    }
+    // SAFETY: the compiler passes a NUL-terminated name in read-only data.
+    let Ok(name) = (unsafe { std::ffi::CStr::from_ptr(field) }).to_str() else {
+        return 0;
+    };
+    let key = (owner, name.to_string());
+    if with_aot_field_handles(|handles| handles.get(&key) == Some(&child)) {
+        return owner;
+    }
+    let Some(value) = aot_get_value(child) else {
+        return 0;
+    };
+    if !crate::execution::arc_bridge::arc_set_object_field(owner, name, &value) {
+        aot_with_value_mut(owner, |object| {
+            if let RuntimeValue::Object(fields) = object
+                && let Some(slot) = fields.get_mut(name)
+            {
+                *slot = value;
+            }
+        });
+    }
+    owner
+}
+
 pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const std::ffi::c_char, value: i64) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(obj) {
         return adesh_runtime::aot_set_field_i64(obj, ptr, value);
@@ -1640,7 +1676,21 @@ pub unsafe extern "C" fn aot_call_method(
         }
     }
 
-    let obj = unpack_aot_arg(obj_handle);
+    let mut obj = unpack_aot_arg(obj_handle);
+    let index = raw_args.first().map(|&arg| unpack_aot_arg(arg));
+    if let Some(result) = crate::backends::common::builtins::arrays::pop_method(
+        &mut obj,
+        &method_name,
+        index.as_ref(),
+    ) {
+        return match result {
+            Ok(element) => {
+                aot_update_value(obj_handle, obj);
+                aot_store_value(element)
+            }
+            Err(message) => raise_index_error(message),
+        };
+    }
     let mut method_args = Vec::with_capacity(2 + raw_args.len());
     method_args.push(obj);
     method_args.push(RuntimeValue::String(method_name.clone()));
@@ -2066,6 +2116,9 @@ pub unsafe extern "C" fn aot_parallel_for_each(start: i64, end: i64, cb_ptr: u64
     for i in start..end {
         let handle = aot_store_value(RuntimeValue::Int(i));
         unsafe { invoke_closure_1(cb_ptr, handle) };
+        if aot_has_exception() != 0 {
+            return adesh_runtime::INDEX_ERROR_WORD;
+        }
     }
     0
 }
@@ -2079,8 +2132,36 @@ pub unsafe extern "C" fn aot_array_for_each(target_handle: u64, cb_ptr: u64) -> 
     // print and compare correctly.
     for (raw, _) in array_elements_raw(val) {
         unsafe { invoke_closure_1(cb_ptr, raw) };
+        if aot_has_exception() != 0 {
+            return adesh_runtime::INDEX_ERROR_WORD;
+        }
     }
     0
+}
+
+/// `arr.some(cb)`, `arr.every(cb)`, `arr.find(cb)` and `arr.findIndex(cb)`,
+/// which `query` numbers from 0 in this order. The result is a handle.
+pub extern "C" fn aot_array_query(array: u64, callback: u64, query: i64) -> u64 {
+    let every = query == 1;
+    let mut found = None;
+    let items = array_elements_raw(unpack_aot_arg(array));
+    for (index, (raw, item)) in items.into_iter().enumerate() {
+        // SAFETY: the type checker only accepts a function here, and function
+        // values in compiled code are closure pointers.
+        let result = unsafe { invoke_closure_1(callback, raw) };
+        if aot_has_exception() != 0 {
+            return adesh_runtime::INDEX_ERROR_WORD;
+        }
+        if (aot_to_bool(result) != 0) != every {
+            found = Some((index, item));
+            break;
+        }
+    }
+    aot_store_value(match (query, found) {
+        (0 | 1, found) => RuntimeValue::Bool(found.is_some() != every),
+        (2, found) => found.map_or(RuntimeValue::Null, |(_, item)| item),
+        (_, found) => RuntimeValue::Int(found.map_or(-1, |(index, _)| index as i64)),
+    })
 }
 
 /// `arr.filter(cb)` — keep elements where `cb(elem)` is truthy. Returns a new
@@ -2093,7 +2174,10 @@ pub unsafe extern "C" fn aot_array_filter(target_handle: u64, cb_ptr: u64) -> u6
     let mut out = Vec::new();
     for (raw, original) in array_elements_raw(val) {
         let pred = unsafe { invoke_closure_1(cb_ptr, raw) };
-        if pred != 0 {
+        if aot_has_exception() != 0 {
+            return adesh_runtime::INDEX_ERROR_WORD;
+        }
+        if aot_to_bool(pred) != 0 {
             out.push(original);
         }
     }
@@ -2116,6 +2200,9 @@ pub unsafe extern "C" fn aot_array_map(target_handle: u64, cb_ptr: u64) -> u64 {
     let mut out = Vec::new();
     for (raw, _) in array_elements_raw(val) {
         let mapped = unsafe { invoke_closure_1(cb_ptr, raw) };
+        if aot_has_exception() != 0 {
+            return adesh_runtime::INDEX_ERROR_WORD;
+        }
         // Prefer bridge lookup; otherwise treat as raw int word.
         out.push(unpack_aot_arg(mapped));
     }
@@ -2142,9 +2229,11 @@ pub unsafe extern "C" fn aot_array_reduce(
     let mut acc = runtime_value_to_raw_or_handle(unpack_aot_arg(init_handle));
     for (raw, _) in array_elements_raw(val) {
         acc = unsafe { invoke_closure_2(cb_ptr, acc, raw) };
+        if aot_has_exception() != 0 {
+            return adesh_runtime::INDEX_ERROR_WORD;
+        }
     }
-    // Return boxed so callers that unbox still see an Int/Float correctly.
-    aot_store_value(RuntimeValue::Int(acc as i64))
+    aot_store_value(unpack_aot_arg(acc))
 }
 
 pub extern "C" fn aot_register_closure(closure_ptr: u64) -> u64 {
@@ -2169,6 +2258,15 @@ fn adopt_runtime_index_error(word: u64) -> u64 {
     word
 }
 
+/// The value of an index word. Null is always a handle, so the word 0 is the
+/// integer 0.
+fn unpack_index(word: u64) -> RuntimeValue {
+    if word == 0 {
+        return RuntimeValue::Int(0);
+    }
+    unpack_aot_arg(word)
+}
+
 pub unsafe extern "C" fn aot_set_index(
     container_handle: u64,
     index_handle: u64,
@@ -2181,7 +2279,7 @@ pub unsafe extern "C" fn aot_set_index(
     }
     set_index_value(
         container_handle,
-        &unpack_aot_arg(index_handle),
+        &unpack_index(index_handle),
         unpack_aot_arg(val_handle),
     )
 }
@@ -2191,12 +2289,12 @@ fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValu
     use crate::backends::common::builtins::arrays::try_set_index;
     match aot_with_value_mut(container_handle, |c| try_set_index(c, index, val.clone())) {
         Some(Ok(())) => container_handle,
-        Some(Err(message)) => raise_index_error(message),
+        Some(Err(message)) => raise_index_error(&message),
         None => {
             let mut container = unpack_aot_arg(container_handle);
             match try_set_index(&mut container, index, val) {
                 Ok(()) => aot_store_value(container),
-                Err(message) => raise_index_error(message),
+                Err(message) => raise_index_error(&message),
             }
         }
     }
@@ -2217,7 +2315,7 @@ pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64)
         });
     }
     // Objects are indexed by string keys, which may arrive as bare literals.
-    let index = unpack_aot_arg(index_handle);
+    let index = unpack_index(index_handle);
     match get_index_value(container_handle, &index) {
         Ok(element) => aot_store_value(element),
         Err(word) => word,
@@ -3915,80 +4013,100 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
             RuntimeValue::String(format!("{}{}", a, val_to_str(&right)))
         }
         (_, RuntimeValue::String(b)) => RuntimeValue::String(format!("{}{}", val_to_str(&left), b)),
-        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(a.wrapping_add(*b)),
-        (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::F64(a + b),
-        (RuntimeValue::F64(a), RuntimeValue::F64(b)) => RuntimeValue::F64(a + b),
-        (RuntimeValue::Float(a), RuntimeValue::F64(b))
-        | (RuntimeValue::F64(a), RuntimeValue::Float(b)) => RuntimeValue::F64(a + b),
-        (RuntimeValue::Int(a), RuntimeValue::Float(b))
-        | (RuntimeValue::Int(a), RuntimeValue::F64(b)) => RuntimeValue::F64(*a as f64 + b),
-        (RuntimeValue::Float(a), RuntimeValue::Int(b))
-        | (RuntimeValue::F64(a), RuntimeValue::Int(b)) => RuntimeValue::F64(a + *b as f64),
+        _ if element_as_f64(&left).is_some() && element_as_f64(&right).is_some() => {
+            return numeric_binop(&left, &right, i128::checked_add, |a, b| a + b);
+        }
         _ => RuntimeValue::String(format!("{}{}", val_to_str(&left), val_to_str(&right))),
     };
     aot_store_value(res)
 }
 
-fn aot_value_numeric_binop(
-    left_handle: u64,
-    right_handle: u64,
-    int_op: fn(i64, i64) -> i64,
+/// Arithmetic on two dynamic numbers. Integers are computed exactly; a result
+/// beyond 64 bits raises an error, because a word cannot hold it.
+fn numeric_binop(
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+    int_op: fn(i128, i128) -> Option<i128>,
     float_op: fn(f64, f64) -> f64,
 ) -> u64 {
-    let left = unpack_aot_arg(left_handle);
-    let right = unpack_aot_arg(right_handle);
-    let to_f64 = |rv: &RuntimeValue| -> Option<f64> {
-        match rv {
-            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
-            RuntimeValue::F32(f) => Some(*f as f64),
-            RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n as f64),
-            RuntimeValue::I32(n) => Some(*n as f64),
-            RuntimeValue::U32(n) => Some(*n as f64),
-            RuntimeValue::U64(n) => Some(*n as f64),
-            _ => None,
-        }
-    };
-    let res = match (&left, &right) {
-        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(int_op(*a, *b)),
-        _ => match (to_f64(&left), to_f64(&right)) {
+    use crate::backends::common::builtins::comparison::whole_number;
+    let is_number = |v| element_as_f64(v).is_some();
+    let result = match (whole_number(left), whole_number(right)) {
+        _ if !is_number(left) || !is_number(right) => RuntimeValue::Null,
+        (Some(a), Some(b)) => match int_op(a, b) {
+            Some(n) if i64::try_from(n).is_ok() => RuntimeValue::Int(n as i64),
+            Some(n) if u64::try_from(n).is_ok() => RuntimeValue::U64(n as u64),
+            _ => return raise_index_error("integer overflow"),
+        },
+        _ => match (element_as_f64(left), element_as_f64(right)) {
             (Some(a), Some(b)) => RuntimeValue::F64(float_op(a, b)),
             _ => RuntimeValue::Null,
         },
     };
-    aot_store_value(res)
+    aot_store_value(result)
+}
+
+fn aot_value_numeric_binop(
+    left_handle: u64,
+    right_handle: u64,
+    int_op: fn(i128, i128) -> Option<i128>,
+    float_op: fn(f64, f64) -> f64,
+) -> u64 {
+    let left = unpack_aot_arg(left_handle);
+    let right = unpack_aot_arg(right_handle);
+    numeric_binop(&left, &right, int_op, float_op)
+}
+
+/// Order two dynamic numbers: -1, 0 or 1, or 2 if they are unordered (NaN).
+/// Anything but a number is an error, as in the interpreter.
+pub extern "C" fn aot_value_compare(left_handle: u64, right_handle: u64) -> i64 {
+    use crate::backends::common::builtins::comparison::{numeric_f64, whole_number};
+    let left = unpack_aot_arg(left_handle);
+    let right = unpack_aot_arg(right_handle);
+    for value in [&left, &right] {
+        if numeric_f64(value).is_none() {
+            let shown = runtime_value_to_ast_value(value);
+            return raise_index_error(&format!("Expected number, got: {shown:?}")) as i64;
+        }
+    }
+    let order = match (whole_number(&left), whole_number(&right)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        _ => numeric_f64(&left).partial_cmp(&numeric_f64(&right)),
+    };
+    order.map_or(2, |o| o as i64)
 }
 
 pub extern "C" fn aot_value_sub(left_handle: u64, right_handle: u64) -> u64 {
-    aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_sub, |a, b| a - b)
+    aot_value_numeric_binop(left_handle, right_handle, i128::checked_sub, |a, b| a - b)
 }
 
 pub extern "C" fn aot_value_mul(left_handle: u64, right_handle: u64) -> u64 {
-    aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_mul, |a, b| a * b)
+    aot_value_numeric_binop(left_handle, right_handle, i128::checked_mul, |a, b| a * b)
+}
+
+/// `/` or `%` on dynamic numbers. Two integers give an integer and reject a
+/// zero divisor; with a float operand IEEE rules apply.
+fn divide_dynamic(
+    left_handle: u64,
+    right_handle: u64,
+    int_op: fn(i128, i128) -> Option<i128>,
+    float_op: fn(f64, f64) -> f64,
+) -> u64 {
+    use crate::backends::common::builtins::comparison::whole_number;
+    let left = unpack_aot_arg(left_handle);
+    let right = unpack_aot_arg(right_handle);
+    if whole_number(&left).is_some() && whole_number(&right) == Some(0) {
+        return raise_index_error(adesh_runtime::ERR_DIVISION_BY_ZERO);
+    }
+    numeric_binop(&left, &right, int_op, float_op)
 }
 
 pub extern "C" fn aot_value_div(left_handle: u64, right_handle: u64) -> u64 {
-    let left = unpack_aot_arg(left_handle);
-    let right = unpack_aot_arg(right_handle);
-    let to_f64 = |v: &RuntimeValue| -> Option<f64> {
-        match v {
-            RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n as f64),
-            RuntimeValue::I32(n) => Some(*n as f64),
-            RuntimeValue::I16(n) => Some(*n as f64),
-            RuntimeValue::I8(n) => Some(*n as f64),
-            RuntimeValue::U64(n) => Some(*n as f64),
-            RuntimeValue::U32(n) => Some(*n as f64),
-            RuntimeValue::U16(n) => Some(*n as f64),
-            RuntimeValue::U8(n) => Some(*n as f64),
-            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f),
-            RuntimeValue::F32(f) => Some(*f as f64),
-            _ => None,
-        }
-    };
-    let res = match (to_f64(&left), to_f64(&right)) {
-        (Some(a), Some(b)) if b != 0.0 => RuntimeValue::F64(a / b),
-        _ => RuntimeValue::Null,
-    };
-    aot_store_value(res)
+    divide_dynamic(left_handle, right_handle, i128::checked_div, |a, b| a / b)
+}
+
+pub extern "C" fn aot_value_mod(left_handle: u64, right_handle: u64) -> u64 {
+    divide_dynamic(left_handle, right_handle, i128::checked_rem, |a, b| a % b)
 }
 
 /// AOT string concatenation bridge
@@ -4586,7 +4704,7 @@ pub extern "C" fn aot_to_float(h: u64) -> f64 {
 /// Convert a value handle to a boolean
 pub extern "C" fn aot_to_bool(h: u64) -> i64 {
     let val = unpack_aot_arg(h);
-    if val.as_bool().unwrap_or(false) { 1 } else { 0 }
+    i64::from(val.is_truthy())
 }
 
 /// Convert a value handle to a string handle

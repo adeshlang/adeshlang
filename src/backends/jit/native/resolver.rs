@@ -246,6 +246,10 @@ impl StandardHostSymbolResolver {
         );
         symbols.insert("aot_unbox".to_string(), jit_aot_unbox as *const u8);
         symbols.insert(
+            "aot_float_mod_bits".to_string(),
+            adesh_runtime::native_abi::aot_float_mod_bits as *const u8,
+        );
+        symbols.insert(
             "aot_unbox_int".to_string(),
             crate::backends::aot::runtime_bridge::aot_unbox_int as *const u8,
         );
@@ -299,6 +303,7 @@ impl StandardHostSymbolResolver {
             aot_array_filter,
             aot_array_map,
             aot_array_reduce,
+            aot_array_query,
             aot_promise_from_executor,
             aot_call_indirect,
             aot_register_closure,
@@ -308,6 +313,7 @@ impl StandardHostSymbolResolver {
             aot_clear_exception,
             aot_throw_exception,
             aot_value_eq,
+            aot_value_compare,
             aot_value_strict_eq,
             aot_spread,
             aot_print_i8,
@@ -565,6 +571,14 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_value_div as *const u8,
         );
         symbols.insert(
+            "aot_explicit_int_op".to_string(),
+            adesh_runtime::explicit_int::aot_explicit_int_op as *const u8,
+        );
+        symbols.insert(
+            "aot_value_mod".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_mod as *const u8,
+        );
+        symbols.insert(
             "aot_register_interface".to_string(),
             crate::backends::aot::runtime_bridge::aot_register_interface as *const u8,
         );
@@ -615,6 +629,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_set_field_i64".to_string(),
             crate::backends::aot::runtime_bridge::aot_set_field_i64 as *const u8,
+        );
+        symbols.insert(
+            "aot_write_back_field".to_string(),
+            crate::backends::aot::runtime_bridge::aot_write_back_field as *const u8,
         );
         symbols.insert(
             "aot_set_field_str".to_string(),

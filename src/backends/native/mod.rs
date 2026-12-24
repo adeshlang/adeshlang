@@ -1,5 +1,6 @@
 //! Self-Contained Native Compiler Backend & Pipeline.
 
+mod checked_int;
 pub mod coroutine;
 pub mod lower;
 pub mod reg_loop_opt;

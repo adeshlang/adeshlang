@@ -24,6 +24,7 @@ use adesh_codegen::opt::{SwitchCase, SwitchLowering};
 use adesh_object::{
     Architecture, EmbeddedArchitecture, OperatingSystem, RuntimeProfile, TargetDescriptor,
 };
+use adesh_runtime::explicit_int::ExplicitIntOp;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,46 @@ pub struct LoopContext {
 
 pub fn is_float_type(ty: Option<&HirType>) -> bool {
     matches!(ty, Some(HirType::Float | HirType::F64 | HirType::F32))
+}
+
+/// Types whose values are never handles. A value of any other static type may
+/// be a handle at run time.
+/// Builtin container methods that can leave an exception pending: `pop` on an
+/// empty array, and whatever a callback throws.
+fn method_can_fail(method: &str) -> bool {
+    matches!(method, "pop" | "map" | "filter" | "reduce" | "forEach")
+}
+
+/// Builtin container methods that change their receiver.
+fn changes_receiver(method: &str) -> bool {
+    matches!(
+        method,
+        "push"
+            | "append"
+            | "pop"
+            | "shift"
+            | "unshift"
+            | "insert"
+            | "remove"
+            | "clear"
+            | "extend"
+            | "sort"
+            | "reverse"
+            | "add"
+            | "delete"
+            | "set"
+            | "set_index"
+    )
+}
+
+pub(super) fn is_scalar_number_type(ty: Option<&HirType>) -> bool {
+    ty.is_some_and(is_word_int_type)
+        || is_float_type(ty)
+        || matches!(ty, Some(HirType::Bool | HirType::Char))
+}
+
+fn is_word_int_type(ty: &HirType) -> bool {
+    crate::backends::native::checked_int::int_range(ty).is_some()
 }
 
 pub fn is_f32_type(ty: Option<&HirType>) -> bool {
@@ -317,6 +358,15 @@ pub struct FunctionLoweringContext<'a> {
     pub in_catch_depth: usize,
     pub in_eh_landing_pad: bool,
     pub eh_landing_pad_jobs: Vec<EhLandingPadJob>,
+    /// Shared cold blocks that throw a message, by exception-handling state.
+    pub cold_error_labels: HashMap<(String, Option<String>), String>,
+    /// Blocks to move behind the function's normal code.
+    pub cold_blocks: HashSet<u32>,
+    /// Variables a promoted loop keeps in registers: a handler reads the slot,
+    /// so errors raised inside the loop store them back first.
+    pub promoted_slots: Vec<(i32, VirtualRegister)>,
+    /// Declared types of integers local to a promoted loop.
+    pub promoted_types: HashMap<String, HirType>,
     pub eh_pad_cache: HashMap<(u8, Vec<u64>, Vec<EhOwnedLocal>, Vec<i64>, Option<String>), String>,
     pub eh_pad_counter: u32,
     pub current_stack_offset: i32,
@@ -2669,7 +2719,7 @@ fn tuple_elem_type_at(elems: &[HirType], index: &HirExpr) -> Option<HirType> {
     Some(HirType::Any)
 }
 
-fn eval_const_expr(expr: &HirExpr) -> Option<i64> {
+pub(super) fn eval_const_expr(expr: &HirExpr) -> Option<i64> {
     match expr {
         HirExpr::Literal(HirLiteral::Int(n)) => Some(*n),
         HirExpr::Literal(HirLiteral::I64(n)) => Some(*n),
@@ -2688,11 +2738,12 @@ fn eval_const_expr(expr: &HirExpr) -> Option<i64> {
             let l = eval_const_expr(lhs)?;
             let r = eval_const_expr(rhs)?;
             match op {
-                BinOp::Add => Some(l.wrapping_add(r)),
-                BinOp::Sub => Some(l.wrapping_sub(r)),
-                BinOp::Mul => Some(l.wrapping_mul(r)),
-                BinOp::Div | BinOp::IntDiv => (r != 0).then(|| l.wrapping_div(r)),
-                BinOp::Mod => (r != 0).then(|| l.wrapping_rem(r)),
+                // An overflowing result is left to the checked runtime operation.
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div | BinOp::IntDiv => l.checked_div(r),
+                BinOp::Mod => l.checked_rem(r),
                 BinOp::And => Some(if l != 0 && r != 0 { 1 } else { 0 }),
                 BinOp::Or => Some(if l != 0 || r != 0 { 1 } else { 0 }),
                 BinOp::BitAnd => Some(l & r),
@@ -2709,7 +2760,7 @@ fn eval_const_expr(expr: &HirExpr) -> Option<i64> {
                 _ => None,
             }
         }
-        HirExpr::UnaryOp(UnaryOp::Neg, inner) => eval_const_expr(inner).map(|v| -v),
+        HirExpr::UnaryOp(UnaryOp::Neg, inner) => eval_const_expr(inner)?.checked_neg(),
         HirExpr::UnaryOp(UnaryOp::BitNot, inner) => eval_const_expr(inner).map(|v| !v),
         _ => None,
     }
@@ -2752,6 +2803,10 @@ impl<'a> FunctionLoweringContext<'a> {
             in_catch_depth: 0,
             in_eh_landing_pad: false,
             eh_landing_pad_jobs: Vec::new(),
+            cold_error_labels: HashMap::new(),
+            cold_blocks: HashSet::new(),
+            promoted_slots: Vec::new(),
+            promoted_types: HashMap::new(),
             eh_pad_cache: HashMap::new(),
             eh_pad_counter: 0,
             current_stack_offset: match target.architecture {
@@ -2839,6 +2894,10 @@ impl<'a> FunctionLoweringContext<'a> {
             in_catch_depth: 0,
             in_eh_landing_pad: false,
             eh_landing_pad_jobs: Vec::new(),
+            cold_error_labels: HashMap::new(),
+            cold_blocks: HashSet::new(),
+            promoted_slots: Vec::new(),
+            promoted_types: HashMap::new(),
             eh_pad_cache: HashMap::new(),
             eh_pad_counter: 0,
             current_stack_offset: match target.architecture {
@@ -3933,6 +3992,7 @@ impl<'a> FunctionLoweringContext<'a> {
             src: MachineOperand::Register(MachineRegister::Virtual(e_reg)),
         });
 
+        let existing = self.local_vars.contains_key(var);
         let var_slot = if let Some(&(s, _)) = self.local_vars.get(var) {
             s
         } else {
@@ -3941,8 +4001,16 @@ impl<'a> FunctionLoweringContext<'a> {
             self.declare_local(var, off, Some(HirType::Int));
             off
         };
+        // The body sees a copy of the counter if it might assign the variable,
+        // or if the variable outlives the loop.
+        let counter_slot =
+            if existing || crate::backends::native::reg_loop_opt::may_assign_var(body, var) {
+                -(self.alloc_stack_slot(8) + 8)
+            } else {
+                var_slot
+            };
         self.emit(MachineInstruction::Move {
-            dst: MachineOperand::StackSlot(var_slot),
+            dst: MachineOperand::StackSlot(counter_slot),
             src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
         });
 
@@ -3954,7 +4022,7 @@ impl<'a> FunctionLoweringContext<'a> {
             start_label: start_lbl.clone(),
             step_label: step_lbl.clone(),
             end_label: end_lbl.clone(),
-            idx_slot: Some(var_slot),
+            idx_slot: Some(counter_slot),
             defer_mark: self.defer_stack.len(),
             tracked_scope_mark: self.tracked_scope_stack.len(),
         });
@@ -3969,7 +4037,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let cur_reg = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(cur_reg)),
-            src: MachineOperand::StackSlot(var_slot),
+            src: MachineOperand::StackSlot(counter_slot),
         });
         let lim_reg = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
@@ -3989,6 +4057,12 @@ impl<'a> FunctionLoweringContext<'a> {
             target: end_lbl.clone(),
         });
 
+        if counter_slot != var_slot {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(var_slot),
+                src: MachineOperand::Register(MachineRegister::Virtual(cur_reg)),
+            });
+        }
         let body_defer_mark = self.defer_stack.len();
         self.lower_statement(body);
         if !self.block_is_terminated() {
@@ -4005,14 +4079,35 @@ impl<'a> FunctionLoweringContext<'a> {
         let inc_reg = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
-            src: MachineOperand::StackSlot(var_slot),
+            src: MachineOperand::StackSlot(counter_slot),
         });
+        if inclusive {
+            // Nothing follows the largest integer.
+            let limit = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(limit)),
+                src: MachineOperand::StackSlot(end_off),
+            });
+            self.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
+                rhs: MachineOperand::Register(MachineRegister::Virtual(limit)),
+            });
+            self.emit(MachineInstruction::BranchCc {
+                cc: ConditionCode::Equal,
+                target: end_lbl.clone(),
+            });
+            let next_lbl = self.fresh_label("for_range_next");
+            self.emit(MachineInstruction::Branch {
+                target: next_lbl.clone(),
+            });
+            self.current_block_id = self.func.create_block(&next_lbl);
+        }
         self.emit(MachineInstruction::Add {
             dst: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
             src: MachineOperand::Immediate(1),
         });
         self.emit(MachineInstruction::Move {
-            dst: MachineOperand::StackSlot(var_slot),
+            dst: MachineOperand::StackSlot(counter_slot),
             src: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
         });
         self.emit(MachineInstruction::Branch { target: start_lbl });
@@ -4021,6 +4116,15 @@ impl<'a> FunctionLoweringContext<'a> {
         self.current_block_id = end_id;
 
         self.loop_stack.pop();
+        if !existing {
+            self.local_vars.remove(var);
+            if let Some(scope) = self.var_scopes.last_mut() {
+                scope.remove(var);
+            }
+            if let Some(order) = self.var_scope_order.last_mut() {
+                order.retain(|name| name != var);
+            }
+        }
         true
     }
 
@@ -4043,8 +4147,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     return is_f32_type(Some(&ty));
                 }
             }
-            HirExpr::BinaryOp(lhs, _, rhs) => {
-                return self.is_expr_f32(lhs) || self.is_expr_f32(rhs);
+            HirExpr::BinaryOp(..) | HirExpr::Call(..) | HirExpr::MethodCall(..) => {
+                return is_f32_type(self.infer_expr_type(expr).as_ref());
             }
             HirExpr::UnaryOp(_, inner) => {
                 return self.is_expr_f32(inner);
@@ -4303,15 +4407,9 @@ impl<'a> FunctionLoweringContext<'a> {
             return None;
         };
         let mut arg_regs = vec![this_reg];
-        for arg in args {
-            let r = if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
-                self.lower_to_handle(arg)
-            } else {
-                self.lower_expression(arg)
-            };
-            arg_regs.push(r);
-        }
         let symbol = format!("{parent}_{method_name}");
+        let values = self.lower_arguments(args);
+        arg_regs.extend(self.coerce_arguments(&symbol, args, &values));
         self.emit_call_with_args(&symbol, &arg_regs);
         if method_name == "__ctor__" {
             self.emit_call_with_args("aot_mark_parent_complete", &[this_reg]);
@@ -4337,38 +4435,7 @@ impl<'a> FunctionLoweringContext<'a> {
         // Receiver stays a raw object handle from lowering (re-wrapping via
         // lower_to_handle can break instanceof / field identity).
         let target_reg = self.lower_expression(target);
-        let mut arg_regs = vec![target_reg];
-        for arg in args {
-            // Box strings/floats (GP ABI drops xmm float args — writeF64 wrote
-            // zeros). Keep ints/bools raw so `write(buf, 0, n)` arithmetic works.
-            let r = match self.infer_expr_type(arg) {
-                Some(HirType::String | HirType::Float | HirType::F64 | HirType::F32) => {
-                    self.lower_to_handle(arg)
-                }
-                Some(
-                    HirType::Int
-                    | HirType::I64
-                    | HirType::I32
-                    | HirType::I16
-                    | HirType::I8
-                    | HirType::U64
-                    | HirType::U32
-                    | HirType::U16
-                    | HirType::U8
-                    | HirType::Bool
-                    | HirType::Char,
-                ) => self.lower_expression(arg),
-                _ => {
-                    let v = self.lower_expression(arg);
-                    if self.func.vreg_class(v) == RegisterClass::Float {
-                        self.wrap_vreg_to_handle(arg, v)
-                    } else {
-                        v
-                    }
-                }
-            };
-            arg_regs.push(r);
-        }
+        let values = self.lower_arguments(args);
         let ret_of = |this: &Self, owner: &str| {
             this.fn_signatures
                 .get(&format!("{}_{}", owner, method_name))
@@ -4389,11 +4456,15 @@ impl<'a> FunctionLoweringContext<'a> {
         };
 
         if let Some(owner) = self.static_method_owner(target, owners) {
-            self.emit_call_with_args(&format!("{}_{}", owner, method_name), &arg_regs);
+            let symbol = format!("{}_{}", owner, method_name);
+            let mut arg_regs = vec![target_reg];
+            arg_regs.extend(self.coerce_arguments(&symbol, args, &values));
+            self.emit_call_with_args(&symbol, &arg_regs);
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                 src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
             });
+            self.write_back_receiver(target, target_reg);
             return out_reg;
         }
 
@@ -4415,7 +4486,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 cc: ConditionCode::Equal,
                 target: next_lbl.clone(),
             });
-            self.emit_call_with_args(&format!("{}_{}", owner, method_name), &arg_regs);
+            let symbol = format!("{}_{}", owner, method_name);
+            let mut arg_regs = vec![target_reg];
+            arg_regs.extend(self.coerce_arguments(&symbol, args, &values));
+            self.emit_call_with_args(&symbol, &arg_regs);
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                 src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
@@ -4436,7 +4510,7 @@ impl<'a> FunctionLoweringContext<'a> {
             let target_handle = self.wrap_vreg_to_handle(target, target_reg);
             let handles: Vec<VirtualRegister> = args
                 .iter()
-                .zip(arg_regs.iter().skip(1))
+                .zip(values.iter())
                 .map(|(arg, &r)| self.wrap_vreg_to_handle(arg, r))
                 .collect();
             let res = self.emit_runtime_method_call(target_handle, method_name, &handles);
@@ -4450,6 +4524,7 @@ impl<'a> FunctionLoweringContext<'a> {
         });
         let end_id = self.func.create_block(&end_lbl);
         self.current_block_id = end_id;
+        self.write_back_receiver(target, target_reg);
         out_reg
     }
 
@@ -4515,6 +4590,10 @@ impl<'a> FunctionLoweringContext<'a> {
             "aot_call_method",
             &[target_handle, method_handle, ptr_reg, count_reg],
         );
+        if method_can_fail(method_name) {
+            // See `method_can_fail`.
+            self.emit_index_error_check();
+        }
         let boxed = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
@@ -5035,6 +5114,30 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Label of a block that throws `message` from the current state, and
+    /// whether the caller still has to emit that block.
+    pub(super) fn cold_error_label(&mut self, message: &str) -> (String, bool) {
+        // Only with native unwinding does the block depend on nothing but the
+        // landing pad: otherwise it runs the pending defers itself.
+        let shareable = self.uses_native_unwind()
+            && self.coro_frame_slot.is_none()
+            && !self.in_eh_landing_pad
+            && self.promoted_slots.is_empty();
+        if !shareable {
+            return (self.fresh_label("cold_error"), true);
+        }
+        let key = (
+            message.to_string(),
+            self.ensure_eh_landing_pad_for_current_state(),
+        );
+        if let Some(label) = self.cold_error_labels.get(&key) {
+            return (label.clone(), false);
+        }
+        let label = self.fresh_label("cold_error");
+        self.cold_error_labels.insert(key, label.clone());
+        (label, true)
+    }
+
     fn uses_native_unwind(&self) -> bool {
         self.scope.enable_native_unwind
             && matches!(
@@ -5264,6 +5367,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     pub fn finalize_eh_landing_pads(&mut self) {
+        self.sink_cold_blocks();
         if self.eh_landing_pad_jobs.is_empty() {
             return;
         }
@@ -6381,7 +6485,16 @@ impl<'a> FunctionLoweringContext<'a> {
                             | HirType::Promise(_)
                     )
                 );
-                if heap_payload {
+                // A match binding has no static type, so the bare word of
+                // these would read as an integer.
+                let needs_type = self
+                    .target
+                    .arch_descriptor()
+                    .runtime_capabilities
+                    .allocation
+                    && (is_float_type(ty.as_ref())
+                        || matches!(ty, Some(HirType::Bool | HirType::Char)));
+                if heap_payload || needs_type {
                     Some(self.lower_to_handle(&args[0]))
                 } else {
                     Some(self.lower_expression(&args[0]))
@@ -6932,7 +7045,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Primary integer return register for the target calling convention.
-    fn return_reg(&self) -> PhysicalRegister {
+    pub(super) fn return_reg(&self) -> PhysicalRegister {
         self.call_conv
             .return_registers()
             .first()
@@ -6958,7 +7071,7 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Raise the exception value in `handle` and end the current block.
     ///
     /// `rethrow` marks an exception raised while another is being handled.
-    fn emit_throw(&mut self, handle: VirtualRegister, rethrow: bool) {
+    pub(super) fn emit_throw(&mut self, handle: VirtualRegister, rethrow: bool) {
         // Coroutine poll is an `extern "C"` entry. A native unwind out of
         // that frame aborts, so async throws stay on the cooperative path
         // and the awaiter observes `POLL_PANICKED`.
@@ -7064,7 +7177,7 @@ impl<'a> FunctionLoweringContext<'a> {
     ///
     /// Call directly after the helper, while its result is still in the return
     /// register; the result is there again afterwards.
-    fn emit_index_error_check(&mut self) {
+    pub(super) fn emit_index_error_check(&mut self) {
         if !self
             .target
             .arch_descriptor()
@@ -7868,20 +7981,126 @@ impl<'a> FunctionLoweringContext<'a> {
         )
     }
 
-    /// `a[i][j] = v` updates a copy returned by `a[i]`; store each updated
-    /// child back into its parent so the root container observes the write.
-    fn write_back_nested_index(&mut self, target: &HirExpr, child: VirtualRegister) {
-        let HirExpr::Index(parent_expr, index_expr) = target else {
-            return;
-        };
-        if self.is_raw_pointer_expr(parent_expr) {
-            return;
+    /// Reading `target` gave a copy of a nested container, and `child` holds
+    /// that copy after a change. Store it back into the container it came
+    /// from, and that one into its own container, up to the variable.
+    fn write_back_nested(&mut self, target: &HirExpr, child: VirtualRegister) {
+        match target {
+            HirExpr::Index(parent_expr, index_expr) => {
+                if self.is_raw_pointer_expr(parent_expr) {
+                    return;
+                }
+                let parent_reg = self.lower_expression(parent_expr);
+                let index_handle = self.lower_to_handle(index_expr);
+                self.emit_call_with_args("aot_set_index", &[parent_reg, index_handle, child]);
+                self.emit_index_error_check();
+                self.write_back_nested(parent_expr, parent_reg);
+            }
+            HirExpr::MemberAccess(parent_expr, field) if self.is_stored_place(parent_expr) => {
+                let parent_reg = self.lower_expression(parent_expr);
+                let str_idx = self.module.add_string(field);
+                let name_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(name_reg)),
+                    src: MachineOperand::Symbol(format!("__str_{str_idx}")),
+                });
+                self.emit_call_with_args("aot_write_back_field", &[parent_reg, name_reg, child]);
+                self.write_back_nested(parent_expr, parent_reg);
+            }
+            _ => {}
         }
-        let parent_reg = self.lower_expression(parent_expr);
-        let index_handle = self.lower_to_handle(index_expr);
-        self.emit_call_with_args("aot_set_index", &[parent_reg, index_handle, child]);
-        self.emit_index_error_check();
-        self.write_back_nested_index(parent_expr, parent_reg);
+    }
+
+    /// Whether `expr` names storage: a variable, or a field or element of one
+    /// that can be read twice without side effects.
+    fn is_stored_place(&self, expr: &HirExpr) -> bool {
+        match expr {
+            HirExpr::This => true,
+            HirExpr::LoadVar(name) => {
+                self.local_vars.contains_key(name)
+                    || self.captured_vars.contains_key(name)
+                    || self.global_for(name).is_some()
+            }
+            HirExpr::MemberAccess(parent, _) => self.is_stored_place(parent),
+            HirExpr::Index(parent, index) => {
+                self.is_stored_place(parent)
+                    && matches!(&**index, HirExpr::LoadVar(_) | HirExpr::Literal(_))
+            }
+            _ => false,
+        }
+    }
+
+    /// [`Self::write_back_nested`] after a method may have changed `receiver`.
+    fn write_back_receiver(&mut self, receiver: &HirExpr, value: VirtualRegister) {
+        if matches!(receiver, HirExpr::MemberAccess(..) | HirExpr::Index(..))
+            && self.is_stored_place(receiver)
+        {
+            self.write_back_nested(receiver, value);
+        }
+    }
+
+    /// Lower call arguments to raw words or float registers. Each callee then
+    /// needs [`Self::coerce_arguments`].
+    fn lower_arguments(&mut self, args: &[HirExpr]) -> Vec<VirtualRegister> {
+        args.iter()
+            .map(|arg| {
+                if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
+                    self.lower_to_handle(arg)
+                } else {
+                    self.lower_expression(arg)
+                }
+            })
+            .collect()
+    }
+
+    /// Convert lowered arguments to what the parameters of `callee` expect.
+    fn coerce_arguments(
+        &mut self,
+        callee: &str,
+        args: &[HirExpr],
+        values: &[VirtualRegister],
+    ) -> Vec<VirtualRegister> {
+        let params = self.fn_signatures.get(callee).map(|(p, _)| p.clone());
+        args.iter()
+            .zip(values)
+            .enumerate()
+            .map(|(i, (arg, value))| {
+                let param = params.as_ref().and_then(|p| p.get(i));
+                self.coerce_argument(arg, *value, param)
+            })
+            .collect()
+    }
+
+    /// Bring an argument into the register class and format of the parameter
+    /// it is passed to. `param` is `None` or an integer type for a parameter
+    /// without annotation, which arrives in an integer register.
+    fn coerce_argument(
+        &mut self,
+        arg: &HirExpr,
+        value: VirtualRegister,
+        param: Option<&HirType>,
+    ) -> VirtualRegister {
+        let in_fp = self.func.vreg_class(value) == RegisterClass::Float;
+        if is_float_type(param) {
+            let single = is_f32_type(param);
+            if !in_fp {
+                return self.numeric_operand_to_float(arg, value, single);
+            }
+            if single == self.is_expr_f32(arg) {
+                return value;
+            }
+            let converted = self.func.alloc_fp_vreg();
+            self.emit(MachineInstruction::FCvtFloatToFloat {
+                dst: MachineOperand::Register(MachineRegister::Virtual(converted)),
+                src: MachineOperand::Register(MachineRegister::Virtual(value)),
+                to_f64: !single,
+            });
+            converted
+        } else if in_fp {
+            self.wrap_vreg_to_handle(arg, value)
+        } else {
+            value
+        }
     }
 
     fn numeric_operand_to_float(
@@ -7965,6 +8184,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     | HirType::U64
             )
         );
+        if inferred.is_none() && matches!(expr, HirExpr::Call(..)) {
+            // The result of an untyped function is an integer or a handle.
+            return self.numeric_operand_to_float(expr, vreg, to_single);
+        }
         if !is_int {
             return vreg;
         }
@@ -7982,7 +8205,7 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Reinterpret IEEE float bits held in a GPR as an FP vreg (movq → XMM).
     /// Used after `aot_get_index_i64_unboxed` so `aot_print_f64` / FAdd see an
     /// XMM operand instead of a GPR (SysV would otherwise pass bits in rdi).
-    fn bitcast_gpr_bits_to_fp(&mut self, vreg: VirtualRegister) -> VirtualRegister {
+    pub(super) fn bitcast_gpr_bits_to_fp(&mut self, vreg: VirtualRegister) -> VirtualRegister {
         if self.func.vreg_class(vreg) == RegisterClass::Float {
             return vreg;
         }
@@ -8009,6 +8232,47 @@ impl<'a> FunctionLoweringContext<'a> {
             },
             other => other,
         }
+    }
+
+    /// Declared element type of an array expression.
+    fn array_elem_type(&self, array: &HirExpr) -> Option<HirType> {
+        let mut ty = self.infer_expr_type(array)?;
+        while let HirType::Borrow(inner, _)
+        | HirType::BorrowImmut(inner)
+        | HirType::BorrowMut(inner) = ty
+        {
+            ty = *inner;
+        }
+        match ty {
+            HirType::Array(elem, _) => Some(*elem),
+            _ => None,
+        }
+    }
+
+    /// Box `value` for storage in an array of `elem`. A value that `elem`
+    /// cannot represent raises an error, because reads assume it fits.
+    fn lower_element(&mut self, value: &HirExpr, elem: &HirType) -> VirtualRegister {
+        let boxing = match elem {
+            HirType::U8 => "aot_make_u8",
+            HirType::U16 => "aot_make_u16",
+            HirType::U32 => "aot_make_u32",
+            HirType::I8 => "aot_make_i8",
+            HirType::I16 => "aot_make_i16",
+            HirType::I32 => "aot_make_i32",
+            _ => return self.lower_to_handle(value),
+        };
+        if !self.is_int_word(value) || self.is_bigint_expr(value) {
+            return self.lower_to_handle(value);
+        }
+        let word = self.lower_expression(value);
+        self.emit_int_store_check(value, word, elem);
+        self.emit_call_with_args(boxing, &[word]);
+        let handle = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(handle)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        handle
     }
 
     /// When `container[index]` yields a float element, unboxed payload is IEEE
@@ -8210,6 +8474,10 @@ impl<'a> FunctionLoweringContext<'a> {
     ///   arithmetic through variables silently compiled to integer ops), and
     /// - direct calls against `fn_signatures`.
     pub fn infer_expr_type(&self, expr: &HirExpr) -> Option<HirType> {
+        if self.is_bigint_expr(expr) {
+            // A handle, unlike any static number type.
+            return None;
+        }
         match expr {
             HirExpr::LoadVar(name) => self.var_type(name),
             HirExpr::NewInstance(name, _) => {
@@ -8304,6 +8572,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 Some(HirType::Int)
             }
             HirExpr::MethodCall(_, method, _) if method == "toISOString" => Some(HirType::String),
+            HirExpr::MethodCall(target, method, args)
+                if args.len() == 1
+                    && ExplicitIntOp::from_method(method).is_some()
+                    && (!self.scope.method_owners.contains_key(method)
+                        || self.is_int_word(target)) =>
+            {
+                self.infer_expr_type(target)
+            }
             // Primitive collection/string queries return raw ints after aot_unbox.
             HirExpr::MethodCall(_, method, _)
                 if matches!(
@@ -8409,6 +8685,25 @@ impl<'a> FunctionLoweringContext<'a> {
                 other => other,
             },
             HirExpr::Spawn(inner) => self.infer_expr_type(inner),
+            HirExpr::Conditional(_, then_b, else_b) => {
+                let then_ty = self.infer_expr_type(then_b);
+                let else_ty = self.infer_expr_type(else_b);
+                let is_number = |t: &Option<HirType>| {
+                    t.as_ref().is_some_and(is_word_int_type) || is_float_type(t.as_ref())
+                };
+                if then_ty == else_ty {
+                    then_ty
+                } else if !is_number(&then_ty) || !is_number(&else_ty) {
+                    // The arms agree on nothing but being dynamic values.
+                    None
+                } else if is_float_type(then_ty.as_ref()) || is_float_type(else_ty.as_ref()) {
+                    // An integer arm keeps its own type at run time.
+                    (is_float_type(then_ty.as_ref()) && is_float_type(else_ty.as_ref()))
+                        .then_some(HirType::Float)
+                } else {
+                    Some(self.int_result_type(then_b, else_b))
+                }
+            }
             HirExpr::BinaryOp(lhs, op, rhs) => {
                 if matches!(
                     op,
@@ -8466,6 +8761,13 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                     return if l == r { l } else { None };
                 }
+                if self.checks_overflow()
+                    && l != r
+                    && l.as_ref().is_some_and(is_word_int_type)
+                    && r.as_ref().is_some_and(is_word_int_type)
+                {
+                    return Some(self.int_result_type(lhs, rhs));
+                }
                 if matches!(l, Some(HirType::Float | HirType::F64))
                     || matches!(r, Some(HirType::Float | HirType::F64))
                 {
@@ -8473,6 +8775,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 if matches!(l, Some(HirType::F32)) || matches!(r, Some(HirType::F32)) {
                     return Some(HirType::F32);
+                }
+                let is_untyped = |t: &Option<HirType>| !is_scalar_number_type(t.as_ref());
+                if self.checks_overflow()
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                    && is_untyped(&l) != is_untyped(&r)
+                {
+                    // The untyped side may turn out to be a float or a string.
+                    return None;
                 }
                 l.or(r)
             }
@@ -8608,7 +8918,7 @@ impl<'a> FunctionLoweringContext<'a> {
         out_reg
     }
 
-    fn is_bigint_expr(&self, expr: &HirExpr) -> bool {
+    pub(super) fn is_bigint_expr(&self, expr: &HirExpr) -> bool {
         if self.has_legalized_32bit() {
             return false;
         }
@@ -8660,7 +8970,7 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Guard integer division against #DE faults: divisor == 0 and
     /// INT_MIN / -1 overflow (for signed division) abort loudly via the runtime
     /// instead of crashing the process with 0xC0000094.
-    fn emit_int_div_guard(
+    pub(super) fn emit_int_div_guard(
         &mut self,
         l_reg: VirtualRegister,
         r_reg: VirtualRegister,
@@ -8672,6 +8982,17 @@ impl<'a> FunctionLoweringContext<'a> {
             if c != 0 && (is_unsigned || c != -1) {
                 return;
             }
+        }
+        if self.checks_overflow() {
+            self.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
+                rhs: MachineOperand::Immediate(0),
+            });
+            self.emit_error_branch(ConditionCode::Equal, adesh_runtime::ERR_DIVISION_BY_ZERO);
+            if !is_unsigned {
+                self.emit_min_by_minus_one_check(l_reg, r_reg);
+            }
+            return;
         }
         let bad_lbl = self.fresh_label("div_bad");
         let ok_lbl = self.fresh_label("div_ok");
@@ -8901,11 +9222,74 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Lower one arm of `c ? a : b` to the representation of the whole
+    /// expression, whose type is `ty`.
+    fn lower_conditional_arm(&mut self, arm: &HirExpr, ty: Option<&HirType>) -> VirtualRegister {
+        let arm_ty = self.infer_expr_type(arm);
+        if is_float_type(ty) {
+            let value = self.lower_expression(arm);
+            return self.numeric_operand_to_float(arm, value, is_f32_type(ty));
+        }
+        if ty.is_some()
+            || arm_ty.is_none()
+            || self.is_bigint_expr(arm)
+            || !self
+                .target
+                .arch_descriptor()
+                .runtime_capabilities
+                .allocation
+        {
+            return self.lower_expression(arm);
+        }
+        // Arms of different types meet as a dynamic value: a raw integer or a
+        // handle that knows its own type.
+        let value = self.lower_expression(arm);
+        if arm_ty.as_ref().is_some_and(is_word_int_type) {
+            return value;
+        }
+        self.wrap_vreg_to_handle(arm, value)
+    }
+
+    /// `out = left op right` on handles, whatever they hold. Integers come back
+    /// as raw words, everything else as a handle.
+    pub(super) fn emit_dynamic_arith(
+        &mut self,
+        op: BinOp,
+        left: VirtualRegister,
+        right: VirtualRegister,
+        out: VirtualRegister,
+    ) {
+        let helper = match op {
+            BinOp::Add => "aot_value_add",
+            BinOp::Sub => "aot_value_sub",
+            BinOp::Mul => "aot_value_mul",
+            BinOp::Div => "aot_value_div",
+            BinOp::Mod => "aot_value_mod",
+            _ => unreachable!("not a dynamic arithmetic operation"),
+        };
+        let result = |ctx: &mut Self| {
+            let ret_reg = ctx.return_reg();
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+            });
+        };
+        self.emit_call_with_args(helper, &[left, right]);
+        self.emit_index_error_check();
+        result(self);
+        self.emit_call_with_args("aot_unbox", &[out]);
+        result(self);
+    }
+
     /// Wrap an already-lowered value vreg into a runtime handle using type
     /// knowledge. Avoids re-lowering the expression (which would run its
     /// side effects twice) and routes strings through their explicit
     /// NUL-terminated-string boxing ABI rather than guessing from raw words.
-    fn wrap_vreg_to_handle(&mut self, expr: &HirExpr, vreg: VirtualRegister) -> VirtualRegister {
+    pub(super) fn wrap_vreg_to_handle(
+        &mut self,
+        expr: &HirExpr,
+        vreg: VirtualRegister,
+    ) -> VirtualRegister {
         if self.is_bigint_expr(expr) {
             return vreg;
         }
@@ -9955,6 +10339,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     };
                     self.current_let_non_escaping = false;
                     let vreg = self.coerce_to_declared_float(ty.as_ref(), expr, vreg);
+                    if let Some(declared) = ty {
+                        self.emit_int_store_check(expr, vreg, declared);
+                    }
                     let src_ty = self.normalize_target_int_type(expr, self.infer_expr_type(expr));
                     let mut vreg =
                         self.widen_to_32_if_needed(vreg, src_ty.as_ref(), inferred_ty.as_ref());
@@ -10313,6 +10700,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     } else {
                         let val_vreg = self.lower_expression(value);
                         if let Some((slot, var_ty)) = self.local_vars.get(name).cloned() {
+                            if let Some(declared) = &var_ty {
+                                self.emit_int_store_check(value, val_vreg, declared);
+                            }
+                            let val_vreg =
+                                self.coerce_to_declared_float(var_ty.as_ref(), value, val_vreg);
                             let src_ty =
                                 self.normalize_target_int_type(value, self.infer_expr_type(value));
                             let mut val_vreg = self.widen_to_32_if_needed(
@@ -10433,6 +10825,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             &[obj_reg, str_reg, val_handle],
                         );
                     }
+                    self.write_back_receiver(obj_expr, obj_reg);
                 }
                 HirExpr::Index(obj_expr, index_expr) => {
                     let borrowed_inner = match self.infer_expr_type(obj_expr) {
@@ -10497,7 +10890,10 @@ impl<'a> FunctionLoweringContext<'a> {
                         )
                     {
                         let idx_reg = self.lower_expression(index_expr);
-                        let val_handle = self.lower_to_handle(value);
+                        let val_handle = match self.array_elem_type(obj_expr) {
+                            Some(ty) => self.lower_element(value, &ty),
+                            None => self.lower_to_handle(value),
+                        };
                         self.emit_call_with_args(
                             "aot_set_index_i64",
                             &[obj_reg, idx_reg, val_handle],
@@ -10505,7 +10901,10 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit_index_error_check();
                     } else {
                         let index_handle = self.lower_to_handle(index_expr);
-                        let val_handle = self.lower_to_handle(value);
+                        let val_handle = match self.array_elem_type(obj_expr) {
+                            Some(ty) => self.lower_element(value, &ty),
+                            None => self.lower_to_handle(value),
+                        };
                         self.emit_call_with_args(
                             "aot_set_index",
                             &[obj_reg, index_handle, val_handle],
@@ -10513,7 +10912,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit_index_error_check();
                     }
                     if !is_raw && borrowed_inner.is_none() {
-                        self.write_back_nested_index(obj_expr, obj_reg);
+                        self.write_back_nested(obj_expr, obj_reg);
                     }
                 }
                 HirExpr::Deref(ptr_expr) => {
@@ -10695,16 +11094,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     };
                     let vreg = if let Some(handle) = boxed_float {
                         handle
-                    } else if is_fp && self.func.vreg_class(vreg) != RegisterClass::Float {
-                        if let Some(expr) = expr_opt.as_ref() {
-                            self.numeric_operand_to_float(
-                                expr,
-                                vreg,
-                                is_f32_type(self.func_ret_type.as_ref()),
-                            )
-                        } else {
-                            vreg
-                        }
+                    } else if is_fp && let Some(expr) = expr_opt.as_ref() {
+                        self.coerce_argument(expr, vreg, self.func_ret_type.clone().as_ref())
                     } else if !is_fp {
                         let ret_src_ty = expr_opt.as_ref().and_then(|e| {
                             self.normalize_target_int_type(e, self.infer_expr_type(e))
@@ -10714,23 +11105,6 @@ impl<'a> FunctionLoweringContext<'a> {
                             ret_src_ty.as_ref(),
                             self.func_ret_type.clone().as_ref(),
                         )
-                    } else if self.func.vreg_class(vreg) != RegisterClass::Float {
-                        if let Some(expr) = expr_opt.as_ref() {
-                            self.coerce_to_declared_float(
-                                self.func_ret_type.clone().as_ref(),
-                                expr,
-                                vreg,
-                            )
-                        } else {
-                            let out = self.func.alloc_fp_vreg();
-                            self.emit(MachineInstruction::FCvtIntToFloat {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(vreg)),
-                                is_f64: !is_f32_type(self.func_ret_type.as_ref()),
-                                is_signed: true,
-                            });
-                            out
-                        }
                     } else {
                         vreg
                     };
@@ -12594,6 +12968,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
+                self.write_back_receiver(target, target_reg);
                 out_reg
             }
             HirExpr::MethodCall(target, method_name, args) => {
@@ -12602,6 +12977,13 @@ impl<'a> FunctionLoweringContext<'a> {
                     if let Some(reg) = self.lower_super_call(method_name, args) {
                         return reg;
                     }
+                }
+                if let (Some(operation), [arg]) =
+                    (ExplicitIntOp::from_method(method_name), args.as_slice())
+                    && (!self.scope.method_owners.contains_key(method_name)
+                        || self.is_int_word(target))
+                {
+                    return self.lower_explicit_int_op(operation, target, arg);
                 }
                 // Match LIR/interpreter: `expr.mock(values)` seeds the input
                 // playback queue, then evaluates `expr` (which consumes mocks).
@@ -12852,13 +13234,27 @@ impl<'a> FunctionLoweringContext<'a> {
                             .unwrap_or(false);
                     if is_class_ns {
                         let symbol = format!("{name}_{method_name}");
-                        let mut arg_regs = Vec::new();
-                        for arg in args {
-                            // Static methods frequently take/return strings and
-                            // objects; pass handles so Path/Time stay boxed.
-                            arg_regs.push(self.lower_to_handle(arg));
-                        }
+                        let arg_regs = if self.fn_signatures.contains_key(&symbol) {
+                            let values = self.lower_arguments(args);
+                            self.coerce_arguments(&symbol, args, &values)
+                        } else {
+                            args.iter().map(|arg| self.lower_to_handle(arg)).collect()
+                        };
                         self.emit_call_with_args(&symbol, &arg_regs);
+                        if is_float_type(
+                            self.fn_signatures
+                                .get(&symbol)
+                                .and_then(|(_, ret)| ret.as_ref()),
+                        ) {
+                            let result = self.func.alloc_fp_vreg();
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(result)),
+                                src: MachineOperand::Register(MachineRegister::Physical(
+                                    self.fp_return_reg(),
+                                )),
+                            });
+                            return result;
+                        }
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(
@@ -12900,6 +13296,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             "aot_parallel_for_each",
                             &[start_reg, end_reg, cb_reg],
                         );
+                        self.emit_index_error_check();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Immediate(0),
@@ -12981,6 +13378,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let target_handle = self.lower_to_handle(target);
                     let cb_reg = self.lower_expression(&args[0]);
                     self.emit_call_with_args("aot_array_for_each", &[target_handle, cb_reg]);
+                    self.emit_index_error_check();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Immediate(0),
@@ -13004,11 +13402,40 @@ impl<'a> FunctionLoweringContext<'a> {
                         "aot_array_map"
                     };
                     self.emit_call_with_args(helper, &[target_handle, cb_reg]);
+                    self.emit_index_error_check();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
                             0,
                         ))),
+                    });
+                    return out_reg;
+                }
+                let query = ["some", "every", "find", "findIndex"]
+                    .iter()
+                    .position(|name| name == method_name);
+                if let Some(query) = query
+                    && !is_user_method
+                    && args.len() == 1
+                    && !matches!(self.infer_expr_type(target), Some(HirType::String))
+                    && !matches!(self.infer_expr_type(&args[0]), Some(HirType::String))
+                {
+                    let target_handle = self.lower_to_handle(target);
+                    let callback = self.lower_expression(&args[0]);
+                    let query_reg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(query_reg)),
+                        src: MachineOperand::Immediate(query as i64),
+                    });
+                    self.emit_call_with_args(
+                        "aot_array_query",
+                        &[target_handle, callback, query_reg],
+                    );
+                    self.emit_index_error_check();
+                    let ret = self.return_reg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Physical(ret)),
                     });
                     return out_reg;
                 }
@@ -13020,6 +13447,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         "aot_array_reduce",
                         &[target_handle, cb_reg, init_handle],
                     );
+                    self.emit_index_error_check();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
@@ -13213,8 +13641,16 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
 
                 let mut handles = Vec::new();
-                for arg in args {
-                    let h = self.lower_to_handle(arg);
+                // `a.push(x)`, `a.append(x)` and `a.insert(i, x)` store their
+                // last argument as an element.
+                let element = matches!(method_name.as_str(), "push" | "append" | "insert")
+                    .then(|| self.array_elem_type(target))
+                    .flatten();
+                for (i, arg) in args.iter().enumerate() {
+                    let h = match &element {
+                        Some(ty) if i + 1 == args.len() => self.lower_element(arg, ty),
+                        _ => self.lower_to_handle(arg),
+                    };
                     handles.push(h);
                 }
 
@@ -13257,6 +13693,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     "aot_call_method",
                     &[target_handle, method_handle, ptr_reg, count_reg],
                 );
+                if method_can_fail(method_name) {
+                    // See `method_can_fail`.
+                    self.emit_index_error_check();
+                }
                 // aot_call_method returns a boxed handle even for int/bool
                 // results (`q.len()`, `set.contains(x)`); unbox so callers see
                 // the raw word like every other result path.
@@ -13269,6 +13709,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
+                if changes_receiver(method_name) {
+                    self.write_back_receiver(target, target_handle);
+                }
                 out_reg
             }
             HirExpr::Lambda(params, body, is_async) => {
@@ -13516,39 +13959,36 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirExpr::Conditional(cond, then_b, else_b) => {
                 let cond_reg = self.lower_expression(cond);
+                let then_lbl = self.fresh_label("cond_then");
                 let else_lbl = self.fresh_label("cond_else");
                 let end_lbl = self.fresh_label("cond_end");
-                let out_reg = self.func.alloc_vreg();
+                let ty = self.infer_expr_type(expr);
+                let out_reg = if is_float_type(ty.as_ref()) {
+                    self.func.alloc_fp_vreg()
+                } else {
+                    self.func.alloc_vreg()
+                };
 
-                self.emit(MachineInstruction::Compare {
-                    lhs: MachineOperand::Register(MachineRegister::Virtual(cond_reg)),
-                    rhs: MachineOperand::Immediate(0),
-                });
+                self.emit_truthiness_test(cond, cond_reg);
                 self.emit(MachineInstruction::BranchCc {
                     cc: ConditionCode::Equal,
                     target: else_lbl.clone(),
                 });
-
-                let then_reg = self.lower_expression(then_b);
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                    src: MachineOperand::Register(MachineRegister::Virtual(then_reg)),
-                });
                 self.emit(MachineInstruction::Branch {
-                    target: end_lbl.clone(),
+                    target: then_lbl.clone(),
                 });
-
-                let else_id = self.func.create_block(&else_lbl);
-                self.current_block_id = else_id;
-                let else_reg = self.lower_expression(else_b);
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                    src: MachineOperand::Register(MachineRegister::Virtual(else_reg)),
-                });
-
-                let end_id = self.func.create_block(&end_lbl);
-                self.current_block_id = end_id;
-
+                for (label, arm) in [(then_lbl, then_b), (else_lbl, else_b)] {
+                    self.current_block_id = self.func.create_block(&label);
+                    let value = self.lower_conditional_arm(arm, ty.as_ref());
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                        src: MachineOperand::Register(MachineRegister::Virtual(value)),
+                    });
+                    self.emit(MachineInstruction::Branch {
+                        target: end_lbl.clone(),
+                    });
+                }
+                self.current_block_id = self.func.create_block(&end_lbl);
                 out_reg
             }
             HirExpr::Update(inner, is_inc, is_prefix) => {
@@ -13564,17 +14004,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
                             src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
                         });
-                        if *is_inc {
-                            self.emit(MachineInstruction::Add {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        } else {
-                            self.emit(MachineInstruction::Sub {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        }
+                        self.emit_step_by_one(new_reg, inner, *is_inc);
                         let payload = self.wrap_vreg_to_handle(inner, new_reg);
                         self.emit_store_cell_payload(cell, payload);
                         if *is_prefix { new_reg } else { val_reg }
@@ -13589,17 +14019,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
                             src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
                         });
-                        if *is_inc {
-                            self.emit(MachineInstruction::Add {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        } else {
-                            self.emit(MachineInstruction::Sub {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        }
+                        self.emit_step_by_one(new_reg, inner, *is_inc);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::StackSlot(slot),
                             src: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
@@ -13628,17 +14048,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
                             src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
                         });
-                        if *is_inc {
-                            self.emit(MachineInstruction::Add {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        } else {
-                            self.emit(MachineInstruction::Sub {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        }
+                        self.emit_step_by_one(new_reg, inner, *is_inc);
                         self.emit(MachineInstruction::Store {
                             dst: MachineOperand::Memory {
                                 base: MachineRegister::Virtual(env_ptr_reg),
@@ -13656,17 +14066,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
                             src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
                         });
-                        if *is_inc {
-                            self.emit(MachineInstruction::Add {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        } else {
-                            self.emit(MachineInstruction::Sub {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                                src: MachineOperand::Immediate(1),
-                            });
-                        }
+                        self.emit_step_by_one(new_reg, inner, *is_inc);
                         self.emit_global_store(&sym, new_reg, is_tls);
                         if *is_prefix { new_reg } else { val_reg }
                     } else {
@@ -13703,17 +14103,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
                         src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
                     });
-                    if *is_inc {
-                        self.emit(MachineInstruction::Add {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                            src: MachineOperand::Immediate(1),
-                        });
-                    } else {
-                        self.emit(MachineInstruction::Sub {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
-                            src: MachineOperand::Immediate(1),
-                        });
-                    }
+                    self.emit_step_by_one(new_reg, inner, *is_inc);
                     self.emit_call_with_args("aot_set_index", &[obj_reg, index_handle, new_reg]);
                     self.emit_index_error_check();
                     if *is_prefix { new_reg } else { val_reg }
@@ -13862,21 +14252,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 let mut r_reg = self.lower_expression(rhs);
                 let l_is_fp = self.is_expr_float(lhs, l_reg);
                 let r_is_fp = self.is_expr_float(rhs, r_reg);
-                let rhs_is_zero_div = matches!(op, BinOp::Div)
-                    && matches!(
-                        rhs.as_ref(),
-                        HirExpr::Literal(
-                            HirLiteral::Int(0)
-                                | HirLiteral::I64(0)
-                                | HirLiteral::I32(0)
-                                | HirLiteral::U64(0)
-                                | HirLiteral::U32(0)
-                        )
-                    );
                 let is_str_concat = matches!(op, BinOp::Add)
                     && (matches!(self.infer_expr_type(lhs), Some(HirType::String))
                         || matches!(self.infer_expr_type(rhs), Some(HirType::String)));
-                let is_fp = !is_str_concat && (l_is_fp || r_is_fp || rhs_is_zero_div);
+                let is_fp = !is_str_concat && (l_is_fp || r_is_fp);
 
                 if !is_fp && self.has_legalized_32bit() {
                     let lw = self.func.vreg_width(l_reg, 2);
@@ -13893,7 +14272,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
 
                 if !is_fp {
-                    if let Some(folded_val) = eval_const_expr(expr) {
+                    if let Some(folded_val) = eval_const_expr(expr)
+                        && self.constant_fits_operands(folded_val, op, lhs, rhs)
+                    {
                         let out_reg = self.func.alloc_vreg();
                         if ((self.is_avr() || self.target.architecture == Architecture::I8086)
                             && !(i16::MIN as i64..=u16::MAX as i64).contains(&folded_val))
@@ -13911,7 +14292,21 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
 
                 if is_fp {
-                    let is_single = self.is_expr_f32(lhs) && self.is_expr_f32(rhs);
+                    // Integers adopt the format of the float operand; f32 with
+                    // f64 is computed as f64.
+                    let is_f64 = |ctx: &Self, e: &HirExpr, fp: bool| fp && !ctx.is_expr_f32(e);
+                    let is_single = (l_is_fp || r_is_fp)
+                        && !is_f64(self, lhs, l_is_fp)
+                        && !is_f64(self, rhs, r_is_fp);
+                    if !is_single {
+                        for (operand, is_float, value) in
+                            [(lhs, l_is_fp, &mut l_reg), (rhs, r_is_fp, &mut r_reg)]
+                        {
+                            if is_float && self.is_expr_f32(operand) {
+                                *value = self.coerce_argument(operand, *value, Some(&HirType::F64));
+                            }
+                        }
+                    }
 
                     // If one operand is integer and one is float, cast the integer to float
                     if !l_is_fp {
@@ -13923,6 +14318,9 @@ impl<'a> FunctionLoweringContext<'a> {
 
                     let size = if is_single { 4 } else { 8 };
                     match op {
+                        BinOp::Mod if self.scalar_slot_size() == 8 => {
+                            return self.emit_float_mod(l_reg, r_reg, is_single);
+                        }
                         BinOp::Add => {
                             let out_reg = self.func.alloc_fp_vreg();
                             self.emit(MachineInstruction::Move {
@@ -14312,29 +14710,11 @@ impl<'a> FunctionLoweringContext<'a> {
                                 )),
                             });
                         } else if is_num(&l_ty) || is_num(&r_ty) {
-                            self.emit(MachineInstruction::Add {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                            });
+                            self.emit_scalar_arith(BinOp::Add, (lhs, l_reg), (rhs, r_reg), out_reg);
                         } else {
                             let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                             let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
-                            self.emit_call_with_args("aot_value_add", &[l_h, r_h]);
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
-                            // Int/bool results must be raw words for later
-                            // Compare/Add; strings remain tagged handles.
-                            self.emit_call_with_args("aot_unbox", &[out_reg]);
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
+                            self.emit_dynamic_arith(BinOp::Add, l_h, r_h, out_reg);
                         }
                     }
                     BinOp::Sub => {
@@ -14369,27 +14749,11 @@ impl<'a> FunctionLoweringContext<'a> {
                                 .runtime_capabilities
                                 .allocation
                         {
-                            self.emit(MachineInstruction::Sub {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                            });
+                            self.emit_scalar_arith(BinOp::Sub, (lhs, l_reg), (rhs, r_reg), out_reg);
                         } else {
                             let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                             let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
-                            self.emit_call_with_args("aot_value_sub", &[l_h, r_h]);
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
-                            self.emit_call_with_args("aot_unbox", &[out_reg]);
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
+                            self.emit_dynamic_arith(BinOp::Sub, l_h, r_h, out_reg);
                         }
                     }
                     BinOp::Mul => {
@@ -14424,108 +14788,15 @@ impl<'a> FunctionLoweringContext<'a> {
                                 .runtime_capabilities
                                 .allocation
                         {
-                            self.emit(MachineInstruction::Mul {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                            });
+                            self.emit_scalar_arith(BinOp::Mul, (lhs, l_reg), (rhs, r_reg), out_reg);
                         } else {
                             let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
                             let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
-                            self.emit_call_with_args("aot_value_mul", &[l_h, r_h]);
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
-                            self.emit_call_with_args("aot_unbox", &[out_reg]);
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
+                            self.emit_dynamic_arith(BinOp::Mul, l_h, r_h, out_reg);
                         }
                     }
-                    BinOp::Div => {
-                        let l_ty = self.infer_expr_type(lhs);
-                        let r_ty = self.infer_expr_type(rhs);
-                        let is_known_int = |t: &Option<HirType>| {
-                            matches!(
-                                t,
-                                Some(
-                                    HirType::Int
-                                        | HirType::I64
-                                        | HirType::I32
-                                        | HirType::I16
-                                        | HirType::I8
-                                        | HirType::U64
-                                        | HirType::U32
-                                        | HirType::U16
-                                        | HirType::U8
-                                )
-                            )
-                        };
-                        if (!is_known_int(&l_ty) || !is_known_int(&r_ty))
-                            && self
-                                .target
-                                .arch_descriptor()
-                                .runtime_capabilities
-                                .allocation
-                        {
-                            let l_h = self.wrap_vreg_to_handle(lhs, l_reg);
-                            let r_h = self.wrap_vreg_to_handle(rhs, r_reg);
-                            self.emit_call_with_args("aot_value_div", &[l_h, r_h]);
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
-                        } else {
-                            let unsigned_div = (self.is_expr_unsigned_int(lhs)
-                                && (self.is_expr_unsigned_int(rhs)
-                                    || matches!(&**rhs, HirExpr::Literal(HirLiteral::Int(v)) if *v >= 0)))
-                                || (self.is_expr_unsigned_int(rhs)
-                                    && (self.is_expr_unsigned_int(lhs)
-                                        || matches!(&**lhs, HirExpr::Literal(HirLiteral::Int(v)) if *v >= 0)));
-                            self.emit_int_div_guard(l_reg, r_reg, rhs, unsigned_div);
-                            if unsigned_div {
-                                self.emit(MachineInstruction::UDiv {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(
-                                        out_reg,
-                                    )),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                                });
-                            } else {
-                                self.emit(MachineInstruction::Div {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(
-                                        out_reg,
-                                    )),
-                                    src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                                });
-                            }
-                        }
-                    }
-                    BinOp::Mod => {
-                        let unsigned_mod = (self.is_expr_unsigned_int(lhs)
-                            && (self.is_expr_unsigned_int(rhs)
-                                || matches!(&**rhs, HirExpr::Literal(HirLiteral::Int(v)) if *v >= 0)))
-                            || (self.is_expr_unsigned_int(rhs)
-                                && (self.is_expr_unsigned_int(lhs)
-                                    || matches!(&**lhs, HirExpr::Literal(HirLiteral::Int(v)) if *v >= 0)));
-                        self.emit_int_div_guard(l_reg, r_reg, rhs, unsigned_mod);
-                        if unsigned_mod {
-                            self.emit(MachineInstruction::UMod {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                            });
-                        } else {
-                            self.emit(MachineInstruction::Mod {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                            });
-                        }
+                    BinOp::Div | BinOp::Mod => {
+                        self.emit_int_division(op.clone(), (lhs, l_reg), (rhs, r_reg), out_reg);
                     }
                     BinOp::BitAnd => {
                         self.emit(MachineInstruction::And {
@@ -14585,6 +14856,11 @@ impl<'a> FunctionLoweringContext<'a> {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             cc: ConditionCode::NotEqual,
                         });
+                    }
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                        if self.compare_may_be_dynamic(lhs, rhs) =>
+                    {
+                        self.emit_dynamic_compare(*op, (lhs, l_reg), (rhs, r_reg), out_reg);
                     }
                     BinOp::Lt => {
                         let unsigned_cmp = (self.is_expr_unsigned_int(lhs)
@@ -14830,6 +15106,18 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 out_reg
             }
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) if self.is_bigint_expr(inner) => {
+                let zero = self.lower_to_handle(&HirExpr::Literal(HirLiteral::Int(0)));
+                let value = self.lower_expression(inner);
+                self.emit_call_with_args("aot_bigint_sub", &[zero, value]);
+                let out_reg = self.func.alloc_vreg();
+                let ret = self.return_reg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(ret)),
+                });
+                out_reg
+            }
             HirExpr::UnaryOp(op, inner) => {
                 let in_reg = self.lower_expression(inner);
                 let is_fp = self.is_expr_float(inner, in_reg);
@@ -14862,9 +15150,8 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 match op {
                     UnaryOp::Neg => {
-                        self.emit(MachineInstruction::Neg {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        });
+                        let ty = self.int_result_type(inner, inner);
+                        self.emit_int_neg(out_reg, &ty);
                     }
                     UnaryOp::Not => {
                         if self.func.vreg_class(in_reg) != RegisterClass::Float
@@ -15513,7 +15800,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     // mutation). Method form `arr.push(x)` still mutates in place.
                     if matches!(fn_name.as_str(), "push" | "append") && args.len() == 2 {
                         let arr = self.lower_to_handle(&args[0]);
-                        let val = self.lower_to_handle(&args[1]);
+                        let val = match self.array_elem_type(&args[0]) {
+                            Some(ty) => self.lower_element(&args[1], &ty),
+                            None => self.lower_to_handle(&args[1]),
+                        };
                         self.emit_call_with_args("aot_push", &[arr, val]);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -16213,13 +16503,26 @@ impl<'a> FunctionLoweringContext<'a> {
                             });
                             arg_regs.push(rest_reg);
                         } else {
-                            for arg in args.iter().take(fixed) {
+                            let callee_param_tys = match &**callee {
+                                HirExpr::LoadVar(name) => self
+                                    .fn_signatures
+                                    .get(name)
+                                    .map(|(params, _)| params.clone()),
+                                _ => None,
+                            };
+                            for (arg_idx, arg) in args.iter().take(fixed).enumerate() {
                                 let r =
                                     if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
                                         self.lower_to_handle(arg)
                                     } else {
                                         self.lower_expression(arg)
                                     };
+                                let r = match callee_param_tys.as_ref() {
+                                    Some(params) => {
+                                        self.coerce_argument(arg, r, params.get(arg_idx))
+                                    }
+                                    None => r,
+                                };
                                 let r = if matches!(
                                     self.infer_expr_type(arg),
                                     Some(HirType::Shared(_))
@@ -16310,6 +16613,12 @@ impl<'a> FunctionLoweringContext<'a> {
                                     } else {
                                         self.lower_expression(arg)
                                     };
+                                let r = match callee_param_tys.as_ref() {
+                                    Some(params) => {
+                                        self.coerce_argument(arg, r, params.get(arg_idx))
+                                    }
+                                    None => r,
+                                };
                                 let r = if self.has_legalized_32bit() {
                                     let p_ty =
                                         callee_param_tys.as_ref().and_then(|ps| ps.get(arg_idx));
@@ -16416,6 +16725,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                 argc_reg,
                             ],
                         );
+                        self.emit_index_error_check();
                     } else {
                         self.emit_call_with_args_and_pops(target_sym, &arg_regs, callee_pops);
                     }
@@ -16768,36 +17078,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         );
                     }
                 }
-                let mut arg_regs = vec![obj_handle];
-                for arg in args {
-                    let r = match self.infer_expr_type(arg) {
-                        Some(HirType::String | HirType::Float | HirType::F64 | HirType::F32) => {
-                            self.lower_to_handle(arg)
-                        }
-                        Some(
-                            HirType::Int
-                            | HirType::I64
-                            | HirType::I32
-                            | HirType::I16
-                            | HirType::I8
-                            | HirType::U64
-                            | HirType::U32
-                            | HirType::U16
-                            | HirType::U8
-                            | HirType::Bool
-                            | HirType::Char,
-                        ) => self.lower_expression(arg),
-                        _ => {
-                            let v = self.lower_expression(arg);
-                            if self.func.vreg_class(v) == RegisterClass::Float {
-                                self.wrap_vreg_to_handle(arg, v)
-                            } else {
-                                v
-                            }
-                        }
-                    };
-                    arg_regs.push(r);
-                }
+                let values = self.lower_arguments(args);
                 let ctor_candidates = [
                     format!("{}_{}", cls_name, "__ctor__"),
                     format!("{}_constructor", cls_name),
@@ -16812,6 +17093,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     })
                     .cloned();
                 if let Some(ref ctor) = found_ctor {
+                    let mut arg_regs = vec![obj_handle];
+                    arg_regs.extend(self.coerce_arguments(ctor, args, &values));
                     self.emit_call_with_args(ctor, &arg_regs);
                     self.emit_call_with_args("aot_abort_class_if_exception", &[obj_handle]);
                 } else {
@@ -19113,6 +19396,13 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
                 .get(name)
                 .cloned()
                 .or_else(|| infer_hir_expr_type(expr));
+        }
+        if let HirExpr::BinaryOp(lhs, op, rhs) = expr
+            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+            && infer_return(lhs, locals).is_none() != infer_return(rhs, locals).is_none()
+        {
+            // `x * 2` is a float if the untyped `x` is one.
+            return None;
         }
         infer_hir_expr_type(expr)
     }
