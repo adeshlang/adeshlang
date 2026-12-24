@@ -39,6 +39,7 @@ pub mod async_rt;
 pub mod backtrace;
 pub mod concurrency_v2;
 pub mod explicit_int;
+pub mod free_functions;
 pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;
@@ -4915,6 +4916,31 @@ pub extern "C" fn aot_array_filter(array: u64, callback: u64) -> u64 {
             }
         }
         aot_store_value(RuntimeValue::Array(out))
+    })
+}
+
+/// `arr.some(cb)`, `arr.every(cb)`, `arr.find(cb)` and `arr.findIndex(cb)`,
+/// which `query` numbers from 0 in this order. The result is a handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_array_query(array: u64, callback: u64, query: i64) -> u64 {
+    ffi_guard(|| {
+        let every = query == 1;
+        let mut found = None;
+        for (index, (word, item)) in callback_arguments(array).into_iter().enumerate() {
+            match native_abi::try_call_callable(callback as usize, &[word]) {
+                Some(result) if unpack_aot_arg(result).is_truthy() != every => {
+                    found = Some((index, item));
+                    break;
+                }
+                Some(_) => {}
+                None => return INDEX_ERROR_WORD,
+            }
+        }
+        aot_store_value(match (query, found) {
+            (0 | 1, found) => RuntimeValue::Bool(found.is_some() != every),
+            (2, found) => found.map_or(RuntimeValue::Null, |(_, item)| item),
+            (_, found) => RuntimeValue::Int(found.map_or(-1, |(index, _)| index as i64)),
+        })
     })
 }
 
