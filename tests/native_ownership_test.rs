@@ -1,0 +1,358 @@
+//! Compiled code owns the values it makes: each is released once, also when an
+//! exception, `return`, `break` or `continue` leaves the code that made it, and
+//! never while a variable still holds it.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn adesh() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_adesh"))
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string()
+}
+
+fn build_and_run(source: &str, opt: &str, dir: &Path) -> Output {
+    let program = dir.join(format!("program{opt}.adesh"));
+    let exe = dir.join(format!("program{opt}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&program, source).unwrap();
+    let build = adesh()
+        .arg("build")
+        .arg(&program)
+        .arg(opt)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "build {opt} failed:\n{}\n{}",
+        text(&build.stdout),
+        text(&build.stderr)
+    );
+    Command::new(&exe).output().unwrap()
+}
+
+/// The interpreter and executables must print `expected`.
+#[track_caller]
+fn assert_prints(source: &str, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    let run = adesh()
+        .args(["run", "--backend=interpreter", "--quiet"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert_eq!(text(&run.stdout), expected, "interpreter");
+    for opt in ["-O0", "-O2"] {
+        let run = build_and_run(source, opt, dir.path());
+        assert_eq!(text(&run.stdout), expected, "{opt}: {}", text(&run.stderr));
+        assert!(run.status.success(), "{opt}: {:?}", run.status);
+    }
+}
+
+const DECLARATIONS: &str = r#"
+extern "C" fn aot_live_handles() -> i64;
+class P {
+    let name: string = "";
+    let items = [];
+    constructor(n: string) { this.name = n; this.items = [1, 2]; }
+    fn add(v: int) { this.items.push(v); return this.items.len(); }
+    fn label() -> string { return this.name + ":" + str(this.items.len()); }
+}
+fn build(i: int) -> string {
+    let s = "item number long " + str(i);
+    if i % 3 == 0 { return s; }
+    s = s + " (not a multiple of three)";
+    return s;
+}
+fn pick(a, b, c) { if c { return a; } return b; }
+fn risky(i: int) {
+    let big = "some longer text " + str(i);
+    if i % 2 == 0 { throw "failure text number " + str(i); }
+    return big;
+}
+fn use(a: string, b: int) -> int { return a.len() + b; }
+"#;
+
+/// Repeating each body, which may use `i`, must not add live handles.
+#[track_caller]
+fn assert_flat(bodies: &[&str]) {
+    let mut source = format!("{DECLARATIONS}\nlet before = 0; let after = 0;\n");
+    let mut expected = String::new();
+    for (n, body) in bodies.iter().enumerate() {
+        source.push_str(&format!(
+            "fn work{n}(i: int) {{ {body} }}\n\
+             for i in 0..10 {{ work{n}(i); }}\n\
+             unsafe {{ before = aot_live_handles(); }}\n\
+             for i in 0..300 {{ work{n}(i); }}\n\
+             unsafe {{ after = aot_live_handles(); }}\n\
+             print({n}, after - before);\n"
+        ));
+        expected.push_str(&format!("{n} 0\n"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for opt in ["-O0", "-O2"] {
+        let run = build_and_run(&source, opt, dir.path());
+        assert_eq!(
+            text(&run.stdout),
+            expected.trim(),
+            "{opt}: {}",
+            text(&run.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_returned_value_outlives_its_scope() {
+    assert_prints(
+        r#"
+fn id(x: [i64]): [i64] { return x; }
+fn pick(c: bool): [i64] { let a = [1, 2]; let b = [3, 4]; return c ? a : b; }
+fn mk() { let a = [5, 6]; return () => { return a.len(); }; }
+fn main() {
+    let s = "hello world";
+    let c = s[1];
+    if (true) { let t = c; print(t); }
+    let q = "abcdefgh";
+    q = q + "ijklmnop";
+    if (true) { let t = q; print(t); }
+    print(pick(true));
+    print(pick(false));
+    print(id([9, 9]));
+    let f = mk();
+    print(f());
+    let w = [1];
+    if (true) { let v = id(w); print(v); }
+    print(w);
+}
+main();"#,
+        "e\nabcdefghijklmnop\n[1, 2]\n[3, 4]\n[9, 9]\n2\n[1]\n[1]",
+    );
+}
+
+#[test]
+fn elements_can_be_assigned_from_their_own_array() {
+    assert_prints(
+        r#"
+let a = [[1, 2], [3, 4], [5, 6]];
+a[0] = a[1];
+a[1][0] = 9;
+print(a);
+let w = ["abcdefghijk", "lmnopqrstuv"];
+w[0] = w[1];
+w[1] = w[0] + "!";
+print(w);
+let n: [int] = [1, 2, 3];
+n[0] = n[2];
+n[n[1]] = n[0] * 10;
+print(n);
+let m = [["long string one", "x"], ["long string two", "y"]];
+let t = m[0];
+m[0][0] = "changed string";
+print(t, m);
+fn self_store() { let s = [[0], [1]]; s[0] = [len(s), s[1][0]]; s[1] = s[0]; s[0][0] = 7; print(s); }
+self_store();"#,
+        "[[3, 4], [9, 4], [5, 6]]\n[\"lmnopqrstuv\", \"lmnopqrstuv!\"]\n[3, 2, 30]\n\
+         [\"long string one\", \"x\"] [[\"changed string\", \"x\"], [\"long string two\", \"y\"]]\n\
+         [[7, 1], [2, 1]]",
+    );
+}
+
+#[test]
+fn an_assigned_parameter_does_not_release_the_value_of_its_caller() {
+    assert_prints(
+        r#"
+fn change(s: string, a: [i64]) {
+    s = s + " changed in the callee";
+    a = [7, 8];
+    a.push(9);
+    print(s, a);
+}
+fn main() {
+    for i in 0..3 {
+        let s = "a string of the caller " + str(i);
+        let a = [i, 2];
+        change(s, a);
+    }
+}
+main();"#,
+        "a string of the caller 0 changed in the callee [7, 8, 9]\n\
+         a string of the caller 1 changed in the callee [7, 8, 9]\n\
+         a string of the caller 2 changed in the callee [7, 8, 9]",
+    );
+}
+
+#[test]
+fn values_and_strings_do_not_accumulate() {
+    assert_flat(&[
+        "let s = build(i); let t = s + \"abc\"; let u = t == s; let c = t[3];",
+        "let s = \"\"; for j in 0..10 { s = s + \"abc\" + str(j); } let p = s.split(\"c\");",
+        "let z = i % 2 == 0 ? build(2) : build(3); let y = 0.1 * i; let x = [y, 0.3];",
+        "let o = { a: build(i), b: [1, 2, i] }; let d = {\"k\": build(i)}; let e = d[\"k\"];",
+    ]);
+}
+
+#[test]
+fn containers_do_not_accumulate() {
+    assert_flat(&[
+        "let xs = [build(i), \"second long word\"]; let q = pick(xs, [build(1)], i % 2 == 0);",
+        "let g = [[1, 2], [3, 4]]; g[0][1] = i; g[1].push(3); let r = g[1].pop();",
+        "let xs = [\"first long word\"]; let ys = xs.map((s) => s + \" and more text\");",
+        "use(build(i), use(build(i), 2)); build(i); [build(i)];",
+    ]);
+}
+
+#[test]
+fn objects_and_closures_do_not_accumulate() {
+    assert_flat(&[
+        "let p = new P(build(i)); p.add(i); let l = p.label();",
+        "let k = [1, 2, 3]; let f = (a: int) => a + k[0]; let r = 0; r = r + f(1);",
+    ]);
+}
+
+#[test]
+fn leaving_early_releases_what_was_made() {
+    assert_flat(&[
+        "for j in 0..5 { let s = build(j); if j == 1 { continue; } let t = build(j); \
+         if j == 3 { break; } }",
+        "let xs = [\"first long word\", \"second long word\"]; \
+         for x in xs { let y = x + \"!\"; if y.len() > 3 { return; } }",
+        "try { let r = use(build(i), use(risky(i), 1)); } catch (e) { let m = e; }",
+        "try { let r = [build(i), risky(i), build(i)]; } catch (e) { }",
+    ]);
+}
+
+#[test]
+fn builtin_methods_do_not_accumulate() {
+    assert_flat(&[
+        r#"let s = build(i); let n = len(build(i)) + build(i).len(); let q = s.toUpperCase().slice(0, 4);"#,
+        r#"let a = [3, 1, 2]; a.sort(); a.reverse(); let b = a.slice(0, 2); let c = a.concat(b); a.insert(1, 5); a.remove(0); a.clear();"#,
+        r#"let a = [build(1), build(2)]; let j = a.join(","); let k = a.indexOf(build(1)); let h = a.includes(build(2));"#,
+        r#"let a = [[build(1)], [build(2)]]; for r in a { for v in r { let w = v; } } a[0] = a[1]; let z = a[0][0];"#,
+        r#"let d = {"a": 1}; d["b"] = build(i); let k = d.keys(); let v = d["b"];"#,
+        r#"let t = (build(i), [1, 2]); let (x, y) = t; let w = y[0];"#,
+        r#"let p = new P("x"); p.name = build(i); p.name = p.name + "!"; let q = p.name; p.items = [build(1)];"#,
+    ]);
+}
+
+#[test]
+fn nested_values_do_not_accumulate() {
+    assert_flat(&[
+        r#"let m = match i % 3 { 0 => build(1), 1 => "abc def ghi", _ => build(2) }; let q = m;"#,
+        r#"let k = 0; let f = () => { k = k + 1; return build(k); }; f(); let z = f();"#,
+        r#"let x: [f64] = [1.5, 2.5]; let y = x.map((v) => v * 2.0); let s = 0.0; for v in y { s = s + v; } let r = x.reduce((a, b) => a + b, 0.0);"#,
+        r#"let s = `value ${build(i)} and ${i}`; let r = s.replace("value", "text"); let t = r.trim();"#,
+        r#"let f = (s: string) => { let g = () => s + "!"; return g(); }; let u = f(build(i));"#,
+        r#"let a = "ab"; a = a + build(i); a = build(2); let c = a ?? "none"; c = "x";"#,
+        r#"let o = { n: { m: build(i) } }; let v = o.n.m; o.n.m = build(2); let w = { ...o, z: 1 };"#,
+    ]);
+}
+
+/// An element access must not depend on the length of the array: with a copy
+/// per access this program takes minutes.
+#[test]
+fn large_containers_are_changed_in_place() {
+    // The interpreter does copy here, so it does not run this one.
+    let dir = tempfile::tempdir().unwrap();
+    let run = build_and_run(
+        r#"
+class Box { let items: [i64] = []; }
+let a: [i64] = [];
+for i in 0..200000 { a.push(i); }
+for i in 0..200000 { a[i] = a[i] * 2; }
+let sum = 0;
+for i in 0..200000 { sum = sum + a[i]; }
+print(sum);
+let b = new Box();
+for i in 0..100000 { b.items.push(i); }
+for i in 0..100000 { b.items[i] = b.items[i] + 1; }
+print(b.items[99999], b.items.len());
+"#,
+        "-O2",
+        dir.path(),
+    );
+    assert_eq!(text(&run.stdout), "39999800000\n100000 100000");
+}
+
+/// The elements of these arrays and objects have no static type.
+#[test]
+fn untyped_elements_become_words_where_a_type_is_declared() {
+    assert_prints(
+        r#"
+class P { let v: int = 0; constructor(x: int) { this.v = x; } fn get(): int { return this.v; } fn set(x: int) { this.v = x; } }
+fn id(x: int): int { return x + 1; }
+fn half(x: f64): f64 { return x / 2.0; }
+fn yes(b: bool): int { if b { return 1; } return 0; }
+fn cond(n: int, k: bool): int { let xs = [n, 20, 30]; return k ? xs[1] : xs[2]; }
+fn flag(n: int): bool { let xs = [n > 0, false]; return xs[0]; }
+fn fl(n: int): f64 { let xs = [n * 1.5, 2.5]; return xs[0]; }
+fn w(n: int) {
+    let xs = [n, 20, 30];
+    print(id(xs[1]));
+    let t: int = 5; t = xs[2]; print(t + 1);
+    t += xs[1]; print(t);
+    let p = new P(xs[1]); print(p.get()); p.set(xs[2]); print(p.get() + 1);
+    let ys: [int] = [1, 2]; ys[0] = xs[2]; ys.push(xs[1]); print(ys, ys[0] + ys[2]);
+    let s = 0; for v in xs { s = s + v; } print(s);
+    for i in 0..xs[0] { print("i", i); if i > 3 { break; } }
+    if xs[0] == 1 && xs[1] > 5 { print("ok"); }
+    let k = xs[1]; print(k * 2, xs[k - 19]);
+    print(yes(xs[0] == 1), xs[1] % 3, -xs[1], xs[1] & 6);
+    let fs = [n * 1.5, 2.5]; print(half(fs[0]), fs[0] + 1);
+    let bs = [n > 0, n > 5]; print(yes(bs[0]), yes(bs[1])); if bs[1] { print("bad"); }
+    let g = (q: int) => { let zs = [q, 7]; return zs[1]; }; print(g(1) + 1);
+    let m = match n { 1 => xs[1], _ => xs[2] }; print(m + 1);
+    print(cond(1, true) + 1, cond(1, false), flag(1), fl(2));
+    let o = { a: n }; let r: int = o.a; print(r + 1, id(o.a));
+}
+fn fo(n: int): int { let o = { a: n, b: 20 }; return o.b; }
+fn mm(n: int): int { let xs = [n, 2, 3]; return xs.pop(); }
+fn dd(n: int): int { let d = {"k": n}; return d["k"]; }
+fn an(n: int): int { let f = () => n + 1; return f(); }
+w(1); print(fo(1) + 1, mm(1) + 1, dd(4) + 1, an(1));
+"#,
+        "21\n\
+         31\n\
+         50\n\
+         20\n\
+         31\n\
+         [30, 2, 20] 50\n\
+         51\n\
+         i 0\n\
+         ok\n\
+         40 20\n\
+         1 2 -20 4\n\
+         0.75 2.5\n\
+         1 0\n\
+         8\n\
+         21\n\
+         21 30 true 3\n\
+         2 2\n\
+         21 4 5 2",
+    );
+}
+
+/// Leaving by an exception runs the defers before it releases the variables
+/// they use.
+#[test]
+fn a_deferred_statement_can_use_the_variables_of_its_function() {
+    assert_prints(
+        r#"
+fn work(n: int): int {
+    let xs = [n, 20, 30];
+    let name = "a longer name " + str(n);
+    defer { print("defer", xs[0] + xs[1], name); }
+    if n > 1 { throw "failed"; }
+    return xs[2];
+}
+try { print(work(1)); print(work(2)); } catch (e) { print("caught", e); }
+"#,
+        "defer 21 a longer name 1\n30\ndefer 22 a longer name 2\ncaught failed",
+    );
+}

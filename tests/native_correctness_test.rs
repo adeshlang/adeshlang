@@ -515,6 +515,24 @@ fn callbacks_can_throw() {
 }
 
 #[test]
+fn callbacks_receive_floats() {
+    assert_prints_except(
+        WITHOUT_CRANELIFT_JIT,
+        "let x: [f64] = [1.25, 2.6, 0.1];\n\
+         fn twice(v: f64) -> f64 { return v * 2.0; }\n\
+         print(x.map((v) => v * 2.0)); print(x.map((v) => v)); print(x.filter((v) => v > 1.0));\n\
+         print(x.reduce((a, b) => a + b, 0.0)); x.forEach((v) => { print(v); });\n\
+         print(x.map((v: f64) => v * 2.0)); print(x.map(twice));\n\
+         print(x.reduce((a: f64, b: f64) => a + b, 0.0));\n\
+         let triple = (v: f64) => v * 3.0; print(triple(1.5));\n\
+         let same = twice; print(same(1.25));\n\
+         let y: [f32] = [1.25, 2.75]; print(y.map((v: f32) => v * 2.0));",
+        "[2.5, 5.2, 0.2]\n[1.25, 2.6, 0.1]\n[1.25, 2.6]\n3.95\n1.25\n2.6\n0.1\n\
+         [2.5, 5.2, 0.2]\n[2.5, 5.2, 0.2]\n3.95\n4.5\n2.5\n[2.5, 5.5]",
+    );
+}
+
+#[test]
 fn an_uncaught_exception_in_a_callback_stops_the_program() {
     assert_fails(
         "print(\"start\"); [1, 2].map(fn(x) { throw \"boom\"; }); print(\"UNREACHABLE\");",

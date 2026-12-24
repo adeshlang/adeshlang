@@ -1,0 +1,1249 @@
+//! Who owns the values that compiled code holds.
+//!
+//! The runtime counts the owners of a handle (`aot_retain_handle`,
+//! `aot_release_handle`). In an executable:
+//!
+//! - an expression gives an *owned* handle if it made the value, and a
+//!   *borrowed* one if it read a variable;
+//! - a variable owns what it holds, so storing a borrowed handle adds an owner,
+//!   and a new value or the end of the scope releases the old one;
+//! - parameters are borrowed from the caller, results are owned by it;
+//! - an owned handle that is not stored is released after its last use, also
+//!   when that use throws.
+//!
+//! Where the owner of a handle is not known, code keeps it alive: that costs
+//! memory and never leaves a dangling handle.
+//!
+//! The in-process JITs have their own value tables without counts, and keep
+//! the plain calls.
+
+use super::*;
+use adesh_runtime::words::{form, kind};
+
+/// What lowering an expression leaves in its register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ownership {
+    /// Made by the expression. Someone has to release it.
+    Owned,
+    /// Belongs to a variable.
+    Borrowed,
+    /// Not known to be either.
+    Unknown,
+}
+
+/// A step from a container to one of its parts.
+enum PlaceStep<'e> {
+    Element(&'e HirExpr),
+    Field(&'e str),
+}
+
+/// An owned value in a stack slot for the duration of a call.
+pub(super) struct Guard(String);
+
+/// Operands of a runtime call that nothing holds afterwards.
+#[derive(Default)]
+pub(super) struct Held {
+    pub(super) guards: Vec<Guard>,
+    /// Handles made from numbers. Only a number that does not fit in the
+    /// handle word has a table entry, which an exception may leave behind.
+    boxed: Vec<VirtualRegister>,
+}
+
+impl<'a> FunctionLoweringContext<'a> {
+    /// Whether this function counts owners; see the module documentation.
+    pub(super) fn counts_owners(&self) -> bool {
+        self.scope.enable_native_unwind
+            && self.scalar_slot_size() == 8
+            && self
+                .target
+                .arch_descriptor()
+                .runtime_capabilities
+                .allocation
+    }
+
+    /// Whether a value of this static type can be a counted handle.
+    pub(super) fn may_be_handle(&self, ty: Option<&HirType>) -> bool {
+        match ty {
+            Some(
+                HirType::Bool
+                | HirType::Char
+                | HirType::Null
+                | HirType::Function(..)
+                | HirType::Borrow(..)
+                | HirType::BorrowImmut(_)
+                | HirType::BorrowMut(_)
+                | HirType::Shared(_)
+                | HirType::Weak(_)
+                | HirType::Simd(..),
+            ) => false,
+            Some(HirType::Class(name)) if name.starts_with('*') => false,
+            Some(HirType::Class(name) | HirType::Instance(name))
+                if self.pod_layouts.contains_key(name) =>
+            {
+                false
+            }
+            _ => !is_scalar_number_type(ty),
+        }
+    }
+
+    pub(super) fn ownership(&self, expr: &HirExpr) -> Ownership {
+        use Ownership::*;
+        match expr {
+            HirExpr::This => Borrowed,
+            HirExpr::LoadVar(name) => {
+                let is_local = self.local_vars.contains_key(name);
+                if !is_local
+                    && !self.captured_vars.contains_key(name)
+                    && self.global_for(name).is_none()
+                {
+                    // A function, module or enum variant.
+                    Unknown
+                } else if self.boxed_vars.contains(name) {
+                    // Copied out of the cell.
+                    Owned
+                } else {
+                    Borrowed
+                }
+            }
+            HirExpr::Literal(_)
+            | HirExpr::ArrayLiteral(_)
+            | HirExpr::DictLiteral(_)
+            | HirExpr::SetLiteral(_)
+            | HirExpr::TupleLiteral(_)
+            | HirExpr::ObjectLiteral(_)
+            | HirExpr::StructLiteral(..)
+            | HirExpr::Format(..) => Owned,
+            HirExpr::NewInstance(name, _) if self.scope.class_fields.contains_key(name) => Owned,
+            HirExpr::BinaryOp(_, BinOp::Add, _)
+                if matches!(self.infer_expr_type(expr), Some(HirType::String)) =>
+            {
+                Owned
+            }
+            // Reading a part copies it.
+            HirExpr::Index(target, _) if !self.is_raw_pointer_expr(target) => {
+                match self.infer_expr_type(target) {
+                    Some(HirType::Array(..) | HirType::String | HirType::Tuple(_)) => Owned,
+                    _ => Unknown,
+                }
+            }
+            HirExpr::MemberAccess(target, _)
+                if self.is_instance(target) || self.is_object(target) =>
+            {
+                Owned
+            }
+            HirExpr::Conditional(_, a, b) => self.either_ownership(&[&**a, &**b]),
+            HirExpr::Match(_, arms) => {
+                let arms: Vec<_> = arms.iter().map(|(_, arm)| arm).collect();
+                self.either_ownership(&arms)
+            }
+            HirExpr::Call(callee, ..) => match &**callee {
+                HirExpr::LoadVar(name)
+                    if !self.local_vars.contains_key(name)
+                        && self.fn_signatures.contains_key(name)
+                        && !self.foreign_param_types.contains_key(name)
+                        && !self.scope.async_functions.contains(name) =>
+                {
+                    Owned
+                }
+                HirExpr::LoadVar(name)
+                    if matches!(
+                        name.as_str(),
+                        "str" | "string" | "String" | "concat" | "str_concat"
+                    ) =>
+                {
+                    Owned
+                }
+                // A closure returns like any other compiled function.
+                HirExpr::LoadVar(name)
+                    if self.local_vars.contains_key(name)
+                        || self.captured_vars.contains_key(name) =>
+                {
+                    Owned
+                }
+                HirExpr::Lambda(..) | HirExpr::Call(..) => Owned,
+                _ => Unknown,
+            },
+            HirExpr::MethodCall(target, method, _) => match self.infer_expr_type(target) {
+                Some(
+                    HirType::String
+                    | HirType::Array(..)
+                    | HirType::Dict(..)
+                    | HirType::Set(_)
+                    | HirType::Object
+                    | HirType::Tuple(_),
+                ) => Owned,
+                _ if self.is_instance(target) || self.is_untyped_container(target, method) => Owned,
+                _ => Unknown,
+            },
+            HirExpr::NonNull(inner) => self.ownership(inner),
+            HirExpr::Move(inner) => match &**inner {
+                // The declaration or assignment that moves clears the source.
+                HirExpr::LoadVar(name)
+                    if self.local_vars.contains_key(name) && !self.param_names.contains(name) =>
+                {
+                    Unknown
+                }
+                inner => self.ownership(inner),
+            },
+            _ => Unknown,
+        }
+    }
+
+    /// Whether `expr`, of type string, makes a handle. A variable can also hold
+    /// the address of text that foreign code returned.
+    pub(super) fn is_new_string(&self, expr: &HirExpr) -> bool {
+        self.counts_owners()
+            && match expr {
+                HirExpr::BinaryOp(..)
+                | HirExpr::Index(..)
+                | HirExpr::MethodCall(..)
+                | HirExpr::MemberAccess(..)
+                | HirExpr::Call(..) => self.ownership(expr) == Ownership::Owned,
+                HirExpr::Format(..) => true,
+                _ => false,
+            }
+    }
+
+    /// Whether `expr` is an instance of a class or struct of the program.
+    fn is_instance(&self, expr: &HirExpr) -> bool {
+        match expr {
+            HirExpr::This => true,
+            _ => matches!(
+                self.infer_expr_type(expr),
+                Some(HirType::Instance(name) | HirType::Class(name))
+                    if self.scope.class_fields.contains_key(&name)
+                        && !self.pod_layouts.contains_key(&name)
+            ),
+        }
+    }
+
+    /// Ownership of a value that comes from one of several arms. If they do not
+    /// agree, [`Self::lower_arm`] makes an owner for the borrowed ones.
+    pub(super) fn either_ownership(&self, arms: &[&HirExpr]) -> Ownership {
+        let owners: Vec<_> = arms.iter().map(|arm| self.ownership(arm)).collect();
+        if owners.iter().all(|o| *o == Ownership::Borrowed) {
+            Ownership::Borrowed
+        } else if owners.contains(&Ownership::Unknown) {
+            Ownership::Unknown
+        } else {
+            Ownership::Owned
+        }
+    }
+
+    /// Give the value of one arm the ownership that the whole expression has.
+    pub(super) fn own_arm(&mut self, whole: Ownership, arm: &HirExpr, value: VirtualRegister) {
+        if self.counts_owners()
+            && whole != Ownership::Borrowed
+            && self.ownership(arm) == Ownership::Borrowed
+        {
+            self.emit_retain(arm, value);
+        }
+    }
+
+    fn emit_retain(&mut self, expr: &HirExpr, value: VirtualRegister) {
+        let ty = self.infer_expr_type(expr);
+        if self.func.vreg_class(value) != RegisterClass::Float && self.may_be_handle(ty.as_ref()) {
+            self.emit_call_with_args("aot_retain_handle", &[value]);
+        }
+    }
+
+    /// Make the holder that `value` is stored in an owner of it.
+    pub(super) fn own_stored(&mut self, expr: &HirExpr, value: VirtualRegister) {
+        if self.counts_owners() && self.ownership(expr) == Ownership::Borrowed {
+            self.emit_retain(expr, value);
+        }
+    }
+
+    /// Lower a value that a variable will hold. Text becomes a handle here, so
+    /// that later uses do not each make one from the literal.
+    pub(super) fn lower_stored(&mut self, expr: &HirExpr) -> VirtualRegister {
+        if self.counts_owners() && matches!(self.infer_expr_type(expr), Some(HirType::String)) {
+            self.lower_to_handle(expr)
+        } else {
+            self.lower_expression(expr)
+        }
+    }
+
+    /// Whether `expr` makes a handle to a value that has no static type.
+    pub(super) fn is_untyped_value(&self, expr: &HirExpr) -> bool {
+        self.counts_owners()
+            && matches!(self.infer_expr_type(expr), None | Some(HirType::Any))
+            && !self.is_guaranteed_raw_scalar(expr)
+            && !self.is_bigint_expr(expr)
+    }
+
+    /// Bring a value without a static type to the word that `declared` has.
+    /// A parameter without annotation takes integers as words, and the rest as
+    /// handles. This does not release the handle.
+    pub(super) fn untyped_to_word(
+        &mut self,
+        expr: &HirExpr,
+        value: VirtualRegister,
+        declared: Option<&HirType>,
+    ) -> VirtualRegister {
+        let word_kind = match declared {
+            Some(ty) => match word_kind(ty) {
+                Some(word_kind) => word_kind,
+                None => return value,
+            },
+            None => kind::INT,
+        };
+        if !self.is_untyped_value(expr) {
+            return value;
+        }
+        let word_kind = self.emit_imm_vreg(word_kind as i64);
+        self.call_for_word("aot_word_of_kind", &[value, word_kind])
+    }
+
+    /// Release a value made by `expr` that nothing holds.
+    pub(super) fn release_temporary(&mut self, expr: &HirExpr, value: VirtualRegister) {
+        if self.is_temporary(expr, value) {
+            self.emit_call_with_args("aot_release_handle", &[value]);
+        }
+    }
+
+    fn is_temporary(&self, expr: &HirExpr, value: VirtualRegister) -> bool {
+        self.counts_owners()
+            // A coroutine can stop between making and using the value.
+            && self.coro_frame_slot.is_none()
+            && self.func.vreg_class(value) != RegisterClass::Float
+            && !matches!(expr, HirExpr::Literal(lit) if !matches!(lit, HirLiteral::String(_)))
+            && self.may_be_handle(self.infer_expr_type(expr).as_ref())
+            && !self.is_bigint_expr(expr)
+            && self.ownership(expr) == Ownership::Owned
+    }
+
+    /// Hold a value made by `expr` until [`Self::end_guards`], also while an
+    /// exception leaves this function.
+    pub(super) fn guard_temporary(
+        &mut self,
+        expr: &HirExpr,
+        value: VirtualRegister,
+        guards: &mut Vec<Guard>,
+    ) {
+        if !self.is_temporary(expr, value) {
+            return;
+        }
+        let off = -(self.alloc_stack_slot(8) + 8);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(off),
+            src: MachineOperand::Register(MachineRegister::Virtual(value)),
+        });
+        let name = format!("__temporary{off}");
+        self.declare_local(&name, off, Some(HirType::Any));
+        guards.push(Guard(name));
+    }
+
+    /// Lower an operand that the runtime copies into a container or reads
+    /// during the call. An instance is left alone: its destructor must not run
+    /// while a copy of it is in use.
+    pub(super) fn lower_copied(&mut self, expr: &HirExpr, held: &mut Held) -> VirtualRegister {
+        let handle = self.lower_to_handle(expr);
+        self.hold_copied(expr, handle, held);
+        handle
+    }
+
+    pub(super) fn hold_copied(&mut self, expr: &HirExpr, handle: VirtualRegister, held: &mut Held) {
+        if self.is_boxed_scalar(expr) {
+            held.boxed.push(handle);
+        } else if !self.is_instance(expr) {
+            self.guard_temporary(expr, handle, &mut held.guards);
+        }
+    }
+
+    pub(super) fn end_held(&mut self, held: Held) {
+        for handle in held.boxed {
+            self.emit_call_with_args("aot_release_handle", &[handle]);
+        }
+        self.end_guards(held.guards);
+    }
+
+    /// [`Self::hold_copied`] and [`Self::end_held`] after the copy.
+    pub(super) fn release_copied(&mut self, expr: &HirExpr, handle: VirtualRegister) {
+        if self.is_boxed_scalar(expr) {
+            self.emit_call_with_args("aot_release_handle", &[handle]);
+        } else if !self.is_instance(expr) {
+            self.release_temporary(expr, handle);
+        }
+    }
+
+    /// Whether the handle of `expr` was made for the call from a number. A
+    /// constant that fits in the handle word needs no release.
+    fn is_boxed_scalar(&self, expr: &HirExpr) -> bool {
+        if !self.counts_owners() || self.coro_frame_slot.is_some() || self.is_bigint_expr(expr) {
+            return false;
+        }
+        match self.infer_expr_type(expr) {
+            Some(HirType::Int | HirType::I64 | HirType::U64) => !matches!(
+                expr,
+                HirExpr::Literal(HirLiteral::Int(n) | HirLiteral::I64(n)) if n.abs() < 1 << 39
+            ),
+            Some(HirType::Float | HirType::F64) => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn string_boxing_fn(&self, expr: &HirExpr) -> &'static str {
+        if self.counts_owners() && matches!(expr, HirExpr::Literal(HirLiteral::String(_))) {
+            "aot_make_string_literal"
+        } else {
+            "aot_make_string"
+        }
+    }
+
+    /// Make the caller an owner of a returned value. A local that is returned
+    /// gives its own share.
+    pub(super) fn own_returned(&mut self, expr: &HirExpr, value: VirtualRegister) {
+        let is_transferred = match expr {
+            HirExpr::LoadVar(name) => {
+                self.local_vars.contains_key(name)
+                    && !self.param_names.contains(name)
+                    // A deferred assignment could replace what the local holds.
+                    && self.defer_stack.is_empty()
+            }
+            _ => false,
+        };
+        if !is_transferred {
+            self.own_stored(expr, value);
+        }
+    }
+
+    pub(super) fn own_captured(&mut self, name: &str, value: VirtualRegister) {
+        let ty = self.var_type(name);
+        if self.counts_owners()
+            && (self.boxed_vars.contains(name) || self.may_be_handle(ty.as_ref()))
+        {
+            self.emit_call_with_args("aot_retain_handle", &[value]);
+        }
+    }
+
+    /// Release what the scopes of a loop body hold, before `break` or
+    /// `continue` leaves them.
+    pub(super) fn release_scopes_down_to(&mut self, mark: usize) {
+        if !self.counts_owners() || self.coro_frame_slot.is_some() {
+            return;
+        }
+        for local in self.snapshot_owned_locals(mark) {
+            let value = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(value)),
+                src: MachineOperand::StackSlot(local.slot),
+            });
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(local.slot),
+                src: MachineOperand::Immediate(0),
+            });
+            self.emit_call_with_args(local.release_sym, &[value]);
+        }
+    }
+
+    /// Keep `value` in a hidden variable that owns it.
+    pub(super) fn declare_hidden_owner(&mut self, value: VirtualRegister) -> String {
+        let off = -(self.alloc_stack_slot(8) + 8);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(off),
+            src: MachineOperand::Register(MachineRegister::Virtual(value)),
+        });
+        let name = format!("__owner{off}");
+        self.declare_local(&name, off, Some(HirType::Any));
+        name
+    }
+
+    pub(super) fn end_hidden_owner(&mut self, name: String) {
+        self.end_guards(vec![Guard(name)]);
+    }
+
+    /// `object.field = value` for an instance or object handle.
+    pub(super) fn try_lower_field_store(
+        &mut self,
+        object: VirtualRegister,
+        field: &str,
+        value: &HirExpr,
+    ) -> bool {
+        if !self.counts_owners() {
+            return false;
+        }
+        let (word, word_kind) = self.lower_operand(value, None);
+        let word_kind = self.emit_imm_vreg(word_kind as i64);
+        let name = self.literal_address(field);
+        self.emit_call_with_args("aot_field_store", &[object, name, word, word_kind]);
+        true
+    }
+
+    /// Read a field of an object handle; `name` is the address of its name.
+    pub(super) fn load_field(
+        &mut self,
+        object: VirtualRegister,
+        name: VirtualRegister,
+        ty: Option<&HirType>,
+    ) -> VirtualRegister {
+        let load_form = match ty {
+            Some(HirType::Float | HirType::F64) => form::F64_BITS,
+            Some(HirType::F32) => form::F32_BITS,
+            _ => form::WORD,
+        };
+        let load_form_word = self.emit_imm_vreg(load_form as i64);
+        let word = self.call_for_word("aot_field_load", &[object, name, load_form_word]);
+        if load_form == form::WORD {
+            word
+        } else {
+            self.bitcast_gpr_bits_to_fp(word)
+        }
+    }
+
+    /// A runtime function that calls `callback` for the elements of `target`
+    /// and does not keep it.
+    pub(super) fn lower_callback_method(
+        &mut self,
+        symbol: &str,
+        target: &HirExpr,
+        callback: &HirExpr,
+        extra: Option<&HirExpr>,
+    ) -> VirtualRegister {
+        let mut held = Held::default();
+        let mut args = vec![self.lower_copied(target, &mut held)];
+        let stays = matches!(callback, HirExpr::Lambda(..)) && self.coro_frame_slot.is_none();
+        let saved = std::mem::replace(&mut self.current_let_non_escaping, stays);
+        args.push(self.lower_expression(callback));
+        self.current_let_non_escaping = saved;
+        match extra {
+            Some(literal @ HirExpr::Literal(HirLiteral::Int(_))) if symbol == "aot_array_query" => {
+                args.push(self.lower_expression(literal));
+            }
+            Some(extra) => args.push(self.lower_copied(extra, &mut held)),
+            None => {}
+        }
+        let result = self.call_for_word(symbol, &args);
+        self.end_held(held);
+        self.emit_index_error_check_of(result);
+        if symbol != "aot_array_reduce" {
+            return result;
+        }
+        let word = self.call_for_word("aot_unbox", &[result]);
+        self.emit_call_with_args("aot_release_replaced", &[result, word]);
+        word
+    }
+
+    /// A method of a string or container that the runtime implements.
+    pub(super) fn try_lower_container_method(
+        &mut self,
+        target: &HirExpr,
+        method: &str,
+        args: &[HirExpr],
+    ) -> Option<VirtualRegister> {
+        let is_container = matches!(
+            self.infer_expr_type(target),
+            Some(
+                HirType::String
+                    | HirType::Array(..)
+                    | HirType::Dict(..)
+                    | HirType::Set(_)
+                    | HirType::Object
+                    | HirType::Tuple(_)
+            )
+        );
+        let is_untyped = self.is_untyped_container(target, method);
+        if !self.counts_owners()
+            || !(is_container || is_untyped)
+            || self.is_raw_pointer_expr(target)
+        {
+            return None;
+        }
+        // Methods that call back must see the container in its place.
+        let runs_no_code = args.iter().all(|arg| {
+            self.infer_expr_type(arg)
+                .is_some_and(|ty| !matches!(ty, HirType::Function(..) | HirType::Any))
+        });
+        let place = (changes_receiver(method) && runs_no_code)
+            .then(|| self.place(target))
+            .flatten()
+            .filter(|(_, steps)| !steps.is_empty());
+        let mut held = Held::default();
+        let (receiver, path) = match place {
+            Some((root, steps)) => {
+                let root = self.lower_expression(root);
+                (root, Some(self.lower_steps(&steps)))
+            }
+            None => (self.lower_copied(target, &mut held), None),
+        };
+        let element = matches!(method, "push" | "append" | "insert")
+            .then(|| self.array_elem_type(target))
+            .flatten();
+        let mut handles = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            handles.push(match &element {
+                Some(ty) if i + 1 == args.len() => {
+                    let handle = self.lower_element(arg, ty);
+                    self.hold_copied(arg, handle, &mut held);
+                    handle
+                }
+                _ => self.lower_copied(arg, &mut held),
+            });
+        }
+        let [words, count] = self.store_words(&handles);
+        let name = self.literal_address(method);
+        let is_in_place = path.is_some();
+        let boxed = match path {
+            Some([path, len]) => {
+                self.call_for_word("aot_place_call", &[receiver, path, len, name, words, count])
+            }
+            None => {
+                let want_result = self.emit_imm_vreg(1);
+                self.call_for_word(
+                    "aot_call_named",
+                    &[receiver, name, words, count, want_result],
+                )
+            }
+        };
+        // Changes made before a failure stay visible.
+        if changes_receiver(method) && !is_in_place {
+            self.write_back_receiver(target, receiver);
+        }
+        self.end_held(held);
+        if is_in_place || method_can_fail(method) {
+            self.emit_index_error_check_of(boxed);
+        }
+        let word = self.call_for_word("aot_unbox", &[boxed]);
+        self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
+        Some(word)
+    }
+
+    /// Whether `expr` has no static type but can only be a value of the runtime
+    /// when it has this method: no class of the program has it.
+    fn is_untyped_container(&self, expr: &HirExpr, method: &str) -> bool {
+        let may_be_one = match expr {
+            HirExpr::MemberAccess(owner, _) => self.is_instance(owner) || self.is_object(owner),
+            HirExpr::MethodCall(..) => self.ownership(expr) == Ownership::Owned,
+            _ => false,
+        };
+        may_be_one
+            && matches!(self.infer_expr_type(expr), None | Some(HirType::Any))
+            && !self.scope.method_owners.contains_key(method)
+    }
+
+    /// Whether `expr` is an object without a class, or an untyped part of one.
+    fn is_object(&self, expr: &HirExpr) -> bool {
+        match self.infer_expr_type(expr) {
+            Some(HirType::Object) => true,
+            None | Some(HirType::Any) => {
+                matches!(expr, HirExpr::MemberAccess(owner, _) if self.is_object(owner))
+            }
+            _ => false,
+        }
+    }
+
+    /// Write handles to the stack; returns their address and number.
+    fn store_words(&mut self, words: &[VirtualRegister]) -> [VirtualRegister; 2] {
+        let size = (words.len() as i32 * 8).max(8);
+        let base = -(self.alloc_stack_slot(size) + size);
+        for (i, word) in words.iter().enumerate() {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(base + i as i32 * 8),
+                src: MachineOperand::Register(MachineRegister::Virtual(*word)),
+            });
+        }
+        [
+            self.frame_address(base),
+            self.emit_imm_vreg(words.len() as i64),
+        ]
+    }
+
+    fn frame_address(&mut self, offset: i32) -> VirtualRegister {
+        let address = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(address)),
+            src: MachineOperand::Register(MachineRegister::Physical(self.frame_pointer_reg())),
+        });
+        self.emit(MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(address)),
+            src: MachineOperand::Immediate(-i64::from(offset)),
+        });
+        address
+    }
+
+    pub(super) fn end_guards(&mut self, guards: Vec<Guard>) {
+        for Guard(name) in guards.into_iter().rev() {
+            if let Some((slot, _)) = self.undeclare_local(&name) {
+                self.emit_release_local(Some(&HirType::Any), slot);
+            }
+        }
+    }
+
+    /// End guards after code that does not return.
+    pub(super) fn forget_guards(&mut self, guards: Vec<Guard>) {
+        for Guard(name) in guards {
+            self.undeclare_local(&name);
+        }
+    }
+
+    pub(super) fn undeclare_local(&mut self, name: &str) -> Option<(i32, Option<HirType>)> {
+        if let (Some(scope), Some(order)) =
+            (self.var_scopes.last_mut(), self.var_scope_order.last_mut())
+        {
+            scope.remove(name);
+            order.retain(|declared| declared != name);
+        }
+        self.local_vars.remove(name)
+    }
+
+    /// Whether the scope that declares this slot releases what it holds.
+    pub(super) fn slot_is_owned(&self, slot: i32, ty: Option<&HirType>) -> bool {
+        self.is_owned_handle_type(ty) || self.owned_slots.contains(&slot)
+    }
+
+    /// Make `slot` an owner although its static type is not known. `init` is
+    /// the first value it holds.
+    pub(super) fn own_untyped_slot(&mut self, init: &HirExpr, ty: Option<&HirType>, slot: i32) {
+        if ty.is_none() && self.counts_owners() && self.ownership(init) != Ownership::Unknown {
+            self.owned_slots.insert(slot);
+        }
+    }
+
+    /// Parameters that the function assigns to become owners at its start, so
+    /// that an assignment can release the previous value.
+    pub(super) fn own_assigned_parameters(&mut self, body: &[HirStmt]) {
+        if !self.counts_owners() || self.coro_frame_slot.is_some() {
+            return;
+        }
+        let assigned = collect_assigned_names(body);
+        let mut names: Vec<_> = self
+            .param_names
+            .iter()
+            .filter(|name| assigned.contains(*name) && !self.boxed_vars.contains(*name))
+            .filter(|name| !matches!(name.as_str(), "this" | "self"))
+            .cloned()
+            .collect();
+        names.sort();
+        for name in names {
+            let Some((slot, ty)) = self.local_vars.get(&name).cloned() else {
+                continue;
+            };
+            if !self.may_be_handle(ty.as_ref()) {
+                continue;
+            }
+            let value = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(value)),
+                src: MachineOperand::StackSlot(slot),
+            });
+            self.emit_call_with_args("aot_retain_handle", &[value]);
+            self.owned_slots.insert(slot);
+            self.param_names.remove(&name);
+        }
+    }
+
+    /// Store `value` in a variable that owns its value, and release the old one.
+    pub(super) fn assign_owned_slot(
+        &mut self,
+        slot: i32,
+        ty: Option<&HirType>,
+        expr: &HirExpr,
+        value: VirtualRegister,
+    ) {
+        let value_ty = self.infer_expr_type(expr);
+        let owned = self.slot_is_owned(slot, ty);
+        let counted = self.counts_owners()
+            && self.func.vreg_class(value) != RegisterClass::Float
+            && (owned || self.may_be_handle(value_ty.as_ref()));
+        if counted {
+            match self.ownership(expr) {
+                Ownership::Borrowed => self.emit_retain(expr, value),
+                // Not known to be ours to release.
+                Ownership::Unknown if !self.is_owned_handle_type(ty) => {
+                    self.emit_retain(expr, value)
+                }
+                _ => {}
+            }
+        }
+        let is_param = self
+            .local_vars
+            .iter()
+            .any(|(name, (s, _))| *s == slot && self.param_names.contains(name));
+        if counted && owned && !is_param && self.coro_frame_slot.is_none() {
+            let old = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(old)),
+                src: MachineOperand::StackSlot(slot),
+            });
+            // Stored first: a destructor that throws must not see it twice.
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(slot),
+                src: MachineOperand::Register(MachineRegister::Virtual(value)),
+            });
+            self.emit_call_with_args("aot_release_handle", &[old]);
+        } else {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(slot),
+                src: MachineOperand::Register(MachineRegister::Virtual(value)),
+            });
+        }
+    }
+
+    /// Lower an operand of a runtime function that takes words with their kind.
+    /// `element` is the element type of the array it is stored in, if known.
+    pub(super) fn lower_operand(
+        &mut self,
+        expr: &HirExpr,
+        element: Option<&HirType>,
+    ) -> (VirtualRegister, u64) {
+        if let HirExpr::Literal(HirLiteral::String(text)) = expr {
+            return (self.literal_address(text), kind::LITERAL);
+        }
+        if !self.is_bigint_expr(expr) {
+            let narrow = element.and_then(narrow_kind);
+            if let (Some(element), Some(narrow)) = (element, narrow)
+                && self.is_int_word(expr)
+            {
+                let word = self.lower_expression(expr);
+                self.emit_int_store_check(expr, word, element);
+                return (word, narrow);
+            }
+            let ty = self.infer_expr_type(expr);
+            if let Some(word_kind) = ty.as_ref().and_then(word_kind) {
+                let value = self.lower_expression(expr);
+                if self.func.vreg_class(value) != RegisterClass::Float {
+                    return (value, word_kind);
+                }
+                let handle = self.wrap_vreg_to_handle(expr, value);
+                return (handle, kind::OWNED);
+            }
+            if matches!(ty, Some(HirType::F64 | HirType::Float | HirType::F32)) {
+                let value = self.lower_expression(expr);
+                let word_kind = if matches!(ty, Some(HirType::F32)) {
+                    kind::F32
+                } else {
+                    kind::F64
+                };
+                return (self.float_bits(value), word_kind);
+            }
+        }
+        let handle = self.lower_to_handle(expr);
+        let owned = self.is_temporary(expr, handle);
+        (handle, if owned { kind::OWNED } else { kind::BORROWED })
+    }
+
+    fn float_bits(&mut self, value: VirtualRegister) -> VirtualRegister {
+        if self.func.vreg_class(value) != RegisterClass::Float {
+            return value;
+        }
+        let bits = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(bits)),
+            src: MachineOperand::Register(MachineRegister::Virtual(value)),
+        });
+        bits
+    }
+
+    /// The address of a string in the program image.
+    pub(super) fn literal_address(&mut self, text: &str) -> VirtualRegister {
+        let index = self.module.add_string(text);
+        let address = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(address)),
+            src: MachineOperand::Symbol(format!("__str_{index}")),
+        });
+        address
+    }
+
+    /// Call a runtime function and return its integer result.
+    pub(super) fn call_for_word(
+        &mut self,
+        symbol: &str,
+        args: &[VirtualRegister],
+    ) -> VirtualRegister {
+        self.emit_call_with_args(symbol, args);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+        });
+        out
+    }
+
+    fn call_binary_words(&mut self, symbol: &str, lhs: &HirExpr, rhs: &HirExpr) -> VirtualRegister {
+        let mut guards = Vec::new();
+        let (left, mut left_kind) = self.lower_operand(lhs, None);
+        if left_kind == kind::OWNED && may_throw(rhs) {
+            self.guard_temporary(lhs, left, &mut guards);
+            left_kind = kind::BORROWED;
+        }
+        let (right, right_kind) = self.lower_operand(rhs, None);
+        let left_kind = self.emit_imm_vreg(left_kind as i64);
+        let right_kind = self.emit_imm_vreg(right_kind as i64);
+        let out = self.call_for_word(symbol, &[left, left_kind, right, right_kind]);
+        self.end_guards(guards);
+        out
+    }
+
+    /// `lhs + rhs` where the result is a string.
+    pub(super) fn try_lower_concat(
+        &mut self,
+        lhs: &HirExpr,
+        rhs: &HirExpr,
+    ) -> Option<VirtualRegister> {
+        let is_string = |ty| matches!(ty, Some(HirType::String));
+        if !self.counts_owners()
+            || self.is_bigint_expr(lhs)
+            || self.is_bigint_expr(rhs)
+            || !(is_string(self.infer_expr_type(lhs)) || is_string(self.infer_expr_type(rhs)))
+        {
+            return None;
+        }
+        Some(self.call_binary_words("aot_words_concat", lhs, rhs))
+    }
+
+    /// The text of all `parts`, one after the other.
+    pub(super) fn try_lower_concat_all(&mut self, parts: &[HirExpr]) -> Option<VirtualRegister> {
+        if !self.counts_owners() || parts.is_empty() {
+            return None;
+        }
+        let mut guards = Vec::new();
+        let words = self.lower_operands(parts, &mut guards);
+        let mut text = None;
+        for (word, word_kind) in words {
+            let word_kind = self.emit_imm_vreg(word_kind as i64);
+            text = Some(match text {
+                None => self.call_for_word("aot_word_to_string", &[word, word_kind]),
+                Some(text) => self.call_for_word("aot_string_append", &[text, word, word_kind]),
+            });
+        }
+        self.end_guards(guards);
+        text
+    }
+
+    /// Lower operands of one runtime call. An owned one moves into the call
+    /// unless a later operand can throw before that.
+    fn lower_operands(
+        &mut self,
+        operands: &[HirExpr],
+        guards: &mut Vec<Guard>,
+    ) -> Vec<(VirtualRegister, u64)> {
+        let mut words = Vec::with_capacity(operands.len());
+        for (i, operand) in operands.iter().enumerate() {
+            let (word, mut word_kind) = self.lower_operand(operand, None);
+            if word_kind == kind::OWNED && operands[i + 1..].iter().any(may_throw) {
+                self.guard_temporary(operand, word, guards);
+                word_kind = kind::BORROWED;
+            }
+            words.push((word, word_kind));
+        }
+        words
+    }
+
+    /// `lhs == rhs` or `lhs != rhs` where one side is a string or container.
+    pub(super) fn try_lower_equality(
+        &mut self,
+        lhs: &HirExpr,
+        op: &BinOp,
+        rhs: &HirExpr,
+    ) -> Option<VirtualRegister> {
+        if !self.counts_owners()
+            || !matches!(op, BinOp::Eq | BinOp::Ne)
+            || self.is_bigint_expr(lhs)
+            || self.is_bigint_expr(rhs)
+        {
+            return None;
+        }
+        let has_words = |ty| {
+            matches!(
+                ty,
+                Some(HirType::String | HirType::Array(..) | HirType::Tuple(_))
+            )
+        };
+        if !has_words(self.infer_expr_type(lhs)) && !has_words(self.infer_expr_type(rhs)) {
+            return None;
+        }
+        let equal = self.call_binary_words("aot_words_equal", lhs, rhs);
+        if matches!(op, BinOp::Ne) {
+            self.emit(MachineInstruction::Xor {
+                dst: MachineOperand::Register(MachineRegister::Virtual(equal)),
+                src: MachineOperand::Immediate(1),
+            });
+        }
+        Some(equal)
+    }
+
+    /// The variable that holds `expr` and the steps from it, if `expr` names a
+    /// place that can be found again without side effects.
+    fn place<'e>(&self, expr: &'e HirExpr) -> Option<(&'e HirExpr, Vec<PlaceStep<'e>>)> {
+        match expr {
+            HirExpr::This => Some((expr, Vec::new())),
+            HirExpr::LoadVar(name) => {
+                let is_variable = self.local_vars.contains_key(name)
+                    || self.captured_vars.contains_key(name)
+                    || self.global_for(name).is_some();
+                let holds_value = matches!(
+                    self.infer_expr_type(expr),
+                    Some(HirType::Array(..) | HirType::Tuple(_))
+                ) || self.is_instance(expr);
+                (is_variable
+                    && holds_value
+                    && !self.boxed_vars.contains(name)
+                    && !self.is_raw_pointer_expr(expr))
+                .then(|| (expr, Vec::new()))
+            }
+            HirExpr::Index(parent, index) => {
+                let is_array = matches!(self.infer_expr_type(parent), Some(HirType::Array(..)));
+                if !is_array || !self.is_int_word(index) || !is_pure(index) {
+                    return None;
+                }
+                let (root, mut steps) = self.place(parent)?;
+                steps.push(PlaceStep::Element(index));
+                Some((root, steps))
+            }
+            HirExpr::MemberAccess(parent, field) if self.is_instance(parent) => {
+                let (root, mut steps) = self.place(parent)?;
+                steps.push(PlaceStep::Field(field));
+                Some((root, steps))
+            }
+            _ => None,
+        }
+    }
+
+    /// Write `steps` to the stack as the runtime's `Step`s, and return their
+    /// address and number.
+    fn lower_steps(&mut self, steps: &[PlaceStep]) -> [VirtualRegister; 2] {
+        let words: Vec<_> = steps
+            .iter()
+            .map(|step| match step {
+                PlaceStep::Element(index) => (self.lower_expression(index), kind::INT),
+                PlaceStep::Field(name) => (self.literal_address(name), kind::LITERAL),
+            })
+            .collect();
+        self.store_operands(&words)
+    }
+
+    /// Write words and their kinds to the stack; returns address and number.
+    fn store_operands(&mut self, words: &[(VirtualRegister, u64)]) -> [VirtualRegister; 2] {
+        let size = (words.len() as i32 * 16).max(8);
+        let base = -(self.alloc_stack_slot(size) + size);
+        let fp = self.frame_pointer_reg();
+        for (i, (word, word_kind)) in words.iter().enumerate() {
+            let word_kind = self.emit_imm_vreg(*word_kind as i64);
+            for (offset, value) in [(0, *word), (8, word_kind)] {
+                self.emit(MachineInstruction::Store {
+                    dst: MachineOperand::Memory {
+                        base: MachineRegister::Physical(fp),
+                        offset: base + i as i32 * 16 + offset,
+                        index: None,
+                    },
+                    src: MachineOperand::Register(MachineRegister::Virtual(value)),
+                    size: 8,
+                });
+            }
+        }
+        let address = self.frame_address(base);
+        let count = self.emit_imm_vreg(words.len() as i64);
+        [address, count]
+    }
+
+    /// An array literal without spreads.
+    pub(super) fn try_lower_array_literal(
+        &mut self,
+        elements: &[HirExpr],
+    ) -> Option<VirtualRegister> {
+        if !self.counts_owners() || elements.iter().any(|e| matches!(e, HirExpr::Spread(_))) {
+            return None;
+        }
+        let mut guards = Vec::new();
+        let words = self.lower_operands(elements, &mut guards);
+        let operands = self.store_operands(&words);
+        let array = self.call_for_word("aot_make_array_of", &operands);
+        self.end_guards(guards);
+        Some(array)
+    }
+
+    /// `container[index] = value`, written where the element is.
+    pub(super) fn try_lower_index_store(
+        &mut self,
+        container: &HirExpr,
+        index: &HirExpr,
+        value: &HirExpr,
+    ) -> bool {
+        if !self.counts_owners() || !self.is_int_word(index) {
+            return false;
+        }
+        let Some((root, steps)) = self.place(container) else {
+            return false;
+        };
+        let element = self.array_elem_type(container);
+        // The runtime checks what a field without a type holds.
+        let is_untyped_field = matches!(container, HirExpr::MemberAccess(..))
+            && matches!(self.infer_expr_type(container), None | Some(HirType::Any));
+        if element.is_none() && !is_untyped_field {
+            return false;
+        }
+        let root = self.lower_expression(root);
+        let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
+        let index = self.lower_expression(index);
+        let (word, word_kind) = self.lower_operand(value, element.as_ref());
+        let word_kind = self.emit_imm_vreg(word_kind as i64);
+        match path {
+            Some([path, len]) => self.emit_call_with_args(
+                "aot_place_store",
+                &[root, path, len, index, word, word_kind],
+            ),
+            None => self.emit_call_with_args("aot_index_store", &[root, index, word, word_kind]),
+        }
+        self.emit_index_error_check();
+        true
+    }
+
+    /// `container.push(value)` whose result is not used.
+    pub(super) fn try_lower_push(&mut self, expr: &HirExpr) -> bool {
+        let HirExpr::MethodCall(container, method, args) = expr else {
+            return false;
+        };
+        let ([value], "push" | "append") = (args.as_slice(), method.as_str()) else {
+            return false;
+        };
+        if !self.counts_owners() {
+            return false;
+        }
+        let Some((root, steps)) = self.place(container) else {
+            return false;
+        };
+        let element = self.array_elem_type(container);
+        if element.is_none() && !self.is_untyped_container(container, method) {
+            return false;
+        }
+        let root = self.lower_expression(root);
+        let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
+        let (word, word_kind) = self.lower_operand(value, element.as_ref());
+        let word_kind = self.emit_imm_vreg(word_kind as i64);
+        match path {
+            Some([path, len]) => {
+                self.emit_call_with_args("aot_place_push", &[root, path, len, word, word_kind])
+            }
+            None => self.emit_call_with_args("aot_array_push", &[root, word, word_kind]),
+        }
+        self.emit_index_error_check();
+        true
+    }
+
+    /// Statements that change a variable in place: `x = x.push(v)` and
+    /// `s = s + t`.
+    pub(super) fn try_lower_update_in_place(&mut self, name: &str, value: &HirExpr) -> bool {
+        if !self.counts_owners() || self.coro_frame_slot.is_some() {
+            return false;
+        }
+        let is_target = |expr: &HirExpr| matches!(expr, HirExpr::LoadVar(n) if n == name);
+        if let HirExpr::MethodCall(container, ..) = value
+            && is_target(container)
+        {
+            return self.try_lower_push(value);
+        }
+        let HirExpr::BinaryOp(lhs, BinOp::Add, rhs) = value else {
+            return false;
+        };
+        let Some((slot, Some(HirType::String))) = self.local_vars.get(name).cloned() else {
+            return false;
+        };
+        if !is_target(lhs) || self.boxed_vars.contains(name) || self.param_names.contains(name) {
+            return false;
+        }
+        let (word, word_kind) = self.lower_operand(rhs, None);
+        let word_kind = self.emit_imm_vreg(word_kind as i64);
+        // Loaded after the operand, which may assign to the variable.
+        let target = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(target)),
+            src: MachineOperand::StackSlot(slot),
+        });
+        let text = self.call_for_word("aot_string_append", &[target, word, word_kind]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(slot),
+            src: MachineOperand::Register(MachineRegister::Virtual(text)),
+        });
+        true
+    }
+
+    /// `target[index]` for an integer index. `None` leaves it to the general
+    /// path.
+    pub(super) fn try_lower_index_load(
+        &mut self,
+        target: &HirExpr,
+        index: &HirExpr,
+    ) -> Option<VirtualRegister> {
+        if !self.counts_owners() || !self.is_int_word(index) {
+            return None;
+        }
+        let element = self.index_elem_type(target, index);
+        let load_form = match element {
+            Some(HirType::Float | HirType::F64) => form::F64_BITS,
+            Some(HirType::F32) => form::F32_BITS,
+            Some(HirType::Bool | HirType::Char | HirType::String) => form::WORD,
+            Some(ref ty) if is_word_int_type(ty) => form::WORD,
+            _ => form::HANDLE,
+        };
+        let place = matches!(target, HirExpr::Index(..) | HirExpr::MemberAccess(..))
+            .then(|| self.place(target))
+            .flatten();
+        let mut temporary = None;
+        let word = if let Some((root, mut steps)) = place
+            && is_pure(index)
+        {
+            steps.push(PlaceStep::Element(index));
+            let root = self.lower_expression(root);
+            let [path, len] = self.lower_steps(&steps);
+            let load_form = self.emit_imm_vreg(load_form as i64);
+            self.call_for_word("aot_place_load", &[root, path, len, load_form])
+        } else {
+            let container = self.lower_expression(target);
+            if self.is_temporary(target, container) {
+                temporary = Some(container);
+            }
+            let index = self.lower_expression(index);
+            let load_form = self.emit_imm_vreg(load_form as i64);
+            self.call_for_word("aot_index_load", &[container, index, load_form])
+        };
+        if let Some(container) = temporary {
+            self.emit_call_with_args("aot_release_handle", &[container]);
+        }
+        self.emit_index_error_check_of(word);
+        Some(self.maybe_bitcast_index_float_result(target, index, word))
+    }
+}
+
+fn narrow_kind(ty: &HirType) -> Option<u64> {
+    Some(match ty {
+        HirType::U8 => kind::U8,
+        HirType::U16 => kind::U16,
+        HirType::U32 => kind::U32,
+        HirType::I8 => kind::I8,
+        HirType::I16 => kind::I16,
+        HirType::I32 => kind::I32,
+        _ => return None,
+    })
+}
+
+/// How the word of an expression of this type is read. The kinds match what
+/// the boxing functions make of the same types.
+fn word_kind(ty: &HirType) -> Option<u64> {
+    Some(match ty {
+        // `aot_make_i64` makes an `Int`.
+        HirType::Int | HirType::I64 => kind::INT,
+        HirType::U64 => kind::U64,
+        HirType::Bool => kind::BOOL,
+        HirType::Char => kind::CHAR,
+        _ => return narrow_kind(ty),
+    })
+}
+
+/// Whether evaluating `expr` twice, or later than written, cannot be observed.
+fn is_pure(expr: &HirExpr) -> bool {
+    match expr {
+        HirExpr::Literal(_) | HirExpr::LoadVar(_) | HirExpr::This => true,
+        HirExpr::BinaryOp(a, _, b) | HirExpr::Index(a, b) => is_pure(a) && is_pure(b),
+        HirExpr::UnaryOp(_, a) | HirExpr::MemberAccess(a, _) => is_pure(a),
+        _ => false,
+    }
+}
+
+/// Whether evaluating `expr` can raise an exception.
+fn may_throw(expr: &HirExpr) -> bool {
+    !matches!(
+        expr,
+        HirExpr::Literal(_) | HirExpr::LoadVar(_) | HirExpr::This
+    )
+}
