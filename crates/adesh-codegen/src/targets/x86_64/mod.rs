@@ -592,42 +592,6 @@ pub fn compute_frame_layout(func: &MachineFunction, conv: &dyn CallingConvention
     }
 }
 
-/// Whether `inst` leaves EFLAGS meaningful for a later condition test, either
-/// by writing them or by consuming them without clearing them.
-///
-/// Used to keep the `xor r, r` zero idiom away from a pending condition test.
-fn instruction_writes_flags(inst: &MachineInstruction) -> bool {
-    matches!(
-        inst,
-        MachineInstruction::Add { .. }
-            | MachineInstruction::AddWithCarry { .. }
-            | MachineInstruction::Sub { .. }
-            | MachineInstruction::SubWithBorrow { .. }
-            | MachineInstruction::Mul { .. }
-            | MachineInstruction::Div { .. }
-            | MachineInstruction::UDiv { .. }
-            | MachineInstruction::Mod { .. }
-            | MachineInstruction::UMod { .. }
-            | MachineInstruction::Neg { .. }
-            | MachineInstruction::And { .. }
-            | MachineInstruction::Or { .. }
-            | MachineInstruction::Xor { .. }
-            | MachineInstruction::Shl { .. }
-            | MachineInstruction::Shr { .. }
-            | MachineInstruction::Sar { .. }
-            | MachineInstruction::Compare { .. }
-            | MachineInstruction::CompareWithBorrow { .. }
-            | MachineInstruction::Test { .. }
-            | MachineInstruction::SetCc { .. }
-            | MachineInstruction::FCmp { .. }
-            | MachineInstruction::FCvtIntToFloat { .. }
-            | MachineInstruction::FCvtFloatToInt { .. }
-            | MachineInstruction::ParallelMove { .. }
-            // `pgo_inc` encodes `inc qword [rip+..]`, which writes EFLAGS.
-            | MachineInstruction::Custom { .. }
-    )
-}
-
 // ------------------------------------------------------------------ Binary ops
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -761,12 +725,9 @@ struct FunctionEncoding {
     /// Win64 PE padded locals allocation below RBP/XMM area.
     win64_locals_padded: i32,
     saw_return: bool,
-    /// True when the most recently emitted instruction wrote EFLAGS. Used to
-    /// keep the `xor r, r` zero idiom away from a pending condition test.
-    flags_dirty: bool,
-    /// Set when the current instruction emitted the `xor r, r` zero idiom,
-    /// which itself writes flags.
-    zero_idiom_used: bool,
+    /// True when the instruction being encoded, or a later one, reads flags
+    /// that were set earlier. The `xor r, r` zero idiom would destroy them.
+    flags_live: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1142,8 +1103,7 @@ impl FunctionEncoding {
             win64_xmm_area,
             win64_locals_padded,
             saw_return: false,
-            flags_dirty: false,
-            zero_idiom_used: false,
+            flags_live: false,
         }
     }
 
@@ -1336,11 +1296,10 @@ impl FunctionEncoding {
     /// a later `SetCc`/`BranchCc`); otherwise the flag-preserving 5-byte
     /// `mov r32, 0` is used.
     fn zero_gpr(&mut self, reg: u8) {
-        if self.flags_dirty {
+        if self.flags_live {
             self.enc.mov_r32_imm32(reg, 0);
         } else {
             self.enc.xor_r64_r64(reg, reg);
-            self.zero_idiom_used = true;
         }
     }
 
@@ -3704,10 +3663,6 @@ impl FunctionEncoding {
                 }
             }
         }
-        // Track whether the flags are still meaningful for a later condition
-        // test, so the `xor r, r` zero idiom can avoid clobbering them.
-        self.flags_dirty = instruction_writes_flags(inst) || self.zero_idiom_used;
-        self.zero_idiom_used = false;
         Ok(())
     }
 
@@ -3929,7 +3884,8 @@ impl X86_64Backend {
         ctx.emit_prologue();
 
         let mut raw_eh_spans: Vec<(u32, u32, String, u8)> = Vec::new();
-        for block in &func_expanded.blocks {
+        let flags_live_after = func_expanded.flags_live_after();
+        for (block, flags_live_after) in func_expanded.blocks.iter().zip(&flags_live_after) {
             let block_start = ctx.enc.len() as u32;
             ctx.block_offsets
                 .insert(block.label.clone(), block_start as usize);
@@ -3948,7 +3904,8 @@ impl X86_64Backend {
                     ctx.enc.sub_r64_imm32(4, frame_alloc);
                 }
             }
-            for inst in &block.instructions {
+            for (inst, &live_after) in block.instructions.iter().zip(flags_live_after) {
+                ctx.flags_live = live_after || inst.reads_flags();
                 ctx.encode_instruction(inst, &func_expanded.name, abi)?;
             }
             let block_end = ctx.enc.len() as u32;
@@ -4875,6 +4832,44 @@ mod tests {
 
         ctx.encode_move(&reg(2), &MachineOperand::Immediate(0));
         assert_eq!(ctx.enc.buffer, vec![0x48, 0x31, 0xD2]); // xor rdx, rdx
+    }
+
+    /// Flags stay live across every instruction up to the branch, not only
+    /// across the one right after the compare.
+    #[test]
+    fn zero_idiom_does_not_clobber_flags_across_a_move() {
+        let mut func = MachineFunction::new("zero_flags");
+        func.entry_block_mut().instructions = vec![
+            MachineInstruction::Compare {
+                lhs: reg(0),
+                rhs: reg(1),
+            },
+            MachineInstruction::Move {
+                dst: reg(2),
+                src: reg(1),
+            },
+            MachineInstruction::Move {
+                dst: reg(6),
+                src: MachineOperand::Immediate(0),
+            },
+            MachineInstruction::BranchCc {
+                cc: ConditionCode::Equal,
+                target: "done".into(),
+            },
+            MachineInstruction::Nop,
+        ];
+        func.create_block("done");
+        func.blocks[1].push(MachineInstruction::Return);
+        let target =
+            TargetDescriptor::from_triple("x86_64-unknown-linux-gnu").expect("valid triple");
+        let code = X86_64Backend::new(target)
+            .encode_function(&func)
+            .expect("encodes")
+            .0;
+        assert!(
+            !code.windows(3).any(|w| w == [0x48, 0x31, 0xF6]),
+            "xor rsi, rsi between cmp and jcc: {code:02X?}"
+        );
     }
 
     /// Item 15: `add r, imm8` uses the short 0x83 form.
