@@ -368,7 +368,8 @@ pub struct FunctionLoweringContext<'a> {
     /// `i128` / `u128` values lowered without truncation.
     pub i128_pairs: HashMap<VirtualRegister, VirtualRegister>,
     /// Non-escaping local arrays stack-allocated as contiguous raw `i64` buffers.
-    pub unboxed_raw_arrays: HashSet<String>,
+    /// Maps each to its element count, which bounds every access.
+    pub unboxed_raw_arrays: HashMap<String, usize>,
     /// Compile-time ids of active `adesh_rt_scope_enter` frames (innermost last).
     /// Kept in lockstep with `var_scopes` after the function root scope is entered.
     pub tracked_scope_stack: Vec<i64>,
@@ -2326,6 +2327,8 @@ pub struct ModuleScope {
     pub struct_fields: HashMap<String, HashMap<String, HirType>>,
     /// Phase 20: names of `async fn` definitions in this module.
     pub async_functions: HashSet<String>,
+    /// Functions proven never to throw; see `throw_analysis`.
+    pub non_throwing_functions: HashSet<String>,
 }
 
 pub fn default_variant_tags() -> HashMap<String, (i64, bool)> {
@@ -2779,7 +2782,7 @@ impl<'a> FunctionLoweringContext<'a> {
             thread_handles: HashSet::new(),
             atomic_locals: HashSet::new(),
             i128_pairs: HashMap::new(),
-            unboxed_raw_arrays: HashSet::new(),
+            unboxed_raw_arrays: HashMap::new(),
             tracked_scope_stack: Vec::new(),
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
@@ -2866,7 +2869,7 @@ impl<'a> FunctionLoweringContext<'a> {
             thread_handles: HashSet::new(),
             atomic_locals: HashSet::new(),
             i128_pairs: HashMap::new(),
-            unboxed_raw_arrays: HashSet::new(),
+            unboxed_raw_arrays: HashMap::new(),
             tracked_scope_stack: Vec::new(),
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
@@ -5549,7 +5552,6 @@ impl<'a> FunctionLoweringContext<'a> {
         let slot = self.alloc_stack_slot(bytes);
         let ptr = self.func.alloc_vreg();
         let fp = self.frame_pointer_reg();
-        self.func.frame_address_taken = true;
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(ptr)),
             src: MachineOperand::Register(MachineRegister::Physical(fp)),
@@ -6953,6 +6955,268 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Raise the exception value in `handle` and end the current block.
+    ///
+    /// `rethrow` marks an exception raised while another is being handled.
+    fn emit_throw(&mut self, handle: VirtualRegister, rethrow: bool) {
+        // Coroutine poll is an `extern "C"` entry. A native unwind out of
+        // that frame aborts, so async throws stay on the cooperative path
+        // and the awaiter observes `POLL_PANICKED`.
+        if self.uses_native_unwind() && self.coro_frame_slot.is_none() {
+            let sym = if rethrow {
+                "adesh_rt_unwind_rethrow"
+            } else {
+                "adesh_rt_unwind_throw"
+            };
+            self.emit_call_with_args(sym, &[handle]);
+            self.emit(MachineInstruction::Return);
+        } else {
+            self.emit_call_with_args("aot_throw_exception", &[handle]);
+            self.emit_leave_with_pending_exception();
+        }
+    }
+
+    /// Cooperative unwinding: leave the current statement with the pending
+    /// exception still set, for the enclosing `catch` or for the caller.
+    fn emit_leave_with_pending_exception(&mut self) {
+        // Emit pending defers without draining the compile-time stack: sibling
+        // CFG arms (e.g. `if flag { throw }` fallthrough) still need those
+        // entries for normal-return epilogues. Exactly-once comes from skipping
+        // Block/If defer epilogues when `block_is_terminated()` after this.
+        // Likewise `try_stack` is popped so the defers cannot re-enter here.
+        if let Some(try_ctx) = self.try_stack.pop() {
+            self.emit_defers_since(try_ctx.defer_mark);
+            self.abandon_tracked_scopes_down_to(try_ctx.tracked_mark);
+            self.emit(MachineInstruction::Branch {
+                target: try_ctx.catch_coop_label.clone(),
+            });
+            self.try_stack.push(try_ctx);
+        } else {
+            self.emit_defers_since(0);
+            if self.coro_frame_slot.is_some() {
+                self.emit_coro_panic_exit();
+            } else {
+                self.emit_exit_scopes_down_to_non_destructive(0, None);
+                if self.func.name == "main" {
+                    self.emit_uncaught_exception_exit();
+                }
+                self.emit(MachineInstruction::Return);
+            }
+        }
+    }
+
+    /// Whether evaluating `expr` itself (not its operands) runs code that can
+    /// leave an exception pending.
+    fn call_may_throw(&self, expr: &HirExpr) -> bool {
+        match expr {
+            HirExpr::Call(callee, ..) => match &**callee {
+                HirExpr::LoadVar(name) => {
+                    let is_value = self.local_vars.contains_key(name)
+                        || self.captured_vars.contains_key(name)
+                        || self.param_names.contains(name);
+                    is_value
+                        || (self.fn_signatures.contains_key(name)
+                            && !self.scope.non_throwing_functions.contains(name))
+                }
+                _ => true,
+            },
+            HirExpr::MethodCall(..) | HirExpr::NewInstance(..) => true,
+            _ => false,
+        }
+    }
+
+    /// After a call that may have thrown: on targets without native unwinding
+    /// the callee returns normally with the exception pending, so stop here
+    /// instead of running on with a meaningless result.
+    fn emit_callee_exception_check(&mut self) {
+        if self.uses_native_unwind()
+            || self.emitting_defers > 0
+            || self.block_is_terminated()
+            || !self
+                .target
+                .arch_descriptor()
+                .runtime_capabilities
+                .exceptions
+        {
+            return;
+        }
+        let ok_lbl = self.fresh_label("call_ok");
+        let threw_lbl = self.fresh_label("call_threw");
+        self.emit_call_with_args("aot_has_exception", &[]);
+        let ret_reg = self.return_reg();
+        self.emit(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+            rhs: MachineOperand::Immediate(0),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::NotEqual,
+            target: threw_lbl.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: ok_lbl.clone(),
+        });
+        self.current_block_id = self.func.create_block(&threw_lbl);
+        self.emit_leave_with_pending_exception();
+        self.current_block_id = self.func.create_block(&ok_lbl);
+    }
+
+    /// Raise the error an index helper reported.
+    ///
+    /// Call directly after the helper, while its result is still in the return
+    /// register; the result is there again afterwards.
+    fn emit_index_error_check(&mut self) {
+        if !self
+            .target
+            .arch_descriptor()
+            .runtime_capabilities
+            .exceptions
+        {
+            // The helper call itself was already rejected as unsupported.
+            return;
+        }
+        let ret_reg = self.return_reg();
+        let suspect_lbl = self.fresh_label("index_suspect");
+        let raise_lbl = self.fresh_label("index_raise");
+        let ok_lbl = self.fresh_label("index_ok");
+        let result = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(result)),
+            src: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+        });
+        self.emit(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Virtual(result)),
+            rhs: MachineOperand::Immediate(adesh_runtime::INDEX_ERROR_WORD as i64),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::Equal,
+            target: suspect_lbl.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: ok_lbl.clone(),
+        });
+
+        // An element can hold the same word: only a pending exception decides.
+        self.current_block_id = self.func.create_block(&suspect_lbl);
+        self.emit_call_with_args("aot_has_exception", &[]);
+        self.emit(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+            rhs: MachineOperand::Immediate(0),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::NotEqual,
+            target: raise_lbl.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: ok_lbl.clone(),
+        });
+
+        self.current_block_id = self.func.create_block(&raise_lbl);
+        self.emit_call_with_args("aot_get_exception", &[]);
+        let error = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(error)),
+            src: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+        });
+        self.emit_throw(error, false);
+
+        self.current_block_id = self.func.create_block(&ok_lbl);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+            src: MachineOperand::Register(MachineRegister::Virtual(result)),
+        });
+    }
+
+    /// Bounds check for an array that lives in this stack frame. Returns the
+    /// index to use, with negative reads resolved from the end. Other raw
+    /// pointers have no known length and are returned unchanged.
+    fn emit_stack_array_check(
+        &mut self,
+        target: &HirExpr,
+        index: VirtualRegister,
+        is_write: bool,
+    ) -> VirtualRegister {
+        let HirExpr::LoadVar(name) = target else {
+            return index;
+        };
+        let Some(&len) = self.unboxed_raw_arrays.get(name) else {
+            return index;
+        };
+        let reg = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+        let position = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: reg(position),
+            src: reg(index),
+        });
+        if !is_write {
+            // position < 0 ? position + len : position
+            let sign = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: reg(sign),
+                src: reg(index),
+            });
+            self.emit(MachineInstruction::Sar {
+                dst: reg(sign),
+                src: MachineOperand::Immediate(self.scalar_slot_size() as i64 * 8 - 1),
+            });
+            self.emit(MachineInstruction::And {
+                dst: reg(sign),
+                src: MachineOperand::Immediate(len as i64),
+            });
+            self.emit(MachineInstruction::Add {
+                dst: reg(position),
+                src: reg(sign),
+            });
+        }
+        let bad_lbl = self.fresh_label("bounds_fail");
+        let ok_lbl = self.fresh_label("bounds_ok");
+        self.emit(MachineInstruction::Compare {
+            lhs: reg(position),
+            rhs: MachineOperand::Immediate(len as i64),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::AboveOrEqual,
+            target: bad_lbl.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: ok_lbl.clone(),
+        });
+        self.current_block_id = self.func.create_block(&bad_lbl);
+        let message = |text: &str| HirExpr::Literal(HirLiteral::String(text.to_string()));
+        if self
+            .target
+            .arch_descriptor()
+            .runtime_capabilities
+            .exceptions
+        {
+            if is_write {
+                let negative_lbl = self.fresh_label("bounds_negative");
+                let high_lbl = self.fresh_label("bounds_high");
+                self.emit(MachineInstruction::Compare {
+                    lhs: reg(position),
+                    rhs: MachineOperand::Immediate(0),
+                });
+                self.emit(MachineInstruction::BranchCc {
+                    cc: ConditionCode::LessThan,
+                    target: negative_lbl.clone(),
+                });
+                self.emit(MachineInstruction::Branch {
+                    target: high_lbl.clone(),
+                });
+                self.current_block_id = self.func.create_block(&negative_lbl);
+                let error = self.lower_to_handle(&message(adesh_runtime::ERR_NEGATIVE_INDEX_WRITE));
+                self.emit_throw(error, false);
+                self.current_block_id = self.func.create_block(&high_lbl);
+            }
+            let error = self.lower_to_handle(&message(adesh_runtime::ERR_INDEX_OUT_OF_BOUNDS));
+            self.emit_throw(error, false);
+        } else {
+            self.emit_abort_with_msg(adesh_runtime::ERR_INDEX_OUT_OF_BOUNDS);
+            self.emit(MachineInstruction::Return);
+        }
+        self.current_block_id = self.func.create_block(&ok_lbl);
+        position
+    }
+
     /// When inside a `try` block, emit a runtime exception check (`aot_has_exception`)
     /// that unwinds defers/tracked scopes and jumps straight to the active catch block
     /// so statements following a throwing call are not executed.
@@ -7616,6 +7880,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let parent_reg = self.lower_expression(parent_expr);
         let index_handle = self.lower_to_handle(index_expr);
         self.emit_call_with_args("aot_set_index", &[parent_reg, index_handle, child]);
+        self.emit_index_error_check();
         self.write_back_nested_index(parent_expr, parent_reg);
     }
 
@@ -8273,7 +8538,7 @@ impl<'a> FunctionLoweringContext<'a> {
     /// handle-based array operations.
     fn is_raw_pointer_expr(&self, expr: &HirExpr) -> bool {
         if let HirExpr::LoadVar(name) = expr
-            && self.unboxed_raw_arrays.contains(name)
+            && self.unboxed_raw_arrays.contains_key(name)
         {
             return true;
         }
@@ -8854,6 +9119,15 @@ impl<'a> FunctionLoweringContext<'a> {
 
     pub fn emit(&mut self, mut inst: MachineInstruction) {
         self.remap_instruction(&mut inst);
+        if let MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(_)),
+            src: MachineOperand::Register(MachineRegister::Physical(src)),
+        } = &inst
+            && *src == self.frame_pointer_reg()
+        {
+            // A register now addresses this frame; see the inliner.
+            self.func.frame_address_taken = true;
+        }
         if let Some(block) = self
             .func
             .blocks
@@ -9640,7 +9914,6 @@ impl<'a> FunctionLoweringContext<'a> {
                         let buf_slot = self.alloc_stack_slot(byte_size);
                         let base_reg = self.func.alloc_vreg();
                         let fp_reg = self.frame_pointer_reg();
-                        self.func.frame_address_taken = true;
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(base_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
@@ -9662,7 +9935,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                 size: 8,
                             });
                         }
-                        self.unboxed_raw_arrays.insert(name.clone());
+                        self.unboxed_raw_arrays.insert(name.clone(), elems.len());
                         base_reg
                     } else {
                         self.lower_expression(lowered_init)
@@ -9782,6 +10055,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                             "aot_array_to_dynamic",
                                             &[vreg, type_reg],
                                         );
+                                        self.emit_index_error_check();
                                         let conv = self.func.alloc_vreg();
                                         self.emit(MachineInstruction::Move {
                                             dst: MachineOperand::Register(
@@ -9957,6 +10231,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             });
                             let elem_reg = self.func.alloc_vreg();
                             self.emit_call_with_args("aot_get_index", &[tup_handle, idx_handle]);
+                            self.emit_index_error_check();
                             self.emit(MachineInstruction::Move {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                                 src: MachineOperand::Register(MachineRegister::Physical(
@@ -10194,6 +10469,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         // memory is stored to directly, in i64 slots.
                         let idx_reg = self.lower_expression(index_expr);
                         let val_reg = self.lower_expression(value);
+                        let idx_reg = self.emit_stack_array_check(obj_expr, idx_reg, true);
                         let addr_reg = self.emit_raw_index_address(obj_reg, idx_reg);
                         let word_bytes = self.scalar_slot_size() as u8;
                         self.emit(MachineInstruction::Store {
@@ -10226,6 +10502,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             "aot_set_index_i64",
                             &[obj_reg, idx_reg, val_handle],
                         );
+                        self.emit_index_error_check();
                     } else {
                         let index_handle = self.lower_to_handle(index_expr);
                         let val_handle = self.lower_to_handle(value);
@@ -10233,6 +10510,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             "aot_set_index",
                             &[obj_reg, index_handle, val_handle],
                         );
+                        self.emit_index_error_check();
                     }
                     if !is_raw && borrowed_inner.is_none() {
                         self.write_back_nested_index(obj_expr, obj_reg);
@@ -10465,40 +10743,7 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirStmt::Throw(expr) => {
                 let handle = self.lower_to_handle(expr);
-                // Coroutine poll is an `extern "C"` entry. A native unwind out of
-                // that frame aborts, so async throws stay on the cooperative path
-                // and the awaiter observes `POLL_PANICKED`.
-                if self.uses_native_unwind() && self.coro_frame_slot.is_none() {
-                    let sym = if self.in_catch_depth > 0 {
-                        "adesh_rt_unwind_rethrow"
-                    } else {
-                        "adesh_rt_unwind_throw"
-                    };
-                    self.emit_call_with_args(sym, &[handle]);
-                    self.emit(MachineInstruction::Return);
-                } else {
-                    self.emit_call_with_args("aot_throw_exception", &[handle]);
-                    if let Some(try_ctx) = self.try_stack.last().cloned() {
-                        // Emit try-scoped defers without draining the compile-time
-                        // stack: sibling CFG arms (e.g. `if flag { throw }` fallthrough)
-                        // still need those entries for normal-return epilogues.
-                        // Exactly-once comes from skipping Block/If defer epilogues
-                        // when `block_is_terminated()` after this Branch.
-                        self.emit_defers_since(try_ctx.defer_mark);
-                        self.abandon_tracked_scopes_down_to(try_ctx.tracked_mark);
-                        self.emit(MachineInstruction::Branch {
-                            target: try_ctx.catch_coop_label,
-                        });
-                    } else {
-                        self.emit_defers_since(0);
-                        if self.coro_frame_slot.is_some() {
-                            self.emit_coro_panic_exit();
-                        } else {
-                            self.emit_exit_scopes_down_to_non_destructive(0, None);
-                            self.emit(MachineInstruction::Return);
-                        }
-                    }
-                }
+                self.emit_throw(handle, self.in_catch_depth > 0);
             }
             HirStmt::Defer(stmt) => {
                 let id = self.next_defer_id;
@@ -10791,6 +11036,7 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 let elem_reg = self.func.alloc_vreg();
                 self.emit_call_with_args("aot_get_index", &[cur_iter_reg, cur_idx_reg]);
+                self.emit_index_error_check();
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
@@ -11132,6 +11378,9 @@ impl<'a> FunctionLoweringContext<'a> {
             None
         };
         let out_reg = self.lower_expression_inner(expr);
+        if self.call_may_throw(expr) {
+            self.emit_callee_exception_check();
+        }
         if self.has_legalized_32bit() && matches!(wide_ty, Some(HirType::I32 | HirType::U32)) {
             self.func.set_vreg_width(out_reg, 4);
         }
@@ -12110,6 +12359,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         src: MachineOperand::Immediate(idx),
                     });
                     self.emit_call_with_args("aot_get_index", &[target_handle, idx_reg]);
+                    self.emit_index_error_check();
                     let boxed = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
@@ -12143,8 +12393,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
-                if is_float_type(self.infer_expr_type(expr).as_ref()) {
-                    self.emit_call_with_args("aot_unbox_f64_bits", &[out_reg]);
+                let field_ty = self.infer_expr_type(expr);
+                if is_float_type(field_ty.as_ref()) {
+                    let unbox_sym = if is_f32_type(field_ty.as_ref()) {
+                        "aot_unbox_f32_bits"
+                    } else {
+                        "aot_unbox_f64_bits"
+                    };
+                    self.emit_call_with_args(unbox_sym, &[out_reg]);
                     let bits_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(bits_reg)),
@@ -12187,6 +12443,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     // Raw memory from `alloc()`: direct scalar-slot load (see the
                     // matching store path above).
                     let idx_reg = self.lower_expression(index_expr);
+                    let idx_reg = self.emit_stack_array_check(target, idx_reg, false);
                     let addr_reg = self.emit_raw_index_address(target_reg, idx_reg);
                     let out_reg = self.func.alloc_vreg();
                     let word_bytes = self.scalar_slot_size() as u8;
@@ -12249,6 +12506,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     if keep_handle {
                         let index_handle = self.wrap_vreg_to_handle(index_expr, idx_reg);
                         self.emit_call_with_args("aot_get_index", &[target_reg, index_handle]);
+                        self.emit_index_error_check();
                         let out_reg = self.func.alloc_vreg();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -12258,10 +12516,15 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                         out_reg
                     } else {
-                        self.emit_call_with_args(
-                            "aot_get_index_i64_unboxed",
-                            &[target_reg, idx_reg],
-                        );
+                        // Name the element width: floats are stored in the
+                        // narrowest exact width, not the static one.
+                        let read_sym = match elem_ty {
+                            Some(HirType::Float | HirType::F64) => "aot_get_index_f64_bits",
+                            Some(HirType::F32) => "aot_get_index_f32_bits",
+                            _ => "aot_get_index_i64_unboxed",
+                        };
+                        self.emit_call_with_args(read_sym, &[target_reg, idx_reg]);
+                        self.emit_index_error_check();
                         let out_reg = self.func.alloc_vreg();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -12275,6 +12538,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let index_handle = self.lower_to_handle(index_expr);
 
                     self.emit_call_with_args("aot_get_index", &[target_reg, index_handle]);
+                    self.emit_index_error_check();
 
                     let out_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
@@ -12286,12 +12550,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     // `aot_unbox` intentionally leaves Float handles boxed, so
                     // bitcasting its return value into an FP register would
                     // reinterpret the handle tag as IEEE bits.
-                    let unbox_sym =
-                        if is_float_type(self.index_elem_type(target, index_expr).as_ref()) {
-                            "aot_unbox_f64_bits"
-                        } else {
-                            "aot_unbox"
-                        };
+                    let unbox_sym = match self.index_elem_type(target, index_expr) {
+                        Some(HirType::Float | HirType::F64) => "aot_unbox_f64_bits",
+                        Some(HirType::F32) => "aot_unbox_f32_bits",
+                        _ => "aot_unbox",
+                    };
                     self.emit_call_with_args(unbox_sym, &[out_reg]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -13420,6 +13683,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let obj_reg = self.lower_expression(container);
                     let index_handle = self.lower_to_handle(index_expr);
                     self.emit_call_with_args("aot_get_index", &[obj_reg, index_handle]);
+                    self.emit_index_error_check();
                     let val_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
@@ -13451,6 +13715,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                     }
                     self.emit_call_with_args("aot_set_index", &[obj_reg, index_handle, new_reg]);
+                    self.emit_index_error_check();
                     if *is_prefix { new_reg } else { val_reg }
                 } else {
                     self.emit_abort_with_msg("panic: ++/-- target must be a variable or index");
@@ -14670,6 +14935,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                     "aot_get_index",
                                     &[target_handle, index_handle],
                                 );
+                                self.emit_index_error_check();
                                 let elem_reg = self.func.alloc_vreg();
                                 self.emit(MachineInstruction::Move {
                                     dst: MachineOperand::Register(MachineRegister::Virtual(
@@ -15912,6 +16178,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                     src: MachineOperand::Immediate(i as i64),
                                 });
                                 self.emit_call_with_args("aot_get_index", &[flat, idx_reg]);
+                                self.emit_index_error_check();
                                 let out_reg = self.func.alloc_vreg();
                                 self.emit(MachineInstruction::Move {
                                     dst: MachineOperand::Register(MachineRegister::Virtual(
@@ -17706,6 +17973,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         });
                         let elem_reg = self.func.alloc_vreg();
                         self.emit_call_with_args("aot_get_index", &[tup_handle, idx_handle]);
+                        self.emit_index_error_check();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(
@@ -20795,6 +21063,7 @@ fn lower_hir_module_internal(
         oop_named_members,
         struct_fields,
         async_functions,
+        non_throwing_functions: super::throw_analysis::non_throwing_functions(hir),
     });
 
     // Top-level statements run as prologue of `fn main`. Skip a bare

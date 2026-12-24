@@ -722,7 +722,45 @@ pub extern "C" fn aot_value_eq(left_handle: u64, right_handle: u64) -> i64 {
     }
     let left = crate::aot_get_value(left_handle).unwrap_or_else(|| unpack_aot_arg(left_handle));
     let right = crate::aot_get_value(right_handle).unwrap_or_else(|| unpack_aot_arg(right_handle));
-    if left == right { 1 } else { 0 }
+    i64::from(values_equal(&left, &right))
+}
+
+/// Language `==`: numbers compare by value across storage widths, and
+/// containers element by element.
+fn values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
+    use RuntimeValue as V;
+    match (a, b) {
+        (V::Array(x), V::Array(y)) | (V::Tuple(x), V::Tuple(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| values_equal(a, b))
+        }
+        (V::Object(x), V::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| values_equal(v, w)))
+        }
+        _ => match (whole_number(a), whole_number(b)) {
+            // Not through f64, which merges neighbours above 2^53.
+            (Some(x), Some(y)) => x == y,
+            _ => match (number(a), number(b)) {
+                (Some(x), Some(y)) => x == y,
+                _ => a == b,
+            },
+        },
+    }
+}
+
+fn whole_number(v: &RuntimeValue) -> Option<i128> {
+    match v {
+        RuntimeValue::Bool(b) => Some(i128::from(*b)),
+        RuntimeValue::U64(n) => Some(i128::from(*n)),
+        RuntimeValue::I128(n) => Some(*n),
+        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => None,
+        _ => v.as_i64().map(i128::from),
+    }
+}
+
+fn number(v: &RuntimeValue) -> Option<f64> {
+    v.as_f64().or_else(|| whole_number(v).map(|n| n as f64))
 }
 
 const MAX_MATERIALIZED_COLLECTION_LEN: usize = 16_777_216;

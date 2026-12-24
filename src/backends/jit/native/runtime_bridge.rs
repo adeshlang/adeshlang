@@ -4763,52 +4763,24 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
         RuntimeValue::Int(idx)
     };
 
-    // O(1) in-place mutation fast path for non-negative array indices (zero Vec clone).
-    if adesh_runtime::is_handle_tagged(arr_handle)
-        && let RuntimeValue::Int(i) = &index_val
-        && *i >= 0
-    {
-        let val = unpack_jit_arg(val_handle);
-        let updated = with_value_mut(arr_handle, |arr_val| {
-            if let RuntimeValue::Array(items) = arr_val {
-                let ui = *i as usize;
-                if ui < items.len() {
-                    items[ui] = val.clone();
-                    return true;
-                }
-            }
-            false
-        })
-        .unwrap_or(false);
-        if updated {
-            return arr_handle;
-        }
-    }
-
-    // In-place object/dict key update (stable handle, matches AOT/interpreter).
-    if adesh_runtime::is_handle_tagged(arr_handle) {
-        if let RuntimeValue::String(key) = &index_val {
-            let val = unpack_jit_arg(val_handle);
-            let updated = with_value_mut(arr_handle, |slot| {
-                if let RuntimeValue::Object(obj) = slot {
-                    obj.insert(key.clone(), val.clone());
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-            if updated {
-                return arr_handle;
-            }
-        }
-    }
-
-    let arr = unpack_jit_arg(arr_handle);
+    use crate::backends::common::builtins::arrays::{set_array_error, try_set_index};
     let val = unpack_jit_arg(val_handle);
-    let res = crate::backends::common::builtins::arrays::runtime_set_index(&[arr, index_val, val]);
-    update_value(arr_handle, res.clone());
-    store_value(res)
+    // In place when the container is a live handle, so its identity is stable.
+    let in_place = adesh_runtime::is_handle_tagged(arr_handle)
+        .then(|| with_value_mut(arr_handle, |c| try_set_index(c, &index_val, val.clone())))
+        .flatten();
+    let (result, handle) = match in_place {
+        Some(result) => (result, arr_handle),
+        None => {
+            let mut container = unpack_jit_arg(arr_handle);
+            let result = try_set_index(&mut container, &index_val, val);
+            (result, store_value(container))
+        }
+    };
+    if let Err(message) = result {
+        set_array_error(message);
+    }
+    handle
 }
 
 #[unsafe(no_mangle)]

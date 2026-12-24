@@ -115,7 +115,12 @@ pub(super) fn lower_stmt(
 
                 // Apply type conversion if a type annotation is present
                 let converted_val = if let Some(hir_type) = ty {
-                    apply_type_conversion(func, ctx, val, hir_type)?
+                    let converted = apply_type_conversion(func, ctx, val, hir_type)?;
+                    if matches!(hir_type, HirType::Array(..)) {
+                        // An element may not fit the declared type.
+                        insert_exception_check(lir, func, ctx)?;
+                    }
+                    converted
                 } else {
                     val
                 };

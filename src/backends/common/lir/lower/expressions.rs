@@ -1806,6 +1806,7 @@ pub(super) fn lower_expr(
                     ),
                 );
                 ctx.value_types.insert(result, LirType::Ptr);
+                insert_exception_check(lir, func, ctx)?;
             }
             Ok(result)
         }

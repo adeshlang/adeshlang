@@ -2011,7 +2011,14 @@ pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
     match aot_get_value(handle) {
-        Some(RuntimeValue::Null) => 0,
+        // Callers use this for untyped values. The bits of a float, or a zero
+        // for null, would be indistinguishable from an integer.
+        Some(
+            RuntimeValue::Null
+            | RuntimeValue::Float(_)
+            | RuntimeValue::F64(_)
+            | RuntimeValue::F32(_),
+        ) => handle,
         Some(v) => runtime_value_to_raw_or_handle(v),
         None => {
             if is_handle_tagged(handle) {
@@ -2989,23 +2996,8 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         if let Some(len) = try_cstr_abi_len(handle) {
             return len as i64;
         }
-        // Raw typed-array pointer (`[len: i64, cap: i64, elems...]`), only when
-        // 8-byte aligned and verified readable by the OS probe.
-        if handle.is_multiple_of(8)
-            && readable_cstr_prefix_len(handle as *const u8)
-                .is_some_and(|avail| avail >= core::mem::size_of::<i64>())
-        {
-            unsafe {
-                let p_len = *(handle as *const i64);
-                if (0..1_000_000).contains(&p_len) {
-                    return p_len;
-                }
-                let p_len32 = *(handle as *const i32);
-                if (0..1_000_000).contains(&p_len32) {
-                    return p_len32 as i64;
-                }
-            }
-        }
+        // Anything else has no length. The layout of an unknown pointer is never
+        // guessed: typed arrays always arrive as handles.
         0
     })
 }
@@ -3074,112 +3066,115 @@ pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64)
 }
 
 /// Error-path helper: invalid index/handle already failed type conversion.
-/// Sets the pending exception and returns the ABI failure handle `0`.
+/// Sets the pending exception and returns [`INDEX_ERROR_WORD`].
 /// Valid programs that already supply a numeric index never take this path.
 #[inline]
 fn fail_invalid_index(message: &str) -> u64 {
     with_current_exception(|exc| {
         *exc = Some(RuntimeValue::String(message.to_string()));
     });
-    0
+    INDEX_ERROR_WORD
 }
 
-fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
-    let idx_val = unpack_aot_arg(index_handle);
-    // Object keys may be non-numeric; array/tuple/string/raw paths require usize.
-    let index_opt = idx_val.as_usize();
+/// Word returned by the index helpers when they fail. The pending exception is
+/// the error itself; this word only tells compiled code to look for it.
+///
+/// An element may legitimately hold the same word, so a caller that sees it
+/// must confirm with `aot_has_exception`. The value fits a sign-extended
+/// 32-bit immediate, which keeps the check on the hot path to one compare.
+pub const INDEX_ERROR_WORD: u64 = -0x5AD0_1DE1_i64 as u64;
 
-    if container_handle < HANDLE_TAG && container_handle > 0x10000 {
-        let Some(index) = index_opt else {
-            return fail_invalid_index("aot_get_index: non-numeric index");
-        };
-        unsafe {
-            let p_len = *(container_handle as *const i64);
-            let (len, data_offset) = if (0..1_000_000).contains(&p_len) {
-                (p_len as usize, 24u64)
-            } else {
-                let p_len32 = *(container_handle as *const i32);
-                if (0..1_000_000).contains(&p_len32) {
-                    (p_len32 as usize, 16u64)
-                } else {
-                    (0, 24u64)
-                }
-            };
-            if index < len {
-                let elem_ptr = (container_handle + data_offset + (index as u64 * 8)) as *const u64;
-                return *elem_ptr;
-            } else {
-                return aot_store_value(RuntimeValue::Null);
-            }
-        }
+/// Error texts shared with the interpreter.
+pub const ERR_INDEX_OUT_OF_BOUNDS: &str = "index out of bounds";
+pub const ERR_INDEX_NOT_INTEGER: &str = "index must be integer";
+pub const ERR_NEGATIVE_INDEX_WRITE: &str = "negative index not supported";
+pub const ERR_ELEMENT_NOT_NUMERIC: &str = "array element is not a number";
+pub const ERR_NOT_INDEXABLE: &str = "indexing supports array[number], string[number], tuple[number], object[string], instance[string]";
+pub const ERR_NOT_INDEX_ASSIGNABLE: &str = "unsupported index set";
+
+/// Read position for `index` in a sequence of `len` elements. Negative indexes
+/// count from the end.
+fn read_position(index: &RuntimeValue, len: usize) -> Result<usize, &'static str> {
+    let index = integer_index(index)?;
+    let from_start = if index < 0 {
+        index + len as i128
+    } else {
+        index
+    };
+    if (0..len as i128).contains(&from_start) {
+        Ok(from_start as usize)
+    } else {
+        Err(ERR_INDEX_OUT_OF_BOUNDS)
     }
+}
 
-    let container = unpack_aot_arg(container_handle);
+/// Write position for `index`. Writes neither count from the end nor append.
+fn write_position(index: &RuntimeValue, len: usize) -> Result<usize, &'static str> {
+    let index = integer_index(index)?;
+    if index < 0 {
+        Err(ERR_NEGATIVE_INDEX_WRITE)
+    } else if index < len as i128 {
+        Ok(index as usize)
+    } else {
+        Err(ERR_INDEX_OUT_OF_BOUNDS)
+    }
+}
 
+/// The exact integer value of an index. `i128` holds every index type, so no
+/// value wraps into range. Integral floats are how untyped numbers arrive.
+fn integer_index(index: &RuntimeValue) -> Result<i128, &'static str> {
+    match index {
+        RuntimeValue::U64(u) => Ok(i128::from(*u)),
+        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
+            let f = index.as_f64().unwrap_or(f64::NAN);
+            if f.fract() == 0.0 {
+                // Saturates for huge values, which stay out of bounds.
+                Ok(f as i128)
+            } else {
+                Err(ERR_INDEX_NOT_INTEGER)
+            }
+        }
+        RuntimeValue::Bool(_) => Err(ERR_INDEX_NOT_INTEGER),
+        RuntimeValue::I128(n) => Ok(*n),
+        RuntimeValue::U128(n) => Ok(i128::try_from(*n).unwrap_or(i128::MAX)),
+        _ => index.as_i64().map(i128::from).ok_or(ERR_INDEX_NOT_INTEGER),
+    }
+}
+
+/// Read one element. A missing object key reads as null; everything else that
+/// has no element is an error.
+fn read_index(
+    container: &RuntimeValue,
+    index: &RuntimeValue,
+) -> Result<RuntimeValue, &'static str> {
     match container {
-        RuntimeValue::Int(p) | RuntimeValue::I64(p) if p > 0x10000 && (p as u64) < HANDLE_TAG => {
-            let Some(index) = index_opt else {
-                return fail_invalid_index("aot_get_index: non-numeric index");
-            };
-            unsafe {
-                let p_len = *(p as *const i64);
-                let (len, data_offset) = if (0..1_000_000).contains(&p_len) {
-                    (p_len as usize, 24u64)
-                } else {
-                    let p_len32 = *(p as *const i32);
-                    if (0..1_000_000).contains(&p_len32) {
-                        (p_len32 as usize, 16u64)
-                    } else {
-                        (0, 24u64)
-                    }
-                };
-                if index < len {
-                    let elem_ptr = (p as u64 + data_offset + (index as u64 * 8)) as *const u64;
-                    *elem_ptr
-                } else {
-                    aot_store_value(RuntimeValue::Null)
-                }
-            }
-        }
-        RuntimeValue::Array(arr) => {
-            let Some(index) = index_opt else {
-                return fail_invalid_index("aot_get_index: non-numeric index");
-            };
-            if index < arr.len() {
-                runtime_value_to_raw_or_handle(arr[index].clone())
-            } else {
-                aot_store_value(RuntimeValue::Null)
-            }
-        }
-        RuntimeValue::Tuple(tup) => {
-            let Some(index) = index_opt else {
-                return fail_invalid_index("aot_get_index: non-numeric index");
-            };
-            if index < tup.len() {
-                runtime_value_to_raw_or_handle(tup[index].clone())
-            } else {
-                aot_store_value(RuntimeValue::Null)
-            }
+        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+            Ok(items[read_position(index, items.len())?].clone())
         }
         RuntimeValue::String(s) => {
-            let Some(index) = index_opt else {
-                return fail_invalid_index("aot_get_index: non-numeric index");
-            };
-            if let Some(ch) = s.chars().nth(index) {
-                runtime_value_to_raw_or_handle(RuntimeValue::Char(ch))
-            } else {
-                aot_store_value(RuntimeValue::Null)
-            }
+            let position = read_position(index, s.chars().count())?;
+            // A one-character string: compiled code types `s[i]` as a string.
+            s.chars()
+                .nth(position)
+                .map(|c| RuntimeValue::String(c.to_string()))
+                .ok_or(ERR_INDEX_OUT_OF_BOUNDS)
         }
-        RuntimeValue::Object(obj) => {
-            let key = idx_val.as_string();
-            if let Some(val) = obj.get(&key) {
-                runtime_value_to_raw_or_handle(val.clone())
-            } else {
-                aot_store_value(RuntimeValue::Null)
-            }
-        }
-        _ => aot_store_value(RuntimeValue::Null),
+        RuntimeValue::Object(fields) => Ok(fields
+            .get(&index.as_string())
+            .cloned()
+            .unwrap_or(RuntimeValue::Null)),
+        _ => Err(ERR_NOT_INDEXABLE),
+    }
+}
+
+/// The result is always a handle. An element whose static type is unknown must
+/// keep its runtime type; as a bare word, a float could pass for an integer
+/// and an integer for a handle.
+fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
+    let index = unpack_aot_arg(index_handle);
+    match read_index(&unpack_aot_arg(container_handle), &index) {
+        Ok(element) => aot_store_value(element),
+        Err(message) => fail_invalid_index(message),
     }
 }
 
@@ -3208,39 +3203,15 @@ fn unify_float_array_elements(items: &mut [RuntimeValue]) {
     }
 }
 
-/// Like `aot_get_index`, but always returns a runtime handle that keeps the
-/// element's type (floats are not flattened into raw bit patterns).
+/// Same as [`aot_get_index`]; kept for generated code that names it.
 ///
 /// # Safety
 /// The arguments are opaque handle ids. Only generated code calls this.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_get_index_handle(container_handle: u64, index_handle: u64) -> u64 {
-    ffi_guard(0, || {
-        if let Some(container) = aot_get_value(container_handle) {
-            let idx_val = unpack_aot_arg(index_handle);
-            let elem = match &container {
-                RuntimeValue::Array(arr) => {
-                    Some(idx_val.as_usize().and_then(|i| arr.get(i).cloned()))
-                }
-                RuntimeValue::Tuple(tup) => {
-                    Some(idx_val.as_usize().and_then(|i| tup.get(i).cloned()))
-                }
-                RuntimeValue::String(s) => Some(
-                    idx_val
-                        .as_usize()
-                        .and_then(|i| s.chars().nth(i))
-                        .map(RuntimeValue::Char),
-                ),
-                RuntimeValue::Object(obj) => Some(obj.get(&idx_val.as_string()).cloned()),
-                _ => None,
-            };
-            if let Some(elem) = elem {
-                return aot_store_value(elem.unwrap_or(RuntimeValue::Null));
-            }
-        }
-        aot_get_index_impl(container_handle, index_handle)
-    })
+    ffi_guard(0, || aot_get_index_impl(container_handle, index_handle))
 }
+
 /// # Safety
 /// The arguments are opaque handle ids; non-container targets are a no-op.
 /// Only generated code calls this entry point.
@@ -3256,40 +3227,31 @@ pub unsafe extern "C" fn aot_set_index(
 }
 
 fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64) -> u64 {
+    set_index_value(
+        container_handle,
+        &unpack_aot_arg(index_handle),
+        unpack_aot_arg(val_handle),
+    )
+}
+
+fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValue) -> u64 {
     let update_existing = aot_get_value(container_handle).is_some();
     let mut container = unpack_aot_arg(container_handle);
-    let idx_val = unpack_aot_arg(index_handle);
-    let index_opt = idx_val.as_usize();
-    let val = unpack_aot_arg(val_handle);
-
-    match container {
-        RuntimeValue::Array(ref mut arr) => {
-            let Some(index) = index_opt else {
-                return fail_invalid_index("aot_set_index: non-numeric index");
-            };
-            if index < arr.len() {
-                arr[index] = val;
-            } else if index == arr.len() {
-                arr.push(val);
-            }
-            if update_existing {
-                aot_update_value(container_handle, container);
-                container_handle
-            } else {
-                aot_store_value(container)
-            }
+    match &mut container {
+        RuntimeValue::Array(items) => match write_position(index, items.len()) {
+            Ok(position) => items[position] = val,
+            Err(message) => return fail_invalid_index(message),
+        },
+        RuntimeValue::Object(fields) => {
+            fields.insert(index.as_string(), val);
         }
-        RuntimeValue::Object(ref mut obj) => {
-            let key = idx_val.as_string();
-            obj.insert(key, val);
-            if update_existing {
-                aot_update_value(container_handle, container);
-                container_handle
-            } else {
-                aot_store_value(container)
-            }
-        }
-        _ => container_handle,
+        _ => return fail_invalid_index(ERR_NOT_INDEX_ASSIGNABLE),
+    }
+    if update_existing {
+        aot_update_value(container_handle, container);
+        container_handle
+    } else {
+        aot_store_value(container)
     }
 }
 
@@ -3302,33 +3264,183 @@ fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
     ffi_guard(0, || {
-        if idx >= 0
-            && let Some(container) = aot_get_value(container_handle)
-        {
-            let elem = match &container {
-                RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
-                    items.get(idx as usize).cloned()
-                }
-                _ => None,
-            };
-            if let Some(e) = elem {
-                return runtime_value_to_raw_or_handle(e);
-            }
-        }
-        let idx_h = aot_store_value(RuntimeValue::Int(idx));
-        let got = aot_get_index_impl(container_handle, idx_h);
-        aot_remove_value(idx_h);
-        // `aot_get_index_impl` already returns raw words for Array/Tuple
-        // scalars (including float bits). For handle-tagged results, unbox.
-        if is_handle_tagged(got) {
-            match aot_get_value(got) {
-                Some(v) => runtime_value_to_raw_or_handle(v),
-                None => 0,
-            }
-        } else {
-            got
+        // Bounds and sign are decided in one place; see `read_index`.
+        match read_index(&unpack_aot_arg(container_handle), &RuntimeValue::Int(idx)) {
+            Ok(element) => runtime_value_to_raw_or_handle(element),
+            Err(message) => fail_invalid_index(message),
         }
     })
+}
+
+/// Element read for a container of statically known `f64` elements. Returns
+/// `f64` bits whatever width the element is stored in: `[1.5, 2.5]` keeps its
+/// elements as `f32` because they are exact at that width.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_get_index_f64_bits(container_handle: u64, idx: i64) -> u64 {
+    get_index_float(container_handle, idx, f64::to_bits)
+}
+
+/// As [`aot_get_index_f64_bits`], for statically known `f32` elements.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_get_index_f32_bits(container_handle: u64, idx: i64) -> u64 {
+    get_index_float(container_handle, idx, |v| u64::from((v as f32).to_bits()))
+}
+
+fn get_index_float(container_handle: u64, idx: i64, bits: fn(f64) -> u64) -> u64 {
+    let container = unpack_aot_arg(container_handle);
+    match read_index(&container, &RuntimeValue::Int(idx)) {
+        Ok(element) => match element.as_f64() {
+            Some(value) => bits(value),
+            None => fail_invalid_index(ERR_ELEMENT_NOT_NUMERIC),
+        },
+        Err(message) => fail_invalid_index(message),
+    }
+}
+
+/// Unbox a number whose static type is `f64`.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_unbox_f64_bits(handle: u64) -> u64 {
+    unpack_aot_arg(handle).as_f64().unwrap_or(0.0).to_bits()
+}
+
+/// Unbox a number whose static type is `f32`.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_unbox_f32_bits(handle: u64) -> u64 {
+    let value = unpack_aot_arg(handle).as_f64().unwrap_or(0.0);
+    u64::from((value as f32).to_bits())
+}
+
+/// Give an array literal the element type of its declaration (`let a: [u8]`).
+///
+/// An element that does not fit raises an exception, as in the interpreter,
+/// and yields [`INDEX_ERROR_WORD`].
+///
+/// # Safety
+/// `type_name` must be null, a runtime handle or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_array_to_dynamic(array: u64, type_name: u64) -> u64 {
+    let RuntimeValue::Array(mut items) = unpack_aot_arg(array) else {
+        return array;
+    };
+    let element_type = unpack_aot_arg(type_name).as_string();
+    for item in &mut items {
+        match coerce_element(item, &element_type) {
+            Some(value) => *item = value,
+            None => {
+                return fail_invalid_index(&format!("value is out of range for {element_type}"));
+            }
+        }
+    }
+    aot_store_value(RuntimeValue::Array(items))
+}
+
+/// `value` as element type `ty`, or `None` when it cannot be represented.
+fn coerce_element(value: &RuntimeValue, ty: &str) -> Option<RuntimeValue> {
+    let int = || match value {
+        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => None,
+        _ => integer_index(value).ok(),
+    };
+    Some(match ty {
+        "u8" => RuntimeValue::U8(int()?.try_into().ok()?),
+        "u16" => RuntimeValue::U16(int()?.try_into().ok()?),
+        "u32" => RuntimeValue::U32(int()?.try_into().ok()?),
+        "u64" => RuntimeValue::U64(int()?.try_into().ok()?),
+        "i8" => RuntimeValue::I8(int()?.try_into().ok()?),
+        "i16" => RuntimeValue::I16(int()?.try_into().ok()?),
+        "i32" => RuntimeValue::I32(int()?.try_into().ok()?),
+        "i64" => RuntimeValue::I64(int()?.try_into().ok()?),
+        "f32" => RuntimeValue::F32(value.as_f64()? as f32),
+        "f64" => RuntimeValue::F64(value.as_f64()?),
+        // The type checker has already accepted every other element.
+        _ => value.clone(),
+    })
+}
+
+/// Integers beyond 64 bits. AOT executables hold them in 128 bits and stop with
+/// a message when a value needs more, instead of continuing with a wrong one.
+fn wide_int_limit() -> ! {
+    eprintln!("panic: integer exceeds the 128-bit range of compiled programs");
+    std::process::exit(101);
+}
+
+fn wide_int(handle: u64) -> i128 {
+    match unpack_aot_arg(handle) {
+        RuntimeValue::Bool(b) => i128::from(b),
+        // Truncates like the JIT's conversion.
+        value => match value.as_f64() {
+            Some(f)
+                if matches!(
+                    value,
+                    RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_)
+                ) =>
+            {
+                f as i128
+            }
+            _ => integer_index(&value).unwrap_or(0),
+        },
+    }
+}
+
+fn wide_int_result(value: Option<i128>) -> u64 {
+    aot_store_value(RuntimeValue::I128(
+        value.unwrap_or_else(|| wide_int_limit()),
+    ))
+}
+
+/// # Safety
+/// `digits` must be null or point to a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_bigint_from_str(digits: *const c_char) -> u64 {
+    if digits.is_null() {
+        return wide_int_result(Some(0));
+    }
+    // SAFETY: the caller passes a NUL-terminated literal.
+    let text = unsafe { std::ffi::CStr::from_ptr(digits) };
+    wide_int_result(text.to_str().ok().and_then(|s| s.trim().parse().ok()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_add(lhs: u64, rhs: u64) -> u64 {
+    wide_int_result(wide_int(lhs).checked_add(wide_int(rhs)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_sub(lhs: u64, rhs: u64) -> u64 {
+    wide_int_result(wide_int(lhs).checked_sub(wide_int(rhs)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_mul(lhs: u64, rhs: u64) -> u64 {
+    wide_int_result(wide_int(lhs).checked_mul(wide_int(rhs)))
+}
+
+fn wide_int_divisor(handle: u64, operation: &str) -> i128 {
+    let divisor = wide_int(handle);
+    if divisor == 0 {
+        eprintln!("Runtime error: BigInt {operation} by zero");
+        std::process::exit(1);
+    }
+    divisor
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_div(lhs: u64, rhs: u64) -> u64 {
+    wide_int_result(wide_int(lhs).checked_div(wide_int_divisor(rhs, "division")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_mod(lhs: u64, rhs: u64) -> u64 {
+    wide_int_result(wide_int(lhs).checked_rem(wide_int_divisor(rhs, "modulo")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_neg(value: u64) -> u64 {
+    wide_int_result(wide_int(value).checked_neg())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_bigint_cmp(lhs: u64, rhs: u64) -> i64 {
+    wide_int(lhs).cmp(&wide_int(rhs)) as i64
 }
 
 /// Fast-path raw `i64` index write for Adesh Native / AOT lowering.
@@ -3343,10 +3455,11 @@ pub unsafe extern "C" fn aot_set_index_i64(
     val_handle: u64,
 ) -> u64 {
     ffi_guard(0, || {
-        let idx_h = aot_store_value(RuntimeValue::Int(idx));
-        let out = aot_set_index_impl(container_handle, idx_h, val_handle);
-        aot_remove_value(idx_h);
-        out
+        set_index_value(
+            container_handle,
+            &RuntimeValue::Int(idx),
+            unpack_aot_arg(val_handle),
+        )
     })
 }
 
@@ -4878,52 +4991,6 @@ fn aot_call_method_impl(
         return aot_store_value(result);
     }
 
-    let ptr_candidate = if target_handle < HANDLE_TAG && target_handle > 0x10000 {
-        Some(target_handle)
-    } else {
-        match target_val {
-            RuntimeValue::Int(p) | RuntimeValue::I64(p)
-                if p > 0x10000 && (p as u64) < HANDLE_TAG =>
-            {
-                Some(p as u64)
-            }
-            _ => None,
-        }
-    };
-    if let Some(p) = ptr_candidate {
-        if method_name == "len" || method_name == "length" {
-            unsafe {
-                let p_len = *(p as *const i64);
-                if (0..1_000_000).contains(&p_len) {
-                    return aot_store_value(RuntimeValue::Int(p_len));
-                }
-                let p_len32 = *(p as *const i32);
-                if (0..1_000_000).contains(&p_len32) {
-                    return aot_store_value(RuntimeValue::Int(p_len32 as i64));
-                }
-            }
-        } else if method_name == "get" {
-            let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
-            unsafe {
-                let p_len = *(p as *const i64);
-                let (len, data_offset) = if (0..1_000_000).contains(&p_len) {
-                    (p_len as usize, 24u64)
-                } else {
-                    let p_len32 = *(p as *const i32);
-                    if (0..1_000_000).contains(&p_len32) {
-                        (p_len32 as usize, 16u64)
-                    } else {
-                        (0, 24u64)
-                    }
-                };
-                if idx < len {
-                    let elem_ptr = (p + data_offset + (idx as u64 * 8)) as *const u64;
-                    return *elem_ptr;
-                }
-            }
-        }
-    }
-
     match target_val {
         RuntimeValue::VecDeque(mut deque) => match method_name.as_str() {
             "pushBack" => {
@@ -6095,11 +6162,126 @@ mod audit_tests {
             ]));
             let bad_idx = aot_store_value(RuntimeValue::Null);
             let got = unsafe { aot_get_index(arr, bad_idx) };
-            assert_eq!(got, 0, "invalid index must return 0 handle, not element 0");
+            // 0 used to signal failure, but it is also the word for an element
+            // that holds integer 0, so compiled code could not tell them apart.
+            assert_eq!(
+                got, INDEX_ERROR_WORD,
+                "invalid index must not read an element"
+            );
             assert_eq!(aot_has_exception(), 1);
             let _ = aot_get_exception(); // clears pending
             aot_free_handle(arr);
             aot_free_handle(bad_idx);
+        });
+    }
+
+    /// Runs `access` and returns the error text it left pending.
+    fn index_error(access: impl FnOnce() -> u64) -> String {
+        aot_clear_exception();
+        assert_eq!(access(), INDEX_ERROR_WORD);
+        assert_eq!(aot_has_exception(), 1);
+        match with_current_exception(|exc| exc.take()) {
+            Some(RuntimeValue::String(message)) => message,
+            other => panic!("unexpected exception {other:?}"),
+        }
+    }
+
+    #[test]
+    fn index_access_outside_an_array_is_an_error_for_every_element_type() {
+        locked(|| {
+            let arrays = [
+                vec![RuntimeValue::Int(1), RuntimeValue::Int(2)],
+                vec![RuntimeValue::F64(1.5), RuntimeValue::F64(2.5)],
+                vec![
+                    RuntimeValue::String("a".into()),
+                    RuntimeValue::String("b".into()),
+                ],
+                vec![
+                    RuntimeValue::Array(vec![RuntimeValue::Int(1)]),
+                    RuntimeValue::Array(vec![RuntimeValue::Int(2)]),
+                ],
+            ];
+            for items in arrays {
+                let arr = aot_store_value(RuntimeValue::Array(items.clone()));
+                let before = aot_live_handles();
+                for index in [2, 3, i64::MAX, -3, i64::MIN] {
+                    let read = index_error(|| unsafe { aot_get_index_i64_unboxed(arr, index) });
+                    assert_eq!(read, ERR_INDEX_OUT_OF_BOUNDS, "read {index}");
+                }
+                for index in [2, 3, i64::MAX] {
+                    let write = index_error(|| unsafe { aot_set_index_i64(arr, index, 7) });
+                    assert_eq!(write, ERR_INDEX_OUT_OF_BOUNDS, "write {index}");
+                }
+                for index in [-1, i64::MIN] {
+                    let write = index_error(|| unsafe { aot_set_index_i64(arr, index, 7) });
+                    assert_eq!(write, ERR_NEGATIVE_INDEX_WRITE, "write {index}");
+                }
+                assert_eq!(aot_live_handles(), before, "failed accesses leak handles");
+                assert_eq!(aot_get_value(arr), Some(RuntimeValue::Array(items)));
+                aot_free_handle(arr);
+            }
+        });
+    }
+
+    #[test]
+    fn index_reads_count_from_the_end() {
+        locked(|| {
+            let arr = aot_store_value(RuntimeValue::Array(vec![
+                RuntimeValue::Int(10),
+                RuntimeValue::Int(20),
+            ]));
+            assert_eq!(unsafe { aot_get_index_i64_unboxed(arr, -1) }, 20);
+            assert_eq!(unsafe { aot_get_index_i64_unboxed(arr, -2) }, 10);
+            aot_free_handle(arr);
+        });
+    }
+
+    #[test]
+    fn indexing_a_scalar_is_an_error() {
+        locked(|| {
+            let n = aot_store_value(RuntimeValue::Int(5));
+            assert_eq!(
+                index_error(|| unsafe { aot_get_index_i64_unboxed(n, 0) }),
+                ERR_NOT_INDEXABLE
+            );
+            assert_eq!(
+                index_error(|| unsafe { aot_set_index_i64(n, 0, 1) }),
+                ERR_NOT_INDEX_ASSIGNABLE
+            );
+            aot_free_handle(n);
+        });
+    }
+
+    #[test]
+    fn arrays_beyond_a_million_elements_are_indexed_exactly() {
+        locked(|| {
+            let last = 1_000_000i64;
+            let arr = aot_store_value(RuntimeValue::Array(
+                (0..=last).map(RuntimeValue::Int).collect(),
+            ));
+            assert_eq!(aot_len(arr), last + 1);
+            assert_eq!(unsafe { aot_get_index_i64_unboxed(arr, last) }, last as u64);
+            index_error(|| unsafe { aot_get_index_i64_unboxed(arr, last + 1) });
+            aot_free_handle(arr);
+        });
+    }
+
+    /// A string literal is a bare pointer. Its bytes used to be read as an array
+    /// header, so `"ab"` had length 25185 and no elements.
+    #[test]
+    fn string_literal_pointers_are_not_read_as_array_headers() {
+        locked(|| {
+            // Aligned, and zero-padded like a pooled literal.
+            let words: [u64; 4] = [u64::from_le_bytes(*b"ab\0\0\0\0\0\0"), 0, 0, 0];
+            let literal = words.as_ptr() as u64;
+            assert_eq!(aot_len(literal), 2);
+            let element = unsafe { aot_get_index_i64_unboxed(literal, 1) };
+            assert_eq!(get_string_val(element).as_deref(), Some("b"));
+            index_error(|| unsafe { aot_get_index_i64_unboxed(literal, 2) });
+            let method = c"len";
+            let len =
+                unsafe { aot_call_method(literal, method.as_ptr() as u64, std::ptr::null(), 0) };
+            assert_eq!(unsafe { aot_unbox(len) }, 2);
         });
     }
 

@@ -1096,6 +1096,21 @@ impl NativeJitCompiler {
                         } else {
                             Self::call_wrap_f64(builder, module, ret_val)?
                         }
+                    } else if expected_ty.is_float()
+                        && matches!(value_types.get(value_id), Some(AotValueType::Handle))
+                    {
+                        // A boxed number: read it, do not convert the handle.
+                        let value = Self::call_runtime_fn_1_ret_f64(
+                            builder,
+                            module,
+                            "jit_unwrap_f64",
+                            ret_val,
+                        )?;
+                        if expected_ty == types::F32 {
+                            builder.ins().fdemote(types::F32, value)
+                        } else {
+                            value
+                        }
                     } else if actual_ty == expected_ty {
                         ret_val
                     } else if expected_ty == types::I64 {

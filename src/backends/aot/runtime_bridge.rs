@@ -1549,6 +1549,12 @@ pub unsafe extern "C" fn aot_array_to_raw(arr_handle: u64, type_handle_or_ptr: u
 pub unsafe extern "C" fn aot_array_to_dynamic(arr_handle: u64, type_handle_or_ptr: u64) -> u64 {
     let arr = unpack_aot_arg(arr_handle);
     let type_str = get_string_val(type_handle_or_ptr).unwrap_or_else(|| "any".to_string());
+    if !crate::backends::common::builtins::objects::elements_fit(&arr, &type_str) {
+        crate::backends::common::builtins::arrays::set_array_error(&format!(
+            "value is out of range for {type_str}"
+        ));
+        return adesh_runtime::INDEX_ERROR_WORD;
+    }
     let res = crate::backends::common::builtins::objects::runtime_array_to_dynamic(&[
         arr,
         RuntimeValue::String(type_str),
@@ -2145,111 +2151,77 @@ pub extern "C" fn aot_register_closure(closure_ptr: u64) -> u64 {
     adesh_runtime::native_abi::aot_register_closure(closure_ptr)
 }
 
+/// Leave `message` as the pending exception and return the word that makes
+/// compiled code look for it.
+fn raise_index_error(message: &str) -> u64 {
+    crate::backends::common::builtins::arrays::set_array_error(message);
+    adesh_runtime::INDEX_ERROR_WORD
+}
+
+/// Pass on the result of a runtime-crate index helper. That crate keeps its own
+/// pending exception, which JIT code never looks at, so move it over.
+fn adopt_runtime_index_error(word: u64) -> u64 {
+    if word == adesh_runtime::INDEX_ERROR_WORD && adesh_runtime::aot_has_exception() != 0 {
+        let error = unpack_aot_arg(adesh_runtime::aot_get_exception());
+        crate::backends::common::builtins::CURRENT_EXCEPTION
+            .with(|exc| *exc.borrow_mut() = Some(error));
+    }
+    word
+}
+
 pub unsafe extern "C" fn aot_set_index(
     container_handle: u64,
     index_handle: u64,
     val_handle: u64,
 ) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
-        return unsafe { adesh_runtime::aot_set_index(container_handle, index_handle, val_handle) };
+        return adopt_runtime_index_error(unsafe {
+            adesh_runtime::aot_set_index(container_handle, index_handle, val_handle)
+        });
     }
-    // Zero-clone in-place fast path for integer-indexed Array / DynArray.
-    let raw_idx = if !adesh_runtime::is_handle_tagged(index_handle) {
-        Some(index_handle as i64)
-    } else {
-        aot_with_value_ref(index_handle, |v| v.as_int()).flatten()
-    };
-    if let Some(idx) = raw_idx {
-        if idx >= 0 {
-            let val = unpack_aot_arg(val_handle);
-            let updated = aot_with_value_mut(container_handle, |c| match c {
-                RuntimeValue::Array(items) => {
-                    let i = idx as usize;
-                    if i < items.len() {
-                        items[i] = val.clone();
-                        true
-                    } else {
-                        false
-                    }
-                }
-                RuntimeValue::DynArray { data, .. } | RuntimeValue::RawArray(_, data) => {
-                    let i = idx as usize;
-                    if i < data.len() {
-                        data[i] = val.clone();
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            })
-            .unwrap_or(false);
-            if updated {
-                return container_handle;
+    set_index_value(
+        container_handle,
+        &unpack_aot_arg(index_handle),
+        unpack_aot_arg(val_handle),
+    )
+}
+
+/// Write one element, in place when the container is a live handle.
+fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValue) -> u64 {
+    use crate::backends::common::builtins::arrays::try_set_index;
+    match aot_with_value_mut(container_handle, |c| try_set_index(c, index, val.clone())) {
+        Some(Ok(())) => container_handle,
+        Some(Err(message)) => raise_index_error(message),
+        None => {
+            let mut container = unpack_aot_arg(container_handle);
+            match try_set_index(&mut container, index, val) {
+                Ok(()) => aot_store_value(container),
+                Err(message) => raise_index_error(message),
             }
         }
     }
-    let container = unpack_aot_arg(container_handle);
-    let index = unpack_aot_arg(index_handle);
-    let val = unpack_aot_arg(val_handle);
-    let res =
-        crate::backends::common::builtins::arrays::runtime_set_index(&[container, index, val]);
-    // Keep the caller's handle identity so `a[i] = v` mutates `a` in place.
-    if matches!(
-        res,
-        RuntimeValue::Array(_)
-            | RuntimeValue::DynArray { .. }
-            | RuntimeValue::RawArray(_, _)
-            | RuntimeValue::Object(_)
-    ) && aot_update_value(container_handle, res.clone())
-    {
-        return container_handle;
-    }
-    aot_store_value(res)
+}
+
+/// Read one element without copying the container.
+fn get_index_value(container_handle: u64, index: &RuntimeValue) -> Result<RuntimeValue, u64> {
+    use crate::backends::common::builtins::arrays::try_get_index;
+    aot_with_value_ref(container_handle, |c| try_get_index(c, index))
+        .unwrap_or_else(|| try_get_index(&unpack_aot_arg(container_handle), index))
+        .map_err(raise_index_error)
 }
 
 pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
-        return unsafe { adesh_runtime::aot_get_index(container_handle, index_handle) };
+        return adopt_runtime_index_error(unsafe {
+            adesh_runtime::aot_get_index(container_handle, index_handle)
+        });
     }
-    // Zero-clone in-place borrow fast path for integer-indexed Array / DynArray / Tuple.
-    let raw_idx = if !adesh_runtime::is_handle_tagged(index_handle) {
-        Some(index_handle as i64)
-    } else {
-        aot_with_value_ref(index_handle, |v| v.as_int()).flatten()
-    };
-    if let Some(idx) = raw_idx {
-        if idx >= 0 {
-            if let Some(Some(elem)) = aot_with_value_ref(container_handle, |c| match c {
-                RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
-                    items.get(idx as usize).cloned()
-                }
-                RuntimeValue::DynArray {
-                    data,
-                    concrete_type,
-                    element_type,
-                    ..
-                } => {
-                    let raw = data.get(idx as usize).cloned()?;
-                    let ty_str = if !concrete_type.is_empty() {
-                        concrete_type.as_str()
-                    } else {
-                        element_type.as_str()
-                    };
-                    Some(
-                        crate::backends::common::builtins::arrays::coerce_to_typed_val(raw, ty_str),
-                    )
-                }
-                _ => None,
-            }) {
-                return aot_store_value(elem);
-            }
-        }
-    }
-    let container = unpack_aot_arg(container_handle);
+    // Objects are indexed by string keys, which may arrive as bare literals.
     let index = unpack_aot_arg(index_handle);
-    let res = crate::backends::common::builtins::arrays::runtime_get_index(&[container, index]);
-    aot_store_value(res)
+    match get_index_value(container_handle, &index) {
+        Ok(element) => aot_store_value(element),
+        Err(word) => word,
+    }
 }
 
 #[inline]
@@ -2275,109 +2247,66 @@ pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
         // Prefer the runtime export (same symbol AOT-linked binaries resolve)
         // so float Index payloads stay IEEE bits, not handle tags.
-        return unsafe { adesh_runtime::aot_get_index_i64_unboxed(container_handle, idx) };
+        return adopt_runtime_index_error(unsafe {
+            adesh_runtime::aot_get_index_i64_unboxed(container_handle, idx)
+        });
     }
-    if idx >= 0 {
-        // Clone the element out first — never call `aot_store_value` while
-        // `AOT_RUNTIME_VALUES` is borrowed (RefCell re-entrancy ICE).
-        enum UnboxOrOwned {
-            Raw(u64),
-            Owned(RuntimeValue),
-        }
-        let extracted = aot_with_value_ref(container_handle, |c| {
-            let elem = match c {
-                RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items.get(idx as usize),
-                RuntimeValue::DynArray { data, .. } => data.get(idx as usize),
-                _ => None,
-            }?;
-            Some(match elem {
-                RuntimeValue::Int(n) | RuntimeValue::I64(n) => UnboxOrOwned::Raw(*n as u64),
-                RuntimeValue::U8(n) => UnboxOrOwned::Raw(*n as u64),
-                RuntimeValue::U16(n) => UnboxOrOwned::Raw(*n as u64),
-                RuntimeValue::U32(n) => UnboxOrOwned::Raw(*n as u64),
-                RuntimeValue::I8(n) => UnboxOrOwned::Raw(*n as u64),
-                RuntimeValue::I16(n) => UnboxOrOwned::Raw(*n as u64),
-                RuntimeValue::I32(n) => UnboxOrOwned::Raw(*n as u64),
-                RuntimeValue::Char(c) => UnboxOrOwned::Raw(*c as u64),
-                // Typed float Index paths (`aot_print_f64` / machine FAdd) expect
-                // IEEE bits in a register, not a heap handle word.
-                RuntimeValue::Float(f) | RuntimeValue::F64(f) => UnboxOrOwned::Raw(f.to_bits()),
-                RuntimeValue::F32(f) => UnboxOrOwned::Raw(f.to_bits() as u64),
-                other => UnboxOrOwned::Owned(other.clone()),
-            })
-        })
-        .flatten();
-        if let Some(got) = extracted {
-            return match got {
-                UnboxOrOwned::Raw(raw) => raw,
-                UnboxOrOwned::Owned(v) => aot_store_value(v),
-            };
-        }
+    // The element is cloned out first: `aot_store_value` must not run while the
+    // value table is borrowed.
+    match get_index_value(container_handle, &RuntimeValue::Int(idx)) {
+        Ok(element) => unbox_or_store(element),
+        Err(word) => word,
     }
-    let container = unpack_aot_arg(container_handle);
-    let res = crate::backends::common::builtins::arrays::runtime_get_index(&[
-        container,
-        RuntimeValue::Int(idx),
-    ]);
-    unbox_or_store(res)
 }
 
-/// Fast-path raw `i64` index write for Adesh Native JIT: avoids boxing `idx` and
-/// mutates `Array` / `DynArray` in place without cloning.
+/// Element read for statically known `f64` elements; see the runtime crate.
+pub extern "C" fn aot_get_index_f64_bits(container_handle: u64, idx: i64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(container_handle) {
+        return adopt_runtime_index_error(adesh_runtime::aot_get_index_f64_bits(
+            container_handle,
+            idx,
+        ));
+    }
+    get_index_float(container_handle, idx, f64::to_bits)
+}
+
+/// Element read for statically known `f32` elements; see the runtime crate.
+pub extern "C" fn aot_get_index_f32_bits(container_handle: u64, idx: i64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(container_handle) {
+        return adopt_runtime_index_error(adesh_runtime::aot_get_index_f32_bits(
+            container_handle,
+            idx,
+        ));
+    }
+    get_index_float(container_handle, idx, |v| u64::from((v as f32).to_bits()))
+}
+
+fn get_index_float(container_handle: u64, idx: i64, bits: fn(f64) -> u64) -> u64 {
+    match get_index_value(container_handle, &RuntimeValue::Int(idx)) {
+        Ok(element) => match element_as_f64(&element) {
+            Some(value) => bits(value),
+            None => raise_index_error(adesh_runtime::ERR_ELEMENT_NOT_NUMERIC),
+        },
+        Err(word) => word,
+    }
+}
+
+/// Fast-path raw `i64` index write for Adesh Native JIT: avoids boxing `idx`.
 pub unsafe extern "C" fn aot_set_index_i64(
     container_handle: u64,
     idx: i64,
     val_handle: u64,
 ) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(container_handle) {
-        return unsafe { adesh_runtime::aot_set_index_i64(container_handle, idx, val_handle) };
+        return adopt_runtime_index_error(unsafe {
+            adesh_runtime::aot_set_index_i64(container_handle, idx, val_handle)
+        });
     }
-    if idx >= 0 {
-        let val = unpack_aot_arg(val_handle);
-        let updated = aot_with_value_mut(container_handle, |c| match c {
-            RuntimeValue::Array(items) => {
-                let i = idx as usize;
-                if i < items.len() {
-                    items[i] = val.clone();
-                    true
-                } else {
-                    false
-                }
-            }
-            RuntimeValue::DynArray { data, .. } | RuntimeValue::RawArray(_, data) => {
-                let i = idx as usize;
-                if i < data.len() {
-                    data[i] = val.clone();
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        })
-        .unwrap_or(false);
-        if updated {
-            return container_handle;
-        }
-    }
-    let container = unpack_aot_arg(container_handle);
-    let val = unpack_aot_arg(val_handle);
-    let res = crate::backends::common::builtins::arrays::runtime_set_index(&[
-        container,
-        RuntimeValue::Int(idx),
-        val,
-    ]);
-    if matches!(
-        res,
-        RuntimeValue::Array(_)
-            | RuntimeValue::DynArray { .. }
-            | RuntimeValue::RawArray(_, _)
-            | RuntimeValue::Object(_)
-    ) && aot_update_value(container_handle, res.clone())
-    {
-        return container_handle;
-    }
-    aot_store_value(res)
+    set_index_value(
+        container_handle,
+        &RuntimeValue::Int(idx),
+        unpack_aot_arg(val_handle),
+    )
 }
 
 pub extern "C" fn aot_len(handle: u64) -> i64 {
@@ -3884,7 +3813,6 @@ fn aot_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
 
 /// Construct an arbitrary-precision `RuntimeValue::BigInt` handle from a
 /// NUL-terminated decimal string pointer.
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_bigint_from_str(ptr: *const c_char) -> u64 {
     let bi = if ptr.is_null() {
         num_bigint::BigInt::from(0i64)
@@ -3898,28 +3826,24 @@ pub extern "C" fn aot_bigint_from_str(ptr: *const c_char) -> u64 {
     aot_store_value(RuntimeValue::BigInt(bi))
 }
 
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_bigint_add(lhs: u64, rhs: u64) -> u64 {
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
     let b = aot_value_to_bigint(unpack_aot_arg(rhs));
     aot_store_value(RuntimeValue::BigInt(a + b))
 }
 
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_bigint_sub(lhs: u64, rhs: u64) -> u64 {
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
     let b = aot_value_to_bigint(unpack_aot_arg(rhs));
     aot_store_value(RuntimeValue::BigInt(a - b))
 }
 
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_bigint_mul(lhs: u64, rhs: u64) -> u64 {
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
     let b = aot_value_to_bigint(unpack_aot_arg(rhs));
     aot_store_value(RuntimeValue::BigInt(a * b))
 }
 
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_bigint_div(lhs: u64, rhs: u64) -> u64 {
     use num_traits::Zero;
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
@@ -3931,7 +3855,6 @@ pub extern "C" fn aot_bigint_div(lhs: u64, rhs: u64) -> u64 {
     aot_store_value(RuntimeValue::BigInt(a / b))
 }
 
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_bigint_mod(lhs: u64, rhs: u64) -> u64 {
     use num_traits::Zero;
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
@@ -3943,13 +3866,11 @@ pub extern "C" fn aot_bigint_mod(lhs: u64, rhs: u64) -> u64 {
     aot_store_value(RuntimeValue::BigInt(a % b))
 }
 
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_bigint_neg(val: u64) -> u64 {
     let a = aot_value_to_bigint(unpack_aot_arg(val));
     aot_store_value(RuntimeValue::BigInt(-a))
 }
 
-#[unsafe(no_mangle)]
 pub extern "C" fn aot_bigint_cmp(lhs: u64, rhs: u64) -> i64 {
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
     let b = aot_value_to_bigint(unpack_aot_arg(rhs));
@@ -4336,28 +4257,30 @@ pub extern "C" fn aot_unbox(handle: u64) -> u64 {
     }
 }
 
-/// Unbox a float runtime handle to raw IEEE 754 bits in a GPR (`f64::to_bits`,
-/// or `f32::to_bits` zero-extended for `F32`). Integer payloads are widened to
-/// `f64` bits; non-numeric handles yield `0.0f64.to_bits()`.
+fn unbox_float(handle: u64) -> f64 {
+    aot_get_value(handle)
+        .and_then(|v| element_as_f64(&v))
+        .unwrap_or(0.0)
+}
+
+/// Unbox a number whose static type is `f64`, whatever width it is stored in.
 pub extern "C" fn aot_unbox_f64_bits(handle: u64) -> u64 {
-    if let Some(val) = aot_get_value(handle) {
-        match val {
-            RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
-            RuntimeValue::F32(f) => (f.to_bits()) as u64,
-            RuntimeValue::Int(n) | RuntimeValue::I64(n) => (n as f64).to_bits(),
-            RuntimeValue::U64(n) => (n as f64).to_bits(),
-            RuntimeValue::U32(n) => (n as f64).to_bits(),
-            RuntimeValue::U16(n) => (n as f64).to_bits(),
-            RuntimeValue::U8(n) => (n as f64).to_bits(),
-            RuntimeValue::I32(n) => (n as f64).to_bits(),
-            RuntimeValue::I16(n) => (n as f64).to_bits(),
-            RuntimeValue::I8(n) => (n as f64).to_bits(),
-            _ => 0.0f64.to_bits(),
-        }
-    } else if adesh_runtime::is_handle_tagged(handle) {
-        0.0f64.to_bits()
-    } else {
-        handle
+    unbox_float(handle).to_bits()
+}
+
+/// Unbox a number whose static type is `f32`.
+pub extern "C" fn aot_unbox_f32_bits(handle: u64) -> u64 {
+    u64::from((unbox_float(handle) as f32).to_bits())
+}
+
+fn element_as_f64(value: &RuntimeValue) -> Option<f64> {
+    match value {
+        RuntimeValue::F32(f) => Some(f64::from(*f)),
+        RuntimeValue::U64(n) => Some(*n as f64),
+        RuntimeValue::Bool(_) => None,
+        _ => value
+            .as_float()
+            .or_else(|| value.as_int().map(|n| n as f64)),
     }
 }
 

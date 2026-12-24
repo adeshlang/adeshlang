@@ -3,6 +3,7 @@
 pub mod coroutine;
 pub mod lower;
 pub mod reg_loop_opt;
+mod throw_analysis;
 pub mod vir_lower;
 
 pub use lower::{
