@@ -1842,21 +1842,22 @@ pub fn fold_constants(expr: &HirExpr) -> Option<HirLiteral> {
             let r = fold_constants(right)?;
 
             match (l, op, r) {
-                // Integer arithmetic
+                // Integer arithmetic. An overflow is left for run time, where it
+                // is an error.
                 (HirLiteral::Int(a), BinOp::Add, HirLiteral::Int(b)) => {
-                    Some(HirLiteral::Int(a + b))
+                    a.checked_add(b).map(HirLiteral::Int)
                 }
                 (HirLiteral::Int(a), BinOp::Sub, HirLiteral::Int(b)) => {
-                    Some(HirLiteral::Int(a - b))
+                    a.checked_sub(b).map(HirLiteral::Int)
                 }
                 (HirLiteral::Int(a), BinOp::Mul, HirLiteral::Int(b)) => {
-                    Some(HirLiteral::Int(a * b))
+                    a.checked_mul(b).map(HirLiteral::Int)
                 }
                 (HirLiteral::Int(a), BinOp::Div, HirLiteral::Int(b)) if b != 0 => {
-                    Some(HirLiteral::Int(a / b))
+                    a.checked_div(b).map(HirLiteral::Int)
                 }
                 (HirLiteral::Int(a), BinOp::Mod, HirLiteral::Int(b)) if b != 0 => {
-                    Some(HirLiteral::Int(a % b))
+                    a.checked_rem(b).map(HirLiteral::Int)
                 }
 
                 // Float arithmetic
@@ -1927,7 +1928,7 @@ pub fn fold_constants(expr: &HirExpr) -> Option<HirLiteral> {
             let lit = fold_constants(inner)?;
 
             match (op, lit) {
-                (UnaryOp::Neg, HirLiteral::Int(n)) => Some(HirLiteral::Int(-n)),
+                (UnaryOp::Neg, HirLiteral::Int(n)) => n.checked_neg().map(HirLiteral::Int),
                 (UnaryOp::Neg, HirLiteral::Float(n)) => Some(HirLiteral::Float(-n)),
                 (UnaryOp::Not, HirLiteral::Bool(b)) => Some(HirLiteral::Bool(!b)),
                 (UnaryOp::BitNot, HirLiteral::Int(n)) => Some(HirLiteral::Int(!n)),

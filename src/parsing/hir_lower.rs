@@ -20,6 +20,72 @@ thread_local! {
     pub(crate) static KNOWN_STRUCTS: RefCell<HashMap<String, Vec<(String, String)>>> = RefCell::new(HashMap::new());
     pub(crate) static KNOWN_TYPE_ALIASES: RefCell<HashMap<String, (Vec<(String, bool, String)>, Vec<(String, Expr)>)>> = RefCell::new(HashMap::new());
     pub(crate) static KNOWN_FN_PARAMS: RefCell<HashMap<String, Vec<(String, Option<Expr>)>>> = RefCell::new(HashMap::new());
+    /// Annotated parameter types, for typing integer literals at call sites.
+    static KNOWN_FN_PARAM_TYPES: RefCell<HashMap<String, Vec<Option<HirType>>>> = RefCell::new(HashMap::new());
+}
+
+/// Give a large integer literal the type of the place it initializes.
+///
+/// The parser keeps literals above 2^53 in arbitrary precision. Where the
+/// destination is `i64` or `u64` the value is an ordinary machine integer, and
+/// leaving it boxed would hand compiled code a pointer in place of a number.
+/// Values that do not fit are left alone for the type checker to reject.
+fn literal_of_type(ty: Option<&HirType>, expr: HirExpr) -> HirExpr {
+    use num_traits::ToPrimitive;
+    let (magnitude, negative) = match &expr {
+        HirExpr::Literal(HirLiteral::BigInt(n)) => (n, false),
+        HirExpr::UnaryOp(UnaryOp::Neg, inner) => match &**inner {
+            HirExpr::Literal(HirLiteral::BigInt(n)) => (n, true),
+            _ => return expr,
+        },
+        _ => return expr,
+    };
+    let value = if negative {
+        -magnitude.clone()
+    } else {
+        magnitude.clone()
+    };
+    let literal = match ty {
+        Some(HirType::Int | HirType::I64) => value.to_i64().map(HirLiteral::I64),
+        Some(HirType::U64) => value.to_u64().map(HirLiteral::U64),
+        _ => None,
+    };
+    literal.map_or(expr, HirExpr::Literal)
+}
+
+/// Apply [`literal_of_type`] to every `return` of a function body.
+fn type_returned_literals(ty: Option<&HirType>, stmts: &mut [HirStmt]) {
+    for stmt in stmts {
+        match stmt {
+            HirStmt::Return(value) => {
+                *value = value.take().map(|e| literal_of_type(ty, e));
+            }
+            HirStmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                type_returned_literals(ty, std::slice::from_mut(then_branch));
+                if let Some(branch) = else_branch {
+                    type_returned_literals(ty, std::slice::from_mut(branch));
+                }
+            }
+            HirStmt::While { body, .. }
+            | HirStmt::ForIn { body, .. }
+            | HirStmt::Region { body, .. }
+            | HirStmt::Unsafe(body) => type_returned_literals(ty, std::slice::from_mut(body)),
+            HirStmt::Block(inner) => type_returned_literals(ty, inner),
+            HirStmt::TryCatch {
+                try_block,
+                catch_block,
+                ..
+            } => {
+                type_returned_literals(ty, std::slice::from_mut(try_block));
+                type_returned_literals(ty, std::slice::from_mut(catch_block));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn collect_struct_decls(stmts: &[Stmt], map: &mut HashMap<String, Vec<(String, String)>>) {
@@ -76,6 +142,12 @@ fn collect_type_alias_and_fn_decls(
                     .map(|(n, def, _)| (n.clone(), def.clone()))
                     .collect();
                 fn_params.insert(f.name.clone(), params);
+                let types = f
+                    .params
+                    .iter()
+                    .map(|(_, _, ty)| ty.as_ref().map(|t| type_from_annotation(t)))
+                    .collect();
+                KNOWN_FN_PARAM_TYPES.with(|cell| cell.borrow_mut().insert(f.name.clone(), types));
                 collect_type_alias_and_fn_decls(&f.body, type_aliases, fn_params);
             }
             StmtKind::Block(inner) => {
@@ -98,6 +170,7 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
         *cell.borrow_mut() = structs;
     });
 
+    KNOWN_FN_PARAM_TYPES.with(|cell| cell.borrow_mut().clear());
     let mut type_aliases = HashMap::new();
     let mut fn_params = HashMap::new();
     collect_type_alias_and_fn_decls(stmts, &mut type_aliases, &mut fn_params);
@@ -488,6 +561,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                 }
             }
             let ty = ty_ann.as_ref().map(|t| type_from_annotation(t));
+            let init_expr = init_expr.map(|e| literal_of_type(ty.as_ref(), e));
             Ok(LoweredStmt::Stmt(HirStmt::Let {
                 name: name.clone(),
                 ty,
@@ -1017,6 +1091,9 @@ fn lower_method(func: &Function, is_static: bool) -> Result<HirMethod, String> {
         }
     }
 
+    let ret_ty = func.ret_type.as_ref().map(|t| type_from_annotation(t));
+    type_returned_literals(ret_ty.as_ref(), &mut body_stmts);
+
     Ok(HirMethod {
         name: func.name.clone(),
         params,
@@ -1254,6 +1331,8 @@ fn lower_function_with_export(func: &Function, is_exported: bool) -> Result<HirF
     }
 
     loopify_self_calls(func, &mut body_stmts);
+    let ret_ty = func.ret_type.as_ref().map(|t| type_from_annotation(t));
+    type_returned_literals(ret_ty.as_ref(), &mut body_stmts);
 
     // Lower decorators
     let decorators: Result<Vec<_>, _> = func.decorators.iter().map(lower_expr).collect();
@@ -1542,7 +1621,16 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
                 };
 
                 let hir_callee = lower_expr(callee)?;
-                let hir_args: Result<Vec<_>, _> = final_args.iter().map(lower_expr).collect();
+                let mut hir_args = final_args
+                    .iter()
+                    .map(lower_expr)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let types = KNOWN_FN_PARAM_TYPES.with(|cell| cell.borrow().get(fn_name).cloned());
+                for (arg, ty) in hir_args.iter_mut().zip(types.iter().flatten()) {
+                    let value = std::mem::replace(arg, HirExpr::Literal(HirLiteral::Null));
+                    *arg = literal_of_type(ty.as_ref(), value);
+                }
+                let hir_args: Result<Vec<_>, String> = Ok(hir_args);
                 Ok(HirExpr::Call(
                     Box::new(hir_callee),
                     hir_args?,
