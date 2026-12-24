@@ -92,45 +92,75 @@ struct Outcome {
 
 struct Machine {
     regs: HashMap<MachineRegister, i64>,
-    /// Byte-addressed frame, so partially overlapping accesses are modelled.
-    mem: HashMap<i32, u8>,
+    /// Byte-addressed, so partially overlapping accesses are modelled. The frame
+    /// has negative addresses; [`HEAP`] is what the two pointers point to.
+    mem: HashMap<i64, u8>,
     flags: Option<Flags>,
     trace: Vec<Vec<(i32, i64)>>,
 }
 
 const TRACED_SLOTS: [i32; 4] = [-8, -16, -24, -32];
+const HEAP: i64 = 1 << 20;
+/// Frame slots that hold pointers when the function starts. They overlap: the
+/// second points into the object of the first.
+const POINTER_SLOTS: [(i32, i64); 2] = [(-48, HEAP), (-56, HEAP + 4)];
 
 impl Machine {
     fn new() -> Self {
-        Self {
+        let mut machine = Self {
             regs: HashMap::new(),
             mem: HashMap::new(),
             flags: None,
             trace: Vec::new(),
+        };
+        for (slot, pointer) in POINTER_SLOTS {
+            machine.store(slot.into(), pointer, 8);
         }
+        machine
     }
-    fn load(&self, at: i32, size: u8) -> i64 {
+    /// The address of a memory operand, if it is one.
+    fn address(&self, op: &Op) -> Result<Option<i64>, String> {
+        Ok(match op {
+            Op::StackSlot(s) => Some((*s).into()),
+            Op::Memory {
+                base,
+                offset,
+                index,
+            } => {
+                let register = |r: &MachineRegister| self.read(&Op::Register(*r));
+                let mut at = register(base)?.wrapping_add((*offset).into());
+                if let Some((index, scale)) = index {
+                    at = at.wrapping_add(register(index)?.wrapping_mul((*scale).into()));
+                }
+                Some(at)
+            }
+            _ => None,
+        })
+    }
+    fn load(&self, at: i64, size: u8) -> i64 {
         let mut out = 0u64;
-        for i in 0..i32::from(size) {
+        for i in 0..i64::from(size) {
             out |= u64::from(self.mem.get(&(at + i)).copied().unwrap_or(0)) << (8 * i);
         }
         out as i64
     }
-    fn store(&mut self, at: i32, value: i64, size: u8) {
-        for i in 0..i32::from(size) {
+    fn store(&mut self, at: i64, value: i64, size: u8) {
+        for i in 0..i64::from(size) {
             self.mem.insert(at + i, (value as u64 >> (8 * i)) as u8);
         }
     }
     fn read(&self, op: &Op) -> Result<i64, String> {
         match op {
             Op::Immediate(n) => Ok(*n),
-            Op::StackSlot(s) => Ok(self.load(*s, 8)),
             Op::Register(r) => self
                 .regs
                 .get(r)
                 .copied()
                 .ok_or_else(|| format!("read of undefined register {r:?}")),
-            other => Err(format!("unsupported operand {other:?}")),
+            other => match self.address(other)? {
+                Some(at) => Ok(self.load(at, 8)),
+                None => Err(format!("unsupported operand {other:?}")),
+            },
         }
     }
     fn write(&mut self, op: &Op, value: i64) -> Result<(), String> {
@@ -138,8 +168,10 @@ impl Machine {
             Op::Register(r) => {
                 self.regs.insert(*r, value);
             }
-            Op::StackSlot(s) => self.store(*s, value, 8),
-            other => return Err(format!("unsupported destination {other:?}")),
+            other => match self.address(other)? {
+                Some(at) => self.store(at, value, 8),
+                None => return Err(format!("unsupported destination {other:?}")),
+            },
         }
         Ok(())
     }
@@ -212,19 +244,21 @@ fn run(f: &MachineFunction) -> Result<Option<Outcome>, String> {
             }
             I::Load {
                 dst,
-                src: Op::StackSlot(s),
+                src: src @ (Op::StackSlot(_) | Op::Memory { .. }),
                 size,
             } => {
-                let x = m.load(*s, *size);
+                let at = m.address(src)?.expect("memory operand");
+                let x = m.load(at, *size);
                 m.write(dst, x)?;
             }
             I::Store {
-                dst: Op::StackSlot(s),
+                dst: dst @ (Op::StackSlot(_) | Op::Memory { .. }),
                 src,
                 size,
             } => {
                 let x = m.read(src)?;
-                m.store(*s, x, *size);
+                let at = m.address(dst)?.expect("memory operand");
+                m.store(at, x, *size);
             }
             I::Add { dst, src } => {
                 let (a, c) = (m.read(dst)?, m.read(src)?);
@@ -247,6 +281,12 @@ fn run(f: &MachineFunction) -> Result<Option<Outcome>, String> {
                 let (a, c) = (m.read(dst)?, m.read(src)?);
                 m.write(dst, a.wrapping_sub(c))?;
                 m.sub_flags(a, c);
+            }
+            I::SubWithBorrow { dst, src } => {
+                let (a, c) = (m.read(dst)?, m.read(src)?);
+                let borrow = i64::from(m.flags.ok_or("borrow read while undefined")?.cf);
+                m.write(dst, a.wrapping_sub(c).wrapping_sub(borrow))?;
+                m.flags = None;
             }
             I::Mul { dst, src } => {
                 let r = m.read(dst)?.wrapping_mul(m.read(src)?);
@@ -326,11 +366,16 @@ fn run(f: &MachineFunction) -> Result<Option<Outcome>, String> {
                 }
             }
             I::Call { .. } => {
-                let seen = TRACED_SLOTS.iter().map(|&s| (s, m.load(s, 8))).collect();
+                let mut seen: Vec<_> = TRACED_SLOTS
+                    .iter()
+                    .map(|&s| (s, m.load(s.into(), 8)))
+                    .collect();
+                seen.extend((0..3).map(|i| (i, m.load(HEAP + 8 * i64::from(i), 8))));
                 m.trace.push(seen);
                 m.flags = None;
                 m.regs.retain(|r, _| !r.is_physical());
-                m.write(&Op::phys(0), 7)?;
+                let result = 7 + m.trace.len() as i64;
+                m.write(&Op::phys(0), result)?;
             }
             I::Return => {
                 return Ok(Some(Outcome {
@@ -351,6 +396,20 @@ fn machine_pass<P: MachinePass + 'static>(name: &'static str, make: fn() -> P) -
         name,
         Box::new(move |f| {
             make().run_on_function(f).expect("pass succeeds");
+        }),
+    )
+}
+
+/// Every pass of an optimization level, in its order.
+fn pipeline(name: &'static str, level: OptLevel) -> Pass {
+    (
+        name,
+        Box::new(move |f| {
+            let mut config = OptimizationPipelineConfig::default();
+            config.disable(adesh_codegen::opt::OptimizationPassKind::AutoVectorization);
+            OptimizationPipeline::with_config(level, config)
+                .optimize_function_pre_alloc(f)
+                .expect("pipeline succeeds");
         }),
     )
 }
@@ -394,16 +453,9 @@ fn passes() -> Vec<Pass> {
                 BasicBlockScheduler::new().schedule_function(f).unwrap();
             }),
         ),
-        (
-            "pipeline_o3",
-            Box::new(|f| {
-                let mut config = OptimizationPipelineConfig::default();
-                config.disable(adesh_codegen::opt::OptimizationPassKind::AutoVectorization);
-                OptimizationPipeline::with_config(OptLevel::O3, config)
-                    .optimize_function_pre_alloc(f)
-                    .expect("pipeline succeeds");
-            }),
-        ),
+        pipeline("pipeline_o1", OptLevel::O1),
+        pipeline("pipeline_o2", OptLevel::O2),
+        pipeline("pipeline_o3", OptLevel::O3),
     ]
 }
 
@@ -1157,7 +1209,10 @@ impl Rng {
     }
 }
 
+/// Registers that random instructions read and write.
 const VREGS: u32 = 5;
+/// Two registers that hold pointers, which may overlap.
+const POINTERS: std::ops::Range<u32> = 5..7;
 const CCS: [Cc; 12] = [
     Cc::Equal,
     Cc::NotEqual,
@@ -1179,8 +1234,17 @@ fn random_imm(r: &mut Rng) -> i64 {
 fn random_reg(r: &mut Rng) -> Op {
     v(r.below(u64::from(VREGS)) as u32)
 }
+fn random_memory(r: &mut Rng) -> Op {
+    let pointer = POINTERS.start + r.below(2) as u32;
+    Op::Memory {
+        base: MachineRegister::Virtual(VirtualRegister(pointer)),
+        offset: [0, 4, 8, 12][r.below(4) as usize],
+        index: None,
+    }
+}
 fn random_src(r: &mut Rng) -> Op {
-    match r.below(5) {
+    match r.below(6) {
+        5 => random_memory(r),
         0 | 1 => imm(random_imm(r)),
         2 => slot(-8 * (1 + r.below(4) as i32)),
         _ => random_reg(r),
@@ -1190,9 +1254,11 @@ fn random_src(r: &mut Rng) -> Op {
 /// Instructions that never touch the flags, legal between a compare and its use.
 fn random_flag_neutral(r: &mut Rng) -> I {
     let s = slot(-8 * (1 + r.below(4) as i32));
-    match r.below(4) {
+    match r.below(6) {
         0 => load(random_reg(r), s),
         1 => store(s, random_reg(r)),
+        2 => load(random_reg(r), random_memory(r)),
+        3 => store(random_memory(r), random_reg(r)),
         _ => mov(random_reg(r), random_src(r)),
     }
 }
@@ -1200,7 +1266,7 @@ fn random_flag_neutral(r: &mut Rng) -> I {
 fn random_inst(r: &mut Rng, out: &mut Vec<I>) {
     let dst = random_reg(r);
     let src = random_src(r);
-    match r.below(18) {
+    match r.below(26) {
         0 | 1 => out.push(add(dst, src)),
         2 => out.push(I::Sub { dst, src }),
         3 => out.push(I::Mul { dst, src }),
@@ -1233,10 +1299,54 @@ fn random_inst(r: &mut Rng, out: &mut Vec<I>) {
                 src: imm(0),
             });
         }
-        11 => out.push(I::Call {
-            target: Op::Symbol("observe".into()),
-            num_args: 0,
+        11 => {
+            out.push(I::Call {
+                target: Op::Symbol("observe".into()),
+                num_args: 0,
+            });
+            // The result is in a fixed register until something else calls.
+            if r.below(2) == 0 {
+                out.push(random_flag_neutral(r));
+                out.push(mov(dst, Op::phys(0)));
+            }
+        }
+        14 => {
+            out.push(cmp(random_reg(r), src));
+            for _ in 0..=r.below(2) {
+                out.push(I::CMov {
+                    dst: random_reg(r),
+                    src: random_reg(r),
+                    cc: CCS[r.below(12) as usize],
+                });
+            }
+        }
+        15 => {
+            out.push(I::Sub { dst, src });
+            out.push(I::SubWithBorrow {
+                dst: random_reg(r),
+                src: random_src(r),
+            });
+        }
+        16 => out.push(I::Neg { dst }),
+        17 => out.push(I::Not { dst }),
+        18 => out.push(I::Shr {
+            dst,
+            src: imm(r.below(64) as i64),
         }),
+        19 => out.push(I::Store {
+            dst: random_memory(r),
+            src: random_reg(r),
+            size: [1, 2, 4, 8][r.below(4) as usize],
+        }),
+        20 => out.push(I::Load {
+            dst,
+            src: random_memory(r),
+            size: [1, 2, 4, 8][r.below(4) as usize],
+        }),
+        21 => {
+            let pointer = v(POINTERS.start + r.below(2) as u32);
+            out.push(add(pointer, imm(if r.below(2) == 0 { 4 } else { -4 })));
+        }
         12 => out.push(I::Store {
             dst: slot(-(1 + r.below(32) as i32) - 4),
             src,
@@ -1265,6 +1375,9 @@ fn random_function(seed: u64) -> MachineFunction {
             }
             // Values the optimizer cannot see through.
             insts.push(load(v(0), slot(-64)));
+            for (register, (pointer, _)) in POINTERS.zip(POINTER_SLOTS) {
+                insts.push(load(v(register), slot(pointer)));
+            }
         }
         for _ in 0..r.below(8) {
             random_inst(&mut r, &mut insts);
@@ -1287,6 +1400,12 @@ fn random_function(seed: u64) -> MachineFunction {
                     // Mostly forward, sometimes a back edge to form loops.
                     let target = r.below(n as u64);
                     insts.push(bcc(cc, &format!("b{target}")));
+                    if r.below(3) == 0 {
+                        // Two branches on one comparison.
+                        let cc = CCS[r.below(12) as usize];
+                        let target = b + 1 + r.below((n - b - 1) as u64) as usize;
+                        insts.push(bcc(cc, &format!("b{target}")));
+                    }
                     if k == 4 {
                         insts.push(br(&format!(
                             "b{}",
@@ -1298,7 +1417,7 @@ fn random_function(seed: u64) -> MachineFunction {
         }
         f.blocks[id as usize].instructions = insts;
     }
-    for _ in 0..VREGS {
+    for _ in 0..POINTERS.end {
         f.alloc_vreg();
     }
     f.stack_size = 64;
@@ -1306,13 +1425,20 @@ fn random_function(seed: u64) -> MachineFunction {
     f
 }
 
-#[test]
-fn random_programs_behave_the_same_after_every_pass() {
+/// `ADESH_IR_SEEDS=from..to` runs other seeds.
+fn check_random_programs(part: u64) {
+    let from_env = std::env::var("ADESH_IR_SEEDS").ok().and_then(|range| {
+        let (from, to) = range.split_once("..")?;
+        Some((from.parse::<u64>().ok()?, to.parse::<u64>().ok()?))
+    });
+    let (first, last) = from_env.unwrap_or((1, 16_000));
     let mut failures: Vec<String> = Vec::new();
     let mut executed = 0usize;
     let all = passes();
     let mut failing: HashMap<&str, usize> = HashMap::new();
-    for seed in 1..=4000u64 {
+    let mut programs = 0;
+    for seed in (first..=last).filter(|seed| seed % 4 == part) {
+        programs += 1;
         let f = random_function(seed);
         let before = run(&f).unwrap_or_else(|e| panic!("seed {seed}: bad generator: {e}"));
         let Some(before) = before else { continue };
@@ -1334,7 +1460,7 @@ fn random_programs_behave_the_same_after_every_pass() {
         }
     }
     assert!(
-        executed > 2000,
+        executed * 2 > programs,
         "generator produced too few usable programs"
     );
     assert!(
@@ -1342,4 +1468,158 @@ fn random_programs_behave_the_same_after_every_pass() {
         "failure counts {failing:?}\nfirst failures:\n{}",
         failures.join("\n")
     );
+}
+
+#[test]
+fn random_programs_behave_the_same_after_every_pass_1() {
+    check_random_programs(0);
+}
+
+#[test]
+fn random_programs_behave_the_same_after_every_pass_2() {
+    check_random_programs(1);
+}
+
+#[test]
+fn random_programs_behave_the_same_after_every_pass_3() {
+    check_random_programs(2);
+}
+
+#[test]
+fn random_programs_behave_the_same_after_every_pass_4() {
+    check_random_programs(3);
+}
+
+/// Every instruction that is not opaque either leaves the flags alone or ends
+/// their life; only a shift may do either.
+#[test]
+fn flag_queries_do_not_contradict_each_other() {
+    let instructions = [
+        I::Nop,
+        mov(v(0), v(1)),
+        load(v(0), slot(-8)),
+        store(slot(-8), v(0)),
+        add(v(0), v(1)),
+        cmp(v(0), v(1)),
+        bcc(Cc::Equal, "a"),
+        br("a"),
+        I::Return,
+        I::Not { dst: v(0) },
+        I::Neg { dst: v(0) },
+        I::Mul {
+            dst: v(0),
+            src: v(1),
+        },
+        I::SetCc {
+            dst: v(0),
+            cc: Cc::Equal,
+        },
+        I::Shl {
+            dst: v(0),
+            src: v(1),
+        },
+        I::Shl {
+            dst: v(0),
+            src: imm(3),
+        },
+    ];
+    for inst in instructions {
+        assert!(
+            !(inst.overwrites_flags() && inst.preserves_flags()),
+            "{inst:?} cannot both keep and end the flags"
+        );
+    }
+}
+
+/// `shl eax, 32` shifts by zero, which leaves the flags as they were.
+#[test]
+fn a_shift_by_a_multiple_of_the_register_width_keeps_earlier_flags_alive() {
+    for (count, live) in [(0, true), (32, true), (64, true), (1, false), (33, false)] {
+        let f = func(
+            2,
+            vec![
+                (
+                    "entry",
+                    vec![
+                        cmp(v(0), imm(1)),
+                        I::Shl {
+                            dst: v(1),
+                            src: imm(count),
+                        },
+                        bcc(Cc::Equal, "taken"),
+                        br("done"),
+                    ],
+                ),
+                ("taken", ret(v(1))),
+                ("done", ret(v(0))),
+            ],
+        );
+        assert_eq!(f.flags_live_after()[0][0], live, "count {count}");
+    }
+}
+
+/// Flags travel around a loop, through several exits and into both arms.
+#[test]
+fn flags_stay_live_across_branches_loops_and_merges() {
+    let f = func(
+        2,
+        vec![
+            ("entry", vec![cmp(v(0), imm(1)), br("head")]),
+            // Reached with the flags of `entry` or of `body`.
+            (
+                "head",
+                vec![
+                    bcc(Cc::Equal, "first"),
+                    bcc(Cc::LessThan, "second"),
+                    br("body"),
+                ],
+            ),
+            ("body", vec![mov(v(1), v(0)), cmp(v(1), imm(9)), br("head")]),
+            (
+                "first",
+                vec![
+                    I::SetCc {
+                        dst: v(1),
+                        cc: Cc::Below,
+                    },
+                    br("end"),
+                ],
+            ),
+            ("second", vec![mov(v(1), imm(0)), br("end")]),
+            ("end", ret(v(1))),
+        ],
+    );
+    let live = f.flags_live_after();
+    assert_eq!(live[0], [true, true], "entry");
+    // `first` still reads them after both branches of `head` were tested.
+    assert_eq!(live[1][0], true, "between the two branches");
+    assert_eq!(live[1][2], false, "body compares again");
+    assert_eq!(live[2], [false, true, true], "back edge");
+    assert_eq!(live[3], [false, false], "first");
+    assert_eq!(live[4], [false, false], "second");
+}
+
+/// A result stored to memory reads the registers of its address.
+#[test]
+fn a_result_in_memory_uses_its_address() {
+    let address = adesh_codegen::machine_ir::MachineRegister::Virtual(VirtualRegister(3));
+    let memory = || Op::Memory {
+        base: address,
+        offset: 8,
+        index: None,
+    };
+    for inst in [
+        I::SetCc {
+            dst: memory(),
+            cc: Cc::Equal,
+        },
+        I::Pop { dst: memory() },
+        I::TlsAddress {
+            dst: memory(),
+            symbol: "t".into(),
+        },
+    ] {
+        assert_eq!(inst.uses(), [address], "{inst:?}");
+        assert!(inst.defs().is_empty(), "{inst:?}");
+    }
 }

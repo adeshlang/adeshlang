@@ -909,6 +909,14 @@ impl MachineInstruction {
             MachineInstruction::Call { target, .. } => {
                 add_op(target);
             }
+            // A result in memory reads the address registers.
+            MachineInstruction::SetCc { dst, .. }
+            | MachineInstruction::Pop { dst }
+            | MachineInstruction::TlsAddress { dst, .. } => {
+                if matches!(dst, MachineOperand::Memory { .. }) {
+                    add_op(dst);
+                }
+            }
             MachineInstruction::ParallelMove { moves } => {
                 for m in moves {
                     if let MoveLocation::PhysicalRegister(p) = m.src {
@@ -1004,7 +1012,9 @@ impl MachineInstruction {
             MachineInstruction::Shl { src, .. }
             | MachineInstruction::Shr { src, .. }
             | MachineInstruction::Sar { src, .. } => {
-                matches!(src, MachineOperand::Immediate(n) if n & 63 != 0)
+                // A 32-bit shift takes the count modulo 32, and leaves the flags
+                // alone when that is zero.
+                matches!(src, MachineOperand::Immediate(n) if n & 31 != 0)
             }
             _ => false,
         }
