@@ -1715,7 +1715,6 @@ pub(crate) fn infer_expr_type(
                                     | "push_back"
                                     | "push_front"
                                     | "unshift"
-                                    | "pop"
                                     | "shift"
                                     | "set_index"
                                     | "removeAt"
@@ -1748,6 +1747,22 @@ pub(crate) fn infer_expr_type(
                                     }
                                 }
                                 return Ok(Ty::Array(Box::new(elem_ty)));
+                            }
+                            // `pop` returns the removed element.
+                            if key == "pop" && matches!(obj_ty_for_arr, Ty::Array(_)) {
+                                for a in args {
+                                    let _ = infer_expr_type(
+                                        a,
+                                        env,
+                                        fns,
+                                        fns_type_params,
+                                        fns_ret_types,
+                                        aliases,
+                                        generic_aliases,
+                                        type_params,
+                                    )?;
+                                }
+                                return Ok(elem_ty);
                             }
                         }
                     }

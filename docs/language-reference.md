@@ -102,7 +102,7 @@ The WASM backend currently supports numeric functions and returns; return infere
 
 - Arithmetic: `+ - * /`
 - Grouping: `(expr)`
-- Arrays: `[1,2,3]`
+- Arrays: `[1,2,3]`. `push(x)` adds an element; `pop()` removes the last element and returns it (`pop(i)` the one at index `i`), and raises an error on an empty array
 - Tuples: `(1,2,3)` with single-element tuple `(x,)`
 - Objects: `{ key: value }`
 - Sets: `{1,2,3}`

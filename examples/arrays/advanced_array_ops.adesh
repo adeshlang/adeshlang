@@ -49,7 +49,7 @@ try {
 try {
   print("\nTrying pop()...");
   let a_popped = a.pop();
-  print("After pop, array:", a_popped);
+  print("After pop, element and array:", a_popped, a);
 } catch(e) {
   print("Caught error on pop:", e);
 }
