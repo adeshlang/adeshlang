@@ -4,7 +4,10 @@
 //! and optimizations to eliminate redundant memory operations.
 
 use crate::error::CodegenError;
-use crate::machine_ir::{MachineFunction, MachineInstruction, MachineOperand, MachineRegister};
+use crate::machine_ir::{
+    MachineFunction, MachineInstruction, MachineOperand, MachineRegister, RegisterClass,
+    VirtualRegister,
+};
 use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
 use std::collections::HashMap;
@@ -145,9 +148,16 @@ impl MachinePass for DeadStoreEliminationPass {
                     }
                     MachineInstruction::Store {
                         dst: MachineOperand::StackSlot(slot),
+                        src,
                         size,
-                        ..
                     } => {
+                        // The source is read before the destination is written.
+                        match src {
+                            MachineOperand::StackSlot(_) | MachineOperand::Memory { .. } => {
+                                live_stores.clear();
+                            }
+                            _ => {}
+                        }
                         let mut retained = Vec::with_capacity(live_stores.len());
                         for store in live_stores.drain(..) {
                             if Self::covers(*slot, *size, store.slot, store.size) {
@@ -175,6 +185,9 @@ impl MachinePass for DeadStoreEliminationPass {
                 }
             }
 
+            // One store can end several earlier ones, so the indices are not
+            // necessarily collected in order.
+            dead_indices.sort_unstable();
             for &dead_idx in dead_indices.iter().rev() {
                 block.instructions.remove(dead_idx);
             }
@@ -201,6 +214,33 @@ impl LoadStoreForwardingPass {
     }
 }
 
+/// Whether `value`, stored with `size` bytes, can replace a load of the same
+/// bytes into `dst`: the register must hold exactly those bytes.
+fn forwards_exactly(
+    func: &MachineFunction,
+    dst: &MachineOperand,
+    value: &MachineOperand,
+    size: u8,
+) -> bool {
+    let MachineOperand::Register(MachineRegister::Virtual(dst)) = dst else {
+        return false;
+    };
+    let whole = match func.vreg_widths.get(dst) {
+        Some(width) => *width == size,
+        // Loads narrower than the register extend; stores truncate.
+        None => size == 8,
+    };
+    whole
+        && !func.vreg_vector_types.contains_key(dst)
+        && match value {
+            MachineOperand::Register(MachineRegister::Virtual(src)) => {
+                func.is_full_copy(*dst, *src)
+            }
+            MachineOperand::Immediate(_) => func.vreg_class(*dst) == RegisterClass::Gpr,
+            _ => false,
+        }
+}
+
 impl MachinePass for LoadStoreForwardingPass {
     fn name(&self) -> &'static str {
         "LoadStoreForwarding"
@@ -208,50 +248,60 @@ impl MachinePass for LoadStoreForwardingPass {
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
+        // Detach the blocks so register metadata stays readable meanwhile.
+        let mut blocks = std::mem::take(&mut func.blocks);
 
-        for block in &mut func.blocks {
+        for block in &mut blocks {
+            // Slot -> (size, value) for the latest store to exactly that slot.
             let mut store_map: HashMap<i32, (u8, MachineOperand)> = HashMap::new();
 
             for inst in &mut block.instructions {
-                let effect = MemoryEffect::of_instruction(inst);
+                if let MachineInstruction::Load {
+                    dst,
+                    src: MachineOperand::StackSlot(slot),
+                    size,
+                } = &*inst
+                    && let Some((stored_size, value)) = store_map.get(slot)
+                    && stored_size == size
+                    && forwards_exactly(func, dst, value, *size)
+                {
+                    *inst = MachineInstruction::Move {
+                        dst: dst.clone(),
+                        src: value.clone(),
+                    };
+                    changed = true;
+                }
 
-                match inst {
+                match &*inst {
                     MachineInstruction::Store {
                         dst: MachineOperand::StackSlot(slot),
                         src,
                         size,
-                    } if matches!(
-                        src,
-                        MachineOperand::Register(_) | MachineOperand::Immediate(_)
-                    ) =>
-                    {
-                        store_map.insert(*slot, (*size, src.clone()));
-                    }
-
-                    MachineInstruction::Load {
-                        dst,
-                        src: MachineOperand::StackSlot(slot),
-                        size,
                     } => {
-                        if let Some((stored_size, forwarded_src)) = store_map.get(slot)
-                            && stored_size == size
-                        {
-                            // Forward the store source directly!
-                            *inst = MachineInstruction::Move {
-                                dst: dst.clone(),
-                                src: forwarded_src.clone(),
-                            };
-                            changed = true;
+                        store_map.retain(|other, (other_size, _)| {
+                            !DeadStoreEliminationPass::overlaps(*slot, *size, *other, *other_size)
+                        });
+                        // Physical registers are clobbered implicitly by calls
+                        // and divisions, so they are never remembered.
+                        if matches!(
+                            src,
+                            MachineOperand::Register(MachineRegister::Virtual(_))
+                                | MachineOperand::Immediate(_)
+                        ) {
+                            store_map.insert(*slot, (*size, src.clone()));
                         }
                     }
-
-                    MachineInstruction::Store { .. } => store_map.clear(),
-                    _ if effect.may_write() => store_map.clear(),
-                    _ if effect.may_read() => store_map.clear(),
+                    other if MemoryEffect::of_instruction(other).may_write() => store_map.clear(),
                     _ => {}
                 }
+                let clobbered: Vec<VirtualRegister> = inst.clobbered_vregs();
+                store_map.retain(|_, (_, value)| {
+                    !matches!(value, MachineOperand::Register(MachineRegister::Virtual(v))
+                        if clobbered.contains(v))
+                });
             }
         }
+        func.blocks = blocks;
 
         Ok(changed)
     }
