@@ -187,7 +187,9 @@ fn phase19_11_concurrent_handle_shards_stress() {
             std::thread::spawn(move || {
                 b.wait();
                 for iter in 0..ITERS {
-                    let expected = (tid as i64) * 100_000 + (iter as i64);
+                    // Too large for the handle word itself, so that the value
+                    // has an entry in a shard.
+                    let expected = (1 << 50) + (tid as i64) * 100_000 + (iter as i64);
                     let h = aot_store_value(RuntimeValue::Int(expected));
                     assert!(is_handle_tagged(h), "handle must carry tag");
                     match aot_get_value(h) {
