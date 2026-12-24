@@ -1402,6 +1402,29 @@ impl MachineFunction {
         }
     }
 
+    /// An instruction other than a comparison whose flags something reads.
+    ///
+    /// On targets where only comparisons set flags (AArch64 as we encode it) or
+    /// that have none (RISC-V), such a function cannot be encoded: the reader
+    /// would see an older comparison.
+    pub fn flags_from_arithmetic(&self) -> Option<&MachineInstruction> {
+        self.blocks
+            .iter()
+            .zip(self.flags_live_after())
+            .flat_map(|(block, live)| block.instructions.iter().zip(live))
+            .find(|(inst, live)| {
+                *live
+                    && !inst.preserves_flags()
+                    && !matches!(
+                        inst,
+                        MachineInstruction::Compare { .. }
+                            | MachineInstruction::Test { .. }
+                            | MachineInstruction::FCmp { .. }
+                    )
+            })
+            .map(|(inst, _)| inst)
+    }
+
     /// Whether a plain `Move` between the two registers copies the whole value:
     /// same register class and no recorded width difference.
     pub fn is_full_copy(&self, dst: VirtualRegister, src: VirtualRegister) -> bool {

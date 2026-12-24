@@ -281,13 +281,21 @@ impl AArch64Backend {
             ConditionCode::GreaterOrEqual => 0xA,              // GE
             ConditionCode::Above => 0x8,                       // HI
             ConditionCode::BelowOrEqual => 0x9,                // LS
-            ConditionCode::Parity => 0x6,                      // VS
-            ConditionCode::NotParity => 0x7,                   // VC
-            // Rejected before encoding: plain ADD/SUB/MUL leave V unset.
-            ConditionCode::Overflow | ConditionCode::NoOverflow => {
-                unreachable!("overflow conditions are rejected before encoding")
+            // Rejected before encoding: plain ADD/SUB/MUL leave V unset, and
+            // V after a comparison is not the parity of anything.
+            ConditionCode::Overflow
+            | ConditionCode::NoOverflow
+            | ConditionCode::Parity
+            | ConditionCode::NotParity => {
+                unreachable!("overflow and parity are rejected before encoding")
             }
         }
+    }
+
+    /// IP0 or IP1, whichever `reg` is not. A spilled operand arrives in one of
+    /// them.
+    fn scratch_other_than(reg: u8) -> u8 {
+        if reg == 16 { 17 } else { 16 }
     }
 
     /// Emit a 64-bit immediate load into register Xd using MOVZ / MOVN / MOVK.
@@ -582,6 +590,14 @@ impl CodegenBackend for AArch64Backend {
             .with_function(func.name.clone()));
         }
 
+        if let Some(inst) = func.flags_from_arithmetic() {
+            return Err(self.unsupported(
+                func,
+                inst,
+                "only comparisons set the flags on this target, and a later instruction reads them",
+            ));
+        }
+
         let mut code = Vec::new();
         let mut label_offsets: HashMap<String, usize> = HashMap::new();
         let mut fixups: Vec<(usize, String, bool, ConditionCode)> = Vec::new();
@@ -685,12 +701,19 @@ impl CodegenBackend for AArch64Backend {
                 if let MachineInstruction::BranchCc { cc, .. }
                 | MachineInstruction::SetCc { cc, .. }
                 | MachineInstruction::CMov { cc, .. } = inst
-                    && matches!(cc, ConditionCode::Overflow | ConditionCode::NoOverflow)
+                    && matches!(
+                        cc,
+                        ConditionCode::Overflow
+                            | ConditionCode::NoOverflow
+                            | ConditionCode::Parity
+                            | ConditionCode::NotParity
+                    )
                 {
                     return Err(self.unsupported(
                         func,
                         inst,
-                        "arithmetic does not set the overflow flag on this target",
+                        "arithmetic does not set the overflow flag on this target, and an \
+                         integer comparison has no parity or unordered result",
                     ));
                 }
                 match inst {
@@ -936,17 +959,18 @@ impl CodegenBackend for AArch64Backend {
                                     | (d_reg as u32);
                                 code.extend_from_slice(&ins.to_le_bytes());
                             } else {
-                                Self::emit_mov_imm64(&mut code, 16, *val as u64); // IP0 = imm
+                                let tmp = Self::scratch_other_than(d_reg);
+                                Self::emit_mov_imm64(&mut code, tmp, *val as u64);
                                 let ins = if d_reg == 31 {
                                     // Extended-register form so Rd=31 denotes SP.
                                     0x8B200000u32
-                                        | (16 << 16)
+                                        | (u32::from(tmp) << 16)
                                         | (3 << 13)
                                         | ((d_reg as u32) << 5)
                                         | (d_reg as u32)
                                 } else {
                                     0x8B000000u32
-                                        | (16 << 16)
+                                        | (u32::from(tmp) << 16)
                                         | ((d_reg as u32) << 5)
                                         | (d_reg as u32)
                                 };
@@ -977,17 +1001,18 @@ impl CodegenBackend for AArch64Backend {
                                     | (d_reg as u32);
                                 code.extend_from_slice(&ins.to_le_bytes());
                             } else {
-                                Self::emit_mov_imm64(&mut code, 16, *val as u64);
+                                let tmp = Self::scratch_other_than(d_reg);
+                                Self::emit_mov_imm64(&mut code, tmp, *val as u64);
                                 let ins = if d_reg == 31 {
                                     // Extended-register form so Rd=31 denotes SP.
                                     0xCB200000u32
-                                        | (16 << 16)
+                                        | (u32::from(tmp) << 16)
                                         | (3 << 13)
                                         | ((d_reg as u32) << 5)
                                         | (d_reg as u32)
                                 } else {
                                     0xCB000000u32
-                                        | (16 << 16)
+                                        | (u32::from(tmp) << 16)
                                         | ((d_reg as u32) << 5)
                                         | (d_reg as u32)
                                 };
@@ -1016,6 +1041,22 @@ impl CodegenBackend for AArch64Backend {
                             | (31 << 10)
                             | ((d_reg as u32) << 5)
                             | (d_reg as u32);
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::Neg { dst } | MachineInstruction::Not { dst } => {
+                        let Some(d_reg) = get_reg(dst).filter(|r| *r < 31) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "the operand must be a general-purpose register",
+                            ));
+                        };
+                        // SUB Xd, XZR, Xd (NEG) or ORN Xd, XZR, Xd (MVN)
+                        let opcode = match inst {
+                            MachineInstruction::Neg { .. } => 0xCB00_03E0u32,
+                            _ => 0xAA20_03E0,
+                        };
+                        let ins = opcode | (u32::from(d_reg) << 16) | u32::from(d_reg);
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
                     MachineInstruction::UMulHigh { dst, src } => {
@@ -1172,8 +1213,10 @@ impl CodegenBackend for AArch64Backend {
                                     0xF100001Fu32 | ((*val as u32) << 10) | ((d_reg as u32) << 5);
                                 code.extend_from_slice(&ins.to_le_bytes());
                             } else {
-                                Self::emit_mov_imm64(&mut code, 16, *val as u64);
-                                let ins = 0xEB00001Fu32 | (16 << 16) | ((d_reg as u32) << 5);
+                                let tmp = Self::scratch_other_than(d_reg);
+                                Self::emit_mov_imm64(&mut code, tmp, *val as u64);
+                                let ins =
+                                    0xEB00001Fu32 | (u32::from(tmp) << 16) | ((d_reg as u32) << 5);
                                 code.extend_from_slice(&ins.to_le_bytes());
                             }
                         } else {
@@ -1532,16 +1575,16 @@ impl CodegenBackend for AArch64Backend {
                                 "AtomicFetchAdd destination must be a stack slot or X register address",
                             ));
                         };
-                        // Scratches: pick from IP0/IP1/X15/X14 avoiding addr+src.
-                        let pick = |avoid: &[u32], cands: &[u32]| -> u32 {
-                            *cands
-                                .iter()
-                                .find(|c| !avoid.contains(c))
-                                .expect("scratch candidates exhausted")
-                        };
-                        let old = pick(&[addr, rs], &[17, 16, 15, 14]);
-                        let sum = pick(&[addr, rs, old], &[16, 17, 15, 14]);
-                        let st = pick(&[addr, rs, old, sum], &[14, 15, 13, 12]);
+                        // Only IP0 and IP1 are free, so borrow X12..X15 for the
+                        // rest. The address was computed from SP above.
+                        let mut temporaries = [16, 17, 15, 14, 13, 12]
+                            .into_iter()
+                            .filter(|r| ![addr, rs].contains(r));
+                        let mut next = || temporaries.next().expect("six candidates, two in use");
+                        let (old, sum, st) = (next(), next(), next());
+                        // STP X12, X13, [SP, #-32]!; STP X14, X15, [SP, #16]
+                        code.extend_from_slice(&0xA9BE_37ECu32.to_le_bytes());
+                        code.extend_from_slice(&0xA901_3FEEu32.to_le_bytes());
                         let ldaxr = if *size <= 4 {
                             0x885FFC00u32 | (addr << 5) | old
                         } else {
@@ -1559,6 +1602,18 @@ impl CodegenBackend for AArch64Backend {
                         code.extend_from_slice(&add.to_le_bytes());
                         code.extend_from_slice(&stlxr.to_le_bytes());
                         code.extend_from_slice(&cbnz.to_le_bytes());
+                        // The old value goes to IP0 or IP1 first, since restoring
+                        // may write `old`: LDP X14, X15, [SP, #16];
+                        // LDP X12, X13, [SP], #32.
+                        let result = if rs == 16 { 16 } else { 17 };
+                        for ins in [
+                            0xAA00_03E0 | (old << 16) | result, // MOV result, old
+                            0xA941_3FEE,
+                            0xA8C2_37EC,
+                            0xAA00_03E0 | (result << 16) | rs, // MOV Xs, result
+                        ] {
+                            code.extend_from_slice(&u32::to_le_bytes(ins));
+                        }
                     }
                     MachineInstruction::AtomicCompareExchange {
                         dst,
@@ -1583,8 +1638,8 @@ impl CodegenBackend for AArch64Backend {
                         let rd = d_reg as u32;
                         let re = e_reg as u32;
                         let rdes = desired_reg as u32;
-                        // CASAL Xs, Xt, [Xn] (0xC8E07C00 | (rs << 16) | (rt << 0) | (rn << 5))
-                        let ins = 0xC8E07C00u32 | (re << 16) | (rd << 5) | rdes;
+                        // CASAL Xs, Xt, [Xn] (0xC8E0FC00 | (rs << 16) | (rt << 0) | (rn << 5))
+                        let ins = 0xC8E0FC00u32 | (re << 16) | (rd << 5) | rdes;
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
                     MachineInstruction::AtomicExchange { dst, src, .. } => {
@@ -1597,8 +1652,8 @@ impl CodegenBackend for AArch64Backend {
                         };
                         let rd = d_reg as u32;
                         let rs = s_reg as u32;
-                        // SWPAL Xs, Xt, [Xn] (0xC8808000 | (rs << 16) | (rn << 5) | rt)
-                        let ins = 0xC8808000u32 | (rs << 16) | (rd << 5) | rd;
+                        // SWPAL Xs, Xs, [Xn]: the old value replaces the new one in Xs.
+                        let ins = 0xF8E08000u32 | (rs << 16) | (rd << 5) | rs;
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
                     // Variants with no AArch64 encoding yet. Listing them keeps
@@ -1607,8 +1662,6 @@ impl CodegenBackend for AArch64Backend {
                     MachineInstruction::ParallelMove { .. }
                     | MachineInstruction::Mod { .. }
                     | MachineInstruction::UMod { .. }
-                    | MachineInstruction::Neg { .. }
-                    | MachineInstruction::Not { .. }
                     | MachineInstruction::Test { .. }
                     | MachineInstruction::Push { .. }
                     | MachineInstruction::Pop { .. }
@@ -2177,8 +2230,6 @@ mod tests {
             (ConditionCode::GreaterOrEqual, 0x9A9F_B7E0),
             (ConditionCode::Above, 0x9A9F_97E0),
             (ConditionCode::BelowOrEqual, 0x9A9F_87E0),
-            (ConditionCode::Parity, 0x9A9F_77E0),
-            (ConditionCode::NotParity, 0x9A9F_67E0),
         ] {
             for reg in [0, 9, 28] {
                 let mut func = MachineFunction::new("cset");
@@ -2191,6 +2242,56 @@ mod tests {
                 assert_contains_word(&code, expected | u32::from(reg));
             }
         }
+    }
+
+    /// `Parity` means "unordered" after a float comparison, which this backend
+    /// does not have; after an integer one VS would mean "overflowed".
+    #[test]
+    fn conditions_without_a_meaning_here_are_rejected() {
+        let target = TargetDescriptor::from_triple("aarch64-unknown-linux-gnu").expect("triple");
+        let mut backend = AArch64Backend::new(target);
+        for cc in [
+            ConditionCode::Parity,
+            ConditionCode::NotParity,
+            ConditionCode::Overflow,
+            ConditionCode::NoOverflow,
+        ] {
+            let mut func = MachineFunction::new("f");
+            let block = func.entry_block_mut();
+            block.push(MachineInstruction::Compare {
+                lhs: MachineOperand::phys(0),
+                rhs: MachineOperand::phys(1),
+            });
+            block.push(MachineInstruction::SetCc {
+                dst: MachineOperand::phys(0),
+                cc,
+            });
+            block.push(MachineInstruction::Return);
+            backend.generate_function(&func).expect_err("rejected");
+        }
+    }
+
+    #[test]
+    fn flags_of_arithmetic_are_rejected() {
+        let target = TargetDescriptor::from_triple("aarch64-unknown-linux-gnu").expect("triple");
+        let mut backend = AArch64Backend::new(target);
+        let mut func = MachineFunction::new("f");
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::Compare {
+            lhs: MachineOperand::phys(0),
+            rhs: MachineOperand::phys(1),
+        });
+        // `sub` leaves NZCV alone here, so `cset` would see the comparison.
+        block.push(MachineInstruction::Sub {
+            dst: MachineOperand::phys(2),
+            src: MachineOperand::phys(3),
+        });
+        block.push(MachineInstruction::SetCc {
+            dst: MachineOperand::phys(0),
+            cc: ConditionCode::Equal,
+        });
+        block.push(MachineInstruction::Return);
+        backend.generate_function(&func).expect_err("rejected");
     }
 
     #[test]

@@ -409,9 +409,9 @@ impl RiscVBackend {
                         "the atomic address base register must be a general-purpose register",
                     ));
                 }
-                Ok(self.materialize_address(u32::from(base_reg.0), *offset, code))
+                self.materialize_address(func, inst, u32::from(base_reg.0), *offset, code)
             }
-            MachineOperand::StackSlot(off) => Ok(self.materialize_address(2, *off, code)),
+            MachineOperand::StackSlot(off) => self.materialize_address(func, inst, 8, *off, code),
             other => Err(self.unsupported(
                 func,
                 inst,
@@ -426,23 +426,38 @@ impl RiscVBackend {
 
     /// Emit the computation of `base + off` and return the register holding it.
     ///
-    /// `base` itself when the offset is zero, otherwise the `t1` scratch register.
-    fn materialize_address(&self, base: u32, off: i32, code: &mut Vec<u8>) -> u32 {
+    /// `base` itself when the offset is zero, otherwise a scratch register that
+    /// `inst` does not name.
+    fn materialize_address(
+        &self,
+        func: &MachineFunction,
+        inst: &MachineInstruction,
+        base: u32,
+        off: i32,
+        code: &mut Vec<u8>,
+    ) -> Result<u32, CodegenError> {
         if off == 0 {
-            return base;
+            return Ok(base);
         }
+        let busy: Vec<u32> = inst
+            .uses()
+            .iter()
+            .filter_map(|r| r.physical())
+            .map(|p| p.0.into())
+            .collect();
+        let address = self.scratch(func, inst, &busy)?;
         if (-2048..=2047).contains(&off) {
-            // addi t1, base, off
+            // addi address, base, off
             let imm12 = (off as u32) & 0xFFF;
-            let ins = 0x00000013u32 | (imm12 << 20) | (base << 15) | (6 << 7);
+            let ins = 0x00000013u32 | (imm12 << 20) | (base << 15) | (address << 7);
             code.extend_from_slice(&ins.to_le_bytes());
         } else {
-            Self::emit_li64(code, 6, off as i64);
-            // add t1, base, t1
-            let ins = 0x00000033u32 | (6 << 20) | (base << 15) | (6 << 7);
+            Self::emit_li64(code, address as u8, off as i64);
+            // add address, base, address
+            let ins = 0x00000033u32 | (address << 20) | (base << 15) | (address << 7);
             code.extend_from_slice(&ins.to_le_bytes());
         }
-        6
+        Ok(address)
     }
 
     /// The RV64A width field for an atomic access size.
@@ -552,7 +567,13 @@ impl RiscVBackend {
         let (base_reg, imm_val) = if (-2048..=2047).contains(&off) {
             (base as u32, off)
         } else {
-            let scratch = if base == 6 || d_reg == 6 { 7u8 } else { 6u8 };
+            // Compute the address in the destination: another operand of the
+            // same instruction may already be in t1 or t2.
+            let scratch = if d_reg < 32 && d_reg != base {
+                d_reg
+            } else {
+                self.scratch(func, inst, &[base.into()])? as u8
+            };
             Self::emit_li64(code, scratch, off as i64);
             let add_ins = 0x00000033u32
                 | ((base as u32) << 20)
@@ -597,7 +618,7 @@ impl RiscVBackend {
         let (base_reg, imm_val) = if (-2048..=2047).contains(&off) {
             (base as u32, off)
         } else {
-            let scratch = if base == 6 || s_reg == 6 { 7u8 } else { 6u8 };
+            let scratch = self.scratch(func, inst, &[base.into(), s_reg.into()])? as u8;
             Self::emit_li64(code, scratch, off as i64);
             let add_ins = 0x00000033u32
                 | ((base as u32) << 20)
@@ -696,41 +717,36 @@ impl RiscVBackend {
                 code.extend_from_slice(&addiw.to_le_bytes());
             }
         } else {
-            // 64-bit decomposition using lui/addiw, slli by 32, and scratch t1 (6)
-            let hi32 = ((imm as u64) >> 32) as i32;
-            let lo32 = (imm as u64 & 0xFFFF_FFFF) as i32;
-
-            let hi20_hi = (((hi32.wrapping_add(0x800)) as u32) >> 12) & 0xF_FFFF;
-            let lo12_hi = (hi32 as u32) & 0xFFF;
-            let lui = 0x00000037u32 | (hi20_hi << 12) | ((rd as u32) << 7);
-            code.extend_from_slice(&lui.to_le_bytes());
-            if lo12_hi != 0 {
-                let addiw =
-                    0x0000001Bu32 | (lo12_hi << 20) | ((rd as u32) << 15) | ((rd as u32) << 7);
-                code.extend_from_slice(&addiw.to_le_bytes());
-            }
-            // slli rd, rd, 32
-            let slli = 0x00001013u32 | (32 << 20) | ((rd as u32) << 15) | ((rd as u32) << 7);
+            // Build the upper bits first, then shift in 12 at a time. This needs
+            // no other register, so any may hold a live value.
+            let low = (imm << 52) >> 52;
+            Self::emit_li64(code, rd, imm.wrapping_sub(low) >> 12);
+            // slli rd, rd, 12
+            let slli = 0x00001013u32 | (12 << 20) | ((rd as u32) << 15) | ((rd as u32) << 7);
             code.extend_from_slice(&slli.to_le_bytes());
-
-            // load low 32-bits into scratch t1 (6)
-            let hi20_lo = (((lo32.wrapping_add(0x800)) as u32) >> 12) & 0xF_FFFF;
-            let lo12_lo = (lo32 as u32) & 0xFFF;
-            let lui_scratch = 0x00000037u32 | (hi20_lo << 12) | (6 << 7);
-            code.extend_from_slice(&lui_scratch.to_le_bytes());
-            if lo12_lo != 0 {
-                let addiw_scratch = 0x0000001Bu32 | (lo12_lo << 20) | (6 << 15) | (6 << 7);
-                code.extend_from_slice(&addiw_scratch.to_le_bytes());
+            if low != 0 {
+                // addi rd, rd, low
+                let addi = 0x00000013u32
+                    | ((low as u32 & 0xFFF) << 20)
+                    | ((rd as u32) << 15)
+                    | ((rd as u32) << 7);
+                code.extend_from_slice(&addi.to_le_bytes());
             }
-            // zero-extend scratch t1: slli t1, t1, 32; srli t1, t1, 32
-            let slli_t1 = 0x00001013u32 | (32 << 20) | (6 << 15) | (6 << 7);
-            let srli_t1 = 0x00005013u32 | (32 << 20) | (6 << 15) | (6 << 7);
-            code.extend_from_slice(&slli_t1.to_le_bytes());
-            code.extend_from_slice(&srli_t1.to_le_bytes());
-            // or rd, rd, t1
-            let or_ins = 0x00006033u32 | (6 << 20) | ((rd as u32) << 15) | ((rd as u32) << 7);
-            code.extend_from_slice(&or_ins.to_le_bytes());
         }
+    }
+
+    /// `t1` or `t2`, whichever `busy` does not name. A spilled operand arrives in
+    /// one of them.
+    fn scratch(
+        &self,
+        func: &MachineFunction,
+        inst: &MachineInstruction,
+        busy: &[u32],
+    ) -> Result<u32, CodegenError> {
+        [6, 7]
+            .into_iter()
+            .find(|r| !busy.contains(r))
+            .ok_or_else(|| self.unsupported(func, inst, "both scratch registers are in use"))
     }
 
     /// Validate a `slli`/`srli`/`srai` shift amount.
@@ -829,6 +845,14 @@ impl RiscVBackend {
             .with_function(func.name.clone()));
         }
 
+        if let Some(inst) = func.flags_from_arithmetic() {
+            return Err(self.unsupported(
+                func,
+                inst,
+                "only comparisons set the flags on this target, and a later instruction reads them",
+            ));
+        }
+
         let mut code = Vec::new();
         let mut label_offsets: HashMap<String, usize> = HashMap::new();
         let mut branch_fixups: Vec<(usize, String, bool, ConditionCode, u32, u32)> = Vec::new();
@@ -878,9 +902,10 @@ impl RiscVBackend {
             code.extend_from_slice(&add_sp.to_le_bytes());
         }
 
-        // Save RA and S0 at top of frame
-        let ra_off = frame_size as i32 - 8;
-        let s0_off = frame_size as i32 - 16;
+        // Save RA and S0 above the other callee-saved registers. The locals and
+        // spills are [s0 - stack_size, s0), the top of the frame.
+        let ra_off = callee_save_bytes as i32;
+        let s0_off = ra_off + 8;
 
         Self::emit_store_sp(&mut code, 1, ra_off); // sd ra, ra_off(sp)
         Self::emit_store_sp(&mut code, 8, s0_off); // sd s0, s0_off(sp)
@@ -896,6 +921,24 @@ impl RiscVBackend {
             save_off += 8;
         }
 
+        let emit_epilogue = |code: &mut Vec<u8>| {
+            for (i, &reg) in used_callee_gprs.iter().chain(&used_callee_fprs).enumerate() {
+                Self::emit_load_sp(code, reg, i as i32 * 8);
+            }
+            Self::emit_load_sp(code, 1, ra_off); // ld ra, ra_off(sp)
+            Self::emit_load_sp(code, 8, s0_off); // ld s0, s0_off(sp)
+            if (frame_size as i64) <= 2047 {
+                let imm12 = (frame_size as u32) & 0xFFF;
+                let addi_sp = 0x00010113u32 | (imm12 << 20); // addi sp, sp, frame_size
+                code.extend_from_slice(&addi_sp.to_le_bytes());
+            } else {
+                Self::emit_li64(code, 6, frame_size as i64); // t1 = frame_size
+                let add_sp = 0x00010133u32 | (6 << 20) | (2 << 15) | (2 << 7); // add sp, sp, t1
+                code.extend_from_slice(&add_sp.to_le_bytes());
+            }
+            code.extend_from_slice(&0x00008067u32.to_le_bytes()); // ret: jalr x0, 0(ra)
+        };
+
         // Set frame pointer s0 = sp + frame_size
         if (frame_size as i64) <= 2047 {
             let imm12 = (frame_size as u32) & 0xFFF;
@@ -907,53 +950,42 @@ impl RiscVBackend {
             code.extend_from_slice(&add_s0.to_le_bytes());
         }
 
-        // Track last comparison registers (rs1, rs2) for SetCc and BranchCc.
+        // Track last comparison registers (rs1, rs2) for SetCc and BranchCc, which
+        // compare them again since there are no flags. An immediate is loaded into
+        // t2 by the reader, so nothing in between can overwrite it.
         //
         // `None` means no `Compare` has produced flags yet. Defaulting to a pair of
         // registers would make a `SetCc`/`BranchCc` that lost its `Compare` encode a
         // real branch on values nothing compared, so the absence is kept explicit and
         // reported.
-        let mut last_cmp_regs: Option<(u32, u32)> = None;
+        let mut last_cmp_regs: Option<(u32, Result<u32, i64>)> = None;
 
         for block in &func.blocks {
             label_offsets.insert(block.label.clone(), code.len());
             // Flags from a previous block do not survive the jump into this one.
             last_cmp_regs = None;
 
-            for inst in &block.instructions {
+            for (index, inst) in block.instructions.iter().enumerate() {
+                // `lower_module` keeps copies of operands that change before the
+                // comparison is read. Without them the reader below reports it.
+                if let (Some((r1, r2)), Some(previous)) = (
+                    last_cmp_regs,
+                    index.checked_sub(1).map(|i| &block.instructions[i]),
+                ) && previous
+                    .defs()
+                    .iter()
+                    .filter_map(|r| r.physical())
+                    .any(|p| u32::from(p.0) == r1 || r2 == Ok(u32::from(p.0)))
+                {
+                    last_cmp_regs = None;
+                }
                 match inst {
                     MachineInstruction::Nop => {
                         // NOP: addi x0, x0, 0
                         code.extend_from_slice(&0x00000013u32.to_le_bytes());
                     }
                     MachineInstruction::Return => {
-                        // Restore callee-saved FPRs and GPRs
-                        let mut rest_off = 0;
-                        for &gpr in &used_callee_gprs {
-                            Self::emit_load_sp(&mut code, gpr, rest_off);
-                            rest_off += 8;
-                        }
-                        for &fpr in &used_callee_fprs {
-                            Self::emit_load_sp(&mut code, fpr, rest_off);
-                            rest_off += 8;
-                        }
-
-                        // Restore RA and S0
-                        Self::emit_load_sp(&mut code, 1, ra_off); // ld ra, ra_off(sp)
-                        Self::emit_load_sp(&mut code, 8, s0_off); // ld s0, s0_off(sp)
-
-                        // Deallocate frame
-                        if (frame_size as i64) <= 2047 {
-                            let imm12 = (frame_size as u32) & 0xFFF;
-                            let addi_sp = 0x00010113u32 | (imm12 << 20); // addi sp, sp, frame_size
-                            code.extend_from_slice(&addi_sp.to_le_bytes());
-                        } else {
-                            Self::emit_li64(&mut code, 6, frame_size as i64); // t1 = frame_size
-                            let add_sp = 0x00010133u32 | (6 << 20) | (2 << 15) | (2 << 7); // add sp, sp, t1
-                            code.extend_from_slice(&add_sp.to_le_bytes());
-                        }
-                        // ret: jalr x0, 0(ra)
-                        code.extend_from_slice(&0x00008067u32.to_le_bytes());
+                        emit_epilogue(&mut code);
                     }
                     MachineInstruction::Move { dst, src } => {
                         let (d, s) = (get_reg(dst), get_reg(src));
@@ -1024,13 +1056,17 @@ impl RiscVBackend {
                         } else if let (Some(_), MachineOperand::Immediate(val)) =
                             (Self::slot_operand(dst), src)
                         {
-                            Self::emit_li64(&mut code, 7, *val);
-                            self.emit_slot_store(&mut code, func, inst, 7, dst, 8)?;
+                            let (base, _) = Self::slot_operand(dst).expect("checked above");
+                            let tmp = if base == 7 { 6 } else { 7 };
+                            Self::emit_li64(&mut code, tmp, *val);
+                            self.emit_slot_store(&mut code, func, inst, tmp, dst, 8)?;
                         } else if let (Some(_), Some(_)) =
                             (Self::slot_operand(dst), Self::slot_operand(src))
                         {
-                            self.emit_slot_load(&mut code, func, inst, 7, src, 8)?;
-                            self.emit_slot_store(&mut code, func, inst, 7, dst, 8)?;
+                            let (base, _) = Self::slot_operand(dst).expect("checked above");
+                            let tmp = if base == 7 { 6 } else { 7 };
+                            self.emit_slot_load(&mut code, func, inst, tmp, src, 8)?;
+                            self.emit_slot_store(&mut code, func, inst, tmp, dst, 8)?;
                         } else {
                             let detail = match (dst, src) {
                                 (
@@ -1068,9 +1104,10 @@ impl RiscVBackend {
                                     | ((d_reg as u32) << 7);
                                 code.extend_from_slice(&ins.to_le_bytes());
                             } else {
-                                Self::emit_li64(&mut code, 6, *val); // t1
+                                let tmp = self.scratch(func, inst, &[d_reg.into()])?;
+                                Self::emit_li64(&mut code, tmp as u8, *val);
                                 let ins = 0x00000033u32
-                                    | (6 << 20)
+                                    | (tmp << 20)
                                     | ((d_reg as u32) << 15)
                                     | ((d_reg as u32) << 7);
                                 code.extend_from_slice(&ins.to_le_bytes());
@@ -1095,9 +1132,10 @@ impl RiscVBackend {
                                 | ((d_reg as u32) << 7);
                             code.extend_from_slice(&ins.to_le_bytes());
                         } else if let (Some(d_reg), MachineOperand::Immediate(val)) = (d, src) {
-                            Self::emit_li64(&mut code, 6, *val); // t1
+                            let tmp = self.scratch(func, inst, &[d_reg.into()])?;
+                            Self::emit_li64(&mut code, tmp as u8, *val);
                             let ins = 0x40000033u32
-                                | (6 << 20)
+                                | (tmp << 20)
                                 | ((d_reg as u32) << 15)
                                 | ((d_reg as u32) << 7);
                             code.extend_from_slice(&ins.to_le_bytes());
@@ -1263,9 +1301,10 @@ impl RiscVBackend {
                                     | ((d_reg as u32) << 7);
                                 code.extend_from_slice(&ins.to_le_bytes());
                             } else {
-                                Self::emit_li64(&mut code, 6, *val);
+                                let tmp = self.scratch(func, inst, &[d_reg.into()])?;
+                                Self::emit_li64(&mut code, tmp as u8, *val);
                                 let ins = 0x00007033u32
-                                    | (6 << 20)
+                                    | (tmp << 20)
                                     | ((d_reg as u32) << 15)
                                     | ((d_reg as u32) << 7);
                                 code.extend_from_slice(&ins.to_le_bytes());
@@ -1295,9 +1334,10 @@ impl RiscVBackend {
                                     | ((d_reg as u32) << 7);
                                 code.extend_from_slice(&ins.to_le_bytes());
                             } else {
-                                Self::emit_li64(&mut code, 6, *val);
+                                let tmp = self.scratch(func, inst, &[d_reg.into()])?;
+                                Self::emit_li64(&mut code, tmp as u8, *val);
                                 let ins = 0x00006033u32
-                                    | (6 << 20)
+                                    | (tmp << 20)
                                     | ((d_reg as u32) << 15)
                                     | ((d_reg as u32) << 7);
                                 code.extend_from_slice(&ins.to_le_bytes());
@@ -1327,9 +1367,10 @@ impl RiscVBackend {
                                     | ((d_reg as u32) << 7);
                                 code.extend_from_slice(&ins.to_le_bytes());
                             } else {
-                                Self::emit_li64(&mut code, 6, *val);
+                                let tmp = self.scratch(func, inst, &[d_reg.into()])?;
+                                Self::emit_li64(&mut code, tmp as u8, *val);
                                 let ins = 0x00004033u32
-                                    | (6 << 20)
+                                    | (tmp << 20)
                                     | ((d_reg as u32) << 15)
                                     | ((d_reg as u32) << 7);
                                 code.extend_from_slice(&ins.to_le_bytes());
@@ -1420,14 +1461,10 @@ impl RiscVBackend {
                     MachineInstruction::Compare { lhs, rhs } => {
                         let (d, s) = (get_gpr(lhs), get_gpr(rhs));
                         if let (Some(d_reg), Some(s_reg)) = (d, s) {
-                            last_cmp_regs = Some((d_reg as u32, s_reg as u32));
+                            last_cmp_regs = Some((d_reg as u32, Ok(s_reg as u32)));
                         } else if let (Some(d_reg), MachineOperand::Immediate(val)) = (d, rhs) {
-                            if *val == 0 {
-                                last_cmp_regs = Some((d_reg as u32, 0)); // x0
-                            } else {
-                                Self::emit_li64(&mut code, 7, *val); // load into t2 (7)
-                                last_cmp_regs = Some((d_reg as u32, 7));
-                            }
+                            let rhs = if *val == 0 { Ok(0) } else { Err(*val) }; // x0
+                            last_cmp_regs = Some((d_reg as u32, rhs));
                         } else {
                             return Err(self.unsupported(
                                 func,
@@ -1451,6 +1488,7 @@ impl RiscVBackend {
                                      compared",
                                 ));
                             };
+                            let r2 = Self::compared_register(&mut code, r2);
                             match cc {
                                 ConditionCode::Equal | ConditionCode::Zero => {
                                     // sub t1, r1, r2; sltiu rd, t1, 1 (seqz rd, t1)
@@ -1579,6 +1617,7 @@ impl RiscVBackend {
                                 "the RV64 branch forms have no parity condition to encode",
                             ));
                         }
+                        let r2 = Self::compared_register(&mut code, r2);
                         let offset = code.len();
                         branch_fixups.push((offset, target.clone(), true, *cc, r1, r2));
                         code.extend_from_slice(&0x00000063u32.to_le_bytes()); // BEQ placeholder
@@ -1609,8 +1648,7 @@ impl RiscVBackend {
                                  patches",
                             ));
                         }
-                        // A call destroys t1/t2, which is where an immediate operand of the
-                        // previous compare may have been materialized.
+                        // A call destroys the registers of the previous compare.
                         last_cmp_regs = None;
                     }
                     MachineInstruction::Load { dst, src, size } => {
@@ -1910,12 +1948,12 @@ impl RiscVBackend {
                                 "the desired value must be a general-purpose register",
                             )
                         })?;
-                        let rd = 6u32; // scratch t1
+                        let rd = self.scratch(func, inst, &[base_reg, re, rdes])?;
 
-                        // LR.W/D rd (t1), (rs1)
+                        // LR.W/D rd, (rs1)
                         let lr = 0x1000002Fu32 | (base_reg << 15) | (funct3 << 12) | (rd << 7);
                         code.extend_from_slice(&lr.to_le_bytes());
-                        // BNE rd, re, +12 (skip store if loaded value rd != expected re)
+                        // BNE rd, re, +12 (done if loaded value rd != expected re)
                         let bne = Self::encode_branch(ConditionCode::NotEqual, rd, re, 12)
                             .ok_or_else(|| {
                                 self.unsupported(
@@ -1926,13 +1964,17 @@ impl RiscVBackend {
                                 )
                             })?;
                         code.extend_from_slice(&bne.to_le_bytes());
-                        // SC.W/D t0(5), rdes, (rs1)
+                        // SC.W/D rd, rdes, (rs1), which may fail for no reason:
+                        // BNE rd, x0, back to the LR
                         let sc = 0x1800002Fu32
                             | (rdes << 20)
                             | (base_reg << 15)
                             | (funct3 << 12)
-                            | (5 << 7);
+                            | (rd << 7);
                         code.extend_from_slice(&sc.to_le_bytes());
+                        let retry = Self::encode_branch(ConditionCode::NotEqual, rd, 0, -12)
+                            .expect("not-equal has a branch form");
+                        code.extend_from_slice(&retry.to_le_bytes());
                     }
                     unsupported => {
                         return Err(CodegenError::new(
@@ -1951,29 +1993,7 @@ impl RiscVBackend {
 
         // Epilogue if missing
         if code.len() < 16 || code[code.len() - 4..] != 0x00008067u32.to_le_bytes() {
-            let mut rest_off = frame_size as i32 - 24;
-            for &gpr in &used_callee_gprs {
-                Self::emit_load_sp(&mut code, gpr, rest_off);
-                rest_off -= 8;
-            }
-            for &fpr in &used_callee_fprs {
-                Self::emit_load_sp(&mut code, fpr, rest_off);
-                rest_off -= 8;
-            }
-
-            Self::emit_load_sp(&mut code, 1, ra_off);
-            Self::emit_load_sp(&mut code, 8, s0_off);
-
-            if (frame_size as i64) <= 2047 {
-                let imm12 = (frame_size as u32) & 0xFFF;
-                let addi_sp = 0x00010113u32 | (imm12 << 20);
-                code.extend_from_slice(&addi_sp.to_le_bytes());
-            } else {
-                Self::emit_li64(&mut code, 6, frame_size as i64);
-                let add_sp = 0x00010133u32 | (6 << 20) | (2 << 15) | (2 << 7);
-                code.extend_from_slice(&add_sp.to_le_bytes());
-            }
-            code.extend_from_slice(&0x00008067u32.to_le_bytes()); // ret
+            emit_epilogue(&mut code);
         }
 
         // Resolve branch fixups
@@ -2041,6 +2061,76 @@ impl RiscVBackend {
         Ok((code, relocs))
     }
 
+    /// The register holding the right operand of a comparison, loading an
+    /// immediate into t2.
+    fn compared_register(code: &mut Vec<u8>, operand: Result<u32, i64>) -> u32 {
+        operand.unwrap_or_else(|value| {
+            Self::emit_li64(code, 7, value);
+            7
+        })
+    }
+
+    /// Repeat a comparison right before each instruction that reads it, on copies
+    /// of its operands if they change in between. RISC-V has no flags to keep the
+    /// result in.
+    ///
+    /// Runs before register allocation, which this tells how long the operands
+    /// and copies are needed.
+    fn keep_compared_values(func: &mut MachineFunction) {
+        for b in 0..func.blocks.len() {
+            let mut out: Vec<MachineInstruction> = Vec::new();
+            // Position in `out`, and whether an operand changed since.
+            let mut compare: Option<(usize, bool)> = None;
+            for inst in std::mem::take(&mut func.blocks[b].instructions) {
+                if inst.reads_flags()
+                    && let Some((at, changed)) = compare
+                    && at + 1 != out.len()
+                    && let MachineInstruction::Compare { mut lhs, mut rhs } = out[at].clone()
+                {
+                    let mut keep = |operand: MachineOperand, out: &mut Vec<_>, at| {
+                        let MachineOperand::Register(reg) = operand else {
+                            return operand;
+                        };
+                        let copy = func.alloc_vreg();
+                        if let MachineRegister::Virtual(v) = reg
+                            && let Some(&width) = func.vreg_widths.get(&v)
+                        {
+                            func.vreg_widths.insert(copy, width);
+                        }
+                        let copy = MachineOperand::Register(MachineRegister::Virtual(copy));
+                        out.insert(
+                            at,
+                            MachineInstruction::Move {
+                                dst: copy.clone(),
+                                src: MachineOperand::Register(reg),
+                            },
+                        );
+                        copy
+                    };
+                    if changed {
+                        lhs = keep(lhs, &mut out, at);
+                        rhs = keep(rhs, &mut out, at);
+                    }
+                    compare = Some((out.len(), false));
+                    out.push(MachineInstruction::Compare { lhs, rhs });
+                }
+                match &inst {
+                    MachineInstruction::Compare { .. } => compare = Some((out.len(), false)),
+                    _ if !inst.preserves_flags() => compare = None,
+                    _ => {}
+                }
+                if let Some((at, changed)) = &mut compare
+                    && *at < out.len()
+                {
+                    let compared = out[*at].uses();
+                    *changed |= inst.defs().iter().any(|def| compared.contains(def));
+                }
+                out.push(inst);
+            }
+            func.blocks[b].instructions = out;
+        }
+    }
+
     /// Resolve `ParallelMove` into a sequence of single moves before encoding,
     /// breaking cycles with a caller-saved temporary. The encoder has no
     /// parallel-move form of its own, so an unresolved one reaching it would be
@@ -2078,6 +2168,7 @@ impl CodegenBackend for RiscVBackend {
         let reg_file = RiscVRegisterFile;
         let allocator = LinearScanAllocator::new(&reg_file);
         for func in &mut lowered.functions {
+            Self::keep_compared_values(func);
             allocator.allocate(func).map_err(|e| {
                 CodegenError::new(self.target.triple_string(), e.to_string())
                     .with_function(func.name.clone())
@@ -2223,6 +2314,39 @@ mod tests {
 
         let code = backend.generate_function(&func).expect("encodes");
         assert!(code.len() >= 24);
+    }
+
+    /// Locals are `[s0 - stack_size, s0)`, so nothing may be saved there.
+    #[test]
+    fn the_return_address_is_not_saved_among_the_locals() {
+        let target = TargetDescriptor::from_triple("riscv64gc-unknown-linux-gnu").expect("triple");
+        let mut func = MachineFunction::new("f");
+        func.stack_size = 16;
+        func.entry_block_mut().push(MachineInstruction::Return);
+        let code = RiscVBackend::new(target)
+            .generate_function(&func)
+            .expect("encodes");
+        let words: Vec<u32> = code
+            .chunks(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        // addi sp, sp, -32; sd ra, 0(sp); sd s0, 8(sp); addi s0, sp, 32
+        assert_eq!(
+            words[..4],
+            [0xFE01_0113, 0x0011_3023, 0x0081_3423, 0x0201_0413]
+        );
+    }
+
+    #[test]
+    fn loading_a_constant_uses_only_its_destination() {
+        for value in [i64::MIN, i64::MAX, 0x1234_5678_9ABC_DEF0, -0x1_2345_6789] {
+            let mut code = Vec::new();
+            RiscVBackend::emit_li64(&mut code, 6, value);
+            for word in code.chunks(4) {
+                let word = u32::from_le_bytes(word.try_into().unwrap());
+                assert_eq!((word >> 7) & 31, 6, "destination of {word:08x}");
+            }
+        }
     }
 
     #[test]

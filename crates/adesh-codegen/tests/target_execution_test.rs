@@ -1,0 +1,801 @@
+//! Runs machine code of each backend and compares it with a Machine IR
+//! evaluator that has the register width of the target.
+//!
+//! x86-64 runs directly on an x86-64 Linux host; AArch64, RISC-V and i686 run
+//! under QEMU's user-mode emulator. A target whose emulator is missing is only
+//! lowered and encoded, and the test says so.
+#![cfg(target_os = "linux")]
+
+use adesh_codegen::backend::CodegenBackend;
+use adesh_codegen::machine_ir::{
+    ConditionCode as Cc, MachineFunction, MachineInstruction as I, MachineOperand as Op,
+    MachineRegister, NativeModule, VirtualRegister,
+};
+use adesh_codegen::targets::{
+    aarch64::AArch64Backend, i686::I686Backend, riscv::RiscVBackend, x86_64::X86_64Backend,
+};
+use adesh_object::TargetDescriptor;
+use std::process::Command;
+
+const CCS: [Cc; 12] = [
+    Cc::Equal,
+    Cc::NotEqual,
+    Cc::LessThan,
+    Cc::LessOrEqual,
+    Cc::GreaterThan,
+    Cc::GreaterOrEqual,
+    Cc::Below,
+    Cc::BelowOrEqual,
+    Cc::Above,
+    Cc::AboveOrEqual,
+    Cc::Zero,
+    Cc::NotZero,
+];
+
+fn v(id: u32) -> Op {
+    Op::Register(MachineRegister::Virtual(VirtualRegister(id)))
+}
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) % n
+    }
+}
+
+/// A function over `vregs` integer registers, ending in one of its blocks.
+fn random_function(seed: u64, target: &Target) -> MachineFunction {
+    let (result, bits) = (target.result_register, target.bits);
+    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    // Sometimes more values than any target has registers.
+    let vregs = [4, 6, 12, 34][r.below(4) as usize];
+    let reg = |r: &mut Rng| v(r.below(vregs) as u32);
+    let value = |r: &mut Rng| {
+        let n = [
+            0,
+            1,
+            -1,
+            2,
+            7,
+            100,
+            5000,
+            -5000,
+            0x7FFF_FFFF,
+            -0x8000_0000,
+            0x1234_5678_9ABC_DEF0,
+            i64::MIN,
+        ];
+        Op::Immediate(n[r.below(if bits == 64 { 12 } else { 10 }) as usize])
+    };
+    let word = (bits / 8) as u8;
+    // Some slots are beyond the reach of a load's or store's offset field.
+    let near = [-8, -16, -24, -32];
+    let far = [-2048, -2056, -4096, -40000];
+    let slots = if r.below(4) == 0 { far } else { near };
+    // The same slots, directly or through a pointer to the frame, with one word
+    // of the offset in an index register where the target has those.
+    let (pointer, one) = (vregs as u32, vregs as u32 + 1);
+    let slot = |r: &mut Rng| {
+        let offset = slots[r.below(4) as usize];
+        let register = |id| MachineRegister::Virtual(VirtualRegister(id));
+        match r.below(3) {
+            0 if target.frame_pointer.is_some() => Op::Memory {
+                base: register(pointer),
+                offset,
+                index: None,
+            },
+            1 if target.indexed => Op::Memory {
+                base: register(pointer),
+                offset: offset - i32::from(word),
+                index: Some((register(one), word)),
+            },
+            _ => Op::StackSlot(offset),
+        }
+    };
+    let n = 1 + r.below(5) as usize;
+    let mut f = MachineFunction::new(format!("f{seed}"));
+    f.is_exported = true;
+    f.blocks.clear();
+    for b in 0..n {
+        let id = f.create_block(format!("f{seed}_b{b}"));
+        let mut out = Vec::new();
+        if b == 0 {
+            for x in 0..vregs {
+                let src = value(&mut r);
+                out.push(I::Move {
+                    dst: v(x as u32),
+                    src,
+                });
+            }
+            out.push(I::Move {
+                dst: v(pointer),
+                src: target.frame_pointer.map_or(Op::Immediate(0), Op::phys),
+            });
+            out.push(I::Move {
+                dst: v(one),
+                src: Op::Immediate(1),
+            });
+            for s in slots {
+                out.push(I::Store {
+                    dst: Op::StackSlot(s),
+                    src: v(1),
+                    size: word,
+                });
+            }
+        }
+        for _ in 0..1 + r.below(10) {
+            let dst = reg(&mut r);
+            let src = if r.below(3) == 0 {
+                value(&mut r)
+            } else {
+                reg(&mut r)
+            };
+            match r.below(20) {
+                0 if target.indexed => out.push(I::Add {
+                    dst,
+                    src: slot(&mut r),
+                }),
+                0 | 1 => out.push(I::Add { dst, src }),
+                2 | 3 => out.push(I::Sub { dst, src }),
+                4 => out.push(I::And {
+                    dst,
+                    src: reg(&mut r),
+                }),
+                5 => out.push(I::Or {
+                    dst,
+                    src: reg(&mut r),
+                }),
+                6 => out.push(I::Xor {
+                    dst,
+                    src: reg(&mut r),
+                }),
+                7 => out.push(I::Mul {
+                    dst,
+                    src: reg(&mut r),
+                }),
+                8 => out.push(I::Shl {
+                    dst,
+                    src: Op::Immediate(1 + r.below(31) as i64),
+                }),
+                9 => out.push(I::Move { dst, src }),
+                10 => out.push(I::Shr {
+                    dst,
+                    src: Op::Immediate(1 + r.below(31) as i64),
+                }),
+                11 => out.push(I::Sar {
+                    dst,
+                    src: Op::Immediate(1 + r.below(31) as i64),
+                }),
+                12 => out.push(I::Neg { dst }),
+                13 => out.push(I::Not { dst }),
+                14 => out.push(I::Load {
+                    dst,
+                    src: slot(&mut r),
+                    size: word,
+                }),
+                15 => out.push(I::Store {
+                    dst: slot(&mut r),
+                    src: if r.below(2) == 0 && target.indexed {
+                        value(&mut r)
+                    } else {
+                        reg(&mut r)
+                    },
+                    size: word,
+                }),
+                16 => {
+                    let divisor = reg(&mut r);
+                    if divisor != dst {
+                        out.push(I::Move {
+                            dst: divisor.clone(),
+                            src: Op::Immediate([3, 7, 1000, -5][r.below(4) as usize]),
+                        });
+                        out.push(I::Div { dst, src: divisor });
+                    }
+                }
+                17 if bits == 64 => out.push(I::AtomicFetchAdd {
+                    dst: Op::StackSlot(slots[r.below(4) as usize]),
+                    src: dst,
+                    size: 8,
+                }),
+                // One comparison, read several times while its operands change.
+                _ => {
+                    out.push(I::Compare { lhs: dst, rhs: src });
+                    for _ in 0..1 + r.below(3) {
+                        if r.below(2) == 0 {
+                            let src = if r.below(2) == 0 {
+                                reg(&mut r)
+                            } else {
+                                value(&mut r)
+                            };
+                            out.push(I::Move {
+                                dst: reg(&mut r),
+                                src,
+                            });
+                        }
+                        let cc = CCS[r.below(12) as usize];
+                        out.push(I::SetCc {
+                            dst: reg(&mut r),
+                            cc,
+                        });
+                    }
+                }
+            }
+        }
+        if b + 1 < n {
+            let forward =
+                |r: &mut Rng| format!("f{seed}_b{}", b + 1 + r.below((n - b - 1) as u64) as usize);
+            let rhs = if r.below(2) == 0 {
+                reg(&mut r)
+            } else {
+                value(&mut r)
+            };
+            out.push(I::Compare {
+                lhs: reg(&mut r),
+                rhs,
+            });
+            for _ in 0..r.below(3) {
+                if r.below(2) == 0 {
+                    out.push(I::Move {
+                        dst: reg(&mut r),
+                        src: reg(&mut r),
+                    });
+                }
+                let cc = CCS[r.below(12) as usize];
+                out.push(I::BranchCc {
+                    cc,
+                    target: forward(&mut r),
+                });
+            }
+            out.push(I::Branch {
+                target: forward(&mut r),
+            });
+        } else {
+            // Every register contributes to the result.
+            for x in 1..vregs {
+                out.push(I::Add {
+                    dst: v(0),
+                    src: v(0),
+                });
+                out.push(I::Xor {
+                    dst: v(0),
+                    src: v(x as u32),
+                });
+            }
+            out.push(I::Move {
+                dst: Op::phys(result),
+                src: v(0),
+            });
+            out.push(I::Return);
+        }
+        f.blocks[id as usize].instructions = out;
+    }
+    for _ in 0..vregs + 2 {
+        f.alloc_vreg();
+    }
+    f.stack_size = slots.iter().map(|s| s.unsigned_abs().into()).max().unwrap();
+    f.rebuild_cfg();
+    f
+}
+
+/// The result of `f` with registers of `bits` bits, or `None` if it reads
+/// something it never wrote. All branches go forward.
+fn evaluate(f: &MachineFunction, bits: u32) -> Option<i64> {
+    let wrap = |n: i64| n << (64 - bits) >> (64 - bits);
+    let mut regs = std::collections::HashMap::new();
+    let mut memory = std::collections::HashMap::new();
+    let mut compared = None;
+    let holds = |cc: Cc, a: i64, b: i64| {
+        let mask = u64::MAX >> (64 - bits);
+        let (ua, ub) = (a as u64 & mask, b as u64 & mask);
+        match cc {
+            Cc::Equal | Cc::Zero => a == b,
+            Cc::NotEqual | Cc::NotZero => a != b,
+            Cc::LessThan => a < b,
+            Cc::LessOrEqual => a <= b,
+            Cc::GreaterThan => a > b,
+            Cc::GreaterOrEqual => a >= b,
+            Cc::Below => ua < ub,
+            Cc::BelowOrEqual => ua <= ub,
+            Cc::Above => ua > ub,
+            Cc::AboveOrEqual => ua >= ub,
+            other => panic!("{other:?} is not generated"),
+        }
+    };
+    let mut b = 0;
+    'blocks: loop {
+        for inst in &f.blocks[b].instructions {
+            let register = |r: &MachineRegister| match regs.get(r) {
+                // The frame pointer: addresses are relative to it.
+                None if r.is_physical() => Some(0),
+                value => value.copied(),
+            };
+            let address = |op: &Op| match op {
+                Op::StackSlot(s) => Some(i64::from(*s)),
+                Op::Memory {
+                    base,
+                    offset,
+                    index,
+                } => {
+                    let index = match index {
+                        Some((r, scale)) => register(r)? * i64::from(*scale),
+                        None => 0,
+                    };
+                    Some(register(base)? + i64::from(*offset) + index)
+                }
+                other => panic!("{other:?} is not an address"),
+            };
+            let read = |op: &Op| match op {
+                Op::Immediate(n) => Some(wrap(*n)),
+                Op::Register(r) => register(r),
+                memory_operand => memory.get(&address(memory_operand)?).copied(),
+            };
+            let label = |target: &String| {
+                f.blocks
+                    .iter()
+                    .position(|b| b.label == *target)
+                    .expect("label")
+            };
+            let (dst, value) = match inst {
+                I::Move { dst, src } => (dst, read(src)?),
+                I::Add { dst, src } => (dst, read(dst)?.wrapping_add(read(src)?)),
+                I::Sub { dst, src } => (dst, read(dst)?.wrapping_sub(read(src)?)),
+                I::Mul { dst, src } => (dst, read(dst)?.wrapping_mul(read(src)?)),
+                I::And { dst, src } => (dst, read(dst)? & read(src)?),
+                I::Or { dst, src } => (dst, read(dst)? | read(src)?),
+                I::Xor { dst, src } => (dst, read(dst)? ^ read(src)?),
+                I::Shl { dst, src } => (dst, read(dst)? << read(src)?),
+                I::Shr { dst, src } => {
+                    let unsigned = read(dst)? as u64 & u64::MAX >> (64 - bits);
+                    (dst, (unsigned >> read(src)?) as i64)
+                }
+                I::Sar { dst, src } => (dst, read(dst)? >> read(src)?),
+                I::Neg { dst } => (dst, read(dst)?.wrapping_neg()),
+                I::Not { dst } => (dst, !read(dst)?),
+                I::Div { dst, src } => (dst, read(dst)? / read(src)?),
+                I::Load { dst, src, .. } => (dst, *memory.get(&address(src)?)?),
+                I::Store { dst, src, .. } => {
+                    let value = read(src)?;
+                    memory.insert(address(dst)?, value);
+                    continue;
+                }
+                I::AtomicFetchAdd { dst, src, .. } => {
+                    let old = *memory.get(&address(dst)?)?;
+                    memory.insert(address(dst)?, old.wrapping_add(read(src)?));
+                    (src, old)
+                }
+                I::SetCc { dst, cc } => {
+                    let (a, b) = compared?;
+                    (dst, holds(*cc, a, b).into())
+                }
+                I::Compare { lhs: l, rhs: r } => {
+                    compared = Some((read(l)?, read(r)?));
+                    continue;
+                }
+                I::BranchCc { cc, target } => {
+                    let (l, r) = compared?;
+                    if holds(*cc, l, r) {
+                        b = label(target);
+                        continue 'blocks;
+                    }
+                    continue;
+                }
+                I::Branch { target } => {
+                    b = label(target);
+                    continue 'blocks;
+                }
+                I::Return => {
+                    let result = f.blocks[b].instructions.iter().rev().nth(1);
+                    let Some(I::Move {
+                        dst: Op::Register(r),
+                        ..
+                    }) = result
+                    else {
+                        panic!("the result is moved right before returning");
+                    };
+                    return regs.get(r).copied();
+                }
+                other => panic!("{other:?} is not generated"),
+            };
+            let Op::Register(dst) = dst else {
+                panic!("{dst:?} is not generated");
+            };
+            let value = wrap(value);
+            regs.insert(*dst, value);
+        }
+        b += 1;
+    }
+}
+
+struct Target {
+    triple: &'static str,
+    bits: u32,
+    elf_machine: u16,
+    result_register: u8,
+    /// What stack slots are relative to, if that is one register.
+    frame_pointer: Option<u8>,
+    /// Whether memory operands may have an index, and stores an immediate.
+    indexed: bool,
+    emulator: Option<&'static str>,
+    backend: fn(TargetDescriptor) -> Box<dyn CodegenBackend>,
+    /// Code that calls every function, given the address of each, then writes
+    /// `results` 64-bit words from `buffer` to standard output and exits.
+    driver: fn(at: u64, functions: &[u64], buffer: u64) -> Vec<u8>,
+}
+
+fn x86_64_driver(at: u64, functions: &[u64], buffer: u64) -> Vec<u8> {
+    let mut c = vec![0x48, 0xBB]; // mov rbx, buffer
+    c.extend(buffer.to_le_bytes());
+    for f in functions {
+        c.push(0xE8); // call f
+        let next = at + c.len() as u64 + 4;
+        c.extend((f.wrapping_sub(next) as u32).to_le_bytes());
+        c.extend([0x48, 0x89, 0x03]); // mov [rbx], rax
+        c.extend([0x48, 0x83, 0xC3, 8]); // add rbx, 8
+    }
+    c.extend([0xBF, 1, 0, 0, 0, 0x48, 0xBE]); // mov edi, 1; mov rsi, buffer
+    c.extend(buffer.to_le_bytes());
+    c.push(0xBA); // mov edx, size
+    c.extend((functions.len() as u32 * 8).to_le_bytes());
+    c.extend([0xB8, 1, 0, 0, 0, 0x0F, 0x05]); // write
+    c.extend([0x31, 0xFF, 0xB8, 60, 0, 0, 0, 0x0F, 0x05]); // exit(0)
+    c
+}
+
+fn i686_driver(at: u64, functions: &[u64], buffer: u64) -> Vec<u8> {
+    let mut c = Vec::new();
+    for (i, f) in functions.iter().enumerate() {
+        c.push(0xE8); // call f
+        let next = at + c.len() as u64 + 4;
+        c.extend((f.wrapping_sub(next) as u32).to_le_bytes());
+        c.push(0xA3); // mov [buffer + 8 i], eax
+        c.extend((buffer as u32 + 8 * i as u32).to_le_bytes());
+    }
+    c.extend([0xBB, 1, 0, 0, 0, 0xB9]); // mov ebx, 1; mov ecx, buffer
+    c.extend((buffer as u32).to_le_bytes());
+    c.push(0xBA); // mov edx, size
+    c.extend((functions.len() as u32 * 8).to_le_bytes());
+    c.extend([0xB8, 4, 0, 0, 0, 0xCD, 0x80]); // write
+    c.extend([0x31, 0xDB, 0xB8, 1, 0, 0, 0, 0xCD, 0x80]); // exit(0)
+    c
+}
+
+fn aarch64_driver(at: u64, functions: &[u64], buffer: u64) -> Vec<u8> {
+    let mut c: Vec<u32> = Vec::new();
+    let wide = |c: &mut Vec<u32>, reg: u32, n: u64| {
+        c.push(0xD280_0000 | ((n as u32 & 0xFFFF) << 5) | reg); // movz
+        c.push(0xF2A0_0000 | (((n >> 16) as u32 & 0xFFFF) << 5) | reg); // movk lsl 16
+    };
+    wide(&mut c, 19, buffer);
+    for f in functions {
+        let here = at + 4 * c.len() as u64;
+        c.push(0x9400_0000 | ((f.wrapping_sub(here) >> 2) as u32 & 0x03FF_FFFF)); // bl f
+        c.push(0xF800_8660); // str x0, [x19], #8
+    }
+    wide(&mut c, 0, 1);
+    wide(&mut c, 1, buffer);
+    wide(&mut c, 2, functions.len() as u64 * 8);
+    wide(&mut c, 8, 64);
+    c.push(0xD400_0001); // write
+    wide(&mut c, 0, 0);
+    wide(&mut c, 8, 93);
+    c.push(0xD400_0001); // exit(0)
+    c.into_iter().flat_map(u32::to_le_bytes).collect()
+}
+
+fn riscv64_driver(at: u64, functions: &[u64], buffer: u64) -> Vec<u8> {
+    let mut c: Vec<u32> = Vec::new();
+    let wide = |c: &mut Vec<u32>, reg: u32, n: u64| {
+        let n = n as u32;
+        c.push((n.wrapping_add(0x800) & 0xFFFF_F000) | (reg << 7) | 0x37); // lui
+        c.push(((n & 0xFFF) << 20) | (reg << 15) | (reg << 7) | 0x1B); // addiw
+    };
+    wide(&mut c, 9, buffer); // s1
+    for f in functions {
+        let offset = f.wrapping_sub(at + 4 * c.len() as u64) as u32;
+        c.push((offset.wrapping_add(0x800) & 0xFFFF_F000) | (1 << 7) | 0x17); // auipc ra
+        c.push(((offset & 0xFFF) << 20) | (1 << 15) | (1 << 7) | 0x67); // jalr ra, ra
+        c.push((10 << 20) | (9 << 15) | (3 << 12) | 0x23); // sd a0, 0(s1)
+        c.push((8 << 20) | (9 << 15) | (9 << 7) | 0x13); // addi s1, s1, 8
+    }
+    wide(&mut c, 10, 1);
+    wide(&mut c, 11, buffer);
+    wide(&mut c, 12, functions.len() as u64 * 8);
+    wide(&mut c, 17, 64);
+    c.push(0x73); // write
+    wide(&mut c, 10, 0);
+    wide(&mut c, 17, 93);
+    c.push(0x73); // exit(0)
+    c.into_iter().flat_map(u32::to_le_bytes).collect()
+}
+
+/// An ELF executable that is one readable, writable and executable segment.
+fn elf(target: &Target, base: u64, image: &[u8], memory: u64) -> Vec<u8> {
+    let wide = target.bits == 64;
+    let mut out = vec![0x7F, b'E', b'L', b'F', if wide { 2 } else { 1 }, 1, 1, 0];
+    out.extend([0; 8]);
+    out.extend(2u16.to_le_bytes());
+    out.extend(target.elf_machine.to_le_bytes());
+    out.extend(1u32.to_le_bytes());
+    let word = |out: &mut Vec<u8>, n: u64| {
+        out.extend(&n.to_le_bytes()[..if wide { 8 } else { 4 }]);
+    };
+    let (header, segment) = if wide { (64u16, 56u16) } else { (52, 32) };
+    word(&mut out, base + 0x1000);
+    word(&mut out, header.into());
+    word(&mut out, 0);
+    // EF_RISCV_FLOAT_ABI_DOUBLE | EF_RISCV_RVC
+    let flags = if target.elf_machine == 243 { 5u32 } else { 0 };
+    out.extend(flags.to_le_bytes());
+    for n in [header, segment, 1, 0, 0, 0] {
+        out.extend(n.to_le_bytes());
+    }
+    out.extend(1u32.to_le_bytes()); // PT_LOAD
+    if wide {
+        out.extend(7u32.to_le_bytes());
+    }
+    for n in [0, base, base, 0x1000 + image.len() as u64, 0x1000 + memory] {
+        word(&mut out, n);
+    }
+    if !wide {
+        out.extend(7u32.to_le_bytes());
+    }
+    word(&mut out, 0x1000);
+    out.resize(0x1000, 0);
+    out.extend(image);
+    out
+}
+
+const BASE: u64 = 0x40_0000;
+
+/// Compile the functions for `target`, run them, and return their results, with
+/// `None` for one that crashes. `None` if this host has nothing to run them with.
+fn execute(target: &Target, program: &[MachineFunction]) -> Option<Vec<Option<i64>>> {
+    if program.is_empty() {
+        return Some(Vec::new());
+    }
+    let descriptor = TargetDescriptor::from_triple(target.triple).expect("triple");
+    let mut backend = (target.backend)(descriptor);
+    let mut code = Vec::new();
+    let mut functions = Vec::new();
+    for f in program {
+        let mut module = NativeModule::new("m");
+        module.functions.push(f.clone());
+        let bytes = backend
+            .lower_module(&module)
+            .and_then(|lowered| backend.generate_function(&lowered.functions[0]))
+            .unwrap_or_else(|e| panic!("{} {}: {e}", target.triple, f.name));
+        code.resize(code.len().next_multiple_of(16), 0);
+        functions.push(code.len() as u64);
+        code.extend(bytes);
+    }
+    let can_run = match target.emulator {
+        Some(name) => Command::new(name).arg("--version").output().is_ok(),
+        None => cfg!(target_arch = "x86_64"),
+    };
+    if !can_run {
+        return None;
+    }
+    let place = |driver_size: u64| -> (Vec<u64>, u64) {
+        let start = (BASE + 0x1000 + driver_size).next_multiple_of(16);
+        let buffer = (start + code.len() as u64).next_multiple_of(16);
+        (functions.iter().map(|f| start + f).collect(), buffer)
+    };
+    let (addresses, buffer) = place(0);
+    let size = (target.driver)(BASE + 0x1000, &addresses, buffer).len() as u64;
+    let (addresses, buffer) = place(size);
+    let mut image = (target.driver)(BASE + 0x1000, &addresses, buffer);
+    image.resize(
+        place(size).0.first().map_or(0, |a| a - BASE - 0x1000) as usize,
+        0,
+    );
+    image.extend(&code);
+    let memory = buffer - BASE - 0x1000 + 8 * functions.len() as u64;
+    let path = std::env::temp_dir().join(format!(
+        "adesh_exec_{}_{}",
+        std::process::id(),
+        target.elf_machine
+    ));
+    std::fs::write(&path, elf(target, BASE, &image, memory)).expect("write program");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let output = match target.emulator {
+        Some(name) => Command::new(name).arg(&path).output(),
+        None => Command::new(&path).output(),
+    }
+    .expect("run program");
+    let _ = std::fs::remove_file(&path);
+    if !output.status.success() {
+        if program.len() == 1 {
+            return Some(vec![None]);
+        }
+        let (first, second) = program.split_at(program.len() / 2);
+        let mut results = execute(target, first)?;
+        results.extend(execute(target, second)?);
+        return Some(results);
+    }
+    let results: Vec<Option<i64>> = output
+        .stdout
+        .chunks(8)
+        .map(|b| i64::from_le_bytes(b.try_into().expect("whole word")))
+        .map(|n| {
+            if target.bits == 32 {
+                i64::from(n as i32)
+            } else {
+                n
+            }
+        })
+        .map(Some)
+        .collect();
+    assert_eq!(results.len(), program.len(), "{}", target.triple);
+    Some(results)
+}
+
+/// Remove instructions from a wrongly compiled function while it stays wrong.
+fn shrink(target: &Target, mut f: MachineFunction) -> MachineFunction {
+    let mut chunk = 64;
+    loop {
+        let removable: Vec<(usize, usize)> = f
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(b, block)| {
+                let end = block.instructions.len();
+                let last = &block.instructions[end - 1];
+                // Keep the final branch, or the move of the result and the return.
+                let kept = if *last == I::Return { 2 } else { 1 };
+                (0..end - kept).map(move |i| (b, i))
+            })
+            .collect();
+        let smaller: Vec<_> = removable
+            .chunks(chunk)
+            .map(|remove| {
+                let mut candidate = f.clone();
+                for &(b, i) in remove.iter().rev() {
+                    candidate.blocks[b].instructions.remove(i);
+                }
+                candidate
+            })
+            .filter(|f| evaluate(f, target.bits).is_some())
+            .collect();
+        let results = execute(target, &smaller).expect("it ran before");
+        let wrong = smaller
+            .into_iter()
+            .zip(results)
+            .find(|(f, got)| evaluate(f, target.bits) != *got);
+        match wrong {
+            Some((smaller, _)) => f = smaller,
+            None if chunk == 1 => return f,
+            None => chunk /= 2,
+        }
+    }
+}
+
+fn check(target: &Target, seeds: std::ops::Range<u64>) {
+    // `ADESH_EXEC_SEEDS=from..to` runs other seeds.
+    let from_env = std::env::var("ADESH_EXEC_SEEDS").ok().and_then(|range| {
+        let (from, to) = range.split_once("..")?;
+        Some(from.parse().ok()?..to.parse().ok()?)
+    });
+    let program: Vec<_> = from_env
+        .unwrap_or(seeds)
+        .map(|seed| random_function(seed, target))
+        .collect();
+    let Some(results) = execute(target, &program) else {
+        eprintln!(
+            "{}: encoded only, there is nothing to run it with",
+            target.triple
+        );
+        return;
+    };
+    let wrong: Vec<_> = program
+        .iter()
+        .zip(results)
+        .filter(|(f, got)| evaluate(f, target.bits) != *got)
+        .collect();
+    let size = |f: &MachineFunction| f.blocks.iter().map(|b| b.instructions.len()).sum::<usize>();
+    let Some((first, _)) = wrong.iter().min_by_key(|(f, _)| size(f)) else {
+        return;
+    };
+    let small = shrink(target, (*first).clone());
+    let got = execute(target, std::slice::from_ref(&small));
+    let mut text = String::new();
+    for block in &small.blocks {
+        text += &format!("{}:\n", block.label);
+        for inst in &block.instructions {
+            text += &format!("    {inst:?}\n");
+        }
+    }
+    if std::env::var_os("ADESH_EXEC_DUMP").is_some() {
+        let mut backend = (target.backend)(TargetDescriptor::from_triple(target.triple).unwrap());
+        let mut module = NativeModule::new("m");
+        module.functions.push(small.clone());
+        let lowered = backend.lower_module(&module).unwrap();
+        let code = backend.generate_function(&lowered.functions[0]).unwrap();
+        text += &format!("code: {code:#04x?}").replace(['\n', ',', '[', ']'], " ");
+    }
+    panic!(
+        "{}: {} of {} functions are wrong. {} reduces to this, which gives {:?} instead of {:?} (`None` is a crash):\n{}",
+        target.triple,
+        wrong.len(),
+        program.len(),
+        first.name,
+        got.expect("it ran before")[0],
+        evaluate(&small, target.bits),
+        text
+    );
+}
+
+#[test]
+fn x86_64_code_computes_what_the_machine_ir_says() {
+    check(
+        &Target {
+            triple: "x86_64-unknown-linux-gnu",
+            bits: 64,
+            elf_machine: 62,
+            result_register: 0,
+            frame_pointer: Some(5),
+            indexed: true,
+            emulator: None,
+            backend: |t| Box::new(X86_64Backend::new(t)),
+            driver: x86_64_driver,
+        },
+        1..3000,
+    );
+}
+
+#[test]
+fn i686_code_computes_what_the_machine_ir_says() {
+    check(
+        &Target {
+            triple: "i686-unknown-linux-gnu",
+            bits: 32,
+            elf_machine: 3,
+            result_register: 0,
+            frame_pointer: Some(5),
+            indexed: true,
+            emulator: Some("qemu-i386"),
+            backend: |t| Box::new(I686Backend::new(t)),
+            driver: i686_driver,
+        },
+        1..3000,
+    );
+}
+
+#[test]
+fn aarch64_code_computes_what_the_machine_ir_says() {
+    check(
+        &Target {
+            triple: "aarch64-unknown-linux-gnu",
+            bits: 64,
+            elf_machine: 183,
+            result_register: 0,
+            frame_pointer: None,
+            indexed: false,
+            emulator: Some("qemu-aarch64"),
+            backend: |t| Box::new(AArch64Backend::new(t)),
+            driver: aarch64_driver,
+        },
+        1..3000,
+    );
+}
+
+#[test]
+fn riscv64_code_computes_what_the_machine_ir_says() {
+    check(
+        &Target {
+            triple: "riscv64gc-unknown-linux-gnu",
+            bits: 64,
+            elf_machine: 243,
+            result_register: 10,
+            frame_pointer: Some(8),
+            indexed: false,
+            emulator: Some("qemu-riscv64"),
+            backend: |t| Box::new(RiscVBackend::new(t)),
+            driver: riscv64_driver,
+        },
+        1..3000,
+    );
+}

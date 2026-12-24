@@ -947,6 +947,8 @@ pub struct SpillRewriter<'a> {
     vreg_classes: HashMap<VirtualRegister, RegisterClass>,
     frame_pointer: PhysicalRegister,
     scalar_slot_size: u8,
+    /// Whether the instruction being rewritten sits where the flags are in use.
+    flags_in_use: std::cell::Cell<bool>,
 }
 
 impl<'a> SpillRewriter<'a> {
@@ -964,6 +966,7 @@ impl<'a> SpillRewriter<'a> {
             vreg_classes: HashMap::new(),
             frame_pointer: reg_file.frame_pointer(),
             scalar_slot_size: reg_file.scalar_slot_size().min(u8::MAX as u32) as u8,
+            flags_in_use: std::cell::Cell::new(false),
         }
     }
 
@@ -984,15 +987,20 @@ impl<'a> SpillRewriter<'a> {
             vreg_classes: func.vreg_classes.clone(),
             frame_pointer: self.frame_pointer,
             scalar_slot_size: self.scalar_slot_size,
+            flags_in_use: std::cell::Cell::new(false),
         };
+        let flags_live_after = func.flags_live_after();
         let (gpr_s1, gpr_s2) = self.reg_file.scratch_for_class(RegisterClass::Gpr);
         let (fp_s1, fp_s2) = self.reg_file.scratch_for_class(RegisterClass::Float);
 
-        for block in &mut func.blocks {
+        for (block, flags_live_after) in func.blocks.iter_mut().zip(flags_live_after) {
             let mut rewritten: Vec<MachineInstruction> =
                 Vec::with_capacity(block.instructions.len() * 2);
 
-            for inst in block.instructions.drain(..) {
+            for (inst, live_after) in block.instructions.drain(..).zip(flags_live_after) {
+                rewriter
+                    .flags_in_use
+                    .set(inst.reads_flags() || (live_after && !inst.overwrites_flags()));
                 rewriter.rewrite_instruction(inst, &mut rewritten, gpr_s1, gpr_s2, fp_s1, fp_s2);
             }
 
@@ -1444,7 +1452,8 @@ impl<'a> SpillRewriter<'a> {
                 size,
             } => {
                 if let Some((src_slot, src_size, _)) = self.get_spill(&src) {
-                    self.rewrite_operand_pair(&mut dst, gpr_s1, gpr_s2, fp_s1, out);
+                    // One scratch register for the address, one for the value.
+                    self.rewrite_operand(&mut dst, gpr_s1, fp_s1, out);
                     let src_scratch = if Self::operand_uses_phys(&dst, gpr_s2) {
                         gpr_s1
                     } else {
@@ -1705,8 +1714,17 @@ impl<'a> SpillRewriter<'a> {
                 size,
             } => {
                 self.rewrite_operand(&mut dst, gpr_s1, fp_s1, out);
-                self.rewrite_operand(&mut src, gpr_s2, fp_s2, out);
+                // `src` also receives the old value, and has to be a register.
+                let src_spill = self.get_spill(&src);
+                self.reload_value(&mut src, gpr_s2, fp_s2, out);
                 out.push(MachineInstruction::AtomicFetchAdd { dst, src, size });
+                if let Some((slot, slot_size, _)) = src_spill {
+                    out.push(MachineInstruction::Store {
+                        dst: Self::stack_op(slot),
+                        src: Self::phys_op(gpr_s2),
+                        size: slot_size,
+                    });
+                }
             }
             MachineInstruction::AtomicCompareExchange {
                 mut dst,
@@ -2091,6 +2109,39 @@ impl<'a> SpillRewriter<'a> {
                 }
             }
             MachineOperand::Memory { base, index, .. } => {
+                // Both address registers are spilled and there is one scratch
+                // register for them: add them up in it.
+                if gpr_base_scratch == gpr_idx_scratch
+                    && let MachineRegister::Virtual(b) = base
+                    && let Some(&base_slot) = self.spill_map.get(b)
+                    && let Some((MachineRegister::Virtual(i), scale)) = index
+                    && let Some(&index_slot) = self.spill_map.get(i)
+                {
+                    assert!(
+                        !self.flags_in_use.get(),
+                        "an address with two spilled registers cannot be computed while the \
+                         flags are in use"
+                    );
+                    let address = Self::phys_op(gpr_base_scratch);
+                    out.push(MachineInstruction::Load {
+                        dst: address.clone(),
+                        src: Self::stack_op(index_slot),
+                        size: self.scalar_slot_size,
+                    });
+                    if *scale > 1 {
+                        out.push(MachineInstruction::Shl {
+                            dst: address.clone(),
+                            src: MachineOperand::Immediate(scale.trailing_zeros().into()),
+                        });
+                    }
+                    out.push(MachineInstruction::Add {
+                        dst: address,
+                        src: Self::stack_op(base_slot),
+                    });
+                    *base = MachineRegister::Physical(gpr_base_scratch);
+                    *index = None;
+                    return;
+                }
                 if let MachineRegister::Virtual(v) = base {
                     if let Some(&p) = self.vreg_map.get(v) {
                         *base = MachineRegister::Physical(p);
