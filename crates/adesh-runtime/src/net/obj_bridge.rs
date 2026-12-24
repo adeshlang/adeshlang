@@ -1333,7 +1333,13 @@ fn dispatch_router_request(
 
     let req_h = aot_store_value(build_router_dispatch_req(method, path, body, headers));
     let res_h = aot_store_value(build_router_res_builder());
-    let ret_h = native_abi::call_callable(*fn_ptr, &[req_h as i64, res_h as i64]);
+    let Some(ret_h) = native_abi::try_call_callable(*fn_ptr, &[req_h as i64, res_h as i64]) else {
+        // The handler threw: this request fails, the server goes on.
+        let error = crate::with_current_exception(|exc| exc.take());
+        let message = error.map(|e| e.as_string()).unwrap_or_default();
+        eprintln!("adesh runtime: unhandled exception in route handler: {message}");
+        return HttpResponse::text(500, "Internal Server Error");
+    };
     let ret_val = unpack_aot_arg(ret_h);
     let out_obj = match ret_val {
         RuntimeValue::Object(m) => m,

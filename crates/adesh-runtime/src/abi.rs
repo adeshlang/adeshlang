@@ -484,7 +484,7 @@ pub extern "C" fn adesh_abi_version() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_str_new(utf8_bytes: *const c_char, len: usize) -> AdeshString {
-    ffi_guard(AdeshString::empty(), || {
+    ffi_guard(|| {
         if utf8_bytes.is_null()
             || len == 0
             || len > isize::MAX as usize
@@ -505,7 +505,7 @@ pub extern "C" fn adesh_str_new(utf8_bytes: *const c_char, len: usize) -> AdeshS
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_str_from_cstr(c_str_ptr: *const c_char) -> AdeshString {
-    ffi_guard(AdeshString::empty(), || {
+    ffi_guard(|| {
         if c_str_ptr.is_null() || !super::is_readable_ptr_range(c_str_ptr as *const u8, 1) {
             return AdeshString::empty();
         }
@@ -521,7 +521,7 @@ pub extern "C" fn adesh_str_from_cstr(c_str_ptr: *const c_char) -> AdeshString {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_str_concat(s1: AdeshString, s2: AdeshString) -> AdeshString {
-    ffi_guard(AdeshString::empty(), || {
+    ffi_guard(|| {
         let str1 = s1.as_str().unwrap_or("");
         let str2 = s2.as_str().unwrap_or("");
         let combined = format!("{}{}", str1, str2);
@@ -531,29 +531,19 @@ pub extern "C" fn adesh_str_concat(s1: AdeshString, s2: AdeshString) -> AdeshStr
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_str_free(mut s: AdeshString) {
-    ffi_guard((), || {
+    ffi_guard(|| {
         s.free();
     });
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_arr_new(elem_size: usize, initial_cap: usize) -> AdeshArray {
-    ffi_guard(
-        AdeshArray {
-            data: null_mut(),
-            len: 0,
-            cap: 0,
-            elem_size: 0,
-            elem_align: 8,
-            elem_drop: None,
-        },
-        || AdeshArray::new(elem_size, initial_cap),
-    )
+    ffi_guard(|| AdeshArray::new(elem_size, initial_cap))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_arr_push(arr: *mut AdeshArray, elem_ptr: *const u8) -> i32 {
-    ffi_guard(-1, || {
+    ffi_guard(|| {
         if arr.is_null() || elem_ptr.is_null() {
             return -1;
         }
@@ -563,7 +553,7 @@ pub extern "C" fn adesh_arr_push(arr: *mut AdeshArray, elem_ptr: *const u8) -> i
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_arr_get(arr: *const AdeshArray, index: usize) -> *mut u8 {
-    ffi_guard(null_mut(), || {
+    ffi_guard(|| {
         if arr.is_null() {
             return null_mut();
         }
@@ -573,7 +563,7 @@ pub extern "C" fn adesh_arr_get(arr: *const AdeshArray, index: usize) -> *mut u8
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_arr_free(arr: *mut AdeshArray) {
-    ffi_guard((), || {
+    ffi_guard(|| {
         if !arr.is_null() {
             unsafe { (*arr).free() };
         }
@@ -587,22 +577,12 @@ pub extern "C" fn adesh_arr_new_with_drop(
     elem_align: usize,
     drop_fn: AdeshDropFn,
 ) -> AdeshArray {
-    ffi_guard(
-        AdeshArray {
-            data: null_mut(),
-            len: 0,
-            cap: 0,
-            elem_size: 0,
-            elem_align: 8,
-            elem_drop: None,
-        },
-        || AdeshArray::new_with_drop(elem_size, initial_cap, elem_align, drop_fn),
-    )
+    ffi_guard(|| AdeshArray::new_with_drop(elem_size, initial_cap, elem_align, drop_fn))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_arr_set_drop(arr: *mut AdeshArray, drop_fn: AdeshDropFn) {
-    ffi_guard((), || {
+    ffi_guard(|| {
         if !arr.is_null() {
             unsafe { (*arr).set_elem_drop(drop_fn) };
         }
@@ -611,7 +591,7 @@ pub extern "C" fn adesh_arr_set_drop(arr: *mut AdeshArray, drop_fn: AdeshDropFn)
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_mem_alloc(size: usize, align: usize) -> *mut u8 {
-    ffi_guard(null_mut(), || {
+    ffi_guard(|| {
         if size == 0 {
             return null_mut();
         }
@@ -632,7 +612,7 @@ pub extern "C" fn adesh_mem_alloc(size: usize, align: usize) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_mem_free(ptr: *mut u8, size: usize, align: usize) {
-    ffi_guard((), || {
+    ffi_guard(|| {
         if ptr.is_null() || size == 0 {
             return;
         }
@@ -659,7 +639,7 @@ pub extern "C" fn adesh_mem_realloc(
     new_size: usize,
     align: usize,
 ) -> *mut u8 {
-    ffi_guard(null_mut(), || {
+    ffi_guard(|| {
         let effective_align = if align == 0 { 8 } else { align };
         if ptr.is_null() {
             return adesh_mem_alloc(new_size, effective_align);
@@ -717,7 +697,7 @@ pub extern "C" fn adesh_panic_abort(msg: *const c_char, len: usize) -> ! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_print_str(s: *const c_char) {
-    ffi_guard((), || {
+    ffi_guard(|| {
         if s.is_null() {
             return;
         }
@@ -732,22 +712,22 @@ pub extern "C" fn adesh_print_str(s: *const c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_print_i64(val: i64) {
-    ffi_guard((), || print!("{}", val));
+    ffi_guard(|| print!("{}", val));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_print_f64(val: f64) {
-    ffi_guard((), || print!("{}", val));
+    ffi_guard(|| print!("{}", val));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_print_bool(val: bool) {
-    ffi_guard((), || print!("{}", if val { "true" } else { "false" }));
+    ffi_guard(|| print!("{}", if val { "true" } else { "false" }));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_print_newline() {
-    ffi_guard((), || println!());
+    ffi_guard(|| println!());
 }
 
 #[cfg(test)]

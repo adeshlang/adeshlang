@@ -175,7 +175,7 @@ pub fn bytes_to_runtime_array(bytes: &[u8]) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_stdin_readline() -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let mut input = String::new();
         let stdin = std::io::stdin();
         if stdin.read_line(&mut input).is_ok() && input.ends_with('\n') {
@@ -190,7 +190,7 @@ pub extern "C" fn io_stdin_readline() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_stdin_readchar() -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let mut buf = [0u8; 1];
         let stdin = std::io::stdin();
         let s = match stdin.lock().read_exact(&mut buf) {
@@ -203,7 +203,7 @@ pub extern "C" fn io_stdin_readchar() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_stdout_write(str_arg: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let text = arg_to_string(str_arg);
         let _ = std::io::stdout().write_all(text.as_bytes());
         let _ = std::io::stdout().flush();
@@ -213,7 +213,7 @@ pub extern "C" fn io_stdout_write(str_arg: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_stderr_write(str_arg: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let text = arg_to_string(str_arg);
         let _ = std::io::stderr().write_all(text.as_bytes());
         let _ = std::io::stderr().flush();
@@ -223,7 +223,7 @@ pub extern "C" fn io_stderr_write(str_arg: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_pack_number(type_str_arg: u64, num_arg: u64, endian_str_arg: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let type_str = arg_to_string(type_str_arg);
         let endian_str = arg_to_string(endian_str_arg);
         let is_big_endian = match parse_endian_str(&endian_str) {
@@ -355,7 +355,7 @@ pub extern "C" fn io_pack_number(type_str_arg: u64, num_arg: u64, endian_str_arg
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_unpack_number(type_str_arg: u64, bytes_arg: u64, endian_str_arg: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let type_str = arg_to_string(type_str_arg);
         let endian_str = arg_to_string(endian_str_arg);
         let is_big_endian = match parse_endian_str(&endian_str) {
@@ -513,7 +513,7 @@ pub extern "C" fn io_unpack_number(type_str_arg: u64, bytes_arg: u64, endian_str
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_bytes_concat(arr1_arg: u64, arr2_arg: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let mut b1 = extract_bytes_from_arg(arr1_arg);
         let b2 = extract_bytes_from_arg(arr2_arg);
         b1.extend(b2);
@@ -523,7 +523,7 @@ pub extern "C" fn io_bytes_concat(arr1_arg: u64, arr2_arg: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_slice_bytes(bytes_arg: u64, start_arg: u64, len_arg: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let bytes = extract_bytes_from_arg(bytes_arg);
         let start = extract_usize_arg(start_arg);
         let len = extract_usize_arg(len_arg);
@@ -538,7 +538,7 @@ pub extern "C" fn io_slice_bytes(bytes_arg: u64, start_arg: u64, len_arg: u64) -
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_utf8_encode(str_arg: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let s = arg_to_string(str_arg);
         bytes_to_runtime_array(s.as_bytes())
     })
@@ -546,7 +546,7 @@ pub extern "C" fn io_utf8_encode(str_arg: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn io_utf8_decode(bytes_arg: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let bytes = extract_bytes_from_arg(bytes_arg);
         let s = String::from_utf8_lossy(&bytes).into_owned();
         aot_store_value(RuntimeValue::String(s))

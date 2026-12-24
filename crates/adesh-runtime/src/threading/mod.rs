@@ -242,17 +242,17 @@ impl AdeshThreadPool {
         start: i64,
         end: i64,
         chunk: i64,
-        callback: extern "C" fn(i64),
+        callback: impl Fn(i64) -> bool + Clone + Send + 'static,
     ) -> usize {
         let step = chunk.max(1);
         let mut jobs: Vec<Job> = Vec::new();
         let mut lo = start;
         while lo < end {
             let hi = lo.saturating_add(step).min(end);
+            let callback = callback.clone();
             jobs.push(Box::new(move || {
-                for i in lo..hi {
-                    callback(i);
-                }
+                // A callback returns whether its chunk should go on.
+                let _ = (lo..hi).all(callback);
             }));
             lo = hi;
         }

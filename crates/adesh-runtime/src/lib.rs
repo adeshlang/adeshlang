@@ -11,6 +11,25 @@
 // surface without changing the contract callers already treat as unsafe FFI.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+// The standard print macros panic when the stream cannot be written, such as a
+// closed pipe or a full disk. In this crate that would take down the program
+// (or the host of the JIT), so they are replaced by macros that carry on.
+macro_rules! write_or_ignore {
+    ($stream:expr, $write:ident, $($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = $write!($stream, $($arg)*);
+    }};
+}
+macro_rules! print {
+    ($($arg:tt)*) => { write_or_ignore!(std::io::stdout(), write, $($arg)*) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { write_or_ignore!(std::io::stdout(), writeln, $($arg)*) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { write_or_ignore!(std::io::stderr(), writeln, $($arg)*) };
+}
+
 pub mod abi;
 pub mod abi_v1;
 pub mod abi_v2;
@@ -19,6 +38,7 @@ pub mod allocator_v2;
 pub mod async_rt;
 pub mod backtrace;
 pub mod concurrency_v2;
+pub mod explicit_int;
 pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;
@@ -763,12 +783,23 @@ impl RuntimeValue {
         }
     }
 
+    /// Truth value in a condition: null, zero and empty values are false.
     pub fn is_truthy(&self) -> bool {
         match self {
             RuntimeValue::Null => false,
             RuntimeValue::Bool(b) => *b,
-            RuntimeValue::Int(i) | RuntimeValue::I64(i) => *i != 0,
-            RuntimeValue::Float(f) | RuntimeValue::F64(f) => *f != 0.0 && !f.is_nan(),
+            RuntimeValue::Int(_)
+            | RuntimeValue::I64(_)
+            | RuntimeValue::I32(_)
+            | RuntimeValue::I16(_)
+            | RuntimeValue::I8(_)
+            | RuntimeValue::U64(_)
+            | RuntimeValue::U32(_)
+            | RuntimeValue::U16(_)
+            | RuntimeValue::U8(_)
+            | RuntimeValue::Float(_)
+            | RuntimeValue::F64(_)
+            | RuntimeValue::F32(_) => self.as_f64() != Some(0.0),
             RuntimeValue::String(s) => !s.is_empty(),
             RuntimeValue::Array(a) => !a.is_empty(),
             _ => true,
@@ -1221,28 +1252,27 @@ fn valid_aot_arg_count(count: usize) -> bool {
 // FFI Panic Containment
 // ============================================================================
 //
-// Audit fix: a Rust panic unwinding out of an `extern "C"` function is
-// undefined behavior and takes the whole AOT process down. Exports whose
-// bodies cannot reasonably be made total run through `ffi_guard`, which
-// catches unwinds and returns a safe fallback (0 / a null value) instead.
-// The success path is unchanged. The default panic hook is replaced (once,
-// globally) with a quiet one-liner so contained panics do not spray a full
-// backtrace over the program's stderr. Note: release profiles of this
-// workspace build with `panic = "abort"`, where `catch_unwind` never sees a
-// panic (the process aborts instead — still defined behavior, not UB); the
-// guard matters for dev/test builds.
+// A Rust panic must not unwind out of an `extern "C"` function. A panic here is
+// always a bug in the runtime, never a runtime error of the program: those are
+// reported by an error word or a pending exception, which works the same under
+// every panic strategy. So a caught panic ends the process with a message. The
+// release profiles use `panic = "abort"` and end it at the panic itself.
 
-/// Run `body`, catching any panic so it cannot unwind across the C ABI.
-/// Returns `fallback` if `body` panicked. Success-path behavior is unchanged.
+/// Run `body` and stop the process if it panics.
 #[inline]
-fn ffi_guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
+fn ffi_guard<T>(body: impl FnOnce() -> T) -> T {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(value) => value,
-        Err(panic_payload) => {
-            std::mem::forget(panic_payload);
-            fallback
-        }
+        // The panic hook has already printed the message and location.
+        Err(_) => internal_error(),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn internal_error() -> ! {
+    eprintln!("adesh runtime: internal error, stopping");
+    std::process::abort()
 }
 
 // ============================================================================
@@ -1810,7 +1840,7 @@ fn print_object_impl(
 pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize) -> u64 {
     // FFI trap: raw slice construction below can panic on malformed inputs;
     // never let that unwind across the C ABI.
-    ffi_guard(0, move || {
+    ffi_guard(move || {
         if arg_count == 0 {
             return aot_store_value(RuntimeValue::Object(BTreeMap::new()));
         }
@@ -1845,7 +1875,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let field_name = match get_string_val(field_handle) {
             Some(s) => s,
             None => match unpack_aot_arg(field_handle) {
@@ -1878,7 +1908,7 @@ pub extern "C" fn aot_set_field_str(
     field_ptr: *const c_char,
     val_handle: u64,
 ) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if field_ptr.is_null() || !is_readable_ptr_range(field_ptr as *const u8, 1) {
             return 0;
         }
@@ -1894,7 +1924,7 @@ pub extern "C" fn aot_set_field_str(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const c_char, value: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if ptr.is_null() || !is_readable_ptr_range(ptr.cast(), 1) {
             return 0;
         }
@@ -1902,6 +1932,41 @@ pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const c_char, value: i64) ->
             return 0;
         };
         write_field(obj, field, RuntimeValue::Int(value))
+    })
+}
+
+/// Store a container back into the field it was read from, after compiled code
+/// changed the copy in `child`. The field keeps owning what it owned before,
+/// so no destructor runs.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_write_back_field(owner: u64, field: *const c_char, child: u64) -> u64 {
+    ffi_guard(|| {
+        if field.is_null() || !is_readable_ptr_range(field as *const u8, 1) {
+            return 0;
+        }
+        // SAFETY: `field` is a non-null, readable, NUL-terminated name that the
+        // compiler placed in read-only data.
+        let Ok(field) = (unsafe { CStr::from_ptr(field) }).to_str() else {
+            return 0;
+        };
+        let Some(value) = aot_get_value(child) else {
+            return 0;
+        };
+        if arc_set_object_field(owner, field, &value) {
+            return owner;
+        }
+        if !is_handle_tagged(owner) {
+            return 0;
+        }
+        let replaced = match lock_shard(owner).get_mut(&owner) {
+            Some(RuntimeValue::Object(fields)) => fields
+                .get_mut(field)
+                .map(|slot| core::mem::replace(slot, value)),
+            _ => None,
+        };
+        // Dropped after the shard lock is released.
+        drop(replaced);
+        owner
     })
 }
 
@@ -1936,7 +2001,7 @@ fn write_field(handle: u64, field: &str, value: RuntimeValue) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if field_ptr.is_null() || !is_readable_ptr_range(field_ptr as *const u8, 1) {
             return aot_store_value(RuntimeValue::Null);
         }
@@ -1968,12 +2033,20 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
             None
         }
         .unwrap_or(RuntimeValue::Null);
-        if matches!(value, RuntimeValue::Bool(_)) {
-            aot_store_value(value)
-        } else {
-            runtime_value_to_raw_or_handle(value)
-        }
+        field_word(value)
     })
+}
+
+/// Word for a field that is read without a static type. Booleans and floats
+/// stay boxed: their bits would be taken for an integer.
+fn field_word(value: RuntimeValue) -> u64 {
+    match value {
+        RuntimeValue::Bool(_)
+        | RuntimeValue::Float(_)
+        | RuntimeValue::F64(_)
+        | RuntimeValue::F32(_) => aot_store_value(value),
+        value => runtime_value_to_raw_or_handle(value),
+    }
 }
 
 pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
@@ -2032,7 +2105,7 @@ pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let field_name = match get_string_val(field_handle) {
             Some(s) => s,
             None => match unpack_aot_arg(field_handle) {
@@ -2047,7 +2120,7 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
         match resolved {
             RuntimeValue::Object(obj) => {
                 let val = obj.get(&field_name).cloned().unwrap_or(RuntimeValue::Null);
-                runtime_value_to_raw_or_handle(val)
+                field_word(val)
             }
             RuntimeValue::Array(arr) => {
                 let val = match field_name.as_str() {
@@ -2055,14 +2128,14 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
                     "capacity" => RuntimeValue::Int(arr.capacity() as i64),
                     _ => RuntimeValue::Null,
                 };
-                runtime_value_to_raw_or_handle(val)
+                field_word(val)
             }
             RuntimeValue::String(s) => {
                 let val = match field_name.as_str() {
                     "len" | "length" => RuntimeValue::Int(s.len() as i64),
                     _ => RuntimeValue::Null,
                 };
-                runtime_value_to_raw_or_handle(val)
+                field_word(val)
             }
             _ => aot_store_value(RuntimeValue::Null),
         }
@@ -2074,7 +2147,7 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
 /// words. Only generated code calls this entry point.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_make_array(args_ptr: *const u64, arg_count: usize) -> u64 {
-    ffi_guard(0, move || {
+    ffi_guard(move || {
         // Match aot_make_array_spread: empty request → empty array; nonzero
         // count with a null buffer is an ABI error → 0 (not a fake empty).
         if arg_count == 0 {
@@ -2112,7 +2185,7 @@ pub unsafe extern "C" fn aot_make_array_spread(
     flags_ptr: *const u64,
     arg_count: usize,
 ) -> u64 {
-    ffi_guard(0, move || {
+    ffi_guard(move || {
         if !valid_aot_arg_count(arg_count) {
             return 0;
         }
@@ -2160,7 +2233,7 @@ pub unsafe extern "C" fn aot_make_array_spread(
 /// `array_handle` must be a valid runtime value handle or primitive integer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_slice_array(array_handle: u64, start: u64, end: u64) -> u64 {
-    ffi_guard(0, move || {
+    ffi_guard(move || {
         let val = unpack_aot_arg(array_handle);
         let len = match &val {
             RuntimeValue::Array(inner) => inner.len(),
@@ -2201,7 +2274,7 @@ pub unsafe extern "C" fn aot_slice_array(array_handle: u64, start: u64, end: u64
 /// `target_handle` and `source_handle` must be valid runtime handles or integers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_object_spread(target_handle: u64, source_handle: u64) -> u64 {
-    ffi_guard(0, move || {
+    ffi_guard(move || {
         let get_obj = |handle: u64| -> std::collections::BTreeMap<String, RuntimeValue> {
             match unpack_aot_arg(handle) {
                 RuntimeValue::Object(map) => map,
@@ -2224,7 +2297,7 @@ pub unsafe extern "C" fn aot_object_spread(target_handle: u64, source_handle: u6
 /// addresses yield an empty string instead of faulting (same soft empty as a
 /// failed UTF-8 decode historically did).
 pub unsafe extern "C" fn aot_make_string(string_ptr: *const c_char) -> u64 {
-    ffi_guard(0, move || {
+    ffi_guard(move || {
         if string_ptr.is_null() {
             return aot_store_value(RuntimeValue::String(String::new()));
         }
@@ -2347,7 +2420,7 @@ pub(crate) fn runtime_string_to_handle(s: String) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if aot_value_exists(value) || is_handle_tagged(value) {
             return value;
         }
@@ -2445,7 +2518,7 @@ pub extern "C" fn aot_make_char(value: u64) -> u64 {
 /// words. Only generated code calls this entry point.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_make_tuple(args_ptr: *const u64, arg_count: usize) -> u64 {
-    ffi_guard(0, move || {
+    ffi_guard(move || {
         if args_ptr.is_null() || arg_count == 0 {
             return aot_store_value(RuntimeValue::Tuple(Vec::new()));
         }
@@ -2466,7 +2539,7 @@ pub unsafe extern "C" fn aot_make_tuple(args_ptr: *const u64, arg_count: usize) 
 /// words. Only generated code calls this entry point.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_make_set(args_ptr: *const u64, arg_count: usize) -> u64 {
-    ffi_guard(0, move || {
+    ffi_guard(move || {
         if args_ptr.is_null() || arg_count == 0 {
             return aot_store_value(RuntimeValue::Set(Vec::new()));
         }
@@ -2511,7 +2584,7 @@ pub extern "C" fn aot_make_null() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_value_pretty(handle: u64, mode: i64) -> u64 {
     // FFI trap: `print!` panics when writing to stdout fails (broken pipe).
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let val = unpack_aot_arg(handle);
         let opts = match mode {
             2 => PrettyPrintOptions::compact(),
@@ -2531,9 +2604,7 @@ pub extern "C" fn aot_print_value_pretty(handle: u64, mode: i64) -> u64 {
 }
 
 /// Print any Display value, optionally with a trailing newline, then flush
-/// stdout. `print!`/`println!` panic when writing to stdout fails (e.g. a
-/// broken pipe), so callers route this through `ffi_guard` to keep such a
-/// panic off the C ABI.
+/// stdout.
 fn print_line<T: std::fmt::Display>(value: T, newline: bool) {
     if newline {
         println!("{}", value);
@@ -2545,7 +2616,7 @@ fn print_line<T: std::fmt::Display>(value: T, newline: bool) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_i8(value: i8, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line(value, newline != 0);
         0
     })
@@ -2553,7 +2624,7 @@ pub extern "C" fn aot_print_i8(value: i8, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_i16(value: i16, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line(value, newline != 0);
         0
     })
@@ -2561,7 +2632,7 @@ pub extern "C" fn aot_print_i16(value: i16, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_i32(value: i32, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line(value, newline != 0);
         0
     })
@@ -2569,7 +2640,7 @@ pub extern "C" fn aot_print_i32(value: i32, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_u8(value: u8, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line(value, newline != 0);
         0
     })
@@ -2577,7 +2648,7 @@ pub extern "C" fn aot_print_u8(value: u8, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_u16(value: u16, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line(value, newline != 0);
         0
     })
@@ -2585,7 +2656,7 @@ pub extern "C" fn aot_print_u16(value: u16, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_u32(value: u32, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line(value, newline != 0);
         0
     })
@@ -2593,7 +2664,7 @@ pub extern "C" fn aot_print_u32(value: u32, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_f32(value: f32, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line(value, newline != 0);
         0
     })
@@ -2601,7 +2672,7 @@ pub extern "C" fn aot_print_f32(value: f32, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_f64(value: f64, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line(value, newline != 0);
         0
     })
@@ -2609,7 +2680,7 @@ pub extern "C" fn aot_print_f64(value: f64, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_str(string_ptr: i64, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if string_ptr == 0 || !is_readable_ptr_range(string_ptr as *const u8, 1) {
             return 0;
         }
@@ -2625,7 +2696,7 @@ pub extern "C" fn aot_print_str(string_ptr: i64, newline: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_null(newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         print_line("null", newline != 0);
         0
     })
@@ -2666,9 +2737,7 @@ pub unsafe extern "C" fn aot_print_with_options(
 ) -> u64 {
     // FFI trap: option parsing (hex colors), raw slices, and printing below
     // all have panic paths; keep them off the C ABI.
-    ffi_guard(0, || {
-        aot_print_with_options_impl(values_ptr, values_count, options_handle)
-    })
+    ffi_guard(|| aot_print_with_options_impl(values_ptr, values_count, options_handle))
 }
 
 /// Print a string value passed by native AOT code. Strings may be raw C-string
@@ -2677,7 +2746,7 @@ pub unsafe extern "C" fn aot_print_with_options(
 /// printing does not depend on `RuntimeValue::clone` in the generated image.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_string(value: u64, newline: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if value >= HANDLE_TAG {
             let c_text = {
                 let guard = lock_shard(value);
@@ -2713,6 +2782,16 @@ fn append_c_string_bytes(output: &mut Vec<u8>, text: &str) {
         } else {
             output.push(byte);
         }
+    }
+}
+
+/// A printed word without a static type. Null is always a handle here, so a
+/// zero word is the number.
+fn printed_value(word: u64) -> RuntimeValue {
+    if word == 0 {
+        RuntimeValue::Int(0)
+    } else {
+        unpack_aot_arg(word)
     }
 }
 
@@ -2836,7 +2915,7 @@ fn aot_print_with_options_impl(
             if i > 0 {
                 out_str.push_str(&sep);
             }
-            let val = unpack_aot_arg(handle);
+            let val = printed_value(handle);
             if pretty_mode > 0 {
                 out_str.push_str(&pretty_print(&val, &pretty_opts));
             } else {
@@ -2895,7 +2974,7 @@ fn aot_print_with_options_impl(
         if i > 0 {
             print!("{}", sep);
         }
-        let val = unpack_aot_arg(handle);
+        let val = printed_value(handle);
         if pretty_mode > 0 {
             let formatted = pretty_print(&val, &pretty_opts);
             print!("{}", formatted);
@@ -2936,7 +3015,7 @@ pub extern "C" fn aot_free_handle(handle: u64) {
 /// ids are ignored. Only generated code calls this entry point.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_free_range(start: u64, end: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if end <= start {
             return 0;
         }
@@ -2970,7 +3049,7 @@ pub extern "C" fn aot_live_handles() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_len(handle: u64) -> i64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         // Fast path: check runtime handle table first so real handles never
         // trigger raw-pointer probing.
         if handle == 0 {
@@ -3062,14 +3141,14 @@ pub extern "C" fn aot_last(handle: u64) -> u64 {
 /// Only generated code calls this entry point.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64) -> u64 {
-    ffi_guard(0, || aot_get_index_impl(container_handle, index_handle))
+    ffi_guard(|| aot_get_index_impl(container_handle, index_handle))
 }
 
 /// Error-path helper: invalid index/handle already failed type conversion.
 /// Sets the pending exception and returns [`INDEX_ERROR_WORD`].
 /// Valid programs that already supply a numeric index never take this path.
 #[inline]
-fn fail_invalid_index(message: &str) -> u64 {
+pub(crate) fn fail_invalid_index(message: &str) -> u64 {
     with_current_exception(|exc| {
         *exc = Some(RuntimeValue::String(message.to_string()));
     });
@@ -3085,6 +3164,7 @@ fn fail_invalid_index(message: &str) -> u64 {
 pub const INDEX_ERROR_WORD: u64 = -0x5AD0_1DE1_i64 as u64;
 
 /// Error texts shared with the interpreter.
+pub const ERR_DIVISION_BY_ZERO: &str = "Division by zero";
 pub const ERR_INDEX_OUT_OF_BOUNDS: &str = "index out of bounds";
 pub const ERR_INDEX_NOT_INTEGER: &str = "index must be integer";
 pub const ERR_NEGATIVE_INDEX_WRITE: &str = "negative index not supported";
@@ -3167,11 +3247,20 @@ fn read_index(
     }
 }
 
+/// The value of an index word. Null is always a handle, so the word 0 is the
+/// integer 0.
+pub fn unpack_index(word: u64) -> RuntimeValue {
+    if word == 0 {
+        return RuntimeValue::Int(0);
+    }
+    unpack_aot_arg(word)
+}
+
 /// The result is always a handle. An element whose static type is unknown must
 /// keep its runtime type; as a bare word, a float could pass for an integer
 /// and an integer for a handle.
 fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
-    let index = unpack_aot_arg(index_handle);
+    let index = unpack_index(index_handle);
     match read_index(&unpack_aot_arg(container_handle), &index) {
         Ok(element) => aot_store_value(element),
         Err(message) => fail_invalid_index(message),
@@ -3209,7 +3298,7 @@ fn unify_float_array_elements(items: &mut [RuntimeValue]) {
 /// The arguments are opaque handle ids. Only generated code calls this.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_get_index_handle(container_handle: u64, index_handle: u64) -> u64 {
-    ffi_guard(0, || aot_get_index_impl(container_handle, index_handle))
+    ffi_guard(|| aot_get_index_impl(container_handle, index_handle))
 }
 
 /// # Safety
@@ -3221,15 +3310,13 @@ pub unsafe extern "C" fn aot_set_index(
     index_handle: u64,
     val_handle: u64,
 ) -> u64 {
-    ffi_guard(0, || {
-        aot_set_index_impl(container_handle, index_handle, val_handle)
-    })
+    ffi_guard(|| aot_set_index_impl(container_handle, index_handle, val_handle))
 }
 
 fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64) -> u64 {
     set_index_value(
         container_handle,
-        &unpack_aot_arg(index_handle),
+        &unpack_index(index_handle),
         unpack_aot_arg(val_handle),
     )
 }
@@ -3239,7 +3326,15 @@ fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValu
     let mut container = unpack_aot_arg(container_handle);
     match &mut container {
         RuntimeValue::Array(items) => match write_position(index, items.len()) {
-            Ok(position) => items[position] = val,
+            Ok(position) => {
+                if let Some(ty) = violated_element_type(items, position, &val) {
+                    return fail_invalid_index(&format!(
+                        "{} out of range for {ty}",
+                        val.as_string()
+                    ));
+                }
+                items[position] = val;
+            }
             Err(message) => return fail_invalid_index(message),
         },
         RuntimeValue::Object(fields) => {
@@ -3263,7 +3358,7 @@ fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValu
 /// Only generated code calls this entry point.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         // Bounds and sign are decided in one place; see `read_index`.
         match read_index(&unpack_aot_arg(container_handle), &RuntimeValue::Int(idx)) {
             Ok(element) => runtime_value_to_raw_or_handle(element),
@@ -3332,6 +3427,37 @@ pub unsafe extern "C" fn aot_array_to_dynamic(array: u64, type_name: u64) -> u64
         }
     }
     aot_store_value(RuntimeValue::Array(items))
+}
+
+/// Name of a fixed-width integer type narrower than 64 bits.
+fn narrow_int_type(value: &RuntimeValue) -> Option<&'static str> {
+    Some(match value {
+        RuntimeValue::U8(_) => "u8",
+        RuntimeValue::U16(_) => "u16",
+        RuntimeValue::U32(_) => "u32",
+        RuntimeValue::I8(_) => "i8",
+        RuntimeValue::I16(_) => "i16",
+        RuntimeValue::I32(_) => "i32",
+        _ => return None,
+    })
+}
+
+/// The element type of `items` when storing `val` at `position` breaks it.
+///
+/// An array has no type of its own here, so a narrow element type is one that
+/// every element has. Typed code reads such elements at that width and would
+/// see a different number.
+fn violated_element_type(
+    items: &[RuntimeValue],
+    position: usize,
+    val: &RuntimeValue,
+) -> Option<&'static str> {
+    let ty = narrow_int_type(&items[position])?;
+    let is_integer = !matches!(val, RuntimeValue::Bool(_)) && integer_index(val).is_ok();
+    (is_integer
+        && coerce_element(val, ty).is_none()
+        && items.iter().all(|item| narrow_int_type(item) == Some(ty)))
+    .then_some(ty)
 }
 
 /// `value` as element type `ty`, or `None` when it cannot be represented.
@@ -3454,7 +3580,7 @@ pub unsafe extern "C" fn aot_set_index_i64(
     idx: i64,
     val_handle: u64,
 ) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         set_index_value(
             container_handle,
             &RuntimeValue::Int(idx),
@@ -3540,7 +3666,7 @@ fn get_arc_map() -> RuntimeMutexGuard<'static, BTreeMap<u64, Arc<ArcControlBlock
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_new(val_handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let val = unpack_aot_arg(val_handle);
         let block = Arc::new(ArcControlBlock {
             strong: AtomicI64::new(1),
@@ -3559,7 +3685,7 @@ pub extern "C" fn adesh_rt_arc_new(val_handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_clone(handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let map = get_arc_map();
         if let Some(block) = map.get(&handle) {
             // Never revive a dead block (strong == 0): its payload is gone.
@@ -3586,7 +3712,7 @@ pub extern "C" fn adesh_rt_arc_clone(handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_drop(handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let dropped_value: Option<RuntimeValue> = {
             let mut map = get_arc_map();
             let block = match map.get(&handle) {
@@ -3630,7 +3756,7 @@ pub extern "C" fn adesh_rt_arc_drop(handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_get(handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let block = {
             let map = get_arc_map();
             map.get(&handle).cloned()
@@ -3645,7 +3771,7 @@ pub extern "C" fn adesh_rt_arc_get(handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_set(handle: u64, val_handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let value = unpack_aot_arg(val_handle);
         let map = get_arc_map();
         let Some(block) = map.get(&handle) else {
@@ -3665,7 +3791,7 @@ pub extern "C" fn adesh_rt_arc_set(handle: u64, val_handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_strong_count(handle: u64) -> i64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let map = get_arc_map();
         map.get(&handle)
             .map(|block| block.strong.load(Ordering::SeqCst))
@@ -3742,7 +3868,7 @@ fn arc_reaches(map: &BTreeMap<u64, Arc<ArcControlBlock>>, start: u64, target: u6
 /// stored inside Object/Array payloads (strong reference cycle).
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_detect_cycle(handle: u64) -> i64 {
-    ffi_guard(0, || i64::from(arc_detect_cycle_inner(handle)))
+    ffi_guard(|| i64::from(arc_detect_cycle_inner(handle)))
 }
 
 /// Break strong cycle edges reachable from `handle` by nulling nested
@@ -3750,7 +3876,7 @@ pub extern "C" fn adesh_rt_arc_detect_cycle(handle: u64) -> i64 {
 /// Does not invent a GC — only severs explicit handle edges in payloads.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let map = get_arc_map();
         let Some(block) = map.get(&handle) else {
             return 0;
@@ -3814,7 +3940,7 @@ pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_weak_count(handle: u64) -> i64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let map = get_arc_map();
         map.get(&handle)
             .map(|block| block.weak.load(Ordering::SeqCst))
@@ -3824,7 +3950,7 @@ pub extern "C" fn adesh_rt_arc_weak_count(handle: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_weak_new(handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let map = get_arc_map();
         match map.get(&handle) {
             Some(block) => {
@@ -3861,7 +3987,7 @@ pub extern "C" fn adesh_rt_weak_new(handle: u64) -> u64 {
 /// zero) so copying a `Weak` variable bumps `weak` rather than double-dropping.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_weak_clone(handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let map = get_arc_map();
         let Some(block) = map.get(&handle) else {
             return 0;
@@ -3888,7 +4014,7 @@ pub extern "C" fn adesh_rt_weak_clone(handle: u64) -> u64 {
 /// zero) or unknown. A successful upgrade bumps `strong` by one.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_weak_upgrade(handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let map = get_arc_map();
         let Some(block) = map.get(&handle) else {
             return 0;
@@ -3915,7 +4041,7 @@ pub extern "C" fn adesh_rt_weak_upgrade(handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_weak_drop(handle: u64) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let mut map = get_arc_map();
         let block = match map.get(&handle) {
             Some(block) => Arc::clone(block),
@@ -4012,7 +4138,7 @@ pub extern "C" fn adesh_rt_assert_heap_allowed() -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_scope_enter(scope_id: i64) -> i64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let token = TRACKED_SCOPE_COUNTER.fetch_add(1, Ordering::Relaxed);
         with_tracked_scope_stack(|stack| stack.push((scope_id, token)));
         token as i64
@@ -4027,7 +4153,7 @@ pub extern "C" fn adesh_rt_scope_enter_i686(scope_id: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_alloc_tracked(size: i64, _metadata_ptr: i64) -> i64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let Ok(size) = usize::try_from(size) else {
             return 0;
         };
@@ -4060,7 +4186,7 @@ pub extern "C" fn adesh_rt_alloc_tracked(size: i64, _metadata_ptr: i64) -> i64 {
 /// consistent without premature scope-exit freeing.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_alloc_closure(size: i64) -> *mut core::ffi::c_void {
-    ffi_guard(core::ptr::null_mut(), || {
+    ffi_guard(|| {
         let Ok(size) = usize::try_from(size) else {
             return core::ptr::null_mut();
         };
@@ -4091,7 +4217,7 @@ pub extern "C" fn adesh_rt_alloc_closure(size: i64) -> *mut core::ffi::c_void {
 /// from `NATIVE_CLOSURES` automatically.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_alloc_scoped_closure(size: i64) -> *mut core::ffi::c_void {
-    ffi_guard(core::ptr::null_mut(), || {
+    ffi_guard(|| {
         let Ok(size) = usize::try_from(size) else {
             return core::ptr::null_mut();
         };
@@ -4123,7 +4249,7 @@ pub extern "C" fn adesh_rt_alloc_scoped_closure(size: i64) -> *mut core::ffi::c_
 /// defining frame. Non-escaping enums should use `adesh_rt_alloc_tracked`.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_alloc_enum(size: i64) -> *mut core::ffi::c_void {
-    ffi_guard(core::ptr::null_mut(), || {
+    ffi_guard(|| {
         let Ok(size) = usize::try_from(size) else {
             return core::ptr::null_mut();
         };
@@ -4179,12 +4305,12 @@ pub fn packed_enum_field(ptr: u64, field: &str) -> Option<u64> {
 /// Number of currently live tracked allocations (scope-tracked, closure, enum).
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_tracked_count() -> i64 {
-    ffi_guard(0, || lock_tracked_allocations().len() as i64)
+    ffi_guard(|| lock_tracked_allocations().len() as i64)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_free_tracked(ptr: i64, _metadata_ptr: i64) -> i64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if ptr != 0 {
             let tracked = lock_tracked_allocations().remove(&(ptr as usize));
             if let Some(alloc) = tracked {
@@ -4223,7 +4349,7 @@ pub extern "C" fn adesh_rt_free_tracked(ptr: i64, _metadata_ptr: i64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_scope_exit(scope_id: i64) -> i64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let thread_id = thread_key();
         // Collect ALL popped tokens (the target scope plus any un-exited nested
         // inner scopes truncated along with it) so inner allocations never leak.
@@ -4294,7 +4420,7 @@ pub extern "C" fn adesh_rt_scope_exit_i686(scope_id: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_validate_ptr(ptr: i64, _metadata_ptr: i64) -> i32 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if ptr != 0 && lock_tracked_allocations().contains_key(&(ptr as usize)) {
             1
         } else {
@@ -4439,7 +4565,7 @@ pub extern "C" fn aot_fs_move(src_val: u64, dst_val: u64) -> u64 {
 /// words. Only generated code calls this entry point.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_fs_path_join(args_ptr: *const u64, arg_count: usize) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if args_ptr.is_null() || arg_count == 0 {
             return aot_store_value(RuntimeValue::String(String::new()));
         }
@@ -4736,23 +4862,74 @@ pub extern "C" fn clock() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The elements of an array as (argument word for a callback, value).
+fn callback_arguments(array: u64) -> Vec<(i64, RuntimeValue)> {
+    let RuntimeValue::Array(items) = unpack_aot_arg(array) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .map(|item| (runtime_value_to_raw_or_handle(item.clone()) as i64, item))
+        .collect()
+}
+
+/// `arr.forEach(cb)`. Like the three below, it stops at the first exception,
+/// leaves it pending and returns `INDEX_ERROR_WORD`.
 #[unsafe(no_mangle)]
-pub extern "C" fn aot_array_for_each(arr_handle: u64, callback_fn: u64) -> u64 {
-    // FFI trap: the loop stores one handle per element and calls foreign
-    // code; keep any residual panic risk off the C ABI.
-    ffi_guard(0, || {
-        if arr_handle == 0 {
-            return 0;
-        }
-        let val = unpack_aot_arg(arr_handle);
-        if let RuntimeValue::Array(items) = val {
-            for item in items {
-                let item_h = aot_store_value(item);
-                native_abi::call_callable(callback_fn as usize, &[item_h as i64]);
-                aot_remove_value(item_h);
+pub extern "C" fn aot_array_for_each(array: u64, callback: u64) -> u64 {
+    ffi_guard(|| {
+        for (word, _) in callback_arguments(array) {
+            if native_abi::try_call_callable(callback as usize, &[word]).is_none() {
+                return INDEX_ERROR_WORD;
             }
         }
         0
+    })
+}
+
+/// `arr.map(cb)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_array_map(array: u64, callback: u64) -> u64 {
+    ffi_guard(|| {
+        let mut out = Vec::new();
+        for (word, _) in callback_arguments(array) {
+            match native_abi::try_call_callable(callback as usize, &[word]) {
+                Some(result) => out.push(unpack_aot_arg(result)),
+                None => return INDEX_ERROR_WORD,
+            }
+        }
+        aot_store_value(RuntimeValue::Array(out))
+    })
+}
+
+/// `arr.filter(cb)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_array_filter(array: u64, callback: u64) -> u64 {
+    ffi_guard(|| {
+        let mut out = Vec::new();
+        for (word, item) in callback_arguments(array) {
+            match native_abi::try_call_callable(callback as usize, &[word]) {
+                Some(result) if unpack_aot_arg(result).is_truthy() => out.push(item),
+                Some(_) => {}
+                None => return INDEX_ERROR_WORD,
+            }
+        }
+        aot_store_value(RuntimeValue::Array(out))
+    })
+}
+
+/// `arr.reduce(cb, init)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_array_reduce(array: u64, callback: u64, init: u64) -> u64 {
+    ffi_guard(|| {
+        let mut acc = runtime_value_to_raw_or_handle(unpack_aot_arg(init));
+        for (word, _) in callback_arguments(array) {
+            match native_abi::try_call_callable(callback as usize, &[acc as i64, word]) {
+                Some(result) => acc = result,
+                None => return INDEX_ERROR_WORD,
+            }
+        }
+        aot_store_value(unpack_aot_arg(acc))
     })
 }
 
@@ -4771,7 +4948,7 @@ pub unsafe extern "C" fn aot_call_indirect(
     a2: u64,
     argc: u64,
 ) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if callee == 0 {
             return 0;
         }
@@ -4789,32 +4966,46 @@ pub unsafe extern "C" fn aot_call_indirect(
     })
 }
 
+/// `Parallel.forEach(start, end, cb)`. Runs on the shared worker pool. If a
+/// callback throws, its chunk stops, and once every chunk is done the first
+/// exception becomes pending here and the result is `INDEX_ERROR_WORD`.
 #[unsafe(no_mangle)]
-pub extern "C" fn aot_parallel_for_each(
-    start: i64,
-    end: i64,
-    callback_fn: extern "C" fn(i64),
-) -> i64 {
-    // FFI trap + audit fix: loops used to run inline (the old per-call thread
-    // spawning is gone). Now they run on the shared static worker pool, which
-    // lazily spawns its workers once, parks them while idle, and reuses them
-    // across calls. Returns 0 on success, 1 if any task panicked (the panic
-    // itself is contained inside the worker by `catch_unwind`).
-    ffi_guard(0, || {
+pub extern "C" fn aot_parallel_for_each(start: i64, end: i64, callback: u64) -> u64 {
+    ffi_guard(|| {
+        let callback = callback as usize;
         let total = end.saturating_sub(start);
         let threads = AdeshThreadPool::global().thread_count().max(1) as i64;
         // Small ranges run inline: pool overhead would dominate, and the
         // serial path keeps iteration order deterministic.
         if total <= threads {
             for i in start..end {
-                callback_fn(i);
+                if native_abi::try_call_callable(callback, &[i]).is_none() {
+                    return INDEX_ERROR_WORD;
+                }
             }
             return 0;
         }
         // Round the chunk size up so `threads` chunks cover the whole range.
         let chunk = total / threads + i64::from(total % threads != 0);
-        let failed = AdeshThreadPool::global().parallel_for_each(start, end, chunk, callback_fn);
-        if failed > 0 { 1 } else { 0 }
+        let error = std::sync::Arc::new(RuntimeMutex::new(None));
+        let first_error = std::sync::Arc::clone(&error);
+        AdeshThreadPool::global().parallel_for_each(start, end, chunk, move |i| {
+            if native_abi::try_call_callable(callback, &[i]).is_some() {
+                return true;
+            }
+            let thrown = with_current_exception(|exc| exc.take());
+            let mut first = first_error.lock();
+            if first.is_none() {
+                *first = thrown;
+            }
+            false
+        });
+        let thrown = error.lock().take();
+        if thrown.is_none() {
+            return 0;
+        }
+        with_current_exception(|exc| *exc = thrown);
+        INDEX_ERROR_WORD
     })
 }
 
@@ -4844,9 +5035,7 @@ pub unsafe extern "C" fn aot_collections_new(
     args_count: usize,
 ) -> u64 {
     // FFI trap: raw slice construction below can panic on malformed inputs.
-    ffi_guard(0, || {
-        aot_collections_new_impl(type_name_handle, args_ptr, args_count)
-    })
+    ffi_guard(|| aot_collections_new_impl(type_name_handle, args_ptr, args_count))
 }
 
 fn aot_collections_new_impl(type_name_handle: u64, args_ptr: *const u64, args_count: usize) -> u64 {
@@ -4914,9 +5103,7 @@ pub unsafe extern "C" fn aot_call_method(
     // the runtime (ring-buffer modulo/index paths, bit-set resizes, string
     // byte slicing, transmuted callback calls). The known paths are made
     // total inside the impl; the guard is the belt-and-braces backstop.
-    ffi_guard(0, || {
-        aot_call_method_impl(target_handle, method_name_handle, args_ptr, args_count)
-    })
+    ffi_guard(|| aot_call_method_impl(target_handle, method_name_handle, args_ptr, args_count))
 }
 
 /// # Safety
@@ -4933,7 +5120,7 @@ pub unsafe extern "C" fn aot_call_method_varargs(
     a3: u64,
     argc: u64,
 ) -> u64 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let args = [a0, a1, a2, a3];
         let count = (argc as usize).min(4);
         let h = aot_call_method_impl(target_handle, method_name_handle, args.as_ptr(), count);
@@ -5307,8 +5494,9 @@ fn aot_call_method_impl(
                 aot_store_value(RuntimeValue::Array(arr))
             }
             "remove" => {
-                if let Some(item_val) = args.first()
-                    && let Some(pos) = arr.iter().position(|x| x == item_val)
+                if let Some(pos) = args.first().and_then(|i| i.as_i64())
+                    && let Ok(pos) = usize::try_from(pos)
+                    && pos < arr.len()
                 {
                     arr.remove(pos);
                 }
@@ -5326,13 +5514,33 @@ fn aot_call_method_impl(
                 aot_store_value(RuntimeValue::Array(arr))
             }
             "pop" => {
-                if let Some(idx_val) = args.first() {
-                    let idx = idx_val.as_usize().unwrap_or(0);
-                    if idx < arr.len() {
-                        arr.remove(idx);
-                    }
-                } else {
-                    arr.pop();
+                let Some(last) = arr.len().checked_sub(1) else {
+                    return fail_invalid_index("Cannot pop from empty array");
+                };
+                let index = match args.first() {
+                    None => Some(last),
+                    Some(index) => index
+                        .as_i64()
+                        .and_then(|i| usize::try_from(i).ok())
+                        .filter(|i| *i <= last),
+                };
+                let Some(index) = index else {
+                    return fail_invalid_index("index out of bounds");
+                };
+                let element = arr.remove(index);
+                aot_update_value(target_handle, RuntimeValue::Array(arr));
+                aot_store_value(element)
+            }
+            "shift" => {
+                if !arr.is_empty() {
+                    arr.remove(0);
+                }
+                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
+                aot_store_value(RuntimeValue::Array(arr))
+            }
+            "unshift" => {
+                if let Some(item) = args.first() {
+                    arr.insert(0, item.clone());
                 }
                 aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
                 aot_store_value(RuntimeValue::Array(arr))
@@ -5377,12 +5585,14 @@ fn aot_call_method_impl(
                 if let Some(fn_val) = args.first()
                     && let Some(fp) = fn_val.as_fn_ptr()
                 {
-                    let f = |arg: i64| native_abi::call_callable(fp, &[arg]);
+                    let f = |arg: i64| native_abi::try_call_callable(fp, &[arg]);
                     let mut new_arr = Vec::with_capacity(arr.len());
                     for item in &arr {
                         let in_h = aot_store_value(item.clone());
                         let arg_val = item.as_i64().unwrap_or(in_h as i64);
-                        let out_h = f(arg_val);
+                        let Some(out_h) = f(arg_val) else {
+                            return INDEX_ERROR_WORD;
+                        };
                         let out_val = unpack_aot_arg(out_h);
                         new_arr.push(out_val);
                     }
@@ -5394,12 +5604,14 @@ fn aot_call_method_impl(
                 if let Some(fn_val) = args.first()
                     && let Some(fp) = fn_val.as_fn_ptr()
                 {
-                    let f = |arg: i64| native_abi::call_callable(fp, &[arg]);
+                    let f = |arg: i64| native_abi::try_call_callable(fp, &[arg]);
                     let mut new_arr = Vec::new();
                     for item in &arr {
                         let in_h = aot_store_value(item.clone());
                         let arg_val = item.as_i64().unwrap_or(in_h as i64);
-                        let out_h = f(arg_val);
+                        let Some(out_h) = f(arg_val) else {
+                            return INDEX_ERROR_WORD;
+                        };
                         let out_val = unpack_aot_arg(out_h);
                         if out_val.is_truthy() {
                             new_arr.push(item.clone());
@@ -5413,7 +5625,7 @@ fn aot_call_method_impl(
                 if let Some(fn_val) = args.first()
                     && let Some(fp) = fn_val.as_fn_ptr()
                 {
-                    let f = |acc: i64, item: i64| native_abi::call_callable(fp, &[acc, item]);
+                    let f = |acc: i64, item: i64| native_abi::try_call_callable(fp, &[acc, item]);
                     let has_init = args.len() > 1;
                     let mut acc = if has_init {
                         args[1].clone()
@@ -5428,7 +5640,9 @@ fn aot_call_method_impl(
                         let item_h = aot_store_value(item.clone());
                         let acc_arg = acc.as_i64().unwrap_or(acc_h as i64);
                         let item_arg = item.as_i64().unwrap_or(item_h as i64);
-                        let out_h = f(acc_arg, item_arg);
+                        let Some(out_h) = f(acc_arg, item_arg) else {
+                            return INDEX_ERROR_WORD;
+                        };
                         acc = unpack_aot_arg(out_h);
                     }
                     return aot_store_value(acc);
@@ -5675,7 +5889,7 @@ pub extern "C" fn aot_input_mock(val_handle: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_input(prompt_handle: u64) -> u64 {
     // FFI trap: `print!` panics when writing to stdout fails (broken pipe).
-    ffi_guard(0, || {
+    ffi_guard(|| {
         let prompt = if prompt_handle != 0 {
             get_string_val(prompt_handle).unwrap_or_default()
         } else {
@@ -5803,7 +6017,7 @@ pub extern "C" fn adesh_rt_f32_to_u64(val: f32) -> u64 {
 /// Check whether `handle` refers to a live, valid runtime value handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_is_valid_handle(handle: u64) -> i32 {
-    ffi_guard(0, || if aot_value_exists(handle) { 1 } else { 0 })
+    ffi_guard(|| if aot_value_exists(handle) { 1 } else { 0 })
 }
 
 /// Check whether `[ptr + offset, ptr + offset + access_size)` lies strictly
@@ -5811,7 +6025,7 @@ pub extern "C" fn adesh_rt_is_valid_handle(handle: u64) -> i32 {
 /// both base pointers and interior pointers).
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_check_bounds(ptr: i64, offset: i64, access_size: i64) -> i32 {
-    ffi_guard(0, || {
+    ffi_guard(|| {
         if ptr == 0 || offset < 0 || access_size <= 0 {
             return 0;
         }
@@ -5862,7 +6076,7 @@ pub extern "C" fn adesh_rt_check_bounds(ptr: i64, offset: i64, access_size: i64)
 /// bounds, and readable memory range before dereferencing.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn adesh_rt_enum_check_tag(enum_ptr: *const i64, max_variants: i64) -> i64 {
-    ffi_guard(-1, || {
+    ffi_guard(|| {
         if enum_ptr.is_null() {
             return -1;
         }
@@ -6098,7 +6312,7 @@ mod audit_tests {
     #[test]
     fn audit_parallel_for_each_covers_range() {
         TP_SUM.store(0, Ordering::Relaxed);
-        let rc = aot_parallel_for_each(0, 10_000, tp_callback);
+        let rc = aot_parallel_for_each(0, 10_000, tp_callback as *const () as u64);
         assert_eq!(rc, 0);
         assert_eq!(TP_SUM.load(Ordering::Relaxed), 10_000 * 9_999 / 2);
     }
@@ -6107,7 +6321,7 @@ mod audit_tests {
     fn audit_ffi_guard_returns_fallback_on_panic() {
         // A panicking body must be contained and produce the fallback, not
         // unwind out of the guard.
-        let out = ffi_guard(7u64, || -> u64 {
+        let out = ffi_guard(|| -> u64 {
             panic!("audit: contained panic");
         });
         assert_eq!(out, 7);
@@ -6693,8 +6907,30 @@ mod audit_tests {
         });
     }
 
+    /// A panic in the runtime must not turn into a made-up result. It ends the
+    /// process, as it does in builds with `panic = "abort"`.
     #[test]
-    fn phase19_8_arc_set_drop_ffi_guard_and_sys_io_boundaries() {
+    fn a_panic_in_the_runtime_stops_the_process() {
+        const CHILD: &str = "ADESH_TEST_GUARD_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            ffi_guard(|| panic!("simulated runtime bug"));
+            println!("UNREACHABLE");
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["a_panic_in_the_runtime_stops_the_process", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(!child.status.success());
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(stderr.contains("simulated runtime bug"), "{stderr}");
+        assert!(stderr.contains("internal error"), "{stderr}");
+        assert!(!String::from_utf8_lossy(&child.stdout).contains("UNREACHABLE"));
+    }
+
+    #[test]
+    fn phase19_8_arc_set_drop_and_sys_io_boundaries() {
         locked(|| {
             // is_readable_ptr_range rejects null, zero-len, low integers, handle tags, and overflow.
             assert!(!is_readable_ptr_range(std::ptr::null(), 8));
@@ -6704,12 +6940,6 @@ mod audit_tests {
             assert!(!is_readable_ptr_range(0x100 as *const u8, 8));
             assert!(!is_readable_ptr_range((HANDLE_TAG | 7) as *const u8, 8));
             assert!(!is_readable_ptr_range(usize::MAX as *const u8, 16));
-
-            // ffi_guard catches panics across FFI boundaries and returns fallback.
-            let guarded = ffi_guard(-99_i64, || {
-                panic!("simulated FFI boundary panic");
-            });
-            assert_eq!(guarded, -99);
 
             // RuntimeMutex recovers cleanly from thread panic poisoning.
             let m = std::sync::Arc::new(RuntimeMutex::new(41_u64));
