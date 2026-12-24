@@ -916,6 +916,13 @@ impl MachineInstruction {
                             uses.push(*idx_reg);
                         }
                     }
+                    // A move into memory reads the address registers.
+                    if let MoveLocation::Memory { base, index, .. } = &m.dst {
+                        uses.push(*base);
+                        if let Some((idx_reg, _)) = index {
+                            uses.push(*idx_reg);
+                        }
+                    }
                 }
             }
             MachineInstruction::Custom { operands, .. } => {
@@ -927,6 +934,90 @@ impl MachineInstruction {
         }
         uses.dedup();
         uses
+    }
+
+    /// Every virtual register whose value may differ after this instruction.
+    ///
+    /// Optimizer facts about a register ("holds constant 4", "is a copy of v2")
+    /// must be dropped for each of these. This is `defs()` plus all operands of
+    /// a `Custom` instruction, which is opaque. It is deliberately separate
+    /// from `defs()`: liveness needs *must*-defs, invalidation needs *may*-defs.
+    pub fn clobbered_vregs(&self) -> Vec<VirtualRegister> {
+        let mut regs = self.defs();
+        if let MachineInstruction::Custom { operands, .. } = self {
+            regs.extend(operands.iter().filter_map(MachineOperand::register_def));
+        }
+        regs.into_iter()
+            .filter_map(|r| match r {
+                MachineRegister::Virtual(v) => Some(v),
+                MachineRegister::Physical(_) => None,
+            })
+            .collect()
+    }
+
+    /// Whether this instruction consumes the condition flags.
+    pub fn reads_flags(&self) -> bool {
+        matches!(
+            self,
+            MachineInstruction::AddWithCarry { .. }
+                | MachineInstruction::SubWithBorrow { .. }
+                | MachineInstruction::CompareWithBorrow { .. }
+                | MachineInstruction::SetCc { .. }
+                | MachineInstruction::CMov { .. }
+                | MachineInstruction::BranchCc { .. }
+                // Opaque: assume the worst.
+                | MachineInstruction::Custom { .. }
+        )
+    }
+
+    /// Whether earlier flag values are certainly dead after this instruction.
+    ///
+    /// Conservative: an instruction that only *sometimes* writes flags (a
+    /// shift by a register, an unsigned int-to-float conversion) returns false.
+    pub fn overwrites_flags(&self) -> bool {
+        match self {
+            MachineInstruction::Compare { .. }
+            | MachineInstruction::CompareWithBorrow { .. }
+            | MachineInstruction::Test { .. }
+            | MachineInstruction::FCmp { .. }
+            | MachineInstruction::Add { .. }
+            | MachineInstruction::AddWithCarry { .. }
+            | MachineInstruction::Sub { .. }
+            | MachineInstruction::SubWithBorrow { .. }
+            | MachineInstruction::Mul { .. }
+            | MachineInstruction::UMulHigh { .. }
+            | MachineInstruction::Div { .. }
+            | MachineInstruction::UDiv { .. }
+            | MachineInstruction::Mod { .. }
+            | MachineInstruction::UMod { .. }
+            | MachineInstruction::Neg { .. }
+            | MachineInstruction::And { .. }
+            | MachineInstruction::Or { .. }
+            | MachineInstruction::Xor { .. }
+            | MachineInstruction::Call { .. }
+            | MachineInstruction::Return => true,
+            MachineInstruction::Shl { src, .. }
+            | MachineInstruction::Shr { src, .. }
+            | MachineInstruction::Sar { src, .. } => {
+                matches!(src, MachineOperand::Immediate(n) if n & 63 != 0)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the condition flags are certainly unchanged by this instruction.
+    pub fn preserves_flags(&self) -> bool {
+        matches!(
+            self,
+            MachineInstruction::Nop
+                | MachineInstruction::Move { .. }
+                | MachineInstruction::Load { .. }
+                | MachineInstruction::Store { .. }
+                | MachineInstruction::SetCc { .. }
+                | MachineInstruction::CMov { .. }
+                | MachineInstruction::BranchCc { .. }
+                | MachineInstruction::Branch { .. }
+        )
     }
 }
 
@@ -992,6 +1083,9 @@ pub struct MachineFunction {
     /// Virtual registers proven to hold exclusive/non-aliasing base pointers
     /// (e.g. from fresh local allocations or Adesh exclusive `&mut` borrows).
     pub noalias_vregs: std::collections::BTreeSet<VirtualRegister>,
+    /// Set when a frame address is held in a register (`mov v, fp; add v, -k`).
+    /// Such a function cannot be spliced into another frame.
+    pub frame_address_taken: bool,
 }
 
 impl MachineFunction {
@@ -1008,6 +1102,7 @@ impl MachineFunction {
             vreg_vector_types: std::collections::HashMap::new(),
             eh_landing_pads: std::collections::HashMap::new(),
             noalias_vregs: std::collections::BTreeSet::new(),
+            frame_address_taken: false,
         };
         func.blocks.push(MachineBlock::new(0, "entry"));
         func
@@ -1181,6 +1276,71 @@ impl MachineFunction {
             block.successors.sort_unstable();
             block.successors.dedup();
         }
+    }
+
+    /// For every instruction, whether the condition flags may still be read
+    /// after it. Indexed `[block position][instruction position]`.
+    ///
+    /// A pass may delete, replace or insert a flag-writing instruction only
+    /// where this is false. Control flow is taken from the instructions, so the
+    /// result does not depend on `rebuild_cfg` having been called.
+    pub fn flags_live_after(&self) -> Vec<Vec<bool>> {
+        let position: std::collections::HashMap<&str, usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.label.as_str(), i))
+            .collect();
+        let mut live_in = vec![false; self.blocks.len()];
+        let mut live_after: Vec<Vec<bool>> = self
+            .blocks
+            .iter()
+            .map(|b| vec![false; b.instructions.len()])
+            .collect();
+        // Liveness only grows, so this reaches a fixed point.
+        loop {
+            let mut changed = false;
+            for (b, block) in self.blocks.iter().enumerate().rev() {
+                // A label outside this function is another function: flags do
+                // not carry information across that boundary.
+                let target_live = |target: &String, live_in: &[bool]| {
+                    position.get(target.as_str()).is_some_and(|&t| live_in[t])
+                };
+                let mut live = live_in.get(b + 1).copied().unwrap_or(false);
+                for (i, inst) in block.instructions.iter().enumerate().rev() {
+                    match inst {
+                        MachineInstruction::Branch { target } => {
+                            live = target_live(target, &live_in);
+                        }
+                        MachineInstruction::BranchCc { target, .. } => {
+                            live |= target_live(target, &live_in);
+                        }
+                        _ => {}
+                    }
+                    live_after[b][i] = live;
+                    if inst.reads_flags() {
+                        live = true;
+                    } else if inst.overwrites_flags() {
+                        live = false;
+                    }
+                }
+                if live && !live_in[b] {
+                    live_in[b] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return live_after;
+            }
+        }
+    }
+
+    /// Whether a plain `Move` between the two registers copies the whole value:
+    /// same register class and no recorded width difference.
+    pub fn is_full_copy(&self, dst: VirtualRegister, src: VirtualRegister) -> bool {
+        self.vreg_class(dst) == self.vreg_class(src)
+            && self.vreg_widths.get(&dst) == self.vreg_widths.get(&src)
+            && self.vreg_vector_types.get(&dst) == self.vreg_vector_types.get(&src)
     }
 
     pub fn entry_block(&self) -> &MachineBlock {
