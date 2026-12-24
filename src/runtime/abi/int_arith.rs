@@ -300,41 +300,54 @@ pub fn explicit_int_method(
 mod tests {
     use super::*;
 
+    /// `Value` has no equality. Its debug form names the type and the value.
+    fn shown<T: std::fmt::Debug>(value: T) -> String {
+        format!("{value:?}")
+    }
+
     fn op(op: TokenKind, a: Value, b: Value) -> Result<Value, String> {
         checked_int_op(op, &a, &b).expect("integer operands")
     }
 
+    #[track_caller]
+    fn assert_same<T: std::fmt::Debug, U: std::fmt::Debug>(actual: T, expected: U) {
+        assert_eq!(shown(actual), shown(expected));
+    }
+
     #[test]
     fn sixty_four_bit_results_never_wrap() {
-        let overflow = Err(INTEGER_OVERFLOW.to_string());
+        let overflow: Result<Value, String> = Err(INTEGER_OVERFLOW.to_string());
         use TokenKind::{Minus, Percent, Plus, Slash, Star};
-        assert_eq!(op(Plus, Value::I64(i64::MAX), Value::I64(1)), overflow);
-        assert_eq!(op(Minus, Value::I64(i64::MIN), Value::I64(1)), overflow);
-        assert_eq!(op(Star, Value::I64(1 << 62), Value::I64(2)), overflow);
-        assert_eq!(op(Slash, Value::I64(i64::MIN), Value::I64(-1)), overflow);
-        assert_eq!(op(Plus, Value::U64(u64::MAX), Value::U64(1)), overflow);
-        assert_eq!(op(Minus, Value::U64(5), Value::U64(6)), overflow);
-        assert_eq!(op(Plus, Value::I128(i128::MAX), Value::I128(1)), overflow);
-        assert_eq!(op(Minus, Value::U128(0), Value::U128(1)), overflow);
-        assert_eq!(
+        assert_same(op(Plus, Value::I64(i64::MAX), Value::I64(1)), &overflow);
+        assert_same(op(Minus, Value::I64(i64::MIN), Value::I64(1)), &overflow);
+        assert_same(op(Star, Value::I64(1 << 62), Value::I64(2)), &overflow);
+        assert_same(op(Slash, Value::I64(i64::MIN), Value::I64(-1)), &overflow);
+        assert_same(op(Plus, Value::U64(u64::MAX), Value::U64(1)), &overflow);
+        assert_same(op(Minus, Value::U64(5), Value::U64(6)), &overflow);
+        assert_same(op(Plus, Value::I128(i128::MAX), Value::I128(1)), &overflow);
+        assert_same(op(Minus, Value::U128(0), Value::U128(1)), &overflow);
+        assert_same(
             op(Percent, Value::I64(1), Value::I64(0)),
-            Err(DIVISION_BY_ZERO.to_string())
+            Err::<Value, _>(DIVISION_BY_ZERO.to_string()),
         );
-        assert_eq!(checked_int_neg(&Value::I64(i64::MIN)), Some(overflow));
+        assert_same(checked_int_neg(&Value::I64(i64::MIN)), Some(&overflow));
     }
 
     #[test]
     fn narrow_results_widen_and_wide_ones_stay_exact() {
         use TokenKind::{Minus, Plus, Star};
-        assert_eq!(
+        assert_same(
             op(Star, Value::I32(65536), Value::I32(65536)),
-            Ok(Value::I64(1 << 32))
+            Ok::<_, String>(Value::I64(1 << 32)),
         );
-        assert_eq!(op(Minus, Value::U8(5), Value::U8(6)), Ok(Value::I64(-1)));
+        assert_same(
+            op(Minus, Value::U8(5), Value::U8(6)),
+            Ok::<_, String>(Value::I64(-1)),
+        );
         // An f64 cannot represent this sum.
-        assert_eq!(
+        assert_same(
             op(Plus, Value::I64(1 << 60), Value::Number(1.0)),
-            Ok(Value::I64((1 << 60) + 1))
+            Ok::<_, String>(Value::I64((1 << 60) + 1)),
         );
     }
 
@@ -342,14 +355,26 @@ mod tests {
     fn loop_folding_gives_up_when_a_step_would_overflow() {
         use TokenKind::{Plus, Slash, Star};
         let ten = Value::Number(10.0);
-        assert_eq!(
+        assert_same(
             fold_int_loop(&Value::U8(5), 0, 25, Some(&ten), Plus),
-            Some(Value::U8(255))
+            Some(Value::U8(255)),
         );
-        assert_eq!(fold_int_loop(&Value::U8(5), 0, 26, Some(&ten), Plus), None);
-        assert_eq!(fold_int_loop(&Value::I64(2), 0, 70, Some(&ten), Star), None);
-        assert_eq!(fold_int_loop(&Value::I64(7), 0, 3, None, Slash), None);
+        assert_same(
+            fold_int_loop(&Value::U8(5), 0, 26, Some(&ten), Plus),
+            None::<Value>,
+        );
+        assert_same(
+            fold_int_loop(&Value::I64(2), 0, 70, Some(&ten), Star),
+            None::<Value>,
+        );
+        assert_same(
+            fold_int_loop(&Value::I64(7), 0, 3, None, Slash),
+            None::<Value>,
+        );
         let half = Value::F64(0.5);
-        assert_eq!(fold_int_loop(&Value::I64(7), 0, 3, Some(&half), Plus), None);
+        assert_same(
+            fold_int_loop(&Value::I64(7), 0, 3, Some(&half), Plus),
+            None::<Value>,
+        );
     }
 }
