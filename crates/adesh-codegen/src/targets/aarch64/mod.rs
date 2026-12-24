@@ -1067,6 +1067,49 @@ impl CodegenBackend for AArch64Backend {
                             | (d_reg as u32);
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
+                    MachineInstruction::Shl { dst, src }
+                    | MachineInstruction::Shr { dst, src }
+                    | MachineInstruction::Sar { dst, src } => {
+                        let (Some(d_reg), s) = get_regs(dst, src) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "a shift needs a general-purpose destination register",
+                            ));
+                        };
+                        let d = u32::from(d_reg);
+                        let ins = match (s, src) {
+                            // LSLV / LSRV / ASRV Xd, Xd, Xs
+                            (Some(s_reg), _) => {
+                                let op = match inst {
+                                    MachineInstruction::Shl { .. } => 0x9AC0_2000u32,
+                                    MachineInstruction::Shr { .. } => 0x9AC0_2400,
+                                    _ => 0x9AC0_2800,
+                                };
+                                op | (u32::from(s_reg) << 16) | (d << 5) | d
+                            }
+                            // UBFM / SBFM Xd, Xd, #immr, #imms
+                            (None, MachineOperand::Immediate(n @ 0..=63)) => {
+                                let n = *n as u32;
+                                let (op, immr, imms) = match inst {
+                                    MachineInstruction::Shl { .. } => {
+                                        (0xD340_0000u32, (64 - n) % 64, 63 - n)
+                                    }
+                                    MachineInstruction::Shr { .. } => (0xD340_0000, n, 63),
+                                    _ => (0x9340_0000, n, 63),
+                                };
+                                op | (immr << 16) | (imms << 10) | (d << 5) | d
+                            }
+                            _ => {
+                                return Err(self.unsupported(
+                                    func,
+                                    inst,
+                                    "a shift count must be a register or 0 to 63",
+                                ));
+                            }
+                        };
+                        code.extend_from_slice(&ins.to_le_bytes());
+                    }
                     MachineInstruction::And { dst, src } => {
                         let (d, s) = get_regs(dst, src);
                         let (Some(d_reg), Some(s_reg)) = (d, s) else {
@@ -1566,9 +1609,6 @@ impl CodegenBackend for AArch64Backend {
                     | MachineInstruction::UMod { .. }
                     | MachineInstruction::Neg { .. }
                     | MachineInstruction::Not { .. }
-                    | MachineInstruction::Shl { .. }
-                    | MachineInstruction::Shr { .. }
-                    | MachineInstruction::Sar { .. }
                     | MachineInstruction::Test { .. }
                     | MachineInstruction::Push { .. }
                     | MachineInstruction::Pop { .. }
@@ -2401,6 +2441,46 @@ mod tests {
         let code = backend.generate_function(&adjust).expect("encodes");
         assert_contains_word(&code, 0xCB20_0000 | (16 << 16) | (3 << 13) | (31 << 5) | 31);
         assert_contains_word(&code, 0x8B20_0000 | (16 << 16) | (3 << 13) | (31 << 5) | 31);
+    }
+
+    #[test]
+    fn shifts_have_their_architectural_encodings() {
+        let x = |n| MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(n)));
+        let imm = MachineOperand::Immediate;
+        let mut func = MachineFunction::new("shifts".to_string());
+        let block = &mut func.blocks[0];
+        for src in [imm(3), x(1)] {
+            let (dst, count) = (x(0), src);
+            block.push(MachineInstruction::Shl {
+                dst: dst.clone(),
+                src: count.clone(),
+            });
+            block.push(MachineInstruction::Shr {
+                dst: dst.clone(),
+                src: count.clone(),
+            });
+            block.push(MachineInstruction::Sar { dst, src: count });
+        }
+        block.push(MachineInstruction::Sar {
+            dst: x(0),
+            src: imm(63),
+        });
+        block.push(MachineInstruction::Return);
+        let target = TargetDescriptor::from_triple("aarch64-unknown-linux-gnu").unwrap();
+        let code = AArch64Backend::new(target)
+            .generate_function(&func)
+            .expect("encodes");
+        for word in [
+            0xD37D_F000, // lsl x0, x0, #3
+            0xD343_FC00, // lsr x0, x0, #3
+            0x9343_FC00, // asr x0, x0, #3
+            0x9AC1_2000, // lsl x0, x0, x1
+            0x9AC1_2400, // lsr x0, x0, x1
+            0x9AC1_2800, // asr x0, x0, x1
+            0x937F_FC00, // asr x0, x0, #63
+        ] {
+            assert_contains_word(&code, word);
+        }
     }
 
     #[test]
