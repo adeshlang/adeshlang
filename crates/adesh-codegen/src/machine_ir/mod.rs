@@ -87,6 +87,11 @@ pub enum ConditionCode {
     NotZero,
     Parity,
     NotParity,
+    /// The preceding `Add`, `Sub` or `Mul` overflowed as a signed 64-bit
+    /// operation. Only the x86 targets encode these two; the others reject
+    /// them, and lowering uses explicit sign tests there.
+    Overflow,
+    NoOverflow,
 }
 
 /// Register constraints for instruction operands requiring fixed registers,

@@ -283,6 +283,10 @@ impl AArch64Backend {
             ConditionCode::BelowOrEqual => 0x9,                // LS
             ConditionCode::Parity => 0x6,                      // VS
             ConditionCode::NotParity => 0x7,                   // VC
+            // Rejected before encoding: plain ADD/SUB/MUL leave V unset.
+            ConditionCode::Overflow | ConditionCode::NoOverflow => {
+                unreachable!("overflow conditions are rejected before encoding")
+            }
         }
     }
 
@@ -678,6 +682,17 @@ impl CodegenBackend for AArch64Backend {
             label_offsets.insert(block.label.clone(), code.len());
 
             for inst in &block.instructions {
+                if let MachineInstruction::BranchCc { cc, .. }
+                | MachineInstruction::SetCc { cc, .. }
+                | MachineInstruction::CMov { cc, .. } = inst
+                    && matches!(cc, ConditionCode::Overflow | ConditionCode::NoOverflow)
+                {
+                    return Err(self.unsupported(
+                        func,
+                        inst,
+                        "arithmetic does not set the overflow flag on this target",
+                    ));
+                }
                 match inst {
                     MachineInstruction::Nop => {
                         // NOP (0xD503201F)

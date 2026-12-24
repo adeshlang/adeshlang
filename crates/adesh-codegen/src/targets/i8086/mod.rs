@@ -728,6 +728,8 @@ fn condition_code(cc: ConditionCode) -> u8 {
         ConditionCode::AboveOrEqual => 0x3,
         ConditionCode::Parity => 0xA,
         ConditionCode::NotParity => 0xB,
+        ConditionCode::Overflow => 0x0,
+        ConditionCode::NoOverflow => 0x1,
     }
 }
 

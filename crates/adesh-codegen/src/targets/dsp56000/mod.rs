@@ -374,7 +374,11 @@ fn dsp56k_cc(cc: ConditionCode) -> Option<u8> {
         ConditionCode::Below => Some(0x08),                       // CS / LO
         ConditionCode::BelowOrEqual => Some(0x0E),                // LS
         ConditionCode::AboveOrEqual => Some(0x00),                // CC / HS
-        ConditionCode::Above | ConditionCode::Parity | ConditionCode::NotParity => None,
+        ConditionCode::Above
+        | ConditionCode::Parity
+        | ConditionCode::NotParity
+        | ConditionCode::Overflow
+        | ConditionCode::NoOverflow => None,
     }
 }
 

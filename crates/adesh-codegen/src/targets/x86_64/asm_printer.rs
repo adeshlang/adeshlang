@@ -179,6 +179,8 @@ impl X86_64AsmPrinter {
             ConditionCode::AboveOrEqual => "ae",
             ConditionCode::Parity => "p",
             ConditionCode::NotParity => "np",
+            ConditionCode::Overflow => "o",
+            ConditionCode::NoOverflow => "no",
         }
     }
 

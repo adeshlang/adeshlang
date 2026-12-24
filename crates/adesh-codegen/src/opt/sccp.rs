@@ -193,6 +193,8 @@ fn evaluate_at_width(cc: ConditionCode, flags: KnownFlags, width: u8) -> Option<
         // Parity depends on the low result byte on x86 and means "unordered"
         // after a float compare. Leave these branches alone.
         ConditionCode::Parity | ConditionCode::NotParity => None,
+        // Known flags come from compares, never from the arithmetic these test.
+        ConditionCode::Overflow | ConditionCode::NoOverflow => None,
     }
 }
 

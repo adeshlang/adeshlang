@@ -1637,29 +1637,30 @@ impl FunctionEncoding {
 
     fn encode_mul(&mut self, dst: &MachineOperand, src: &MachineOperand) -> bool {
         if let Some(d) = phys_reg(dst) {
+            // `lea` and `shl` are cheaper than `imul` but do not report overflow.
             return match src {
                 MachineOperand::Register(MachineRegister::Physical(s)) => {
                     self.enc.imul_r64_r64(d, s.0);
                     true
                 }
-                MachineOperand::Immediate(3) if d != 4 => {
+                MachineOperand::Immediate(3) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 1)));
                     true
                 }
-                MachineOperand::Immediate(5) if d != 4 => {
+                MachineOperand::Immediate(5) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 2)));
                     true
                 }
-                MachineOperand::Immediate(9) if d != 4 => {
+                MachineOperand::Immediate(9) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 3)));
                     true
                 }
-                MachineOperand::Immediate(6) if d != 4 => {
+                MachineOperand::Immediate(6) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 1)));
                     self.enc.shl_r64_imm8(d, 1);
                     true
                 }
-                MachineOperand::Immediate(10) if d != 4 => {
+                MachineOperand::Immediate(10) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 2)));
                     self.enc.shl_r64_imm8(d, 1);
                     true
@@ -4832,6 +4833,36 @@ mod tests {
 
         ctx.encode_move(&reg(2), &MachineOperand::Immediate(0));
         assert_eq!(ctx.enc.buffer, vec![0x48, 0x31, 0xD2]); // xor rdx, rdx
+    }
+
+    /// `lea` leaves the overflow flag alone, so a checked multiply needs `imul`.
+    #[test]
+    fn checked_multiply_by_a_small_constant_sets_the_overflow_flag() {
+        for factor in [3, 5, 6, 9, 10] {
+            let mut func = MachineFunction::new("checked_mul");
+            func.entry_block_mut().instructions = vec![
+                MachineInstruction::Mul {
+                    dst: reg(0),
+                    src: MachineOperand::Immediate(factor),
+                },
+                MachineInstruction::BranchCc {
+                    cc: ConditionCode::Overflow,
+                    target: "trap".into(),
+                },
+                MachineInstruction::Return,
+            ];
+            func.create_block("trap");
+            func.blocks[1].push(MachineInstruction::Return);
+            let target =
+                TargetDescriptor::from_triple("x86_64-unknown-linux-gnu").expect("valid triple");
+            let code = X86_64Backend::new(target)
+                .encode_function(&func)
+                .expect("encodes")
+                .0;
+            let has = |bytes: [u8; 2]| code.windows(2).any(|w| w == bytes);
+            assert!(has([0x0F, 0xAF]), "imul for factor {factor}: {code:02X?}");
+            assert!(has([0x0F, 0x80]), "jo for factor {factor}: {code:02X?}");
+        }
     }
 
     /// Flags stay live across every instruction up to the branch, not only

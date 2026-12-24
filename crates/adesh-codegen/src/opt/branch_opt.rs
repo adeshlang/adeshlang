@@ -37,6 +37,8 @@ impl BranchOptimizationPass {
             ConditionCode::NotZero => ConditionCode::Zero,
             ConditionCode::Parity => ConditionCode::NotParity,
             ConditionCode::NotParity => ConditionCode::Parity,
+            ConditionCode::Overflow => ConditionCode::NoOverflow,
+            ConditionCode::NoOverflow => ConditionCode::Overflow,
         }
     }
 }

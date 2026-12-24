@@ -498,6 +498,8 @@ impl X86_64Encoder {
             ConditionCode::Above => 0x47,
             ConditionCode::Parity => 0x4A,
             ConditionCode::NotParity => 0x4B,
+            ConditionCode::Overflow => 0x40,
+            ConditionCode::NoOverflow => 0x41,
         };
         self.emit_rex(true, dst, src);
         self.emit_u8(0x0F);
@@ -696,6 +698,8 @@ impl X86_64Encoder {
             ConditionCode::AboveOrEqual => 0x93,                // SETAE
             ConditionCode::Parity => 0x9A,                      // SETP / SETPE
             ConditionCode::NotParity => 0x9B,                   // SETNP / SETPO
+            ConditionCode::Overflow => 0x90,
+            ConditionCode::NoOverflow => 0x91,
         };
         // Byte-register destinations SPL(4)/BPL(5)/SIL(6)/DIL(7) require a REX
         // prefix even with no extension bits set (without REX those encodings
@@ -729,6 +733,8 @@ impl X86_64Encoder {
             ConditionCode::AboveOrEqual => 0x83,
             ConditionCode::Parity => 0x8A,
             ConditionCode::NotParity => 0x8B,
+            ConditionCode::Overflow => 0x80,
+            ConditionCode::NoOverflow => 0x81,
         };
         self.emit_u8(0x0F);
         self.emit_u8(code);

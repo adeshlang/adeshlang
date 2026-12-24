@@ -662,6 +662,10 @@ pub enum VerificationError {
         alignment: u32,
     },
     CalleeSavedUnpreserved(PhysicalRegister),
+    ExplicitRegisterConflict {
+        reg: PhysicalRegister,
+        vreg: VirtualRegister,
+    },
 }
 
 impl std::fmt::Display for VerificationError {
@@ -726,6 +730,10 @@ impl std::fmt::Display for VerificationError {
                     offset, alignment
                 )
             }
+            VerificationError::ExplicitRegisterConflict { reg, vreg } => write!(
+                f,
+                "AllocationVerifier: {vreg:?} is live in {reg:?} while the code writes that register"
+            ),
             VerificationError::CalleeSavedUnpreserved(reg) => {
                 write!(
                     f,
@@ -735,6 +743,68 @@ impl std::fmt::Display for VerificationError {
             }
         }
     }
+}
+
+/// Physical registers that each virtual register must stay out of, because the
+/// code names them explicitly while the virtual register is live: argument and
+/// result moves, which inlining also leaves behind without their call.
+///
+/// A call's own clobbers are handled separately. So are the argument moves in
+/// front of it, for a value that is not used before the call returns: it is
+/// saved at its definition and reloaded after the call.
+fn explicit_register_conflicts(
+    func: &MachineFunction,
+    liveness: &LivenessAnalysis,
+    reg_file: &dyn RegisterFile,
+) -> HashMap<VirtualRegister, HashSet<PhysicalRegister>> {
+    let allocatable: HashSet<PhysicalRegister> = [RegisterClass::Gpr, RegisterClass::Float]
+        .into_iter()
+        .flat_map(|class| reg_file.allocatable_for_class(class).iter().copied())
+        .collect();
+    let physical = |reg: &MachineRegister| match reg {
+        MachineRegister::Physical(p) if allocatable.contains(p) => Some(*p),
+        _ => None,
+    };
+    let virtual_reg = |reg: &MachineRegister| match reg {
+        MachineRegister::Virtual(v) => Some(*v),
+        MachineRegister::Physical(_) => None,
+    };
+    let mut conflicts: HashMap<VirtualRegister, HashSet<PhysicalRegister>> = HashMap::new();
+    for block in &func.blocks {
+        let (start, _) = liveness.block_ranges[&block.id];
+        for (local, inst) in block.instructions.iter().enumerate() {
+            let live_after = &liveness.live_after[start + local];
+            let defs = inst.defs();
+            for v in defs.iter().filter_map(virtual_reg) {
+                let held = live_after.iter().filter_map(physical);
+                conflicts.entry(v).or_default().extend(held);
+            }
+            let written: Vec<PhysicalRegister> = defs.iter().filter_map(physical).collect();
+            if written.is_empty() || matches!(inst, MachineInstruction::Call { .. }) {
+                continue;
+            }
+            let rest = &block.instructions[local + 1..];
+            let next_call = rest
+                .iter()
+                .position(|i| matches!(i, MachineInstruction::Call { .. }));
+            for v in live_after.iter().filter_map(virtual_reg) {
+                let reg = MachineRegister::Virtual(v);
+                let reloaded = next_call.is_some_and(|call| {
+                    liveness.live_after[start + local + 1 + call].contains(&reg)
+                        && !rest[..=call]
+                            .iter()
+                            .any(|i| i.uses().contains(&reg) || i.defs().contains(&reg))
+                });
+                if !reloaded {
+                    conflicts
+                        .entry(v)
+                        .or_default()
+                        .extend(written.iter().copied());
+                }
+            }
+        }
+    }
+    conflicts
 }
 
 /// Comprehensive Post-Allocation Machine IR Verifier.
@@ -750,6 +820,7 @@ impl AllocationVerifier {
         intervals: &[LiveInterval],
         call_indices: &[usize],
         preserved_calls: &HashSet<(VirtualRegister, usize)>,
+        explicit_conflicts: &HashMap<VirtualRegister, HashSet<PhysicalRegister>>,
         reg_file: &dyn RegisterFile,
     ) -> Result<(), VerificationError> {
         let reserved_gpr: HashSet<PhysicalRegister> = reg_file
@@ -767,6 +838,9 @@ impl AllocationVerifier {
         for (&v, &p) in vreg_map {
             if reserved_gpr.contains(&p) || reserved_fp.contains(&p) {
                 return Err(VerificationError::ReservedRegisterAllocated(p));
+            }
+            if explicit_conflicts.get(&v).is_some_and(|c| c.contains(&p)) {
+                return Err(VerificationError::ExplicitRegisterConflict { reg: p, vreg: v });
             }
             let expected = func.vreg_class(v);
             let found = if reg_file
@@ -1114,6 +1188,17 @@ impl<'a> SpillRewriter<'a> {
             MachineInstruction::Mul { dst, src } => {
                 self.rewrite_gpr_binop(dst, src, out, gpr_s1, gpr_s2, fp_s2, |d, s| {
                     MachineInstruction::Mul { dst: d, src: s }
+                });
+            }
+            // Spill code is made of loads and stores, which keep the flags.
+            MachineInstruction::CMov { dst, src, cc } => {
+                self.rewrite_gpr_binop(dst, src, out, gpr_s1, gpr_s2, fp_s2, |d, s| {
+                    MachineInstruction::CMov { dst: d, src: s, cc }
+                });
+            }
+            MachineInstruction::UMulHigh { dst, src } => {
+                self.rewrite_gpr_binop(dst, src, out, gpr_s1, gpr_s2, fp_s2, |d, s| {
+                    MachineInstruction::UMulHigh { dst: d, src: s }
                 });
             }
             MachineInstruction::Div { dst, src } => {
@@ -2130,6 +2215,7 @@ impl<'a> LinearScanAllocator<'a> {
             }
         }
 
+        let explicit_conflicts = explicit_register_conflicts(func, &liveness, self.reg_file);
         let mut preserved_calls: HashSet<(VirtualRegister, usize)> = HashSet::new();
         let mut preservation_slots: HashMap<VirtualRegister, i32> = HashMap::new();
 
@@ -2200,6 +2286,7 @@ impl<'a> LinearScanAllocator<'a> {
                     && self.reg_file.caller_saved_for_class(class).contains(&reg)
                     && !call_result_registers.contains(&reg)
             };
+            let conflicting = explicit_conflicts.get(&current.vreg);
             let allowed_for_interval = |reg: PhysicalRegister| {
                 let constraint_allows = match current.constraint {
                     RegisterConstraint::Fixed(fixed) if fixed != reg => false,
@@ -2207,6 +2294,7 @@ impl<'a> LinearScanAllocator<'a> {
                     _ => true,
                 };
                 constraint_allows
+                    && !conflicting.is_some_and(|c| c.contains(&reg))
                     && (!crosses_call
                         || callee_set.contains(&reg)
                         || can_preserve_in_caller_saved(reg))
@@ -2238,22 +2326,27 @@ impl<'a> LinearScanAllocator<'a> {
                             callee_saved
                                 .iter()
                                 .copied()
-                                .find(|r| !used_phys.contains(r))
+                                .find(|r| !used_phys.contains(r) && allowed_for_interval(*r))
                                 .or_else(|| {
                                     allocatable.iter().copied().find(|r| {
-                                        !used_phys.contains(r) && can_preserve_in_caller_saved(*r)
+                                        !used_phys.contains(r)
+                                            && allowed_for_interval(*r)
+                                            && can_preserve_in_caller_saved(*r)
                                     })
                                 })
                         } else {
                             allocatable
                                 .iter()
                                 .copied()
-                                .find(|r| !callee_set.contains(r) && !used_phys.contains(r))
+                                .find(|r| {
+                                    !callee_set.contains(r)
+                                        && !used_phys.contains(r)
+                                        && allowed_for_interval(*r)
+                                })
                                 .or_else(|| {
-                                    callee_saved
-                                        .iter()
-                                        .copied()
-                                        .find(|r| !used_phys.contains(r))
+                                    callee_saved.iter().copied().find(|r| {
+                                        !used_phys.contains(r) && allowed_for_interval(*r)
+                                    })
                                 })
                         }
                     }
@@ -2488,6 +2581,7 @@ impl<'a> LinearScanAllocator<'a> {
             &assigned_intervals,
             &call_indices,
             &preserved_calls,
+            &explicit_conflicts,
             self.reg_file,
         )?;
 
@@ -3195,6 +3289,7 @@ mod tests {
             &[r0, r1],
             &[],
             &HashSet::new(),
+            &HashMap::new(),
             &reg_file,
         )
         .expect_err("two overlapping ranges in one register must be rejected");
@@ -3382,6 +3477,40 @@ mod tests {
             )),
             "a value dead after the call should not get a preservation slot"
         );
+    }
+
+    /// Inlining removes a call but keeps the moves into its argument
+    /// registers. A value that is live there must not be in one of them.
+    #[test]
+    fn live_values_avoid_explicitly_written_registers() {
+        let file = X86_64RegisterFile::sysv();
+        for class in [RegisterClass::Gpr, RegisterClass::Float] {
+            for &fixed in file.allocatable_for_class(class) {
+                let mut func = MachineFunction::new("inlined_argument");
+                let mut fresh = || match class {
+                    RegisterClass::Gpr => func.alloc_vreg(),
+                    RegisterClass::Float => func.alloc_fp_vreg(),
+                };
+                let (live, arg) = (fresh(), fresh());
+                let op = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+                let phys = MachineOperand::Register(MachineRegister::Physical(fixed));
+                let slot = MachineOperand::StackSlot;
+                for (dst, src) in [
+                    (op(live), slot(-8)),
+                    (op(arg), slot(-16)),
+                    (phys.clone(), op(arg)),
+                    (slot(-24), phys.clone()),
+                    (slot(-32), op(live)),
+                ] {
+                    func.entry_block_mut()
+                        .push(MachineInstruction::Move { dst, src });
+                }
+                func.entry_block_mut().push(MachineInstruction::Return);
+                func.stack_size = 32;
+                let result = LinearScanAllocator::new(&file).allocate(&mut func).unwrap();
+                assert_ne!(result.vreg_map.get(&live), Some(&fixed), "{fixed:?}");
+            }
+        }
     }
 
     #[test]
@@ -3947,5 +4076,51 @@ mod tests {
                 .any(|inst| matches!(inst, MachineInstruction::Store { .. })),
             "the snapshot must precede caller-argument register assignments"
         );
+    }
+
+    /// Both were left with virtual registers, which failed every build that
+    /// used them.
+    #[test]
+    fn conditional_moves_and_high_multiplies_are_allocated() {
+        type Make = fn(MachineOperand, MachineOperand) -> MachineInstruction;
+        let makers: [Make; 2] = [
+            |dst, src| MachineInstruction::UMulHigh { dst, src },
+            |dst, src| MachineInstruction::CMov {
+                dst,
+                src,
+                cc: crate::machine_ir::ConditionCode::Equal,
+            },
+        ];
+        for make in makers {
+            // Enough live values that some operands are spilled.
+            let mut func = MachineFunction::new("two_operand");
+            let regs: Vec<_> = (0..24).map(|_| func.alloc_vreg()).collect();
+            let op = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+            let entry = func.entry_block_mut();
+            for (i, &r) in regs.iter().enumerate() {
+                entry.push(MachineInstruction::Move {
+                    dst: op(r),
+                    src: MachineOperand::Immediate(i as i64),
+                });
+            }
+            for pair in regs.windows(2) {
+                entry.push(MachineInstruction::Compare {
+                    lhs: op(pair[0]),
+                    rhs: MachineOperand::Immediate(0),
+                });
+                entry.push(make(op(pair[0]), op(pair[1])));
+            }
+            for &r in &regs {
+                entry.push(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(-8),
+                    src: op(r),
+                });
+            }
+            entry.push(MachineInstruction::Return);
+            let reg_file = X86_64RegisterFile::sysv();
+            LinearScanAllocator::new(&reg_file)
+                .allocate(&mut func)
+                .expect("allocation must pass verification");
+        }
     }
 }

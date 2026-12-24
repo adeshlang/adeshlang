@@ -775,7 +775,10 @@ impl RiscVBackend {
             ConditionCode::AboveOrEqual => (0x7, rs1, rs2),
             ConditionCode::Above => (0x6, rs2, rs1),
             ConditionCode::BelowOrEqual => (0x7, rs2, rs1),
-            ConditionCode::Parity | ConditionCode::NotParity => return None,
+            ConditionCode::Parity
+            | ConditionCode::NotParity
+            | ConditionCode::Overflow
+            | ConditionCode::NoOverflow => return None,
         };
         let imm = ((disp >> 1) as u32) & 0xFFF;
         let imm12 = (imm >> 11) & 1;
@@ -1517,7 +1520,10 @@ impl RiscVBackend {
                                     code.extend_from_slice(&sltu_ins.to_le_bytes());
                                     code.extend_from_slice(&xori_ins.to_le_bytes());
                                 }
-                                ConditionCode::Parity | ConditionCode::NotParity => {
+                                ConditionCode::Parity
+                                | ConditionCode::NotParity
+                                | ConditionCode::Overflow
+                                | ConditionCode::NoOverflow => {
                                     // RISC-V has no parity or carry flag to read; encoding these
                                     // as a constant, or as another condition, changes what the
                                     // program tests.
@@ -1560,7 +1566,13 @@ impl RiscVBackend {
                                 ));
                             }
                         };
-                        if matches!(cc, ConditionCode::Parity | ConditionCode::NotParity) {
+                        if matches!(
+                            cc,
+                            ConditionCode::Parity
+                                | ConditionCode::NotParity
+                                | ConditionCode::Overflow
+                                | ConditionCode::NoOverflow
+                        ) {
                             return Err(self.unsupported(
                                 func,
                                 inst,
