@@ -420,6 +420,8 @@ pub fn emit_dsp56k_executable(
     let mut sec_placements: HashMap<(usize, usize), (DspRegion, usize)> = HashMap::new();
     let mut local_symbols: HashMap<(usize, String), (DspRegion, usize)> = HashMap::new();
     let mut global_symbols: HashMap<String, (DspRegion, usize)> = HashMap::new();
+    // Listed in the symbol table for the debugger, but not linked by name.
+    let mut local_functions: Vec<(String, (DspRegion, usize))> = Vec::new();
     let mut pending_relocs: Vec<PendingReloc> = Vec::new();
     let mut referenced_symbols: HashSet<String> = HashSet::new();
     referenced_symbols.insert(entry_symbol.to_string());
@@ -492,6 +494,9 @@ pub fn emit_dsp56k_executable(
                 _ => base + sym.value as usize,
             };
             if sym.is_local() {
+                if sym.sym_type == crate::symbol::SymbolType::Function {
+                    local_functions.push((sym.name.clone(), (region, off)));
+                }
                 local_symbols.insert((file_idx, sym.name.clone()), (region, off));
             } else {
                 global_symbols
@@ -650,7 +655,8 @@ pub fn emit_dsp56k_executable(
     // Symbol tables
     let mut p_syms: Vec<(&str, u64)> = Vec::new();
     let mut x_syms: Vec<(&str, u64)> = Vec::new();
-    for (name, &(reg, off)) in &global_symbols {
+    let functions = local_functions.iter().map(|(name, place)| (name, place));
+    for (name, &(reg, off)) in global_symbols.iter().chain(functions) {
         let addr = sym_word_addr(reg, off);
         match reg {
             DspRegion::ProgramP => p_syms.push((name.as_str(), addr)),
