@@ -4,9 +4,8 @@
 //! and applies priority-list scheduling using an architecture-aware latency table to reduce pipeline stalls.
 
 use crate::error::CodegenError;
-use crate::machine_ir::{
-    MachineBlock, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
-};
+use crate::machine_ir::{MachineBlock, MachineFunction, MachineInstruction, MachineRegister};
+use crate::opt::memory_effects::MemoryEffect;
 use std::collections::HashSet;
 
 /// Latency model for machine instructions.
@@ -69,70 +68,37 @@ impl SchedNode {
         let uses: HashSet<MachineRegister> = inst.uses().into_iter().collect();
         let latency = LatencyModel::latency_of(&inst);
 
-        let mut has_mem_read = false;
-        let mut has_mem_write = false;
-        let is_barrier = matches!(
+        let effect = MemoryEffect::of_instruction(&inst);
+        let has_mem_read = effect.may_read();
+        let has_mem_write = effect.may_write();
+        // Condition flags are implicit state that the DAG does not model, so
+        // only instructions known to neither read nor write them may move.
+        // Everything else, including any instruction added later, is a barrier.
+        let is_barrier = !matches!(
             inst,
-            MachineInstruction::Barrier
-                | MachineInstruction::Call { .. }
-                | MachineInstruction::Return
-                | MachineInstruction::Branch { .. }
-                | MachineInstruction::BranchCc { .. }
-                | MachineInstruction::AtomicLoad { .. }
-                | MachineInstruction::AtomicStore { .. }
-                | MachineInstruction::AtomicFetchAdd { .. }
-                | MachineInstruction::AtomicCompareExchange { .. }
-                | MachineInstruction::Custom { .. }
-                | MachineInstruction::TlsAddress { .. }
-                | MachineInstruction::Push { .. }
-                | MachineInstruction::Pop { .. }
-                // EFLAGS are implicit state. Until the scheduler models
-                // individual flag dependencies, preserve order around every
-                // flag writer/reader instead of moving an instruction into a
-                // compare-to-branch window.
-                | MachineInstruction::Add { .. }
-                | MachineInstruction::Sub { .. }
-                | MachineInstruction::Mul { .. }
-                | MachineInstruction::Div { .. }
-                | MachineInstruction::UDiv { .. }
-                | MachineInstruction::Mod { .. }
-                | MachineInstruction::UMod { .. }
-                | MachineInstruction::Neg { .. }
-                | MachineInstruction::And { .. }
-                | MachineInstruction::Or { .. }
-                | MachineInstruction::Xor { .. }
-                | MachineInstruction::Shl { .. }
-                | MachineInstruction::Shr { .. }
-                | MachineInstruction::Sar { .. }
-                | MachineInstruction::Compare { .. }
-                | MachineInstruction::Test { .. }
-                | MachineInstruction::SetCc { .. }
-                | MachineInstruction::FCmp { .. }
+            MachineInstruction::Nop
+                | MachineInstruction::Move { .. }
+                | MachineInstruction::Load { .. }
+                | MachineInstruction::Store { .. }
+                | MachineInstruction::Not { .. }
+                | MachineInstruction::FAdd { .. }
+                | MachineInstruction::FSub { .. }
+                | MachineInstruction::FMul { .. }
+                | MachineInstruction::FDiv { .. }
+                | MachineInstruction::FNeg { .. }
+                | MachineInstruction::VectorAdd { .. }
+                | MachineInstruction::VectorSub { .. }
+                | MachineInstruction::VectorMul { .. }
+                | MachineInstruction::VectorDiv { .. }
+                | MachineInstruction::VectorAnd { .. }
+                | MachineInstruction::VectorOr { .. }
+                | MachineInstruction::VectorXor { .. }
+                | MachineInstruction::VectorLoad { .. }
+                | MachineInstruction::VectorStore { .. }
+                | MachineInstruction::VectorBroadcast { .. }
+                | MachineInstruction::VectorShuffle { .. }
+                | MachineInstruction::VectorReduceAdd { .. }
         );
-
-        match &inst {
-            MachineInstruction::Load { .. } | MachineInstruction::VectorLoad { .. } => {
-                has_mem_read = true;
-            }
-            MachineInstruction::Store { .. } | MachineInstruction::VectorStore { .. } => {
-                has_mem_write = true;
-            }
-            MachineInstruction::Move { dst, src } => {
-                if matches!(
-                    src,
-                    MachineOperand::Memory { .. } | MachineOperand::StackSlot(_)
-                ) {
-                    has_mem_read = true;
-                }
-                if matches!(
-                    dst,
-                    MachineOperand::Memory { .. } | MachineOperand::StackSlot(_)
-                ) {
-                    has_mem_write = true;
-                }
-            }
-            _ => {}
-        }
 
         Self {
             id,
