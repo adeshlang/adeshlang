@@ -5995,7 +5995,7 @@ pub fn size_of<T>() -> usize {
 
 **Only for:**
 - Array bounds checking (optimized away when provable)
-- Integer overflow (in debug mode only)
+- Integer overflow (always on; `wrapping_*` and `saturating_*` methods opt out)
 - Panic on allocation failure
 
 ## FFI and Unsafe Code

@@ -479,15 +479,20 @@ All arithmetic operations have well-defined overflow behavior:
 
 ```adesh
 // Checked arithmetic (default)
-let a: u8 = 255u8;
-// let b = a + 1;    // Runtime error: overflow
+let a: u8 = 255;
+// let b: u8 = a + 1;    // Runtime error: integer overflow
 
 // Explicit wrapping (when needed)
-// let c = a.wrapping_add(1);  // Wraps to 0
+let c = a.wrapping_add(1);  // Wraps to 0
 
 // Saturating arithmetic
-// let d = a.saturating_add(1);  // Saturates at 255
+let d = a.saturating_add(1);  // Saturates at 255
 ```
+
+`wrapping_add`, `wrapping_sub`, `wrapping_mul`, `saturating_add`,
+`saturating_sub` and `saturating_mul` work on every integer type. The checks do
+not depend on the optimization level or build mode, and `try` / `catch` can
+catch the error. Integer division and remainder by zero are errors too.
 
 ### Comparison Operators
 
