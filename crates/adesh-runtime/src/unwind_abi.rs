@@ -792,8 +792,13 @@ fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
         std::process::abort();
     }
 
-    let val = unpack_aot_arg(val_handle);
-    let durable_handle = aot_store_value(val);
+    // The exception becomes an owner of the value, which outlives the frames
+    // that are left. A value of another table is copied.
+    let durable_handle = if crate::retain_value(val_handle) {
+        val_handle
+    } else {
+        aot_store_value(unpack_aot_arg(val_handle))
+    };
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {

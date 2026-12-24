@@ -100,7 +100,7 @@ pub extern "C" fn aot_extend(array: u64, other: u64) -> u64 {
     ffi_guard(|| {
         let items = |handle| match unpack_aot_arg(handle) {
             RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items,
-            value => vec![value],
+            value => vec![value].into(),
         };
         let mut all = items(array);
         all.extend(items(other));
@@ -115,6 +115,7 @@ pub extern "C" fn aot_iter_items(handle: u64) -> u64 {
     ffi_guard(|| match unpack_aot_arg(handle) {
         RuntimeValue::Object(fields) => aot_store_value(RuntimeValue::Array(
             fields
+                .into_inner()
                 .into_keys()
                 .filter(|key| !key.starts_with("__"))
                 .map(RuntimeValue::String)

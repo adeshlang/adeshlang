@@ -1217,7 +1217,7 @@ pub extern "C" fn processReadBytes(handle_id: u64, count_val: u64) -> u64 {
             {
                 let arr: Vec<RuntimeValue> =
                     buf[..n].iter().map(|&b| RuntimeValue::U8(b)).collect();
-                return aot_store_value(RuntimeValue::Array(arr));
+                return aot_store_value(RuntimeValue::Array(arr.into()));
             }
         }
         0
@@ -1337,7 +1337,7 @@ mod process_handle_tests {
         );
 
         let command = aot_store_value(RuntimeValue::String(command.into()));
-        let args = aot_store_value(RuntimeValue::Array(args));
+        let args = aot_store_value(RuntimeValue::Array(args.into()));
         let cwd = aot_store_value(RuntimeValue::String(String::new()));
         let spawned = processSpawn(command, args, cwd, 0, 0);
         assert_ne!(spawned, 0, "process spawn should return its result object");

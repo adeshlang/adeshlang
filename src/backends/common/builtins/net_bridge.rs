@@ -74,7 +74,7 @@ pub fn core_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
             for (k, val) in map {
                 out.insert(k.clone(), core_rv_to_adesh_rv(val));
             }
-            adesh_runtime::RuntimeValue::Object(out)
+            adesh_runtime::RuntimeValue::Object(out.into())
         }
         RuntimeValue::U8(n) => adesh_runtime::RuntimeValue::U8(*n),
         RuntimeValue::U16(n) => adesh_runtime::RuntimeValue::U16(*n),
@@ -168,7 +168,7 @@ pub fn try_load_net_module(path: &str) -> Option<RuntimeValue> {
             "__net_module".to_string(),
             adesh_runtime::RuntimeValue::String("Diagnostics".to_string()),
         );
-        adesh_runtime::RuntimeValue::Object(m)
+        adesh_runtime::RuntimeValue::Object(m.into())
     } else {
         return None;
     };

@@ -40,6 +40,7 @@ pub mod backtrace;
 pub mod concurrency_v2;
 pub mod explicit_int;
 pub mod free_functions;
+pub mod immediate;
 pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;
@@ -50,12 +51,14 @@ pub mod platform;
 pub mod plugin;
 pub mod resource_trace;
 pub mod sanitizer_rt;
+pub mod shared;
 pub mod stream_io;
 pub mod sys_io;
 pub mod threading;
 pub mod unwind_abi;
 pub mod url;
 pub mod wasm_alloc;
+pub mod words;
 
 pub use abi::*;
 pub use abi_v1::*;
@@ -166,6 +169,11 @@ impl<'a, T> Drop for RuntimeMutexGuard<'a, T> {
 // Runtime Value Definition
 // ============================================================================
 
+/// Elements of an array, tuple or set. Cloning is O(1); see [`shared`].
+pub type SharedVec = shared::Shared<Vec<RuntimeValue>>;
+/// Fields of an object. Cloning is O(1); see [`shared`].
+pub type SharedMap = shared::Shared<BTreeMap<String, RuntimeValue>>;
+
 #[derive(Debug, Clone)]
 pub enum RuntimeValue {
     Null,
@@ -186,15 +194,15 @@ pub enum RuntimeValue {
     I128(i128),
     F32(f32),
     F64(f64),
-    Array(Vec<RuntimeValue>),
-    Tuple(Vec<RuntimeValue>),
-    Set(Vec<RuntimeValue>),
-    Object(BTreeMap<String, RuntimeValue>),
+    Array(SharedVec),
+    Tuple(SharedVec),
+    Set(SharedVec),
+    Object(SharedMap),
     Ref(Box<RuntimeValue>),
     Function(usize),
     VecDeque(std::collections::VecDeque<RuntimeValue>),
     HashSet(std::collections::HashSet<String>),
-    BTreeMap(std::collections::BTreeMap<String, RuntimeValue>),
+    BTreeMap(SharedMap),
     BinaryHeap(std::collections::BinaryHeap<OrderedValue>),
     PriorityQueue(std::collections::BinaryHeap<PriorityItem>),
     BitSet(RuntimeBitSet),
@@ -831,38 +839,181 @@ pub const HANDLE_TAG_MASK: u64 = 0xC000_0000_0000_0000;
 /// non-zero handle payload id.
 #[inline]
 pub const fn is_handle_tagged(raw: u64) -> bool {
-    (raw & HANDLE_TAG_MASK) == HANDLE_TAG && (raw & !HANDLE_TAG_MASK) != 0
+    match raw >> 60 {
+        0b0100 => raw & !HANDLE_TAG_MASK != 0,
+        0b0101 | 0b0110 => true,
+        0b0111 => immediate::is_immediate(raw),
+        _ => false,
+    }
 }
 
-/// Returns `true` iff `raw` is a handle allocated by `adesh_runtime` (distinct
-/// from in-process `runtime_bridge` handles which use payload ids `< 2^60`).
+/// Returns `true` iff `raw` is a handle that `adesh_runtime` resolves: an entry
+/// of its own table, or an [`immediate`]. The in-process JIT tables use the
+/// other two handle domains.
 #[inline]
 pub const fn is_adesh_runtime_handle(raw: u64) -> bool {
-    is_handle_tagged(raw) && (raw & 0x3000_0000_0000_0000) == 0x1000_0000_0000_0000
+    raw >> 60 == 0b0101 || immediate::is_immediate(raw)
 }
 
 /// Hidden object key naming an instance's class. It travels with the value
 /// (into arrays, fields, copies) and is skipped by printing and key iteration.
 pub const CLASS_TAG_KEY: &str = "__class__";
-static HANDLE_SHARDS: [RuntimeMutex<BTreeMap<u64, RuntimeValue>>; N_SHARDS] =
-    [const { RuntimeMutex::new(BTreeMap::new()) }; N_SHARDS];
+/// Hash of a handle. Handles in one shard are `16 * n + shard`, so `n` times an
+/// odd constant spreads them over both ends of the word without collisions.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct HandleHasher(u64);
+
+impl std::hash::Hasher for HandleHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte) << 4);
+        }
+    }
+    fn write_u64(&mut self, handle: u64) {
+        self.0 = (self.0 ^ (handle >> 4)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type HandleMap = std::collections::HashMap<u64, Entry, std::hash::BuildHasherDefault<HandleHasher>>;
+
+/// A stored value and who keeps it alive.
+struct Entry {
+    value: RuntimeValue,
+    /// Variables, closures and class fields that hold the handle. A new handle
+    /// belongs to whoever made it.
+    owners: u32,
+    /// Whether `object_lifetime` knows handles owned by fields of this value.
+    owns_fields: bool,
+}
+
+/// One shard of the handle store.
+pub(crate) struct HandleTable {
+    values: HandleMap,
+    /// The string indexed last, and how many of its leading bytes are known to
+    /// be ASCII. In that prefix the character position is the byte position.
+    ascii: (u64, usize),
+}
+
+impl HandleTable {
+    const fn new() -> Self {
+        Self {
+            values: HandleMap::with_hasher(std::hash::BuildHasherDefault::new()),
+            ascii: (0, 0),
+        }
+    }
+
+    pub(crate) fn get(&self, handle: &u64) -> Option<&RuntimeValue> {
+        self.values.get(handle).map(|entry| &entry.value)
+    }
+
+    pub(crate) fn get_mut(&mut self, handle: &u64) -> Option<&mut RuntimeValue> {
+        if self.ascii.0 == *handle {
+            self.ascii = (0, 0);
+        }
+        self.values.get_mut(handle).map(|entry| &mut entry.value)
+    }
+
+    /// Handles are never reused, so a new entry cannot match `ascii`.
+    fn insert(&mut self, handle: u64, value: RuntimeValue) {
+        let entry = Entry {
+            value,
+            owners: 1,
+            owns_fields: false,
+        };
+        self.values.insert(handle, entry);
+    }
+
+    fn remove(&mut self, handle: &u64) -> Option<RuntimeValue> {
+        self.take(handle).map(|entry| entry.value)
+    }
+
+    fn take(&mut self, handle: &u64) -> Option<Entry> {
+        self.values.remove(handle)
+    }
+
+    /// The character at `index` of a string, or `None` if `handle` is not a
+    /// string or its text up to `index` is not ASCII.
+    ///
+    /// Scanning a string once by index looks at every byte once.
+    fn ascii_char(&mut self, handle: u64, index: usize) -> Option<u8> {
+        let Some(RuntimeValue::String(text)) = self.get(&handle) else {
+            return None;
+        };
+        let byte = *text.as_bytes().get(index)?;
+        let known = if self.ascii.0 == handle {
+            self.ascii.1
+        } else {
+            0
+        };
+        if index >= known {
+            // Check ahead, so that a forward scan does not come back each time.
+            let end = text.len().min(index.saturating_add(256));
+            if !text.as_bytes()[known..end].is_ascii() {
+                return text.as_bytes()[known..=index].is_ascii().then_some(byte);
+            }
+            self.ascii = (handle, end);
+        }
+        Some(byte)
+    }
+}
+
+static HANDLE_SHARDS: [RuntimeMutex<HandleTable>; N_SHARDS] =
+    [const { RuntimeMutex::new(HandleTable::new()) }; N_SHARDS];
 static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(0x1000_0000_0000_0000);
 
 fn shard_index(handle: u64) -> usize {
     ((handle ^ HANDLE_TAG) % N_SHARDS as u64) as usize
 }
 
-/// Lock the shard owning `handle`.
-pub(crate) fn lock_shard(handle: u64) -> RuntimeMutexGuard<'static, BTreeMap<u64, RuntimeValue>> {
+/// Lock the shard owning `handle`. Never lock two shards at once, and never
+/// call back into the runtime while holding one: the lock is not reentrant.
+pub(crate) fn lock_shard(handle: u64) -> RuntimeMutexGuard<'static, HandleTable> {
     HANDLE_SHARDS[shard_index(handle)].lock()
 }
 
+/// A word for `value`: the value itself if it is small, else a table handle
+/// that the caller owns.
+#[inline]
 pub fn aot_store_value(value: RuntimeValue) -> u64 {
-    let id = HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed) & !HANDLE_TAG_MASK;
-    let id = if id == 0 { 1 } else { id };
-    let handle = HANDLE_TAG | id;
+    if let Some(word) = immediate::encode(&value) {
+        return word;
+    }
+    let id = HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    // 2^60 handles would take centuries, but a counter that ran into the
+    // immediates would turn references into numbers.
+    let handle = HANDLE_TAG | 0x1000_0000_0000_0000 | (id & 0x0FFF_FFFF_FFFF_FFFF);
     lock_shard(handle).insert(handle, value);
     handle
+}
+
+/// Look at the value of a handle without copying it.
+///
+/// `f` runs with the shard locked. It must not store, release or look up a
+/// handle, and it must not call compiled code: take out what is needed and
+/// continue after this returns.
+#[inline]
+pub fn with_value<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Option<R> {
+    if !is_handle_tagged(handle) {
+        return None;
+    }
+    if let Some(value) = immediate::decode(handle) {
+        return Some(f(&value));
+    }
+    lock_shard(handle).get(&handle).map(f)
+}
+
+/// Change the value of a table handle in place. The rules of [`with_value`]
+/// apply. Values that `f` replaces should be returned from it, so that they are
+/// dropped after the lock is released.
+#[inline]
+pub fn with_value_mut<R>(handle: u64, f: impl FnOnce(&mut RuntimeValue) -> R) -> Option<R> {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return None;
+    }
+    lock_shard(handle).get_mut(&handle).map(f)
 }
 
 /// Update an existing live handle's stored value. Never resurrects freed or
@@ -874,39 +1025,25 @@ pub fn aot_update_value(handle: u64, value: RuntimeValue) {
 /// Update an existing live handle's stored value, returning `true` iff the
 /// handle was present and updated.
 pub fn aot_try_update_value(handle: u64, value: RuntimeValue) -> bool {
-    if !is_handle_tagged(handle) {
-        return false;
-    }
-    let mut shard = lock_shard(handle);
-    if let Some(slot) = shard.get_mut(&handle) {
-        *slot = value;
-        true
-    } else {
-        false
-    }
+    with_value_mut(handle, |slot| core::mem::replace(slot, value)).is_some()
 }
 
+/// A copy of the value of a handle. Containers copy in O(1), strings do not:
+/// prefer [`with_value`] where the value is only looked at.
 pub fn aot_get_value(handle: u64) -> Option<RuntimeValue> {
     if handle == 0 {
         return Some(RuntimeValue::Null);
     }
-    if !is_handle_tagged(handle) {
-        return None;
-    }
-    lock_shard(handle).get(&handle).cloned()
+    with_value(handle, RuntimeValue::clone)
 }
 
 pub fn aot_value_exists(handle: u64) -> bool {
-    is_handle_tagged(handle) && lock_shard(handle).contains_key(&handle)
+    with_value(handle, |_| ()).is_some()
 }
 
 /// Format a stored runtime value without cloning the `RuntimeValue` itself.
 pub fn aot_value_as_string(handle: u64) -> Option<String> {
-    if !is_handle_tagged(handle) {
-        return None;
-    }
-    let values = lock_shard(handle);
-    values.get(&handle).map(|value| match value {
+    with_value(handle, |value| match value {
         RuntimeValue::String(text) => {
             let mut copy = String::with_capacity(text.len());
             copy.push_str(text);
@@ -918,24 +1055,144 @@ pub fn aot_value_as_string(handle: u64) -> Option<String> {
     })
 }
 
-pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
-    if !is_handle_tagged(handle) {
+/// Add an owner to a live handle. Each owner releases it once. False if the
+/// word is not a handle of this table.
+pub(crate) fn retain_value(handle: u64) -> bool {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return false;
+    }
+    match lock_shard(handle).values.get_mut(&handle) {
+        Some(entry) => {
+            // A count that reached the limit stays there, and the value is
+            // never released: a leak instead of a dangling handle.
+            entry.owners = entry.owners.saturating_add(1);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Give up one ownership of a handle, and destroy the value with the last.
+pub(crate) fn release_value(handle: u64) {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return;
+    }
+    if let Some(entry) = lock_shard(handle).values.get_mut(&handle)
+        && entry.owners > 1
+    {
+        if entry.owners != u32::MAX {
+            entry.owners -= 1;
+        }
+        return;
+    }
+    aot_remove_value(handle);
+}
+
+/// Move a value out of the table if its only owner gives it up.
+///
+/// The value lives on where it is moved to, so no destructor runs. The same
+/// goes for the class instances in its fields: the value holds them.
+pub(crate) fn take_if_last_owner(handle: u64) -> Option<RuntimeValue> {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
         return None;
     }
+    let entry = {
+        let mut shard = lock_shard(handle);
+        if shard.values.get(&handle)?.owners > 1 {
+            return None;
+        }
+        shard.take(&handle)?
+    };
+    if matches!(entry.value, RuntimeValue::Object(_)) {
+        object_lifetime::forget_class_object(handle);
+        if entry.owns_fields {
+            for child in object_lifetime::take_owned_fields(handle) {
+                if take_if_last_owner(child).is_none() {
+                    release_value(child);
+                }
+            }
+        }
+    }
+    Some(entry.value)
+}
+
+/// Append to a string that has one owner. Returns false if nothing was done.
+pub(crate) fn append_if_only_owner(handle: u64, addition: &str) -> bool {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return false;
+    }
+    match lock_shard(handle).values.get_mut(&handle) {
+        // Appending leaves the prefix that is known to be ASCII as it was.
+        Some(Entry {
+            value: RuntimeValue::String(text),
+            owners: 1,
+            ..
+        }) => {
+            text.push_str(addition);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Mark that fields of `handle` own handles. Returns false for a dead handle.
+pub(crate) fn mark_owns_fields(handle: u64) -> bool {
+    match lock_shard(handle).values.get_mut(&handle) {
+        Some(entry) => {
+            entry.owns_fields = true;
+            true
+        }
+        None => false,
+    }
+}
+
+pub(crate) fn owns_fields(handle: u64) -> bool {
+    is_handle_tagged(handle)
+        && !immediate::is_immediate(handle)
+        && lock_shard(handle)
+            .values
+            .get(&handle)
+            .is_some_and(|entry| entry.owns_fields)
+}
+
+/// Remove a handle no matter how many owners it has.
+pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return None;
+    }
+    // Anything but an object leaves the table under this one lock.
+    let fields = {
+        let mut shard = lock_shard(handle);
+        match shard.get(&handle)? {
+            RuntimeValue::Object(fields) => fields.clone(),
+            _ => {
+                let removed = shard.remove(&handle);
+                drop(shard);
+                return removed;
+            }
+        }
+    };
     // Language destructors read fields through the live handle, so class
     // teardown runs before the handle is removed from the table.
-    if let Some(value) = aot_get_value(handle)
-        && (object_lifetime::is_class_object(handle)
-            || matches!(&value, RuntimeValue::Object(map) if map.contains_key(CLASS_TAG_KEY)))
-    {
-        let residual = object_lifetime::destroy_class_object(handle, value);
-        let _ = lock_shard(handle).remove(&handle);
+    if fields.contains_key(CLASS_TAG_KEY) || object_lifetime::is_class_object(handle) {
+        let residual = object_lifetime::destroy_class_object(handle, RuntimeValue::Object(fields));
+        let dead = lock_shard(handle).remove(&handle);
+        drop(dead);
         sys_io::release_object_resource_owner(handle);
         return Some(residual);
     }
-    // Drop the shard lock before running resource owners: owners may call
-    // processRelease/sys_close which touch other runtime tables.
+    drop(fields);
+    // The shard is unlocked before resource owners run: they may call
+    // processRelease/sys_close, which touch other runtime tables.
+    let children = if owns_fields(handle) {
+        object_lifetime::take_owned_fields(handle)
+    } else {
+        Vec::new()
+    };
     let removed = lock_shard(handle).remove(&handle);
+    for child in children {
+        release_value(child);
+    }
     if removed.is_some() {
         sys_io::release_object_resource_owner(handle);
     }
@@ -946,18 +1203,11 @@ pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
 /// explicitly accept `*const c_char`; guessing that an arbitrary integer is a
 /// pointer can dereference invalid addresses.
 pub fn get_string_val(handle: u64) -> Option<String> {
-    if !is_handle_tagged(handle) {
-        return None;
-    }
-    let values = lock_shard(handle);
-    match values.get(&handle) {
-        Some(RuntimeValue::String(value)) => {
-            let mut copy = String::with_capacity(value.len());
-            copy.push_str(value);
-            Some(copy)
-        }
+    with_value(handle, |value| match value {
+        RuntimeValue::String(value) => Some(value.clone()),
         _ => None,
-    }
+    })
+    .flatten()
 }
 
 /// Addresses below this are treated as plain integer ABI words, never as C
@@ -1217,16 +1467,11 @@ fn with_checked_string<T>(raw: u64, project: impl FnOnce(&str) -> T) -> Option<T
 /// heuristic). Otherwise the word is returned as `Int`.
 #[inline]
 pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
-    if crate::native_abi::is_native_closure(raw) {
-        return RuntimeValue::Function(raw as usize);
-    }
-    if let Some(v) = aot_get_value(raw) {
-        return v;
-    }
-    if let Some(v) = arc_get_runtime_value(raw) {
-        return v;
-    }
     if is_handle_tagged(raw) {
+        // Most words are handles, and no closure or `shared` handle is one.
+        if let Some(value) = with_value(raw, RuntimeValue::clone) {
+            return value;
+        }
         if !is_adesh_runtime_handle(raw) {
             let ext = EXTERNAL_VALUE_RESOLVER.load(Ordering::Acquire);
             if !ext.is_null() {
@@ -1238,10 +1483,36 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
         }
         return RuntimeValue::Null;
     }
+    if raw == 0 {
+        return RuntimeValue::Null;
+    }
+    if crate::native_abi::is_native_closure(raw) {
+        return RuntimeValue::Function(raw as usize);
+    }
+    if let Some(v) = arc_get_runtime_value(raw) {
+        return v;
+    }
     if let Some(s) = try_cstr_abi_string(raw) {
         return RuntimeValue::String(s);
     }
     RuntimeValue::Int(raw as i64)
+}
+
+/// Look at the value of any ABI word. A live handle is not copied; the rules of
+/// [`with_value`] apply to `f`.
+#[inline]
+pub fn with_arg<R>(raw: u64, f: impl FnOnce(&RuntimeValue) -> R) -> R {
+    // `f` runs at most once, but the borrow checker cannot see that the table
+    // lookup did not consume it.
+    let mut f = Some(f);
+    let mut run = |value: &RuntimeValue| f.take().map(|f| f(value));
+    if let Some(Some(result)) = with_value(raw, &mut run) {
+        return result;
+    }
+    match run(&unpack_aot_arg(raw)) {
+        Some(result) => result,
+        None => unreachable!("with_value reported no value after visiting one"),
+    }
 }
 
 #[inline]
@@ -1843,7 +2114,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
     // never let that unwind across the C ABI.
     ffi_guard(move || {
         if arg_count == 0 {
-            return aot_store_value(RuntimeValue::Object(BTreeMap::new()));
+            return aot_store_value(RuntimeValue::Object(BTreeMap::new().into()));
         }
         if args_ptr.is_null() || !arg_count.is_multiple_of(2) || !valid_aot_arg_count(arg_count) {
             return 0;
@@ -1870,7 +2141,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
             }
         }
 
-        aot_store_value(RuntimeValue::Object(obj))
+        aot_store_value(RuntimeValue::Object(obj.into()))
     })
 }
 
@@ -1888,19 +2159,28 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
 
         if arc_set_object_field(obj_handle, &field_name, &value) {
             crate::object_lifetime::note_field_init(obj_handle, &field_name);
-            crate::object_lifetime::release_replaced_owned_field(
-                obj_handle,
-                &field_name,
-                val_handle,
-            );
-            crate::object_lifetime::note_owned_field(obj_handle, &field_name, val_handle);
+            crate::object_lifetime::set_owned_field(obj_handle, &field_name, val_handle);
             return obj_handle;
         }
-        crate::object_lifetime::release_replaced_owned_field(obj_handle, &field_name, val_handle);
         let written = write_field(obj_handle, &field_name, value);
-        crate::object_lifetime::note_owned_field(obj_handle, &field_name, val_handle);
+        crate::object_lifetime::set_owned_field(obj_handle, &field_name, val_handle);
         written
     })
+}
+
+/// The name of a field, which the compiler places in read-only data.
+///
+/// The address is not probed with a system call, unlike an arbitrary word:
+/// that cost more than the access. Only words that cannot be such an address
+/// are refused.
+fn field_name(name: *const c_char) -> Option<&'static str> {
+    let address = name as u64;
+    if address < 0x1000 || is_handle_tagged(address) {
+        return None;
+    }
+    // SAFETY: generated code passes only addresses of its own string data,
+    // which is NUL-terminated and lives as long as the program.
+    unsafe { CStr::from_ptr(name) }.to_str().ok()
 }
 
 #[unsafe(no_mangle)]
@@ -1910,15 +2190,11 @@ pub extern "C" fn aot_set_field_str(
     val_handle: u64,
 ) -> u64 {
     ffi_guard(|| {
-        if field_ptr.is_null() || !is_readable_ptr_range(field_ptr as *const u8, 1) {
-            return 0;
-        }
-        let Ok(field) = (unsafe { CStr::from_ptr(field_ptr) }).to_str() else {
+        let Some(field) = field_name(field_ptr) else {
             return 0;
         };
-        crate::object_lifetime::release_replaced_owned_field(obj_handle, field, val_handle);
         let written = write_field(obj_handle, field, unpack_aot_arg(val_handle));
-        crate::object_lifetime::note_owned_field(obj_handle, field, val_handle);
+        crate::object_lifetime::set_owned_field(obj_handle, field, val_handle);
         written
     })
 }
@@ -1926,13 +2202,12 @@ pub extern "C" fn aot_set_field_str(
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const c_char, value: i64) -> u64 {
     ffi_guard(|| {
-        if ptr.is_null() || !is_readable_ptr_range(ptr.cast(), 1) {
-            return 0;
-        }
-        let Ok(field) = (unsafe { CStr::from_ptr(ptr) }).to_str() else {
+        let Some(field) = field_name(ptr) else {
             return 0;
         };
-        write_field(obj, field, RuntimeValue::Int(value))
+        let written = write_field(obj, field, RuntimeValue::Int(value));
+        crate::object_lifetime::set_owned_field(obj, field, 0);
+        written
     })
 }
 
@@ -1942,12 +2217,7 @@ pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const c_char, value: i64) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_write_back_field(owner: u64, field: *const c_char, child: u64) -> u64 {
     ffi_guard(|| {
-        if field.is_null() || !is_readable_ptr_range(field as *const u8, 1) {
-            return 0;
-        }
-        // SAFETY: `field` is a non-null, readable, NUL-terminated name that the
-        // compiler placed in read-only data.
-        let Ok(field) = (unsafe { CStr::from_ptr(field) }).to_str() else {
+        let Some(field) = field_name(field) else {
             return 0;
         };
         let Some(value) = aot_get_value(child) else {
@@ -2003,12 +2273,8 @@ fn write_field(handle: u64, field: &str, value: RuntimeValue) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -> u64 {
     ffi_guard(|| {
-        if field_ptr.is_null() || !is_readable_ptr_range(field_ptr as *const u8, 1) {
+        let Some(field_name) = field_name(field_ptr) else {
             return aot_store_value(RuntimeValue::Null);
-        }
-        let field_name = match unsafe { CStr::from_ptr(field_ptr).to_str() } {
-            Ok(s) => s,
-            Err(_) => return aot_store_value(RuntimeValue::Null),
         };
 
         // Project while borrowed. Release the lock before allocating a result handle.
@@ -2025,7 +2291,7 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
             _ => RuntimeValue::Null,
         };
         let value = if is_handle_tagged(obj_handle) {
-            lock_shard(obj_handle).get(&obj_handle).map(project)
+            with_value(obj_handle, project)
         } else if is_arc_handle(obj_handle) {
             let map = get_arc_map();
             map.get(&obj_handle)
@@ -2052,25 +2318,9 @@ fn field_word(value: RuntimeValue) -> u64 {
 
 pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
     match val {
-        RuntimeValue::Int(i) | RuntimeValue::I64(i) => i as u64,
-        RuntimeValue::I32(i) => i as i64 as u64,
-        RuntimeValue::I16(i) => i as i64 as u64,
-        RuntimeValue::I8(i) => i as i64 as u64,
-        RuntimeValue::U64(u) => u,
-        RuntimeValue::U32(u) => u as u64,
-        RuntimeValue::U16(u) => u as u64,
-        RuntimeValue::U8(u) => u as u64,
-        RuntimeValue::Bool(b) => {
-            if b {
-                1
-            } else {
-                0
-            }
-        }
-        RuntimeValue::Char(c) => c as u64,
         RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
         RuntimeValue::F32(f) => f.to_bits() as u64,
-        _ => aot_store_value(val),
+        val => scalar_word(&val).unwrap_or_else(|| aot_store_value(val)),
     }
 }
 
@@ -2084,24 +2334,32 @@ pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
 /// marker reflects the raw machine-code ABI, not a pointer contract.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
-    match aot_get_value(handle) {
-        // Callers use this for untyped values. The bits of a float, or a zero
-        // for null, would be indistinguishable from an integer.
-        Some(
-            RuntimeValue::Null
-            | RuntimeValue::Float(_)
-            | RuntimeValue::F64(_)
-            | RuntimeValue::F32(_),
-        ) => handle,
-        Some(v) => runtime_value_to_raw_or_handle(v),
-        None => {
-            if is_handle_tagged(handle) {
-                0
-            } else {
-                handle // already raw
-            }
-        }
+    // Callers use this for untyped values. The bits of a float, or a zero for
+    // null, would be indistinguishable from an integer, and a container stays
+    // the handle it is.
+    match with_value(handle, scalar_word) {
+        Some(Some(word)) => word,
+        Some(None) => handle,
+        None if is_handle_tagged(handle) => 0,
+        None => handle, // already raw
     }
+}
+
+/// The machine word of an integer, boolean or character.
+fn scalar_word(value: &RuntimeValue) -> Option<u64> {
+    Some(match *value {
+        RuntimeValue::Int(i) | RuntimeValue::I64(i) => i as u64,
+        RuntimeValue::I32(i) => i as i64 as u64,
+        RuntimeValue::I16(i) => i as i64 as u64,
+        RuntimeValue::I8(i) => i as i64 as u64,
+        RuntimeValue::U64(u) => u,
+        RuntimeValue::U32(u) => u64::from(u),
+        RuntimeValue::U16(u) => u64::from(u),
+        RuntimeValue::U8(u) => u64::from(u),
+        RuntimeValue::Bool(b) => u64::from(b),
+        RuntimeValue::Char(c) => c as u64,
+        _ => return None,
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -2152,7 +2410,7 @@ pub unsafe extern "C" fn aot_make_array(args_ptr: *const u64, arg_count: usize) 
         // Match aot_make_array_spread: empty request → empty array; nonzero
         // count with a null buffer is an ABI error → 0 (not a fake empty).
         if arg_count == 0 {
-            return aot_store_value(RuntimeValue::Array(Vec::new()));
+            return aot_store_value(RuntimeValue::Array(Vec::new().into()));
         }
         if args_ptr.is_null() {
             return 0;
@@ -2170,7 +2428,7 @@ pub unsafe extern "C" fn aot_make_array(args_ptr: *const u64, arg_count: usize) 
         }
         unify_float_array_elements(&mut arr);
 
-        aot_store_value(RuntimeValue::Array(arr))
+        aot_store_value(RuntimeValue::Array(arr.into()))
     })
 }
 
@@ -2221,7 +2479,7 @@ pub unsafe extern "C" fn aot_make_array_spread(
         }
         unify_float_array_elements(&mut out);
 
-        aot_store_value(RuntimeValue::Array(out))
+        aot_store_value(RuntimeValue::Array(out.into()))
     })
 }
 
@@ -2262,7 +2520,7 @@ pub unsafe extern "C" fn aot_slice_array(array_handle: u64, start: u64, end: u64
                 .collect(),
             other => vec![other],
         };
-        aot_store_value(RuntimeValue::Array(slice))
+        aot_store_value(RuntimeValue::Array(slice.into()))
     })
 }
 
@@ -2278,7 +2536,7 @@ pub unsafe extern "C" fn aot_object_spread(target_handle: u64, source_handle: u6
     ffi_guard(move || {
         let get_obj = |handle: u64| -> std::collections::BTreeMap<String, RuntimeValue> {
             match unpack_aot_arg(handle) {
-                RuntimeValue::Object(map) => map,
+                RuntimeValue::Object(map) => map.into_inner(),
                 _ => std::collections::BTreeMap::new(),
             }
         };
@@ -2286,7 +2544,7 @@ pub unsafe extern "C" fn aot_object_spread(target_handle: u64, source_handle: u6
         for (key, value) in get_obj(source_handle) {
             merged.insert(key, value);
         }
-        aot_store_value(RuntimeValue::Object(merged))
+        aot_store_value(RuntimeValue::Object(merged.into()))
     })
 }
 #[unsafe(no_mangle)]
@@ -2385,12 +2643,12 @@ pub(crate) fn runtime_handle_to_bytes(handle: u64) -> Vec<u8> {
         return Vec::new();
     }
     if handle >= HANDLE_TAG {
-        let guard = lock_shard(handle);
-        if let Some(val) = guard.get(&handle) {
-            return match val {
-                RuntimeValue::String(s) => s.as_bytes().to_vec(),
-                other => other.as_string().into_bytes(),
-            };
+        let bytes = with_value(handle, |val| match val {
+            RuntimeValue::String(s) => s.as_bytes().to_vec(),
+            other => other.as_string().into_bytes(),
+        });
+        if let Some(bytes) = bytes {
+            return bytes;
         }
     }
     let ext = EXTERNAL_STRING_RESOLVER.load(Ordering::Acquire);
@@ -2521,7 +2779,7 @@ pub extern "C" fn aot_make_char(value: u64) -> u64 {
 pub unsafe extern "C" fn aot_make_tuple(args_ptr: *const u64, arg_count: usize) -> u64 {
     ffi_guard(move || {
         if args_ptr.is_null() || arg_count == 0 {
-            return aot_store_value(RuntimeValue::Tuple(Vec::new()));
+            return aot_store_value(RuntimeValue::Tuple(Vec::new().into()));
         }
         if !valid_aot_arg_count(arg_count) {
             return 0;
@@ -2531,7 +2789,7 @@ pub unsafe extern "C" fn aot_make_tuple(args_ptr: *const u64, arg_count: usize) 
         for &handle in args {
             arr.push(unpack_aot_arg(handle));
         }
-        aot_store_value(RuntimeValue::Tuple(arr))
+        aot_store_value(RuntimeValue::Tuple(arr.into()))
     })
 }
 
@@ -2542,7 +2800,7 @@ pub unsafe extern "C" fn aot_make_tuple(args_ptr: *const u64, arg_count: usize) 
 pub unsafe extern "C" fn aot_make_set(args_ptr: *const u64, arg_count: usize) -> u64 {
     ffi_guard(move || {
         if args_ptr.is_null() || arg_count == 0 {
-            return aot_store_value(RuntimeValue::Set(Vec::new()));
+            return aot_store_value(RuntimeValue::Set(Vec::new().into()));
         }
         if !valid_aot_arg_count(arg_count) {
             return 0;
@@ -2552,7 +2810,7 @@ pub unsafe extern "C" fn aot_make_set(args_ptr: *const u64, arg_count: usize) ->
         for &handle in args {
             arr.push(unpack_aot_arg(handle));
         }
-        aot_store_value(RuntimeValue::Set(arr))
+        aot_store_value(RuntimeValue::Set(arr.into()))
     })
 }
 
@@ -2562,7 +2820,7 @@ pub unsafe extern "C" fn aot_make_set(args_ptr: *const u64, arg_count: usize) ->
 pub extern "C" fn aot_make_set_from(handle: u64) -> u64 {
     let items = match unpack_aot_arg(handle) {
         RuntimeValue::Array(items) | RuntimeValue::Tuple(items) | RuntimeValue::Set(items) => items,
-        _ => Vec::new(),
+        _ => Vec::new().into(),
     };
     let mut out: Vec<RuntimeValue> = Vec::with_capacity(items.len());
     for item in items {
@@ -2570,7 +2828,7 @@ pub extern "C" fn aot_make_set_from(handle: u64) -> u64 {
             out.push(item);
         }
     }
-    aot_store_value(RuntimeValue::Set(out))
+    aot_store_value(RuntimeValue::Set(out.into()))
 }
 
 #[unsafe(no_mangle)]
@@ -2749,11 +3007,7 @@ pub unsafe extern "C" fn aot_print_with_options(
 pub extern "C" fn aot_print_string(value: u64, newline: i64) -> u64 {
     ffi_guard(|| {
         if value >= HANDLE_TAG {
-            let c_text = {
-                let guard = lock_shard(value);
-                let Some(stored_value) = guard.get(&value) else {
-                    return 0;
-                };
+            let c_text = with_value(value, |stored_value| {
                 let mut bytes = Vec::new();
                 match stored_value {
                     RuntimeValue::String(text) => append_c_string_bytes(&mut bytes, text),
@@ -2761,6 +3015,9 @@ pub extern "C" fn aot_print_string(value: u64, newline: i64) -> u64 {
                 }
                 bytes.push(0);
                 bytes
+            });
+            let Some(c_text) = c_text else {
+                return 0;
             };
             crate::native_output::aot_print_cstr(c_text.as_ptr().cast(), newline);
             return 0;
@@ -3025,11 +3282,15 @@ pub unsafe extern "C" fn aot_free_range(start: u64, end: u64) -> u64 {
         // deadlock against the sharded store.
         for shard in HANDLE_SHARDS.iter() {
             let mut map = shard.lock();
-            let doomed: Vec<u64> = map.range(start..end).map(|(k, _)| *k).collect();
-            freed += doomed.len() as u64;
-            for key in doomed {
-                map.remove(&key);
-            }
+            let doomed: Vec<u64> = map
+                .values
+                .keys()
+                .copied()
+                .filter(|handle| (start..end).contains(handle))
+                .collect();
+            let values: Vec<_> = doomed.iter().map(|handle| map.remove(handle)).collect();
+            drop(map);
+            freed += values.len() as u64;
         }
         freed
     })
@@ -3040,7 +3301,7 @@ pub unsafe extern "C" fn aot_free_range(start: u64, end: u64) -> u64 {
 pub extern "C" fn aot_live_handles() -> u64 {
     HANDLE_SHARDS
         .iter()
-        .map(|shard| shard.lock().len() as u64)
+        .map(|shard| shard.lock().values.len() as u64)
         .sum()
 }
 
@@ -3057,11 +3318,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
             return 0;
         }
         if is_handle_tagged(handle) {
-            let shard = lock_shard(handle);
-            let Some(val) = shard.get(&handle) else {
-                return 0;
-            };
-            return match val {
+            return with_value(handle, |val| match val {
                 RuntimeValue::Array(v) => v.len() as i64,
                 RuntimeValue::Tuple(v) => v.len() as i64,
                 RuntimeValue::Set(v) => v.len() as i64,
@@ -3070,7 +3327,8 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
                 RuntimeValue::BTreeMap(m) => m.len() as i64,
                 RuntimeValue::HashSet(s) => s.len() as i64,
                 _ => 0,
-            };
+            })
+            .unwrap_or(0);
         }
         // Raw C-string literal pointer check (safe page-mapped probe).
         if let Some(len) = try_cstr_abi_len(handle) {
@@ -3094,12 +3352,11 @@ pub extern "C" fn length(handle: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_capacity(handle: u64) -> i64 {
-    let val = unpack_aot_arg(handle);
-    match val {
+    with_arg(handle, |val| match val {
         RuntimeValue::Array(v) => v.capacity() as i64,
         RuntimeValue::String(s) => s.capacity() as i64,
         _ => 0,
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -3109,32 +3366,18 @@ pub extern "C" fn aot_metadata_size(_handle: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_first(handle: u64) -> u64 {
-    let val = unpack_aot_arg(handle);
-    match val {
-        RuntimeValue::Array(v) => {
-            if let Some(first) = v.first() {
-                aot_store_value(first.clone())
-            } else {
-                aot_store_value(RuntimeValue::Null)
-            }
-        }
-        _ => aot_store_value(RuntimeValue::Null),
-    }
+    aot_store_value(with_arg(handle, |val| match val {
+        RuntimeValue::Array(v) => v.first().cloned().unwrap_or(RuntimeValue::Null),
+        _ => RuntimeValue::Null,
+    }))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_last(handle: u64) -> u64 {
-    let val = unpack_aot_arg(handle);
-    match val {
-        RuntimeValue::Array(v) => {
-            if let Some(last) = v.last() {
-                aot_store_value(last.clone())
-            } else {
-                aot_store_value(RuntimeValue::Null)
-            }
-        }
-        _ => aot_store_value(RuntimeValue::Null),
-    }
+    aot_store_value(with_arg(handle, |val| match val {
+        RuntimeValue::Array(v) => v.last().cloned().unwrap_or(RuntimeValue::Null),
+        _ => RuntimeValue::Null,
+    }))
 }
 
 /// # Safety
@@ -3233,11 +3476,19 @@ fn read_index(
             Ok(items[read_position(index, items.len())?].clone())
         }
         RuntimeValue::String(s) => {
-            let position = read_position(index, s.chars().count())?;
+            let len = if s.is_ascii() {
+                s.len()
+            } else {
+                s.chars().count()
+            };
+            let position = read_position(index, len)?;
+            let c = if len == s.len() {
+                s.as_bytes().get(position).map(|b| char::from(*b))
+            } else {
+                s.chars().nth(position)
+            };
             // A one-character string: compiled code types `s[i]` as a string.
-            s.chars()
-                .nth(position)
-                .map(|c| RuntimeValue::String(c.to_string()))
+            c.map(|c| RuntimeValue::String(c.to_string()))
                 .ok_or(ERR_INDEX_OUT_OF_BOUNDS)
         }
         RuntimeValue::Object(fields) => Ok(fields
@@ -3260,9 +3511,25 @@ pub fn unpack_index(word: u64) -> RuntimeValue {
 /// The result is always a handle. An element whose static type is unknown must
 /// keep its runtime type; as a bare word, a float could pass for an integer
 /// and an integer for a handle.
+/// The one-character string at `index` of an ASCII string, without a scan from
+/// the start and without a table entry. `None` leaves the case to [`read_index`].
+fn index_ascii(container: u64, index: i64) -> Option<u64> {
+    if !is_handle_tagged(container) || immediate::is_immediate(container) {
+        return None;
+    }
+    let index = usize::try_from(index).ok()?;
+    let byte = lock_shard(container).ascii_char(container, index)?;
+    (byte != 0).then(|| immediate::ascii_string(byte))
+}
+
 fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
     let index = unpack_index(index_handle);
-    match read_index(&unpack_aot_arg(container_handle), &index) {
+    if let RuntimeValue::Int(index) = index
+        && let Some(word) = index_ascii(container_handle, index)
+    {
+        return word;
+    }
+    match with_arg(container_handle, |container| read_index(container, &index)) {
         Ok(element) => aot_store_value(element),
         Err(message) => fail_invalid_index(message),
     }
@@ -3323,31 +3590,40 @@ fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64)
 }
 
 fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValue) -> u64 {
-    let update_existing = aot_get_value(container_handle).is_some();
-    let mut container = unpack_aot_arg(container_handle);
-    match &mut container {
-        RuntimeValue::Array(items) => match write_position(index, items.len()) {
-            Ok(position) => {
-                if let Some(ty) = violated_element_type(items, position, &val) {
-                    return fail_invalid_index(&format!(
-                        "{} out of range for {ty}",
-                        val.as_string()
-                    ));
-                }
-                items[position] = val;
-            }
-            Err(message) => return fail_invalid_index(message),
-        },
-        RuntimeValue::Object(fields) => {
-            fields.insert(index.as_string(), val);
-        }
-        _ => return fail_invalid_index(ERR_NOT_INDEX_ASSIGNABLE),
+    let mut val = Some(val);
+    let mut write = |container: &mut RuntimeValue| {
+        write_index(container, index, val.take().unwrap_or(RuntimeValue::Null))
+    };
+    if let Some(outcome) = with_value_mut(container_handle, &mut write) {
+        // The replaced element is dropped here, after the lock.
+        return match outcome {
+            Ok(_replaced) => container_handle,
+            Err(message) => fail_invalid_index(&message),
+        };
     }
-    if update_existing {
-        aot_update_value(container_handle, container);
-        container_handle
-    } else {
-        aot_store_value(container)
+    let mut container = unpack_aot_arg(container_handle);
+    match write(&mut container) {
+        Ok(_) => aot_store_value(container),
+        Err(message) => fail_invalid_index(&message),
+    }
+}
+
+/// Store one element and return the one it replaced.
+fn write_index(
+    container: &mut RuntimeValue,
+    index: &RuntimeValue,
+    val: RuntimeValue,
+) -> Result<Option<RuntimeValue>, std::borrow::Cow<'static, str>> {
+    match container {
+        RuntimeValue::Array(items) => {
+            let position = write_position(index, items.len())?;
+            if let Some(ty) = violated_element_type(items, position, &val) {
+                return Err(format!("{} out of range for {ty}", val.as_string()).into());
+            }
+            Ok(Some(core::mem::replace(&mut items[position], val)))
+        }
+        RuntimeValue::Object(fields) => Ok(fields.insert(index.as_string(), val)),
+        _ => Err(ERR_NOT_INDEX_ASSIGNABLE.into()),
     }
 }
 
@@ -3360,8 +3636,13 @@ fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValu
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
     ffi_guard(|| {
+        if let Some(word) = index_ascii(container_handle, idx) {
+            return word;
+        }
         // Bounds and sign are decided in one place; see `read_index`.
-        match read_index(&unpack_aot_arg(container_handle), &RuntimeValue::Int(idx)) {
+        match with_arg(container_handle, |container| {
+            read_index(container, &RuntimeValue::Int(idx))
+        }) {
             Ok(element) => runtime_value_to_raw_or_handle(element),
             Err(message) => fail_invalid_index(message),
         }
@@ -3383,12 +3664,12 @@ pub extern "C" fn aot_get_index_f32_bits(container_handle: u64, idx: i64) -> u64
 }
 
 fn get_index_float(container_handle: u64, idx: i64, bits: fn(f64) -> u64) -> u64 {
-    let container = unpack_aot_arg(container_handle);
-    match read_index(&container, &RuntimeValue::Int(idx)) {
-        Ok(element) => match element.as_f64() {
-            Some(value) => bits(value),
-            None => fail_invalid_index(ERR_ELEMENT_NOT_NUMERIC),
-        },
+    let element = with_arg(container_handle, |container| {
+        read_index(container, &RuntimeValue::Int(idx)).map(|element| element.as_f64())
+    });
+    match element {
+        Ok(Some(value)) => bits(value),
+        Ok(None) => fail_invalid_index(ERR_ELEMENT_NOT_NUMERIC),
         Err(message) => fail_invalid_index(message),
     }
 }
@@ -3396,13 +3677,15 @@ fn get_index_float(container_handle: u64, idx: i64, bits: fn(f64) -> u64) -> u64
 /// Unbox a number whose static type is `f64`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_unbox_f64_bits(handle: u64) -> u64 {
-    unpack_aot_arg(handle).as_f64().unwrap_or(0.0).to_bits()
+    with_arg(handle, RuntimeValue::as_f64)
+        .unwrap_or(0.0)
+        .to_bits()
 }
 
 /// Unbox a number whose static type is `f32`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_unbox_f32_bits(handle: u64) -> u64 {
-    let value = unpack_aot_arg(handle).as_f64().unwrap_or(0.0);
+    let value = with_arg(handle, RuntimeValue::as_f64).unwrap_or(0.0);
     u64::from((value as f32).to_bits())
 }
 
@@ -3415,10 +3698,17 @@ pub extern "C" fn aot_unbox_f32_bits(handle: u64) -> u64 {
 /// `type_name` must be null, a runtime handle or a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_array_to_dynamic(array: u64, type_name: u64) -> u64 {
+    let element_type = unpack_aot_arg(type_name).as_string();
+    let is_converted = with_value(array, |value| match value {
+        RuntimeValue::Array(items) => items.iter().all(|item| has_type(item, &element_type)),
+        _ => false,
+    });
+    if is_converted == Some(true) {
+        return array;
+    }
     let RuntimeValue::Array(mut items) = unpack_aot_arg(array) else {
         return array;
     };
-    let element_type = unpack_aot_arg(type_name).as_string();
     for item in &mut items {
         match coerce_element(item, &element_type) {
             Some(value) => *item = value,
@@ -3459,6 +3749,23 @@ fn violated_element_type(
         && coerce_element(val, ty).is_none()
         && items.iter().all(|item| narrow_int_type(item) == Some(ty)))
     .then_some(ty)
+}
+
+/// Whether `coerce_element` would return `value` as it is.
+fn has_type(value: &RuntimeValue, ty: &str) -> bool {
+    match ty {
+        "u8" => matches!(value, RuntimeValue::U8(_)),
+        "u16" => matches!(value, RuntimeValue::U16(_)),
+        "u32" => matches!(value, RuntimeValue::U32(_)),
+        "u64" => matches!(value, RuntimeValue::U64(_)),
+        "i8" => matches!(value, RuntimeValue::I8(_)),
+        "i16" => matches!(value, RuntimeValue::I16(_)),
+        "i32" => matches!(value, RuntimeValue::I32(_)),
+        "i64" => matches!(value, RuntimeValue::I64(_)),
+        "f32" => matches!(value, RuntimeValue::F32(_)),
+        "f64" => matches!(value, RuntimeValue::F64(_)),
+        _ => true,
+    }
 }
 
 /// `value` as element type `ty`, or `None` when it cannot be represented.
@@ -3635,6 +3942,19 @@ pub(crate) fn arc_get_runtime_value(handle: u64) -> Option<RuntimeValue> {
     let block = get_arc_map().get(&handle).cloned()?;
     let guard = block.value.lock();
     guard.clone()
+}
+
+/// Change the value of a shared handle in place.
+pub(crate) fn arc_with_value_mut<R>(
+    handle: u64,
+    change: impl FnOnce(&mut RuntimeValue) -> R,
+) -> Option<R> {
+    if !is_arc_handle(handle) {
+        return None;
+    }
+    let block = get_arc_map().get(&handle).cloned()?;
+    let mut value = block.value.lock();
+    value.as_mut().map(change)
 }
 
 fn arc_set_object_field(handle: u64, field: &str, value: &RuntimeValue) -> bool {
@@ -4864,14 +5184,25 @@ pub extern "C" fn clock() -> f64 {
 }
 
 /// The elements of an array as (argument word for a callback, value).
-fn callback_arguments(array: u64) -> Vec<(i64, RuntimeValue)> {
-    let RuntimeValue::Array(items) = unpack_aot_arg(array) else {
-        return Vec::new();
+fn callback_arguments(array: u64) -> impl Iterator<Item = (i64, RuntimeValue)> {
+    let items = match unpack_aot_arg(array) {
+        RuntimeValue::Array(items) => items,
+        _ => Vec::new().into(),
     };
     items
         .into_iter()
-        .map(|item| (runtime_value_to_raw_or_handle(item.clone()) as i64, item))
-        .collect()
+        .map(|item| (callback_word(item.clone()) as i64, item))
+}
+
+/// An argument of a callback. A closure cannot tell the bits of a float from
+/// an integer, so a float is a handle here.
+fn callback_word(value: RuntimeValue) -> u64 {
+    match value {
+        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
+            aot_store_value(value)
+        }
+        value => runtime_value_to_raw_or_handle(value),
+    }
 }
 
 /// `arr.forEach(cb)`. Like the three below, it stops at the first exception,
@@ -4880,12 +5211,21 @@ fn callback_arguments(array: u64) -> Vec<(i64, RuntimeValue)> {
 pub extern "C" fn aot_array_for_each(array: u64, callback: u64) -> u64 {
     ffi_guard(|| {
         for (word, _) in callback_arguments(array) {
-            if native_abi::try_call_callable(callback as usize, &[word]).is_none() {
+            if visit(callback, word).is_none() {
                 return INDEX_ERROR_WORD;
             }
         }
         0
     })
+}
+
+/// Call `callback` with one element, and take its result. The callback borrows
+/// `word`, which was made for this call.
+fn visit(callback: u64, word: i64) -> Option<RuntimeValue> {
+    let result = native_abi::try_call_callable(callback as usize, &[word])?;
+    let value = words::take_owned(result);
+    native_abi::aot_release_handle(word as u64);
+    Some(value)
 }
 
 /// `arr.map(cb)`.
@@ -4894,12 +5234,12 @@ pub extern "C" fn aot_array_map(array: u64, callback: u64) -> u64 {
     ffi_guard(|| {
         let mut out = Vec::new();
         for (word, _) in callback_arguments(array) {
-            match native_abi::try_call_callable(callback as usize, &[word]) {
-                Some(result) => out.push(unpack_aot_arg(result)),
+            match visit(callback, word) {
+                Some(result) => out.push(result),
                 None => return INDEX_ERROR_WORD,
             }
         }
-        aot_store_value(RuntimeValue::Array(out))
+        aot_store_value(RuntimeValue::Array(out.into()))
     })
 }
 
@@ -4909,13 +5249,13 @@ pub extern "C" fn aot_array_filter(array: u64, callback: u64) -> u64 {
     ffi_guard(|| {
         let mut out = Vec::new();
         for (word, item) in callback_arguments(array) {
-            match native_abi::try_call_callable(callback as usize, &[word]) {
-                Some(result) if unpack_aot_arg(result).is_truthy() => out.push(item),
+            match visit(callback, word) {
+                Some(result) if result.is_truthy() => out.push(item),
                 Some(_) => {}
                 None => return INDEX_ERROR_WORD,
             }
         }
-        aot_store_value(RuntimeValue::Array(out))
+        aot_store_value(RuntimeValue::Array(out.into()))
     })
 }
 
@@ -4926,9 +5266,9 @@ pub extern "C" fn aot_array_query(array: u64, callback: u64, query: i64) -> u64 
     ffi_guard(|| {
         let every = query == 1;
         let mut found = None;
-        for (index, (word, item)) in callback_arguments(array).into_iter().enumerate() {
-            match native_abi::try_call_callable(callback as usize, &[word]) {
-                Some(result) if unpack_aot_arg(result).is_truthy() != every => {
+        for (index, (word, item)) in callback_arguments(array).enumerate() {
+            match visit(callback, word) {
+                Some(result) if result.is_truthy() != every => {
                     found = Some((index, item));
                     break;
                 }
@@ -4948,15 +5288,27 @@ pub extern "C" fn aot_array_query(array: u64, callback: u64, query: i64) -> u64 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_array_reduce(array: u64, callback: u64, init: u64) -> u64 {
     ffi_guard(|| {
-        let mut acc = runtime_value_to_raw_or_handle(unpack_aot_arg(init));
-        for (word, _) in callback_arguments(array) {
-            match native_abi::try_call_callable(callback as usize, &[acc as i64, word]) {
-                Some(result) => acc = result,
-                None => return INDEX_ERROR_WORD,
-            }
-        }
-        aot_store_value(unpack_aot_arg(acc))
+        let RuntimeValue::Array(items) = unpack_aot_arg(array) else {
+            return aot_store_value(unpack_aot_arg(init));
+        };
+        reduce(callback as usize, items.into_iter(), unpack_aot_arg(init))
     })
+}
+
+fn reduce(callback: usize, items: impl Iterator<Item = RuntimeValue>, init: RuntimeValue) -> u64 {
+    let mut acc = callback_word(init);
+    for item in items {
+        let word = callback_word(item);
+        let Some(result) = native_abi::try_call_callable(callback, &[acc as i64, word as i64])
+        else {
+            return INDEX_ERROR_WORD;
+        };
+        let value = words::take_owned(result);
+        native_abi::aot_release_handle(acc);
+        native_abi::aot_release_handle(word);
+        acc = callback_word(value);
+    }
+    aot_store_value(words::take_owned(acc))
 }
 
 /// Call a first-class callable for AOT-linked native code: a tagged
@@ -5083,10 +5435,12 @@ fn aot_collections_new_impl(type_name_handle: u64, args_ptr: *const u64, args_co
         "HashSet" | "OrderedSet" => {
             aot_store_value(RuntimeValue::HashSet(std::collections::HashSet::new()))
         }
-        "BTreeMap" | "OrderedMap" => {
-            aot_store_value(RuntimeValue::BTreeMap(std::collections::BTreeMap::new()))
-        }
-        "HashMap" => aot_store_value(RuntimeValue::Object(std::collections::BTreeMap::new())),
+        "BTreeMap" | "OrderedMap" => aot_store_value(RuntimeValue::BTreeMap(
+            std::collections::BTreeMap::new().into(),
+        )),
+        "HashMap" => aot_store_value(RuntimeValue::Object(
+            std::collections::BTreeMap::new().into(),
+        )),
         "BinaryHeap" => {
             aot_store_value(RuntimeValue::BinaryHeap(std::collections::BinaryHeap::new()))
         }
@@ -5109,7 +5463,7 @@ fn aot_collections_new_impl(type_name_handle: u64, args_ptr: *const u64, args_co
                 cap,
             })
         }
-        "Vec" | "Slice" | "Stack" => aot_store_value(RuntimeValue::Array(Vec::new())),
+        "Vec" | "Slice" | "Stack" => aot_store_value(RuntimeValue::Array(Vec::new().into())),
         _ => aot_store_value(RuntimeValue::Null),
     }
 }
@@ -5154,6 +5508,392 @@ pub unsafe extern "C" fn aot_call_method_varargs(
     })
 }
 
+/// What a method on a container gives back.
+enum MethodResult {
+    Value(RuntimeValue),
+    /// The receiver after the change. Only made when the caller uses it.
+    Receiver,
+    Fail(&'static str),
+}
+
+/// Run a method that only needs the receiver and its arguments, in place.
+///
+/// Returns `None`, with nothing changed, for a method this does not cover: one
+/// that calls back into compiled code or that needs the receiver's handle.
+/// Runs with the shard locked, so the rules of [`with_value`] apply.
+fn method_in_place(
+    target: &mut RuntimeValue,
+    method: &str,
+    args: &[RuntimeValue],
+) -> Option<MethodResult> {
+    use MethodResult::{Fail, Receiver, Value};
+    let value = match target {
+        RuntimeValue::VecDeque(deque) => match method {
+            "pushBack" => {
+                if let Some(arg0) = args.first() {
+                    deque.push_back(arg0.clone());
+                }
+                RuntimeValue::Null
+            }
+            "pushFront" => {
+                if let Some(arg0) = args.first() {
+                    deque.push_front(arg0.clone());
+                }
+                RuntimeValue::Null
+            }
+            "popFront" => deque.pop_front().unwrap_or(RuntimeValue::Null),
+            "popBack" => deque.pop_back().unwrap_or(RuntimeValue::Null),
+            "len" | "length" => RuntimeValue::Int(deque.len() as i64),
+            "isEmpty" => RuntimeValue::Bool(deque.is_empty()),
+            "clear" => {
+                deque.clear();
+                RuntimeValue::Null
+            }
+            "get" => {
+                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
+                deque.get(idx).cloned().unwrap_or(RuntimeValue::Null)
+            }
+            _ => RuntimeValue::Null,
+        },
+        RuntimeValue::HashSet(set) => match method {
+            "insert" | "add" => {
+                let inserted = if let Some(arg0) = args.first() {
+                    set.insert(arg0.as_string())
+                } else {
+                    false
+                };
+                RuntimeValue::Bool(inserted)
+            }
+            "contains" | "has" => {
+                let has = if let Some(arg0) = args.first() {
+                    set.contains(&arg0.as_string())
+                } else {
+                    false
+                };
+                RuntimeValue::Bool(has)
+            }
+            "remove" | "delete" => {
+                let removed = if let Some(arg0) = args.first() {
+                    set.remove(&arg0.as_string())
+                } else {
+                    false
+                };
+                RuntimeValue::Bool(removed)
+            }
+            "len" | "length" => RuntimeValue::Int(set.len() as i64),
+            "clear" => {
+                set.clear();
+                RuntimeValue::Null
+            }
+            _ => RuntimeValue::Null,
+        },
+        RuntimeValue::BTreeMap(map) => match method {
+            "insert" | "set" => {
+                if let (Some(k), Some(v)) = (args.first(), args.get(1)) {
+                    map.insert(k.as_string(), v.clone());
+                }
+                RuntimeValue::Null
+            }
+            "get" => {
+                if let Some(k) = args.first() {
+                    map.get(&k.as_string())
+                        .cloned()
+                        .unwrap_or(RuntimeValue::Null)
+                } else {
+                    RuntimeValue::Null
+                }
+            }
+            "remove" | "delete" => {
+                if let Some(k) = args.first() {
+                    map.remove(&k.as_string()).unwrap_or(RuntimeValue::Null)
+                } else {
+                    RuntimeValue::Null
+                }
+            }
+            "contains" | "containsKey" | "has" => {
+                let has = if let Some(k) = args.first() {
+                    map.contains_key(&k.as_string())
+                } else {
+                    false
+                };
+                RuntimeValue::Bool(has)
+            }
+            "len" | "length" => RuntimeValue::Int(map.len() as i64),
+            "keys" => {
+                let keys = map
+                    .keys()
+                    .map(|k| RuntimeValue::String(k.clone()))
+                    .collect();
+                RuntimeValue::Array(keys)
+            }
+            "values" => {
+                let vals = map.values().cloned().collect();
+                RuntimeValue::Array(vals)
+            }
+            "clear" => {
+                map.clear();
+                RuntimeValue::Null
+            }
+            _ => RuntimeValue::Null,
+        },
+        RuntimeValue::BinaryHeap(heap) => match method {
+            "push" | "insert" => {
+                if let Some(arg0) = args.first() {
+                    heap.push(OrderedValue(arg0.clone()));
+                }
+                RuntimeValue::Null
+            }
+            "pop" => heap.pop().map(|o| o.0).unwrap_or(RuntimeValue::Null),
+            "peek" => heap
+                .peek()
+                .map(|o| o.0.clone())
+                .unwrap_or(RuntimeValue::Null),
+            "len" | "length" => RuntimeValue::Int(heap.len() as i64),
+            _ => RuntimeValue::Null,
+        },
+        RuntimeValue::PriorityQueue(pq) => match method {
+            "push" => {
+                if let Some(item) = args.first() {
+                    let prio = args.get(1).and_then(|p| p.as_i64()).unwrap_or(0);
+                    pq.push(PriorityItem {
+                        item: item.clone(),
+                        priority: prio,
+                    });
+                }
+                RuntimeValue::Null
+            }
+            "pop" => pq.pop().map(|p| p.item).unwrap_or(RuntimeValue::Null),
+            "peek" => pq
+                .peek()
+                .map(|p| p.item.clone())
+                .unwrap_or(RuntimeValue::Null),
+            "len" | "length" => RuntimeValue::Int(pq.len() as i64),
+            _ => RuntimeValue::Null,
+        },
+        RuntimeValue::BitSet(bs) => match method {
+            "set" => {
+                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
+                if idx < MAX_BITSET_BITS {
+                    bs.set(idx);
+                }
+                RuntimeValue::Null
+            }
+            "clear" => {
+                if let Some(idx_v) = args.first() {
+                    let idx = idx_v.as_usize().unwrap_or(0);
+                    bs.clear_bit(idx);
+                } else {
+                    bs.clear_all();
+                }
+                RuntimeValue::Null
+            }
+            "test" | "get" => {
+                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
+                let b = bs.get(idx);
+                RuntimeValue::Bool(b)
+            }
+            "toggle" => {
+                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
+                if idx < MAX_BITSET_BITS {
+                    bs.toggle(idx);
+                }
+                RuntimeValue::Null
+            }
+            "count" => {
+                let cnt = bs.count_ones() as i64;
+                RuntimeValue::Int(cnt)
+            }
+            _ => RuntimeValue::Null,
+        },
+        RuntimeValue::RingBuffer {
+            buffer,
+            head,
+            tail,
+            count,
+            cap,
+        } => ring_buffer_method((buffer, head, tail, count, *cap), method, args),
+        RuntimeValue::Array(arr) => {
+            // A read must not reach `DerefMut`, which copies shared elements.
+            match method {
+                "len" | "length" => return Some(Value(RuntimeValue::Int(arr.len() as i64))),
+                "count" => {
+                    let count = match args.first() {
+                        Some(item) => arr.iter().filter(|x| *x == item).count(),
+                        None => 0,
+                    };
+                    return Some(Value(RuntimeValue::Int(count as i64)));
+                }
+                "index" => {
+                    let position = args
+                        .first()
+                        .and_then(|item| arr.iter().position(|x| x == item));
+                    return Some(Value(RuntimeValue::Int(position.map_or(-1, |i| i as i64))));
+                }
+                "append" | "push" => arr.extend(args.first().cloned()),
+                "extend" => {
+                    if let Some(RuntimeValue::Array(other)) = args.first() {
+                        arr.extend_from_slice(other);
+                    }
+                }
+                "insert" => {
+                    if let [index, item, ..] = args {
+                        let index = index.as_usize().unwrap_or(0).min(arr.len());
+                        arr.insert(index, item.clone());
+                    }
+                }
+                "remove" => {
+                    if let Some(position) = args.first().and_then(RuntimeValue::as_i64)
+                        && let Ok(position) = usize::try_from(position)
+                        && position < arr.len()
+                    {
+                        arr.remove(position);
+                    }
+                }
+                "set_index" => {
+                    if let [index, item, ..] = args {
+                        let index = index.as_usize().unwrap_or(0);
+                        if index < arr.len() {
+                            arr[index] = item.clone();
+                        }
+                    }
+                }
+                "pop" => {
+                    let Some(last) = arr.len().checked_sub(1) else {
+                        return Some(Fail("Cannot pop from empty array"));
+                    };
+                    let index = match args.first() {
+                        None => Some(last),
+                        Some(index) => index
+                            .as_i64()
+                            .and_then(|i| usize::try_from(i).ok())
+                            .filter(|i| *i <= last),
+                    };
+                    return Some(match index {
+                        Some(index) => Value(arr.remove(index)),
+                        None => Fail("index out of bounds"),
+                    });
+                }
+                "shift" => {
+                    if !arr.is_empty() {
+                        arr.remove(0);
+                    }
+                }
+                "unshift" => {
+                    if let Some(item) = args.first() {
+                        arr.insert(0, item.clone());
+                    }
+                }
+                "clear" => *arr = Vec::new().into(),
+                "sort" => arr.sort_by(cmp_runtime_value),
+                "reverse" => arr.reverse(),
+                _ => return None,
+            }
+            return Some(Receiver);
+        }
+        RuntimeValue::Set(set) => match method {
+            // Matches the interpreter: the receiver is updated and the updated
+            // set is also returned.
+            "add" => {
+                if let Some(item) = args.first()
+                    && !set.contains(item)
+                {
+                    set.push(item.clone());
+                }
+                return Some(Receiver);
+            }
+            "contains" | "has" => {
+                RuntimeValue::Bool(args.first().is_some_and(|item| set.contains(item)))
+            }
+            "len" | "length" => RuntimeValue::Int(set.len() as i64),
+            _ => return None,
+        },
+        RuntimeValue::Object(fields) if !has_hidden_key(fields) => match method {
+            "get" => args
+                .first()
+                .and_then(|key| fields.get(&key.as_string()).cloned())
+                .unwrap_or(RuntimeValue::Null),
+            "set" => {
+                if let [key, item, ..] = args {
+                    fields.insert(key.as_string(), item.clone());
+                }
+                return Some(Receiver);
+            }
+            "has" | "hasOwnProperty" | "hasKey" | "containsKey" => RuntimeValue::Bool(
+                args.first()
+                    .is_some_and(|key| fields.contains_key(&key.as_string())),
+            ),
+            "len" | "length" => RuntimeValue::Int(fields.len() as i64),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Value(value))
+}
+
+/// Whether an object is more than a dictionary: class instances, dates and
+/// runtime resources are marked with keys that start with two underscores.
+fn has_hidden_key(fields: &SharedMap) -> bool {
+    use std::ops::Bound;
+    fields
+        .range::<str, _>((Bound::Included("__"), Bound::Unbounded))
+        .next()
+        .is_some_and(|(key, _)| key.starts_with("__"))
+}
+
+/// Methods of a ring buffer given as `(buffer, head, tail, count, capacity)`.
+fn ring_buffer_method(
+    ring: (
+        &mut Vec<RuntimeValue>,
+        &mut usize,
+        &mut usize,
+        &mut usize,
+        usize,
+    ),
+    method: &str,
+    args: &[RuntimeValue],
+) -> RuntimeValue {
+    let (buffer, head, tail, count, cap) = ring;
+    match method {
+        "push" => {
+            // A ring without capacity can never store anything.
+            if let Some(item) = args.first()
+                && cap > 0
+            {
+                if *count < cap {
+                    if buffer.len() < cap {
+                        buffer.push(item.clone());
+                    } else if let Some(slot) = buffer.get_mut(*tail) {
+                        *slot = item.clone();
+                    }
+                    *tail = (*tail + 1) % cap;
+                    *count += 1;
+                } else if let Some(slot) = buffer.get_mut(*tail) {
+                    *slot = item.clone();
+                    *tail = (*tail + 1) % cap;
+                    *head = (*head + 1) % cap;
+                }
+            }
+            RuntimeValue::Null
+        }
+        "pop" => match buffer.get(*head) {
+            Some(item) if *count > 0 && cap > 0 => {
+                *head = (*head + 1) % cap;
+                *count -= 1;
+                item.clone()
+            }
+            _ => RuntimeValue::Null,
+        },
+        "peek" => match buffer.get(*head) {
+            Some(item) if *count > 0 => item.clone(),
+            _ => RuntimeValue::Null,
+        },
+        "isFull" => RuntimeValue::Bool(*count == cap),
+        "isEmpty" => RuntimeValue::Bool(*count == 0),
+        "capacity" => RuntimeValue::Int(cap as i64),
+        _ => RuntimeValue::Null,
+    }
+}
+
 fn aot_call_method_impl(
     target_handle: u64,
     method_name_handle: u64,
@@ -5174,9 +5914,42 @@ fn aot_call_method_impl(
     } else {
         unsafe { std::slice::from_raw_parts(args_ptr, args_count) }
     };
-    let args: Vec<RuntimeValue> = raw_args.iter().map(|&h| unpack_aot_arg(h)).collect();
+    call_named_method(target_handle, &method_name, raw_args, true)
+}
 
-    let target_val = unpack_aot_arg(target_handle);
+/// Call a method of a runtime value. `want_result` is false when the caller
+/// drops the result: a changed receiver is then not returned a second time.
+fn call_named_method(
+    target_handle: u64,
+    method_name: &str,
+    raw_args: &[u64],
+    want_result: bool,
+) -> u64 {
+    let args: Vec<RuntimeValue> = raw_args.iter().map(|&h| unpack_aot_arg(h)).collect();
+    let in_place = |target: &mut RuntimeValue| {
+        let result = method_in_place(target, method_name, &args)?;
+        let receiver = match result {
+            MethodResult::Receiver if want_result => Some(target.clone()),
+            _ => None,
+        };
+        Some((result, receiver))
+    };
+    if let Some(Some((result, receiver))) = with_value_mut(target_handle, in_place) {
+        return match result {
+            MethodResult::Value(value) => aot_store_value(value),
+            MethodResult::Receiver => aot_store_value(receiver.unwrap_or(RuntimeValue::Null)),
+            MethodResult::Fail(message) => fail_invalid_index(message),
+        };
+    }
+
+    let mut target_val = unpack_aot_arg(target_handle);
+    // A container that is not in the handle table is a copy already.
+    match method_in_place(&mut target_val, method_name, &args) {
+        Some(MethodResult::Value(value)) => return aot_store_value(value),
+        Some(MethodResult::Receiver) => return aot_store_value(target_val),
+        Some(MethodResult::Fail(message)) => return fail_invalid_index(message),
+        None => {}
+    }
 
     if method_name == "__new_date" {
         // Prefer an explicit match over `unwrap_or_else(aot_date_now)`:
@@ -5196,486 +5969,31 @@ fn aot_call_method_impl(
         };
         let mut map = BTreeMap::new();
         map.insert("__date_ts".to_string(), RuntimeValue::Int(ms));
-        return aot_store_value(RuntimeValue::Object(map));
+        return aot_store_value(RuntimeValue::Object(map.into()));
     }
     if let RuntimeValue::Object(map) = &target_val
-        && let Some(result) = date_method(map, &method_name)
+        && let Some(result) = date_method(map, method_name)
     {
         return aot_store_value(result);
     }
 
     match target_val {
-        RuntimeValue::VecDeque(mut deque) => match method_name.as_str() {
-            "pushBack" => {
-                if let Some(arg0) = args.first() {
-                    deque.push_back(arg0.clone());
+        RuntimeValue::Array(arr) => match method_name {
+            "map" | "filter" => match args.first().and_then(|f| f.as_fn_ptr()) {
+                Some(callback) if method_name == "map" => {
+                    aot_array_map(target_handle, callback as u64)
                 }
-                aot_update_value(target_handle, RuntimeValue::VecDeque(deque));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "pushFront" => {
-                if let Some(arg0) = args.first() {
-                    deque.push_front(arg0.clone());
-                }
-                aot_update_value(target_handle, RuntimeValue::VecDeque(deque));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "popFront" => {
-                let res = deque.pop_front().unwrap_or(RuntimeValue::Null);
-                aot_update_value(target_handle, RuntimeValue::VecDeque(deque));
-                aot_store_value(res)
-            }
-            "popBack" => {
-                let res = deque.pop_back().unwrap_or(RuntimeValue::Null);
-                aot_update_value(target_handle, RuntimeValue::VecDeque(deque));
-                aot_store_value(res)
-            }
-            "len" | "length" => aot_store_value(RuntimeValue::Int(deque.len() as i64)),
-            "isEmpty" => aot_store_value(RuntimeValue::Bool(deque.is_empty())),
-            "clear" => {
-                deque.clear();
-                aot_update_value(target_handle, RuntimeValue::VecDeque(deque));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "get" => {
-                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
-                let res = deque.get(idx).cloned().unwrap_or(RuntimeValue::Null);
-                aot_store_value(res)
-            }
-            _ => aot_store_value(RuntimeValue::Null),
-        },
-        RuntimeValue::HashSet(mut set) => match method_name.as_str() {
-            "insert" | "add" => {
-                let inserted = if let Some(arg0) = args.first() {
-                    set.insert(arg0.as_string())
-                } else {
-                    false
-                };
-                aot_update_value(target_handle, RuntimeValue::HashSet(set));
-                aot_store_value(RuntimeValue::Bool(inserted))
-            }
-            "contains" | "has" => {
-                let has = if let Some(arg0) = args.first() {
-                    set.contains(&arg0.as_string())
-                } else {
-                    false
-                };
-                aot_store_value(RuntimeValue::Bool(has))
-            }
-            "remove" | "delete" => {
-                let removed = if let Some(arg0) = args.first() {
-                    set.remove(&arg0.as_string())
-                } else {
-                    false
-                };
-                aot_update_value(target_handle, RuntimeValue::HashSet(set));
-                aot_store_value(RuntimeValue::Bool(removed))
-            }
-            "len" | "length" => aot_store_value(RuntimeValue::Int(set.len() as i64)),
-            "clear" => {
-                set.clear();
-                aot_update_value(target_handle, RuntimeValue::HashSet(set));
-                aot_store_value(RuntimeValue::Null)
-            }
-            _ => aot_store_value(RuntimeValue::Null),
-        },
-        RuntimeValue::BTreeMap(mut map) => match method_name.as_str() {
-            "insert" | "set" => {
-                if let (Some(k), Some(v)) = (args.first(), args.get(1)) {
-                    map.insert(k.as_string(), v.clone());
-                }
-                aot_update_value(target_handle, RuntimeValue::BTreeMap(map));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "get" => {
-                let val = if let Some(k) = args.first() {
-                    map.get(&k.as_string())
-                        .cloned()
-                        .unwrap_or(RuntimeValue::Null)
-                } else {
-                    RuntimeValue::Null
-                };
-                aot_store_value(val)
-            }
-            "remove" | "delete" => {
-                let val = if let Some(k) = args.first() {
-                    map.remove(&k.as_string()).unwrap_or(RuntimeValue::Null)
-                } else {
-                    RuntimeValue::Null
-                };
-                aot_update_value(target_handle, RuntimeValue::BTreeMap(map));
-                aot_store_value(val)
-            }
-            "contains" | "containsKey" | "has" => {
-                let has = if let Some(k) = args.first() {
-                    map.contains_key(&k.as_string())
-                } else {
-                    false
-                };
-                aot_store_value(RuntimeValue::Bool(has))
-            }
-            "len" | "length" => aot_store_value(RuntimeValue::Int(map.len() as i64)),
-            "keys" => {
-                let keys = map
-                    .keys()
-                    .map(|k| RuntimeValue::String(k.clone()))
-                    .collect();
-                aot_store_value(RuntimeValue::Array(keys))
-            }
-            "values" => {
-                let vals = map.values().cloned().collect();
-                aot_store_value(RuntimeValue::Array(vals))
-            }
-            "clear" => {
-                map.clear();
-                aot_update_value(target_handle, RuntimeValue::BTreeMap(map));
-                aot_store_value(RuntimeValue::Null)
-            }
-            _ => aot_store_value(RuntimeValue::Null),
-        },
-        RuntimeValue::BinaryHeap(mut heap) => match method_name.as_str() {
-            "push" | "insert" => {
-                if let Some(arg0) = args.first() {
-                    heap.push(OrderedValue(arg0.clone()));
-                }
-                aot_update_value(target_handle, RuntimeValue::BinaryHeap(heap));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "pop" => {
-                let res = heap.pop().map(|o| o.0).unwrap_or(RuntimeValue::Null);
-                aot_update_value(target_handle, RuntimeValue::BinaryHeap(heap));
-                aot_store_value(res)
-            }
-            "peek" => {
-                let res = heap
-                    .peek()
-                    .map(|o| o.0.clone())
-                    .unwrap_or(RuntimeValue::Null);
-                aot_store_value(res)
-            }
-            "len" | "length" => aot_store_value(RuntimeValue::Int(heap.len() as i64)),
-            _ => aot_store_value(RuntimeValue::Null),
-        },
-        RuntimeValue::PriorityQueue(mut pq) => match method_name.as_str() {
-            "push" => {
-                if let Some(item) = args.first() {
-                    let prio = args.get(1).and_then(|p| p.as_i64()).unwrap_or(0);
-                    pq.push(PriorityItem {
-                        item: item.clone(),
-                        priority: prio,
-                    });
-                }
-                aot_update_value(target_handle, RuntimeValue::PriorityQueue(pq));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "pop" => {
-                let res = pq.pop().map(|p| p.item).unwrap_or(RuntimeValue::Null);
-                aot_update_value(target_handle, RuntimeValue::PriorityQueue(pq));
-                aot_store_value(res)
-            }
-            "peek" => {
-                let res = pq
-                    .peek()
-                    .map(|p| p.item.clone())
-                    .unwrap_or(RuntimeValue::Null);
-                aot_store_value(res)
-            }
-            "len" | "length" => aot_store_value(RuntimeValue::Int(pq.len() as i64)),
-            _ => aot_store_value(RuntimeValue::Null),
-        },
-        RuntimeValue::BitSet(mut bs) => match method_name.as_str() {
-            "set" => {
-                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
-                if idx < MAX_BITSET_BITS {
-                    bs.set(idx);
-                }
-                aot_update_value(target_handle, RuntimeValue::BitSet(bs));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "clear" => {
-                if let Some(idx_v) = args.first() {
-                    let idx = idx_v.as_usize().unwrap_or(0);
-                    bs.clear_bit(idx);
-                } else {
-                    bs.clear_all();
-                }
-                aot_update_value(target_handle, RuntimeValue::BitSet(bs));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "test" | "get" => {
-                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
-                let b = bs.get(idx);
-                aot_store_value(RuntimeValue::Bool(b))
-            }
-            "toggle" => {
-                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
-                if idx < MAX_BITSET_BITS {
-                    bs.toggle(idx);
-                }
-                aot_update_value(target_handle, RuntimeValue::BitSet(bs));
-                aot_store_value(RuntimeValue::Null)
-            }
-            "count" => {
-                let cnt = bs.count_ones() as i64;
-                aot_store_value(RuntimeValue::Int(cnt))
-            }
-            _ => aot_store_value(RuntimeValue::Null),
-        },
-        RuntimeValue::RingBuffer {
-            mut buffer,
-            mut head,
-            mut tail,
-            mut count,
-            cap,
-        } => match method_name.as_str() {
-            "push" => {
-                if let Some(arg0) = args.first() {
-                    // Audit fix: a zero-capacity ring used to panic here
-                    // (integer division by zero in `% cap` and an index out
-                    // of bounds on `buffer[tail]`). The guards keep every
-                    // path total; well-formed buffers behave identically.
-                    if cap == 0 {
-                        // A zero-capacity ring can never store anything.
-                    } else if count < cap {
-                        if buffer.len() < cap {
-                            buffer.push(arg0.clone());
-                        } else if tail < buffer.len() {
-                            buffer[tail] = arg0.clone();
-                        }
-                        tail = (tail + 1) % cap;
-                        count += 1;
-                    } else if tail < buffer.len() {
-                        buffer[tail] = arg0.clone();
-                        tail = (tail + 1) % cap;
-                        head = (head + 1) % cap;
-                    }
-                }
-                aot_update_value(
-                    target_handle,
-                    RuntimeValue::RingBuffer {
-                        buffer,
-                        head,
-                        tail,
-                        count,
-                        cap,
-                    },
-                );
-                aot_store_value(RuntimeValue::Null)
-            }
-            "pop" => {
-                let res = if count == 0 || cap == 0 || head >= buffer.len() {
-                    RuntimeValue::Null
-                } else {
-                    let val = buffer[head].clone();
-                    head = (head + 1) % cap;
-                    count -= 1;
-                    val
-                };
-                aot_update_value(
-                    target_handle,
-                    RuntimeValue::RingBuffer {
-                        buffer,
-                        head,
-                        tail,
-                        count,
-                        cap,
-                    },
-                );
-                aot_store_value(res)
-            }
-            "peek" => {
-                let res = if count == 0 || head >= buffer.len() {
-                    RuntimeValue::Null
-                } else {
-                    buffer[head].clone()
-                };
-                aot_store_value(res)
-            }
-            "isFull" => aot_store_value(RuntimeValue::Bool(count == cap)),
-            "isEmpty" => aot_store_value(RuntimeValue::Bool(count == 0)),
-            "capacity" => aot_store_value(RuntimeValue::Int(cap as i64)),
-            _ => aot_store_value(RuntimeValue::Null),
-        },
-        RuntimeValue::Array(mut arr) => match method_name.as_str() {
-            "append" | "push" => {
-                if let Some(arg0) = args.first() {
-                    arr.push(arg0.clone());
-                }
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "extend" => {
-                if let Some(RuntimeValue::Array(other)) = args.first() {
-                    arr.extend(other.clone());
-                }
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "insert" => {
-                if let (Some(idx_val), Some(item)) = (args.first(), args.get(1)) {
-                    let idx = idx_val.as_usize().unwrap_or(0).min(arr.len());
-                    arr.insert(idx, item.clone());
-                }
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "remove" => {
-                if let Some(pos) = args.first().and_then(|i| i.as_i64())
-                    && let Ok(pos) = usize::try_from(pos)
-                    && pos < arr.len()
-                {
-                    arr.remove(pos);
-                }
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "set_index" => {
-                if let (Some(idx_val), Some(item)) = (args.first(), args.get(1)) {
-                    let idx = idx_val.as_usize().unwrap_or(0);
-                    if idx < arr.len() {
-                        arr[idx] = item.clone();
-                    }
-                }
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "pop" => {
-                let Some(last) = arr.len().checked_sub(1) else {
-                    return fail_invalid_index("Cannot pop from empty array");
-                };
-                let index = match args.first() {
-                    None => Some(last),
-                    Some(index) => index
-                        .as_i64()
-                        .and_then(|i| usize::try_from(i).ok())
-                        .filter(|i| *i <= last),
-                };
-                let Some(index) = index else {
-                    return fail_invalid_index("index out of bounds");
-                };
-                let element = arr.remove(index);
-                aot_update_value(target_handle, RuntimeValue::Array(arr));
-                aot_store_value(element)
-            }
-            "shift" => {
-                if !arr.is_empty() {
-                    arr.remove(0);
-                }
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "unshift" => {
-                if let Some(item) = args.first() {
-                    arr.insert(0, item.clone());
-                }
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "count" => {
-                let target_item = args.first();
-                let cnt = if let Some(t) = target_item {
-                    arr.iter().filter(|x| *x == t).count()
-                } else {
-                    0
-                };
-                aot_store_value(RuntimeValue::Int(cnt as i64))
-            }
-            "index" => {
-                let target_item = args.first();
-                let pos = if let Some(t) = target_item {
-                    arr.iter()
-                        .position(|x| x == t)
-                        .map(|i| i as i64)
-                        .unwrap_or(-1)
-                } else {
-                    -1
-                };
-                aot_store_value(RuntimeValue::Int(pos))
-            }
-            "clear" => {
-                arr.clear();
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "sort" => {
-                arr.sort_by(cmp_runtime_value);
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "reverse" => {
-                arr.reverse();
-                aot_update_value(target_handle, RuntimeValue::Array(arr.clone()));
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "map" => {
-                if let Some(fn_val) = args.first()
-                    && let Some(fp) = fn_val.as_fn_ptr()
-                {
-                    let f = |arg: i64| native_abi::try_call_callable(fp, &[arg]);
-                    let mut new_arr = Vec::with_capacity(arr.len());
-                    for item in &arr {
-                        let in_h = aot_store_value(item.clone());
-                        let arg_val = item.as_i64().unwrap_or(in_h as i64);
-                        let Some(out_h) = f(arg_val) else {
-                            return INDEX_ERROR_WORD;
-                        };
-                        let out_val = unpack_aot_arg(out_h);
-                        new_arr.push(out_val);
-                    }
-                    return aot_store_value(RuntimeValue::Array(new_arr));
-                }
-                aot_store_value(RuntimeValue::Array(arr))
-            }
-            "filter" => {
-                if let Some(fn_val) = args.first()
-                    && let Some(fp) = fn_val.as_fn_ptr()
-                {
-                    let f = |arg: i64| native_abi::try_call_callable(fp, &[arg]);
-                    let mut new_arr = Vec::new();
-                    for item in &arr {
-                        let in_h = aot_store_value(item.clone());
-                        let arg_val = item.as_i64().unwrap_or(in_h as i64);
-                        let Some(out_h) = f(arg_val) else {
-                            return INDEX_ERROR_WORD;
-                        };
-                        let out_val = unpack_aot_arg(out_h);
-                        if out_val.is_truthy() {
-                            new_arr.push(item.clone());
-                        }
-                    }
-                    return aot_store_value(RuntimeValue::Array(new_arr));
-                }
-                aot_store_value(RuntimeValue::Array(arr))
-            }
+                Some(callback) => aot_array_filter(target_handle, callback as u64),
+                None => aot_store_value(RuntimeValue::Array(arr)),
+            },
             "reduce" => {
-                if let Some(fn_val) = args.first()
-                    && let Some(fp) = fn_val.as_fn_ptr()
-                {
-                    let f = |acc: i64, item: i64| native_abi::try_call_callable(fp, &[acc, item]);
-                    let has_init = args.len() > 1;
-                    let mut acc = if has_init {
-                        args[1].clone()
-                    } else if !arr.is_empty() {
-                        arr[0].clone()
-                    } else {
-                        RuntimeValue::Null
-                    };
-                    let start_idx = if has_init { 0 } else { 1 };
-                    for item in arr.iter().skip(start_idx) {
-                        let acc_h = aot_store_value(acc.clone());
-                        let item_h = aot_store_value(item.clone());
-                        let acc_arg = acc.as_i64().unwrap_or(acc_h as i64);
-                        let item_arg = item.as_i64().unwrap_or(item_h as i64);
-                        let Some(out_h) = f(acc_arg, item_arg) else {
-                            return INDEX_ERROR_WORD;
-                        };
-                        acc = unpack_aot_arg(out_h);
-                    }
-                    return aot_store_value(acc);
-                }
-                aot_store_value(RuntimeValue::Null)
+                let Some(callback) = args.first().and_then(|f| f.as_fn_ptr()) else {
+                    return aot_store_value(RuntimeValue::Null);
+                };
+                let mut items = arr.into_iter();
+                let init = args.get(1).cloned().or_else(|| items.next());
+                reduce(callback, items, init.unwrap_or(RuntimeValue::Null))
             }
-            "len" | "length" => aot_store_value(RuntimeValue::Int(arr.len() as i64)),
             "join" => {
                 let sep = args.first().map(|s| s.as_string()).unwrap_or_default();
                 // Manual concat: avoid the generic `join` helper (see note in
@@ -5691,7 +6009,7 @@ fn aot_call_method_impl(
             }
             _ => aot_store_value(RuntimeValue::Null),
         },
-        RuntimeValue::Set(set) => match method_name.as_str() {
+        RuntimeValue::Set(set) => match method_name {
             "union" => {
                 let mut union_items = set.clone();
                 if let Some(RuntimeValue::Set(other)) = args.first() {
@@ -5712,24 +6030,8 @@ fn aot_call_method_impl(
                         }
                     }
                 }
-                aot_store_value(RuntimeValue::Set(inter_items))
+                aot_store_value(RuntimeValue::Set(inter_items.into()))
             }
-            "add" => {
-                // Matches the interpreter: the receiver is updated and the
-                // updated set is also returned.
-                let mut out = set.clone();
-                if let Some(item) = args.first()
-                    && !out.contains(item)
-                {
-                    out.push(item.clone());
-                }
-                aot_update_value(target_handle, RuntimeValue::Set(out.clone()));
-                aot_store_value(RuntimeValue::Set(out))
-            }
-            "contains" | "has" => aot_store_value(RuntimeValue::Bool(
-                args.first().is_some_and(|item| set.contains(item)),
-            )),
-            "len" | "length" => aot_store_value(RuntimeValue::Int(set.len() as i64)),
             _ => aot_store_value(RuntimeValue::Null),
         },
         RuntimeValue::Object(mut map) => {
@@ -5741,7 +6043,7 @@ fn aot_call_method_impl(
                 && let Some(res) = crate::net::obj_bridge::dispatch_method(
                     target_handle,
                     &mut map,
-                    &method_name,
+                    method_name,
                     &args,
                 )
             {
@@ -5751,14 +6053,14 @@ fn aot_call_method_impl(
             if let Some(RuntimeValue::String(kind)) = map.get("__net_kind")
                 && kind == "URL"
                 && let Some(RuntimeValue::Int(id)) = map.get("__net_id")
-                && let Some(res) = crate::url::c_abi::dispatch_url_method(*id, &method_name, &args)
+                && let Some(res) = crate::url::c_abi::dispatch_url_method(*id, method_name, &args)
             {
                 return aot_store_value(res);
             }
-            match method_name.as_str() {
+            match method_name {
                 "keys" | "values" | "entries" | "len" | "length" => {
                     map.remove(CLASS_TAG_KEY);
-                    match method_name.as_str() {
+                    match method_name {
                         "keys" => aot_store_value(RuntimeValue::Array(
                             map.keys()
                                 .map(|k| RuntimeValue::String(k.clone()))
@@ -5770,10 +6072,9 @@ fn aot_call_method_impl(
                         "entries" => aot_store_value(RuntimeValue::Array(
                             map.iter()
                                 .map(|(k, v)| {
-                                    RuntimeValue::Tuple(vec![
-                                        RuntimeValue::String(k.clone()),
-                                        v.clone(),
-                                    ])
+                                    RuntimeValue::Tuple(
+                                        vec![RuntimeValue::String(k.clone()), v.clone()].into(),
+                                    )
                                 })
                                 .collect(),
                         )),
@@ -5808,7 +6109,7 @@ fn aot_call_method_impl(
                 _ => aot_store_value(RuntimeValue::Null),
             }
         }
-        RuntimeValue::String(s) => match method_name.as_str() {
+        RuntimeValue::String(s) => match method_name {
             "toLowerCase" => aot_store_value(RuntimeValue::String(s.to_lowercase())),
             "toUpperCase" => aot_store_value(RuntimeValue::String(s.to_uppercase())),
             "trim" => aot_store_value(RuntimeValue::String(s.trim().to_string())),
@@ -5874,7 +6175,7 @@ fn aot_call_method_impl(
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(id) = other.as_i64()
                 && let Some(result) =
-                    crate::net::c_abi::dispatch_raw_atp_method(id, &method_name, &args)
+                    crate::net::c_abi::dispatch_raw_atp_method(id, method_name, &args)
             {
                 return aot_store_value(result);
             }
@@ -5943,20 +6244,19 @@ pub extern "C" fn aot_input(prompt_handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_to_int(val_handle: u64) -> i64 {
-    let val = unpack_aot_arg(val_handle);
-    match val {
-        RuntimeValue::Int(i) | RuntimeValue::I64(i) => i,
-        RuntimeValue::I32(i) => i as i64,
-        RuntimeValue::I16(i) => i as i64,
-        RuntimeValue::I8(i) => i as i64,
-        RuntimeValue::U64(u) => u as i64,
-        RuntimeValue::U32(u) => u as i64,
-        RuntimeValue::U16(u) => u as i64,
-        RuntimeValue::U8(u) => u as i64,
-        RuntimeValue::Float(f) | RuntimeValue::F64(f) => f as i64,
-        RuntimeValue::F32(f) => f as i64,
+    with_arg(val_handle, |val| match val {
+        RuntimeValue::Int(i) | RuntimeValue::I64(i) => *i,
+        RuntimeValue::I32(i) => *i as i64,
+        RuntimeValue::I16(i) => *i as i64,
+        RuntimeValue::I8(i) => *i as i64,
+        RuntimeValue::U64(u) => *u as i64,
+        RuntimeValue::U32(u) => *u as i64,
+        RuntimeValue::U16(u) => *u as i64,
+        RuntimeValue::U8(u) => *u as i64,
+        RuntimeValue::Float(f) | RuntimeValue::F64(f) => *f as i64,
+        RuntimeValue::F32(f) => *f as i64,
         RuntimeValue::Bool(b) => {
-            if b {
+            if *b {
                 1
             } else {
                 0
@@ -5967,25 +6267,24 @@ pub extern "C" fn aot_to_int(val_handle: u64) -> i64 {
             .parse::<i64>()
             .unwrap_or_else(|_| s.trim().parse::<f64>().map(|f| f as i64).unwrap_or(0)),
         _ => 0,
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_to_float(val_handle: u64) -> f64 {
-    let val = unpack_aot_arg(val_handle);
-    match val {
-        RuntimeValue::Float(f) | RuntimeValue::F64(f) => f,
-        RuntimeValue::F32(f) => f as f64,
-        RuntimeValue::Int(i) | RuntimeValue::I64(i) => i as f64,
-        RuntimeValue::I32(i) => i as f64,
-        RuntimeValue::I16(i) => i as f64,
-        RuntimeValue::I8(i) => i as f64,
-        RuntimeValue::U64(u) => u as f64,
-        RuntimeValue::U32(u) => u as f64,
-        RuntimeValue::U16(u) => u as f64,
-        RuntimeValue::U8(u) => u as f64,
+    with_arg(val_handle, |val| match val {
+        RuntimeValue::Float(f) | RuntimeValue::F64(f) => *f,
+        RuntimeValue::F32(f) => *f as f64,
+        RuntimeValue::Int(i) | RuntimeValue::I64(i) => *i as f64,
+        RuntimeValue::I32(i) => *i as f64,
+        RuntimeValue::I16(i) => *i as f64,
+        RuntimeValue::I8(i) => *i as f64,
+        RuntimeValue::U64(u) => *u as f64,
+        RuntimeValue::U32(u) => *u as f64,
+        RuntimeValue::U16(u) => *u as f64,
+        RuntimeValue::U8(u) => *u as f64,
         RuntimeValue::Bool(b) => {
-            if b {
+            if *b {
                 1.0
             } else {
                 0.0
@@ -5993,7 +6292,7 @@ pub extern "C" fn aot_to_float(val_handle: u64) -> f64 {
         }
         RuntimeValue::String(s) => s.trim().parse::<f64>().unwrap_or(0.0),
         _ => 0.0,
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -6010,8 +6309,7 @@ pub extern "C" fn aot_to_string(val_handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_to_bool(val_handle: u64) -> i64 {
-    let val = unpack_aot_arg(val_handle);
-    if val.is_truthy() { 1 } else { 0 }
+    i64::from(with_arg(val_handle, RuntimeValue::is_truthy))
 }
 
 /// Saturating `f64 -> i64` conversion matching Rust/AdeshLang interpreter semantics:
@@ -6157,19 +6455,21 @@ mod audit_tests {
     #[test]
     fn audit_sharded_store_free_range_and_live_handles() {
         locked(|| {
+            // Integers this wide are table entries; small ones are immediates.
+            let wide = |n: i64| RuntimeValue::Int(i64::MAX - n);
             let base = aot_live_handles();
-            let h1 = aot_store_value(RuntimeValue::Int(11));
-            let h2 = aot_store_value(RuntimeValue::Int(22));
-            let h3 = aot_store_value(RuntimeValue::Int(33));
+            let h1 = aot_store_value(wide(11));
+            let h2 = aot_store_value(wide(22));
+            let h3 = aot_store_value(wide(33));
             assert!(h2 > h1 && h3 > h2, "handles must stay sequential");
             assert_eq!(aot_live_handles(), base + 3);
-            assert_eq!(aot_get_value(h2), Some(RuntimeValue::Int(22)));
+            assert_eq!(aot_get_value(h2), Some(wide(22)));
 
             // [h1, h3) removes h1 and h2 exactly.
             assert_eq!(unsafe { aot_free_range(h1, h3) }, 2);
             assert_eq!(aot_get_value(h1), None);
             assert_eq!(aot_get_value(h2), None);
-            assert_eq!(aot_get_value(h3), Some(RuntimeValue::Int(33)));
+            assert_eq!(aot_get_value(h3), Some(wide(33)));
 
             // Double frees must be harmless no-ops, never panics.
             aot_free_handle(h1);
@@ -6181,6 +6481,134 @@ mod audit_tests {
             // Degenerate range is a no-op.
             assert_eq!(unsafe { aot_free_range(50, 50) }, 0);
             assert_eq!(unsafe { aot_free_range(60, 50) }, 0);
+        });
+    }
+
+    fn ints(n: i64) -> RuntimeValue {
+        RuntimeValue::Array((0..n).map(RuntimeValue::Int).collect())
+    }
+
+    fn elements(handle: u64) -> *const RuntimeValue {
+        match with_value(handle, |v| match v {
+            RuntimeValue::Array(items) => Some(items.as_ptr()),
+            _ => None,
+        }) {
+            Some(Some(elements)) => elements,
+            _ => panic!("not an array"),
+        }
+    }
+
+    #[test]
+    fn element_access_neither_copies_nor_stores() {
+        locked(|| {
+            let array = aot_store_value(ints(1000));
+            let before = elements(array);
+            let live = aot_live_handles();
+            // SAFETY: both functions accept any word.
+            unsafe {
+                for i in 0..1000 {
+                    assert_eq!(aot_get_index_i64_unboxed(array, i), i as u64);
+                    aot_set_index_i64(array, i, aot_make_i64(-i));
+                    let index = aot_make_i64(i);
+                    aot_set_index(array, index, aot_get_index(array, index));
+                }
+            }
+            assert_eq!(aot_live_handles(), live, "scalars need no table entry");
+            assert_eq!(elements(array), before, "the elements were copied");
+            assert_eq!(unsafe { aot_get_index_i64_unboxed(array, 7) }, -7i64 as u64);
+            aot_free_handle(array);
+        });
+    }
+
+    #[test]
+    fn storing_an_array_in_itself_stores_its_previous_value() {
+        locked(|| {
+            let a = aot_store_value(ints(2));
+            // SAFETY: the function accepts any word.
+            unsafe { aot_set_index_i64(a, 0, a) };
+            let inner = with_value(a, |v| match v {
+                RuntimeValue::Array(items) => items[0].clone(),
+                _ => RuntimeValue::Null,
+            });
+            assert_eq!(inner, Some(ints(2)), "a cycle or a lost element");
+            aot_free_handle(a);
+        });
+    }
+
+    #[test]
+    fn a_write_does_not_reach_values_read_before_it() {
+        locked(|| {
+            let a = aot_store_value(RuntimeValue::Array(vec![ints(3)].into()));
+            // SAFETY: the functions accept any word.
+            unsafe {
+                let row = aot_get_index(a, aot_make_i64(0));
+                aot_set_index_i64(row, 1, aot_make_i64(50));
+                assert_eq!(
+                    aot_get_value(a),
+                    Some(RuntimeValue::Array(vec![ints(3)].into()))
+                );
+                assert_eq!(aot_get_index_i64_unboxed(row, 1), 50);
+                aot_free_handle(row);
+            }
+            aot_free_handle(a);
+        });
+    }
+
+    #[test]
+    fn a_scan_of_a_string_reads_characters_not_bytes() {
+        locked(|| {
+            for text in ["plain ascii text".to_string(), "né à la mode".into(), {
+                let mut long = "a".repeat(700);
+                long.push('é');
+                long + "bc"
+            }] {
+                let s = aot_store_value(RuntimeValue::String(text.clone()));
+                for (i, c) in text.chars().enumerate() {
+                    // SAFETY: the function accepts any word.
+                    let read = unsafe { aot_get_index_i64_unboxed(s, i as i64) };
+                    assert_eq!(
+                        aot_value_as_string(read),
+                        Some(c.to_string()),
+                        "{text}[{i}]"
+                    );
+                }
+                aot_free_handle(s);
+            }
+        });
+    }
+
+    #[test]
+    fn a_changed_string_is_scanned_again() {
+        locked(|| {
+            let s = aot_store_value(RuntimeValue::String("abcdefgh".into()));
+            // SAFETY: the function accepts any word.
+            let read = |i| aot_value_as_string(unsafe { aot_get_index_i64_unboxed(s, i) });
+            assert_eq!(read(2).as_deref(), Some("c"));
+            aot_update_value(s, RuntimeValue::String("éèàbcdef".into()));
+            assert_eq!(read(2).as_deref(), Some("à"));
+            aot_free_handle(s);
+        });
+    }
+
+    #[test]
+    fn push_and_pop_change_the_receiver_in_place() {
+        locked(|| {
+            let a = aot_store_value(ints(100));
+            let push = aot_store_value(RuntimeValue::String("append".into()));
+            let pop = aot_store_value(RuntimeValue::String("pop".into()));
+            let item = aot_make_i64(7);
+            // SAFETY: `item` outlives the call and is one readable word.
+            let changed = unsafe { aot_call_method(a, push, &item, 1) };
+            assert_eq!(aot_len(a), 101);
+            assert_eq!(aot_len(changed), 101, "push returns the updated array");
+            // SAFETY: no arguments are passed.
+            let popped = unsafe { aot_call_method(a, pop, std::ptr::null(), 0) };
+            assert_eq!(aot_get_value(popped), Some(RuntimeValue::Int(7)));
+            assert_eq!(aot_len(a), 100);
+            assert_eq!(aot_len(changed), 101, "the earlier result is its own value");
+            for handle in [a, push, pop, changed] {
+                aot_free_handle(handle);
+            }
         });
     }
 
@@ -6356,7 +6784,9 @@ mod audit_tests {
             let array = unsafe { aot_make_array(args.as_ptr(), args.len()) };
             assert_eq!(
                 aot_get_value(array),
-                Some(RuntimeValue::Array(vec![RuntimeValue::Int(raw as i64)]))
+                Some(RuntimeValue::Array(
+                    vec![RuntimeValue::Int(raw as i64)].into()
+                ))
             );
             aot_free_handle(array);
             aot_free_handle(wrapped);
@@ -6386,10 +6816,9 @@ mod audit_tests {
     fn audit_get_index_non_numeric_uses_failure_convention() {
         locked(|| {
             aot_clear_exception();
-            let arr = aot_store_value(RuntimeValue::Array(vec![
-                RuntimeValue::Int(10),
-                RuntimeValue::Int(20),
-            ]));
+            let arr = aot_store_value(RuntimeValue::Array(
+                vec![RuntimeValue::Int(10), RuntimeValue::Int(20)].into(),
+            ));
             let bad_idx = aot_store_value(RuntimeValue::Null);
             let got = unsafe { aot_get_index(arr, bad_idx) };
             // 0 used to signal failure, but it is also the word for an element
@@ -6427,12 +6856,12 @@ mod audit_tests {
                     RuntimeValue::String("b".into()),
                 ],
                 vec![
-                    RuntimeValue::Array(vec![RuntimeValue::Int(1)]),
-                    RuntimeValue::Array(vec![RuntimeValue::Int(2)]),
+                    RuntimeValue::Array(vec![RuntimeValue::Int(1)].into()),
+                    RuntimeValue::Array(vec![RuntimeValue::Int(2)].into()),
                 ],
             ];
             for items in arrays {
-                let arr = aot_store_value(RuntimeValue::Array(items.clone()));
+                let arr = aot_store_value(RuntimeValue::Array(items.clone().into()));
                 let before = aot_live_handles();
                 for index in [2, 3, i64::MAX, -3, i64::MIN] {
                     let read = index_error(|| unsafe { aot_get_index_i64_unboxed(arr, index) });
@@ -6447,7 +6876,7 @@ mod audit_tests {
                     assert_eq!(write, ERR_NEGATIVE_INDEX_WRITE, "write {index}");
                 }
                 assert_eq!(aot_live_handles(), before, "failed accesses leak handles");
-                assert_eq!(aot_get_value(arr), Some(RuntimeValue::Array(items)));
+                assert_eq!(aot_get_value(arr), Some(RuntimeValue::Array(items.into())));
                 aot_free_handle(arr);
             }
         });
@@ -6456,10 +6885,9 @@ mod audit_tests {
     #[test]
     fn index_reads_count_from_the_end() {
         locked(|| {
-            let arr = aot_store_value(RuntimeValue::Array(vec![
-                RuntimeValue::Int(10),
-                RuntimeValue::Int(20),
-            ]));
+            let arr = aot_store_value(RuntimeValue::Array(
+                vec![RuntimeValue::Int(10), RuntimeValue::Int(20)].into(),
+            ));
             assert_eq!(unsafe { aot_get_index_i64_unboxed(arr, -1) }, 20);
             assert_eq!(unsafe { aot_get_index_i64_unboxed(arr, -2) }, 10);
             aot_free_handle(arr);
@@ -6518,10 +6946,9 @@ mod audit_tests {
     #[test]
     fn audit_get_index_i64_unboxed_returns_float_bits() {
         locked(|| {
-            let arr = aot_store_value(RuntimeValue::Array(vec![
-                RuntimeValue::Int(7),
-                RuntimeValue::F64(1.5),
-            ]));
+            let arr = aot_store_value(RuntimeValue::Array(
+                vec![RuntimeValue::Int(7), RuntimeValue::F64(1.5)].into(),
+            ));
             let i0 = unsafe { aot_get_index_i64_unboxed(arr, 0) };
             assert_eq!(i0, 7);
             let bits = unsafe { aot_get_index_i64_unboxed(arr, 1) };
@@ -6562,7 +6989,10 @@ mod audit_tests {
             // not a silent empty array.
             assert_eq!(unsafe { aot_make_array(std::ptr::null(), 3) }, 0);
             let empty = unsafe { aot_make_array(std::ptr::null(), 0) };
-            assert_eq!(aot_get_value(empty), Some(RuntimeValue::Array(Vec::new())));
+            assert_eq!(
+                aot_get_value(empty),
+                Some(RuntimeValue::Array(Vec::new().into()))
+            );
             aot_free_handle(empty);
         });
     }
@@ -6624,7 +7054,7 @@ mod audit_tests {
     #[test]
     fn audit_object_field_updates_preserve_handle_identity() {
         locked(|| {
-            let object = aot_store_value(RuntimeValue::Object(BTreeMap::new()));
+            let object = aot_store_value(RuntimeValue::Object(BTreeMap::new().into()));
             let field = str_handle("count");
             let value = int_handle(42);
             assert_eq!(aot_set_field(object, field, value), object);
@@ -6686,8 +7116,8 @@ mod audit_tests {
             std::cmp::Ordering::Less
         );
 
-        let arr1 = RuntimeValue::Array(vec![RuntimeValue::Int(1), RuntimeValue::Int(2)]);
-        let arr2 = RuntimeValue::Array(vec![RuntimeValue::Int(1), RuntimeValue::Int(3)]);
+        let arr1 = RuntimeValue::Array(vec![RuntimeValue::Int(1), RuntimeValue::Int(2)].into());
+        let arr2 = RuntimeValue::Array(vec![RuntimeValue::Int(1), RuntimeValue::Int(3)].into());
         assert_eq!(cmp_runtime_value(&arr1, &arr2), std::cmp::Ordering::Less);
     }
 
@@ -6782,7 +7212,7 @@ mod audit_tests {
             aot_free_handle(neg_str_h);
 
             // Live handle -> free -> stale handle must NOT resurrect or leak tag bits.
-            let h = aot_store_value(RuntimeValue::Int(123));
+            let h = aot_store_value(RuntimeValue::Int(i64::MAX));
             assert!(is_handle_tagged(h));
             assert_eq!(adesh_rt_is_valid_handle(h), 1);
             aot_free_handle(h);

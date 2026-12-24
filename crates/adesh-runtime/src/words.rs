@@ -1,0 +1,717 @@
+//! Container operations for compiled code that knows the static type of its
+//! operands.
+//!
+//! Such an operand is passed as a machine word and its [`kind`], instead of as
+//! a handle made for the call. Element and field places are named by a path
+//! from the variable that holds them, so a write reaches the element where it
+//! is rather than through a copy of every container around it.
+
+use crate::{
+    ERR_INDEX_OUT_OF_BOUNDS, ERR_NOT_INDEX_ASSIGNABLE, MethodResult, RuntimeValue, aot_store_value,
+    fail_invalid_index, ffi_guard, immediate, is_handle_tagged, method_in_place, read_position,
+    unpack_aot_arg, with_arg, with_value, with_value_mut, write_index,
+};
+use std::ffi::{CStr, c_char};
+
+/// What the word of an operand holds.
+pub mod kind {
+    /// Any value word. The caller keeps what it owns.
+    pub const BORROWED: u64 = 0;
+    /// A handle the caller owns and gives up.
+    pub const OWNED: u64 = 1;
+    /// The address of a NUL-terminated UTF-8 literal in the program image.
+    pub const LITERAL: u64 = 2;
+    pub const INT: u64 = 3;
+    pub const I64: u64 = 4;
+    pub const I32: u64 = 5;
+    pub const I16: u64 = 6;
+    pub const I8: u64 = 7;
+    pub const U64: u64 = 8;
+    pub const U32: u64 = 9;
+    pub const U16: u64 = 10;
+    pub const U8: u64 = 11;
+    /// The bits of a double.
+    pub const F64: u64 = 12;
+    /// The bits of a single.
+    pub const F32: u64 = 13;
+    pub const BOOL: u64 = 14;
+    pub const CHAR: u64 = 15;
+}
+
+/// One step of a path: a word and what it is.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Step {
+    word: u64,
+    /// [`kind::INT`] for an element, [`kind::LITERAL`] for a field name.
+    kind: u64,
+}
+
+/// The text of a literal.
+///
+/// # Safety
+/// `address` must be null or the address of a NUL-terminated string that lives
+/// as long as the program, as every string the compiler emits does.
+pub(crate) unsafe fn literal(address: u64) -> &'static str {
+    if address == 0 {
+        return "";
+    }
+    // SAFETY: guaranteed by the caller.
+    let text = unsafe { CStr::from_ptr(address as *const c_char) };
+    text.to_str().unwrap_or_default()
+}
+
+/// # Safety
+/// A word of kind [`kind::LITERAL`] must satisfy [`literal`].
+unsafe fn take(word: u64, kind: u64) -> RuntimeValue {
+    match kind {
+        // SAFETY: guaranteed by the caller.
+        kind::LITERAL => RuntimeValue::String(unsafe { literal(word) }.to_owned()),
+        kind::OWNED => take_owned(word),
+        kind::INT => RuntimeValue::Int(word as i64),
+        kind::I64 => RuntimeValue::I64(word as i64),
+        kind::I32 => RuntimeValue::I32(word as i32),
+        kind::I16 => RuntimeValue::I16(word as i16),
+        kind::I8 => RuntimeValue::I8(word as i8),
+        kind::U64 => RuntimeValue::U64(word),
+        kind::U32 => RuntimeValue::U32(word as u32),
+        kind::U16 => RuntimeValue::U16(word as u16),
+        kind::U8 => RuntimeValue::U8(word as u8),
+        kind::F64 => RuntimeValue::F64(f64::from_bits(word)),
+        kind::F32 => RuntimeValue::F32(f32::from_bits(word as u32)),
+        kind::BOOL => RuntimeValue::Bool(word != 0),
+        kind::CHAR => RuntimeValue::Char(char::from_u32(word as u32).unwrap_or('\0')),
+        _ => unpack_aot_arg(word),
+    }
+}
+
+/// The value of a handle whose owner gives it up. The last owner moves it out.
+pub(crate) fn take_owned(handle: u64) -> RuntimeValue {
+    if let Some(value) = crate::take_if_last_owner(handle) {
+        return value;
+    }
+    let value = unpack_aot_arg(handle);
+    crate::native_abi::aot_release_handle(handle);
+    value
+}
+
+/// Follow `path` from `value` to the element or field it names.
+///
+/// # Safety
+/// Every step of kind [`kind::LITERAL`] must satisfy [`literal`].
+unsafe fn place<'a>(
+    mut value: &'a mut RuntimeValue,
+    path: &[Step],
+) -> Result<&'a mut RuntimeValue, &'static str> {
+    for step in path {
+        value = match value {
+            RuntimeValue::Array(items) if step.kind == kind::INT => {
+                let index = RuntimeValue::Int(step.word as i64);
+                let position = read_position(&index, items.len())?;
+                items.get_mut(position).ok_or(ERR_INDEX_OUT_OF_BOUNDS)?
+            }
+            RuntimeValue::Object(fields) => {
+                let number;
+                let name = if step.kind == kind::LITERAL {
+                    // SAFETY: guaranteed by the caller.
+                    unsafe { literal(step.word) }
+                } else {
+                    number = (step.word as i64).to_string();
+                    &number
+                };
+                fields.get_mut(name).ok_or(ERR_NOT_INDEX_ASSIGNABLE)?
+            }
+            _ => return Err(ERR_NOT_INDEX_ASSIGNABLE),
+        };
+    }
+    Ok(value)
+}
+
+/// Run `change` on the value a variable holds, in the handle table or shared.
+fn with_root<R>(root: u64, change: impl FnOnce(&mut RuntimeValue) -> R) -> Option<R> {
+    if is_handle_tagged(root) {
+        with_value_mut(root, change)
+    } else {
+        crate::arc_with_value_mut(root, change)
+    }
+}
+
+/// # Safety
+/// `path` must be null or point to `len` readable steps.
+unsafe fn steps<'a>(path: *const Step, len: u64) -> &'a [Step] {
+    if path.is_null() || len == 0 {
+        return &[];
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { std::slice::from_raw_parts(path, len as usize) }
+}
+
+/// `root.path[index] = word`. Returns 0, or [`crate::INDEX_ERROR_WORD`] with
+/// the exception pending.
+///
+/// # Safety
+/// `path` must point to `len` steps; literals must satisfy the compiler's
+/// contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_place_store(
+    root: u64,
+    path: *const Step,
+    len: u64,
+    index: i64,
+    word: u64,
+    kind: u64,
+) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let (path, value) = unsafe { (steps(path, len), take(word, kind)) };
+        let outcome = with_root(root, |root| {
+            // SAFETY: as above.
+            let container = unsafe { place(root, path) }?;
+            write_index(container, &RuntimeValue::Int(index), value)
+        });
+        match outcome {
+            // The replaced element is dropped here, after the lock.
+            Some(Ok(_replaced)) => 0,
+            Some(Err(message)) => fail_invalid_index(&message),
+            None => fail_invalid_index(ERR_NOT_INDEX_ASSIGNABLE),
+        }
+    })
+}
+
+/// How a loaded value is returned.
+pub mod form {
+    /// Integers, booleans and characters as their word, the rest as a handle.
+    pub const WORD: u64 = 0;
+    pub const F64_BITS: u64 = 1;
+    pub const F32_BITS: u64 = 2;
+    pub const HANDLE: u64 = 3;
+}
+
+/// Read the element that the last step of `path` names, without copying the
+/// containers on the way.
+///
+/// # Safety
+/// As for [`aot_place_store`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_place_load(root: u64, path: *const Step, len: u64, form: u64) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let path = unsafe { steps(path, len) };
+        let element = with_arg(root, |root| {
+            let (last, parents) = path.split_last().ok_or(ERR_INDEX_OUT_OF_BOUNDS)?;
+            let mut value = root;
+            let missing = RuntimeValue::Null;
+            for step in parents {
+                value = match value {
+                    RuntimeValue::Array(items) | RuntimeValue::Tuple(items)
+                        if step.kind == kind::INT =>
+                    {
+                        let index = RuntimeValue::Int(step.word as i64);
+                        &items[read_position(&index, items.len())?]
+                    }
+                    RuntimeValue::Object(fields) if step.kind == kind::LITERAL => {
+                        // SAFETY: guaranteed by the caller.
+                        fields
+                            .get(unsafe { literal(step.word) })
+                            .unwrap_or(&missing)
+                    }
+                    RuntimeValue::Object(fields) => fields
+                        .get(&(step.word as i64).to_string())
+                        .unwrap_or(&missing),
+                    _ => return Err(crate::ERR_NOT_INDEXABLE),
+                };
+            }
+            crate::read_index(value, &RuntimeValue::Int(last.word as i64))
+        });
+        match element {
+            Ok(element) => loaded(element, form),
+            Err(message) => fail_invalid_index(message),
+        }
+    })
+}
+
+/// `root[index]` of any container; [`aot_place_load`] with one step.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
+    if let Some(word) = crate::index_ascii(root, index) {
+        return word;
+    }
+    let step = Step {
+        word: index as u64,
+        kind: kind::INT,
+    };
+    // SAFETY: `step` is one step and outlives the call.
+    unsafe { aot_place_load(root, &step, 1, form) }
+}
+
+fn loaded(element: RuntimeValue, form: u64) -> u64 {
+    match form {
+        form::WORD => crate::runtime_value_to_raw_or_handle(element),
+        form::HANDLE => aot_store_value(element),
+        _ => match element.as_f64() {
+            Some(value) if form == form::F32_BITS => u64::from((value as f32).to_bits()),
+            Some(value) => value.to_bits(),
+            None => fail_invalid_index(crate::ERR_ELEMENT_NOT_NUMERIC),
+        },
+    }
+}
+
+/// `root[index] = word`; [`aot_place_store`] with an empty path.
+///
+/// # Safety
+/// As for [`aot_place_store`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_index_store(root: u64, index: i64, word: u64, kind: u64) -> u64 {
+    // SAFETY: an empty path needs no steps.
+    unsafe { aot_place_store(root, std::ptr::null(), 0, index, word, kind) }
+}
+
+/// `root.path.push(word)`, whose result the program does not use.
+///
+/// # Safety
+/// As for [`aot_place_store`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_place_push(
+    root: u64,
+    path: *const Step,
+    len: u64,
+    word: u64,
+    kind: u64,
+) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let (path, value) = unsafe { (steps(path, len), take(word, kind)) };
+        let outcome = with_root(root, |root| {
+            // SAFETY: as above.
+            match unsafe { place(root, path) }? {
+                RuntimeValue::Array(items) => {
+                    items.push(value);
+                    Ok(None)
+                }
+                other => Ok(method_in_place(other, "push", &[value])),
+            }
+        });
+        match outcome {
+            Some(Ok(Some(MethodResult::Fail(message))) | Err(message)) => {
+                fail_invalid_index(message)
+            }
+            Some(Ok(_)) | None => 0,
+        }
+    })
+}
+
+/// `root.push(word)`; [`aot_place_push`] with an empty path.
+///
+/// # Safety
+/// As for [`aot_place_store`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_array_push(root: u64, word: u64, kind: u64) -> u64 {
+    // SAFETY: an empty path needs no steps.
+    unsafe { aot_place_push(root, std::ptr::null(), 0, word, kind) }
+}
+
+/// An array literal of `len` typed operands. Owned operands move into it.
+///
+/// # Safety
+/// `elements` must point to `len` operands, and literals must satisfy the
+/// compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_make_array_of(elements: *const Step, len: u64) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let mut items: Vec<RuntimeValue> = unsafe { steps(elements, len) }
+            .iter()
+            // SAFETY: as above.
+            .map(|element| unsafe { take(element.word, element.kind) })
+            .collect();
+        crate::unify_float_array_elements(&mut items);
+        aot_store_value(RuntimeValue::Array(items.into()))
+    })
+}
+
+/// Call a method of a runtime value by its name in the program image. The
+/// arguments are handles, and stay with the caller.
+///
+/// # Safety
+/// `name` must satisfy the compiler's contract for string data, and `args`
+/// must point to `count` words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_call_named(
+    target: u64,
+    name: u64,
+    args: *const u64,
+    count: u64,
+    want_result: u64,
+) -> u64 {
+    ffi_guard(|| {
+        let args = if args.is_null() || count == 0 {
+            &[]
+        } else {
+            // SAFETY: guaranteed by the caller.
+            unsafe { std::slice::from_raw_parts(args, count as usize) }
+        };
+        // SAFETY: as above.
+        crate::call_named_method(target, unsafe { literal(name) }, args, want_result != 0)
+    })
+}
+
+/// `root.name = word`.
+///
+/// # Safety
+/// `name` must satisfy the compiler's contract for string data, as must a
+/// word of kind [`kind::LITERAL`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_field_store(root: u64, name: u64, word: u64, kind: u64) -> u64 {
+    ffi_guard(|| {
+        if kind <= kind::OWNED {
+            // The field may have to own an instance, so the handle is needed.
+            let written = crate::aot_set_field_str(root, name as *const c_char, word);
+            if kind == kind::OWNED {
+                crate::native_abi::aot_release_handle(word);
+            }
+            return written;
+        }
+        // SAFETY: guaranteed by the caller.
+        let (name, value) = unsafe { (literal(name), take(word, kind)) };
+        let written = crate::write_field(root, name, value);
+        crate::object_lifetime::set_owned_field(root, name, 0);
+        written
+    })
+}
+
+/// `root.name` in the given [`form`].
+///
+/// # Safety
+/// `name` must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_field_load(root: u64, name: u64, form: u64) -> u64 {
+    let word = crate::aot_get_field_str(root, name as *const c_char);
+    match form {
+        form::F64_BITS => crate::aot_unbox_f64_bits(word),
+        form::F32_BITS => crate::aot_unbox_f32_bits(word),
+        _ => word,
+    }
+}
+
+/// [`aot_call_named`] on a container inside another one, changed where it is.
+/// Only for methods that run no code of the program: while the method runs,
+/// the place is empty.
+///
+/// # Safety
+/// As for [`aot_place_store`] and [`aot_call_named`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_place_call(
+    root: u64,
+    path: *const Step,
+    len: u64,
+    name: u64,
+    args: *const u64,
+    count: u64,
+) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let path = unsafe { steps(path, len) };
+        let taken = with_root(root, |root| {
+            // SAFETY: as above.
+            let place = unsafe { place(root, path) }?;
+            Ok(std::mem::replace(place, RuntimeValue::Null))
+        });
+        let target = match taken {
+            Some(Ok(value)) => aot_store_value(value),
+            Some(Err(message)) => return fail_invalid_index(message),
+            None => aot_store_value(RuntimeValue::Null),
+        };
+        // SAFETY: guaranteed by the caller.
+        let result = unsafe { aot_call_named(target, name, args, count, 1) };
+        let mut changed = Some(take_owned(target));
+        with_root(root, |root| {
+            // SAFETY: as above.
+            if let Ok(place) = unsafe { place(root, path) } {
+                *place = changed.take().unwrap_or(RuntimeValue::Null);
+            }
+        });
+        result
+    })
+}
+
+/// The text of an operand, as a new handle.
+///
+/// # Safety
+/// Literals must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_word_to_string(word: u64, kind: u64) -> u64 {
+    ffi_guard(|| {
+        let mut text = String::new();
+        // SAFETY: guaranteed by the caller.
+        unsafe { push_text(&mut text, word, kind) };
+        aot_store_value(RuntimeValue::String(text))
+    })
+}
+
+/// The word of the integer that `value` holds, where the program declares one of
+/// `kind`. For [`kind::BOOL`] and [`kind::CHAR`] also that of a boolean or
+/// character. Any other value stays as it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_word_of_kind(value: u64, kind: u64) -> u64 {
+    if !is_handle_tagged(value) {
+        return value;
+    }
+    ffi_guard(|| {
+        let takes_word = with_arg(value, |held| match held {
+            RuntimeValue::Bool(_) | RuntimeValue::Char(_) => {
+                matches!(kind, self::kind::BOOL | self::kind::CHAR)
+            }
+            RuntimeValue::Int(_)
+            | RuntimeValue::I64(_)
+            | RuntimeValue::I32(_)
+            | RuntimeValue::I16(_)
+            | RuntimeValue::I8(_)
+            | RuntimeValue::U64(_)
+            | RuntimeValue::U32(_)
+            | RuntimeValue::U16(_)
+            | RuntimeValue::U8(_) => true,
+            _ => false,
+        });
+        if takes_word {
+            // SAFETY: a live handle, whatever it holds.
+            unsafe { crate::aot_unbox(value) }
+        } else {
+            value
+        }
+    })
+}
+
+/// Release `old` unless a conversion returned it unchanged.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_release_replaced(old: u64, new: u64) {
+    if old != new {
+        crate::native_abi::aot_release_handle(old);
+    }
+}
+
+/// A string for a literal, without the checks an unknown word needs.
+///
+/// # Safety
+/// `text` must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_make_string_literal(text: u64) -> u64 {
+    // SAFETY: guaranteed by the caller.
+    aot_store_value(unsafe { take(text, kind::LITERAL) })
+}
+
+/// `left == right`. Operands of kind [`kind::OWNED`] are released.
+///
+/// # Safety
+/// Literals must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_words_equal(
+    left: u64,
+    left_kind: u64,
+    right: u64,
+    right_kind: u64,
+) -> i64 {
+    ffi_guard(|| {
+        let equals_literal = |text: u64, other: u64| {
+            // SAFETY: guaranteed by the caller.
+            let text = unsafe { literal(text) };
+            if let Some(word) = immediate::encode_str(text)
+                && immediate::is_immediate(other)
+            {
+                return word == other;
+            }
+            with_arg(other, |v| matches!(v, RuntimeValue::String(s) if s == text))
+        };
+        let is_handle = |kind| kind <= kind::OWNED;
+        let equal = if right_kind == kind::LITERAL && is_handle(left_kind) {
+            equals_literal(right, left)
+        } else if left_kind == kind::LITERAL && is_handle(right_kind) {
+            equals_literal(left, right)
+        } else {
+            // SAFETY: guaranteed by the caller.
+            let (left, right) = unsafe { (take(left, left_kind), take(right, right_kind)) };
+            return i64::from(crate::native_abi::values_equal(&left, &right));
+        };
+        for (word, kind) in [(left, left_kind), (right, right_kind)] {
+            if kind == kind::OWNED {
+                crate::native_abi::aot_release_handle(word);
+            }
+        }
+        i64::from(equal)
+    })
+}
+
+/// Append the text of an operand to `out`. Releases an owned operand.
+///
+/// # Safety
+/// A literal must satisfy [`literal`].
+unsafe fn push_text(out: &mut String, word: u64, kind: u64) {
+    match kind {
+        // SAFETY: guaranteed by the caller.
+        kind::LITERAL => out.push_str(unsafe { literal(word) }),
+        kind::BORROWED | kind::OWNED => {
+            let is_string = with_value(word, |value| match value {
+                RuntimeValue::String(text) => {
+                    out.push_str(text);
+                    true
+                }
+                _ => false,
+            });
+            if is_string != Some(true) {
+                out.push_str(&crate::native_abi::value_as_string(word));
+            }
+            if kind == kind::OWNED {
+                crate::native_abi::aot_release_handle(word);
+            }
+        }
+        // SAFETY: not a literal.
+        _ => out.push_str(&crate::native_abi::value_as_string(aot_store_value(
+            unsafe { take(word, kind) },
+        ))),
+    }
+}
+
+/// `left + right` on strings, as a new handle.
+///
+/// # Safety
+/// Literals must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_words_concat(
+    left: u64,
+    left_kind: u64,
+    right: u64,
+    right_kind: u64,
+) -> u64 {
+    ffi_guard(|| {
+        let mut text = String::new();
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            if left_kind == kind::OWNED {
+                match take_owned(left) {
+                    RuntimeValue::String(left) => text = left,
+                    other => push_text(&mut text, aot_store_value(other), kind::OWNED),
+                }
+            } else {
+                push_text(&mut text, left, left_kind);
+            }
+            push_text(&mut text, right, right_kind);
+        }
+        aot_store_value(RuntimeValue::String(text))
+    })
+}
+
+/// `target = target + word` for a variable that owns `target`. The text grows
+/// in place unless someone else owns it as well.
+///
+/// # Safety
+/// Literals must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_string_append(target: u64, word: u64, kind: u64) -> u64 {
+    ffi_guard(|| {
+        // Read first: `word` may be `target`, and only one lock is held.
+        let copy;
+        let addition = if kind == kind::LITERAL {
+            // SAFETY: guaranteed by the caller.
+            unsafe { literal(word) }
+        } else {
+            let mut text = String::new();
+            // SAFETY: not a literal.
+            unsafe { push_text(&mut text, word, kind) };
+            copy = text;
+            &copy
+        };
+        if crate::append_if_only_owner(target, addition) {
+            return target;
+        }
+        let mut text = String::new();
+        // SAFETY: a target is never a literal kind. A raw literal address is
+        // checked like any unknown word.
+        unsafe { push_text(&mut text, target, kind::OWNED) };
+        text.push_str(addition);
+        aot_store_value(RuntimeValue::String(text))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_abi::{aot_release_handle, aot_retain_handle};
+    use crate::{aot_get_value, aot_len, aot_value_as_string};
+
+    fn array(items: &[RuntimeValue]) -> RuntimeValue {
+        RuntimeValue::Array(items.to_vec().into())
+    }
+
+    #[test]
+    fn a_path_reaches_a_nested_element() {
+        let ones = array(&[RuntimeValue::Int(1), RuntimeValue::Int(1)]);
+        let grid = aot_store_value(array(&[ones.clone(), ones.clone()]));
+        let path = [Step {
+            word: 1,
+            kind: kind::INT,
+        }];
+        // SAFETY: `path` outlives the calls and has one step.
+        unsafe {
+            assert_eq!(aot_place_store(grid, path.as_ptr(), 1, 0, 7, kind::INT), 0);
+            assert_eq!(aot_place_push(grid, path.as_ptr(), 1, 8, kind::INT), 0);
+        }
+        let changed = array(&[7, 1, 8].map(RuntimeValue::Int));
+        // The rows shared their elements before the write.
+        assert_eq!(aot_get_value(grid), Some(array(&[ones, changed])));
+        aot_release_handle(grid);
+    }
+
+    #[test]
+    fn an_owned_operand_is_consumed_and_a_borrowed_one_is_not() {
+        let list = aot_store_value(array(&[]));
+        let item = aot_store_value(array(&[RuntimeValue::Int(1)]));
+        // SAFETY: no literals and no paths.
+        unsafe {
+            aot_array_push(list, item, kind::BORROWED);
+            assert_eq!(aot_len(item), 1);
+            aot_array_push(list, item, kind::OWNED);
+        }
+        assert_eq!(aot_get_value(item), None);
+        assert_eq!(aot_len(list), 2);
+        aot_release_handle(list);
+    }
+
+    #[test]
+    fn append_changes_only_the_text_of_its_owner() {
+        let text = aot_store_value(RuntimeValue::String("long enough".into()));
+        // SAFETY: the literals are static and NUL-terminated.
+        unsafe {
+            let same = aot_string_append(text, c"!".as_ptr() as u64, kind::LITERAL);
+            assert_eq!(same, text, "the only owner appends in place");
+            aot_retain_handle(text);
+            let other = aot_string_append(text, c"?".as_ptr() as u64, kind::LITERAL);
+            assert_ne!(other, text);
+            assert_eq!(aot_value_as_string(text).as_deref(), Some("long enough!"));
+            assert_eq!(aot_value_as_string(other).as_deref(), Some("long enough!?"));
+            let twice = aot_string_append(other, other, kind::BORROWED);
+            assert_eq!(
+                aot_value_as_string(twice).as_deref(),
+                Some("long enough!?long enough!?")
+            );
+            aot_release_handle(text);
+            aot_release_handle(twice);
+        }
+        assert_eq!(aot_get_value(text), None);
+    }
+
+    #[test]
+    fn words_compare_like_the_values_they_hold() {
+        let long = aot_store_value(RuntimeValue::String("a longer text".into()));
+        let short = aot_store_value(RuntimeValue::String("a".into()));
+        let lit = |text: &'static CStr| text.as_ptr() as u64;
+        // SAFETY: the literals are static and NUL-terminated.
+        let equal = |a, ak, b, bk| unsafe { aot_words_equal(a, ak, b, bk) } == 1;
+        use kind::{BORROWED, F64, INT, LITERAL};
+        assert!(equal(long, BORROWED, lit(c"a longer text"), LITERAL));
+        assert!(!equal(long, BORROWED, lit(c"a longer texT"), LITERAL));
+        assert!(equal(lit(c"a"), LITERAL, short, BORROWED));
+        assert!(!equal(lit(c""), LITERAL, short, BORROWED));
+        assert!(equal(2, INT, 2.0f64.to_bits(), F64));
+        assert!(!equal(f64::NAN.to_bits(), F64, f64::NAN.to_bits(), F64));
+        aot_release_handle(long);
+    }
+}

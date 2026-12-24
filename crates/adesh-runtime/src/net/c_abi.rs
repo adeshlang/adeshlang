@@ -3112,7 +3112,7 @@ fn tagged_atp(kind: &str, id: i64) -> crate::RuntimeValue {
         "type".to_string(),
         crate::RuntimeValue::String(kind.to_string()),
     );
-    crate::RuntimeValue::Object(map)
+    crate::RuntimeValue::Object(map.into())
 }
 
 fn dispatch_raw_atp_server(id: i64, method: &str) -> crate::RuntimeValue {

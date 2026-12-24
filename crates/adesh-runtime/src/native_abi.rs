@@ -119,7 +119,7 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
 // Strings / ranges / dicts / membership
 // ============================================================================
 
-fn value_as_string(handle: u64) -> String {
+pub(crate) fn value_as_string(handle: u64) -> String {
     if let Some(text) = aot_value_as_string(handle) {
         return text;
     }
@@ -481,7 +481,7 @@ pub extern "C" fn aot_make_error(msg_handle_or_ptr: u64) -> u64 {
             RuntimeValue::String("Error".to_string()),
         );
         map.insert("message".to_string(), RuntimeValue::String(msg));
-        aot_store_value(RuntimeValue::Object(map))
+        aot_store_value(RuntimeValue::Object(map.into()))
     })
 }
 
@@ -873,7 +873,7 @@ pub extern "C" fn aot_value_eq(left_handle: u64, right_handle: u64) -> i64 {
 
 /// Language `==`: numbers compare by value across storage widths, and
 /// containers element by element.
-fn values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
+pub(crate) fn values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
     use RuntimeValue as V;
     match (a, b) {
         (V::Array(x), V::Array(y)) | (V::Tuple(x), V::Tuple(y)) => {
@@ -937,14 +937,18 @@ pub extern "C" fn aot_make_range(start: i64, end: i64, inclusive: i64) -> u64 {
                 items.push(RuntimeValue::Int(start.wrapping_sub(offset as i64)));
             }
         }
-        aot_store_value(RuntimeValue::Array(items))
+        aot_store_value(RuntimeValue::Array(items.into()))
     })
 }
 
 /// Create an empty dict; entries are added via `aot_set_index`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_make_dict() -> u64 {
-    crate::ffi_guard(|| aot_store_value(RuntimeValue::Object(std::collections::BTreeMap::new())))
+    crate::ffi_guard(|| {
+        aot_store_value(RuntimeValue::Object(
+            std::collections::BTreeMap::new().into(),
+        ))
+    })
 }
 
 /// `item in container` membership test. Returns a raw 0/1 (never a handle).
@@ -992,7 +996,7 @@ pub extern "C" fn aot_array_init(elem_handle: u64, count: i64) -> u64 {
             (count as usize).min(MAX_MATERIALIZED_COLLECTION_LEN)
         };
         let data = vec![elem; count_usize];
-        crate::aot_store_value(RuntimeValue::Array(data))
+        crate::aot_store_value(RuntimeValue::Array(data.into()))
     })
 }
 
@@ -1049,9 +1053,13 @@ pub extern "C" fn aot_free(ptr: *mut core::ffi::c_void) {
 /// Release a runtime handle from the global handle table.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_release_handle(handle: u64) {
-    if handle > 0 {
-        crate::aot_remove_value(handle);
-    }
+    crate::release_value(handle);
+}
+
+/// Add an owner to a handle. Any other word is ignored.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_retain_handle(handle: u64) {
+    crate::retain_value(handle);
 }
 
 #[unsafe(no_mangle)]
@@ -1239,7 +1247,7 @@ pub extern "C" fn aot_str_index_of(haystack: u64, needle: u64) -> i64 {
 /// Create an empty vector (`RuntimeValue::Array(Vec::new())`).
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_vec_new() -> u64 {
-    crate::ffi_guard(|| aot_store_value(RuntimeValue::Array(Vec::new())))
+    crate::ffi_guard(|| aot_store_value(RuntimeValue::Array(Vec::new().into())))
 }
 
 /// Push `val_handle` onto vector `vec_handle`; returns new length or -1 on error.
@@ -1376,7 +1384,7 @@ pub extern "C" fn aot_col_map_remove(map_handle: u64, key_handle: u64) -> i64 {
 /// Create an empty set (`RuntimeValue::Set(Vec::new())`).
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_set_new() -> u64 {
-    crate::ffi_guard(|| aot_store_value(RuntimeValue::Set(Vec::new())))
+    crate::ffi_guard(|| aot_store_value(RuntimeValue::Set(Vec::new().into())))
 }
 
 /// Add `item_handle` to set `set_handle`; returns 1 if newly inserted, 0 if already present.

@@ -409,7 +409,7 @@ pub(crate) fn bridge_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeV
             for (k, val) in map {
                 out.insert(k.clone(), bridge_rv_to_adesh_rv(val));
             }
-            adesh_runtime::RuntimeValue::Object(out)
+            adesh_runtime::RuntimeValue::Object(out.into())
         }
         RuntimeValue::U8(n) => adesh_runtime::RuntimeValue::U8(*n),
         RuntimeValue::U16(n) => adesh_runtime::RuntimeValue::U16(*n),

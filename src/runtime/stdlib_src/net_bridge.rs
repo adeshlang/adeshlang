@@ -227,7 +227,7 @@ pub fn value_to_adesh_rv(v: &Value) -> adesh_runtime::RuntimeValue {
             for (k, val) in map.iter() {
                 out.insert(k.clone(), value_to_adesh_rv(val));
             }
-            adesh_runtime::RuntimeValue::Object(out)
+            adesh_runtime::RuntimeValue::Object(out.into())
         }
         Value::Function(_) | Value::UserFunction(_) => {
             let id = register_callback(v.clone());

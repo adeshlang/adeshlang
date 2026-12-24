@@ -18,40 +18,67 @@ struct ObjectLifetime {
     destroyed: bool,
 }
 
+/// Name and handle of the fields of each object that own a value.
+type FieldHandles = HashMap<u64, Vec<(String, u64)>>;
+
 static OBJECTS: Mutex<Option<HashMap<u64, ObjectLifetime>>> = Mutex::new(None);
 static DROPS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
-static FIELD_HANDLES: Mutex<Option<HashMap<(u64, String), u64>>> = Mutex::new(None);
+/// Handles owned by the fields of an object.
+static FIELD_HANDLES: Mutex<Option<FieldHandles>> = Mutex::new(None);
 
-/// Remember that `owner.field` uniquely owns `child` so destruction can
-/// release the original handle and run the nested destructor.
-pub fn note_owned_field(owner: u64, field: &str, child: u64) {
-    if field == CLASS_TAG_KEY || !crate::is_handle_tagged(child) || child == owner {
+/// Make `owner.field` an owner of `child`, and give up the handle it owned
+/// before. The field itself holds a value: the handle is kept only for class
+/// instances, whose destructor must run once, when the last owner is gone.
+pub fn set_owned_field(owner: u64, field: &str, child: u64) {
+    if field == CLASS_TAG_KEY || child == owner {
         return;
     }
-    let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    map.insert((owner, field.to_string()), child);
+    let is_instance = crate::with_value(
+        child,
+        |value| matches!(value, RuntimeValue::Object(fields) if fields.contains_key(CLASS_TAG_KEY)),
+    ) == Some(true);
+    if !is_instance && !crate::owns_fields(owner) {
+        return;
+    }
+    let previous = take_owned_field(owner, field);
+    if is_instance {
+        crate::retain_value(child);
+        // The object behind a `shared` handle has no table entry to note this
+        // in. Its child is then never released, rather than too early.
+        if crate::mark_owns_fields(owner) {
+            let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .get_or_insert_with(HashMap::new)
+                .entry(owner)
+                .or_default()
+                .push((field.to_string(), child));
+        }
+    }
+    if let Some(previous) = previous {
+        crate::release_value(previous);
+    }
 }
 
 fn take_owned_field(owner: u64, field: &str) -> Option<u64> {
     let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
-    guard.as_mut()?.remove(&(owner, field.to_string()))
+    let map = guard.as_mut()?;
+    let fields = map.get_mut(&owner)?;
+    let position = fields.iter().position(|(name, _)| name == field)?;
+    let (_, child) = fields.swap_remove(position);
+    if fields.is_empty() {
+        map.remove(&owner);
+    }
+    Some(child)
 }
 
-/// Release the handle previously owned by `owner.field` when it is replaced.
-pub fn release_replaced_owned_field(owner: u64, field: &str, next: u64) {
-    let previous = {
-        let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_mut()
-            .and_then(|map| map.get(&(owner, field.to_string())).copied())
-    };
-    if let Some(previous) = previous
-        && previous != next
-    {
-        let _ = take_owned_field(owner, field);
-        crate::aot_release_handle(previous);
-    }
+/// Every handle still owned by a field of `owner`.
+pub(crate) fn take_owned_fields(owner: u64) -> Vec<u64> {
+    let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_mut()
+        .and_then(|map| map.remove(&owner))
+        .map(|fields| fields.into_iter().map(|(_, child)| child).collect())
+        .unwrap_or_default()
 }
 
 type DropFn = extern "C" fn(u64);
@@ -163,6 +190,11 @@ pub fn mark_parent_complete(handle: u64) {
     });
 }
 
+/// Forget an instance whose value moved out of its handle.
+pub(crate) fn forget_class_object(handle: u64) {
+    with_table(|map| map.remove(&handle));
+}
+
 pub fn is_class_object(handle: u64) -> bool {
     with_table(|map| map.contains_key(&handle))
 }
@@ -180,6 +212,11 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
         life.destroyed = true;
         Some(life.clone())
     });
+    // Without a record this is a copy, made by reading a field or an element.
+    // The original owns what the fields refer to.
+    if life.is_none() && !crate::owns_fields(handle) {
+        return value;
+    }
     if let Some(life) = life.as_ref() {
         if life.construction_complete {
             run_drop_chain(handle, &life.class_name);
@@ -317,7 +354,7 @@ mod tests {
         map.insert(CLASS_TAG_KEY.to_string(), RuntimeValue::String("C".into()));
         map.insert("a".into(), RuntimeValue::Int(1));
         map.insert("b".into(), RuntimeValue::Int(2));
-        let residual = destroy_class_object(1, RuntimeValue::Object(map));
+        let residual = destroy_class_object(1, RuntimeValue::Object(map.into()));
         match residual {
             RuntimeValue::Object(left) => {
                 assert!(!left.contains_key("a"));
