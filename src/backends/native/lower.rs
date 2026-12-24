@@ -3787,6 +3787,8 @@ impl<'a> FunctionLoweringContext<'a> {
             };
             if let Some((target_name, rhs)) = assign_opt
                 && may_fold
+                // The overflow flag is needed below.
+                && self.target.architecture == Architecture::X86_64
                 && target_name != var
                 && !self.local_vars.contains_key(var)
                 && !self.captured_vars.contains_key(target_name)

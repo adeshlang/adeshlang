@@ -1915,6 +1915,22 @@ pub unsafe extern "C" fn aot_stdlib_builtin_call(
     }
 }
 
+/// `fileOpen` for JIT code. `adesh_runtime::fileOpen` cannot serve it: the JIT
+/// keeps its values in this module's table, not in the runtime's. The file
+/// stays open until `fileRelease` or the end of the process.
+pub extern "C" fn jit_file_open(path: u64, flags: i64, mode: i64) -> u64 {
+    let Some(path) = get_string_val(path).and_then(|p| std::ffi::CString::new(p).ok()) else {
+        return 0;
+    };
+    let fd = adesh_runtime::sys_open(path.as_ptr() as u64, flags, mode);
+    if fd < 0 {
+        return 0;
+    }
+    let mut fields = crate::utils::collections::FastMap::default();
+    fields.insert("fd".to_string(), RuntimeValue::Int(fd));
+    aot_store_value(RuntimeValue::Object(fields))
+}
+
 #[inline(always)]
 unsafe fn invoke_closure_0(cb_ptr: u64) -> u64 {
     if cb_ptr == 0 {
