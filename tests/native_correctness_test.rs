@@ -899,3 +899,25 @@ main();
         "1\n5\n5\n54\n2\n-5",
     );
 }
+
+/// The second run loads the compiled program from `.adesh_cache`.
+#[test]
+fn a_cached_program_still_reports_its_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(
+        &program,
+        "let a: i64 = 9223372036854775807;\nprint(\"start\");\nprint(a + 1);\n",
+    )
+    .unwrap();
+    for run in ["first", "cached"] {
+        let output = adesh()
+            .args(["run", "--adesh-njit", "--quiet"])
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert_eq!(text(&output.stdout), "start", "{run} run");
+        assert!(!output.status.success(), "{run} run ended without an error");
+        assert!(text(&output.stderr).contains("overflow"), "{run} run");
+    }
+}
