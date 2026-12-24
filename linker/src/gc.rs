@@ -126,6 +126,20 @@ impl GarbageCollector {
             }
         }
 
+        let mut unwind_edges = Vec::new();
+        for (f_idx, obj) in objects.iter().enumerate() {
+            let section_of = |reloc: &crate::relocation::Relocation| {
+                let symbol = obj.symbols.get(reloc.symbol_index?)?;
+                if symbol.is_defined && symbol.is_local() {
+                    return symbol.section_index.map(|section| (f_idx, section));
+                }
+                global_defs.get(symbol.name.as_str()).copied()
+            };
+            for sec in obj.sections.iter().filter(|sec| sec.name == ".eh_frame") {
+                collect_unwind_edges(sec, section_of, &mut unwind_edges);
+            }
+        }
+
         // 2. Breadth-First Graph Traversal of Relocation References
         loop {
             while let Some((f_idx, s_idx)) = worklist.pop_front() {
@@ -241,7 +255,22 @@ impl GarbageCollector {
                     }
                 }
             }
-            if !added_from_pdata {
+            // The unwind entry of a live function needs its exception table and
+            // personality routine.
+            let mut added_from_eh_frame = false;
+            unwind_edges.retain(|(function, needed)| {
+                if !live_sections.contains(function) {
+                    return true;
+                }
+                for &target in needed {
+                    if live_sections.insert(target) {
+                        worklist.push_back(target);
+                        added_from_eh_frame = true;
+                    }
+                }
+                false
+            });
+            if !added_from_pdata && !added_from_eh_frame {
                 break;
             }
         }
@@ -315,6 +344,62 @@ impl GarbageCollector {
     }
 }
 
+/// A section, as (object index, section index).
+type SectionId = (usize, usize);
+
+/// For each unwind entry in an `.eh_frame` section, add the section of its
+/// function and the sections that the entry and its CIE refer to.
+fn collect_unwind_edges(
+    sec: &crate::section::Section,
+    section_of: impl Fn(&crate::relocation::Relocation) -> Option<SectionId>,
+    edges: &mut Vec<(SectionId, Vec<SectionId>)>,
+) {
+    use crate::unwind::InputEhRecord;
+    let Some(records) = crate::unwind::parse_input_eh_frame_records(&sec.data) else {
+        return;
+    };
+    let mut relocations: Vec<_> = sec.relocations.iter().collect();
+    relocations.sort_by_key(|r| r.offset);
+    let targets = |start: usize, len: usize| {
+        let first = relocations.partition_point(|r| (r.offset as usize) < start);
+        relocations[first..]
+            .iter()
+            .take_while(move |r| (r.offset as usize) < start + len)
+            .filter_map(|r| Some((r.offset as usize, section_of(r)?)))
+            .collect::<Vec<_>>()
+    };
+    let mut cie_targets = HashMap::new();
+    for record in &records {
+        if let InputEhRecord::Cie {
+            orig_offset, bytes, ..
+        } = record
+        {
+            cie_targets.insert(*orig_offset, targets(*orig_offset, bytes.len()));
+        }
+    }
+    for record in &records {
+        let InputEhRecord::Fde {
+            orig_offset,
+            orig_cie_offset,
+            bytes,
+        } = record
+        else {
+            continue;
+        };
+        // The function address is at offset 8 of its entry.
+        let (function, mut needed): (Vec<_>, Vec<_>) = targets(*orig_offset, bytes.len())
+            .into_iter()
+            .partition(|(offset, _)| *offset == orig_offset + 8);
+        let Some(&(_, function)) = function.first() else {
+            continue;
+        };
+        needed.extend(cie_targets.get(orig_cie_offset).into_iter().flatten());
+        if !needed.is_empty() {
+            edges.push((function, needed.into_iter().map(|(_, s)| s).collect()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +438,54 @@ mod tests {
             obj.symbols.push(sym);
         }
         obj
+    }
+
+    /// One CIE that refers to a personality pointer, and an entry each for
+    /// `main` and `dead` with its own exception table.
+    #[test]
+    fn gc_keeps_what_the_unwind_entries_of_live_functions_need() {
+        let mut obj = object_with_funcs("a.o", 0, &[("main", true), ("dead", false)]);
+        for name in ["personality_ref", "main_table", "dead_table"] {
+            let section = obj.add_section(Section::new_code(format!(".x.{name}"), vec![0; 8], 8));
+            obj.symbols.push(Symbol::new_defined(
+                name,
+                SymbolBinding::Global,
+                SymbolType::Object,
+                section,
+                0,
+                8,
+                0,
+            ));
+        }
+        let mut data = Vec::new();
+        data.extend(24u32.to_le_bytes());
+        data.extend(0u32.to_le_bytes());
+        // zPLR: indirect pcrel personality, pcrel table and pcrel addresses.
+        data.extend(*b"\x01zPLR\0\x01\x78\x10\x07\x9b\0\0\0\0\x1b\x1b\0\0\0");
+        assert_eq!(data.len(), 28);
+        let mut relocations = vec![(19, "personality_ref")];
+        for (function, table) in [("main", "main_table"), ("dead", "dead_table")] {
+            let start = data.len();
+            data.extend(20u32.to_le_bytes());
+            data.extend((start as u32 + 4).to_le_bytes());
+            data.extend([0; 8]);
+            data.push(4);
+            data.extend([0; 7]);
+            relocations.push((start + 8, function));
+            relocations.push((start + 17, table));
+        }
+        let mut eh_frame = Section::new_code(".eh_frame".to_string(), data, 8);
+        for (offset, name) in relocations {
+            let symbol = obj.symbols.iter().position(|s| s.name == name);
+            let mut reloc = Relocation::new(offset as u64, name, RelocationKind::PcRelative32, 0);
+            reloc.symbol_index = symbol;
+            eh_frame.relocations.push(reloc);
+        }
+        obj.add_section(eh_frame);
+        let mut objects = vec![obj];
+        GarbageCollector::collect_dead_sections(&mut objects, &["main".to_string()], false);
+        let live: Vec<bool> = objects[0].sections.iter().map(|s| s.is_live).collect();
+        assert_eq!(live, [true, false, true, true, false, true]);
     }
 
     #[test]
