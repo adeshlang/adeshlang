@@ -826,3 +826,76 @@ print(caught);
         "20",
     );
 }
+
+#[test]
+fn a_summing_loop_reports_overflow() {
+    // The native engines add up such loops at compile time when they can.
+    assert_prints(
+        r#"
+fn f(start: i64) -> i64 {
+    let s: i64 = start;
+    try { for i in 0..10 { s = s + i; } } catch (e) { print("caught"); }
+    return s;
+}
+fn down(start: i64) -> i64 { let s: i64 = start; for i in 1...4 { s = s - i * 3; } return s; }
+fn mixed() -> i64 { let s: i64 = 5; for i in -3..6 { s = s + i; } return s; }
+fn upto(n: i64) -> i64 { let s: i64 = 0; for i in 0..n { s = s + i; } return s; }
+print(f(1));
+print(f(9223372036854775800));
+print(down(7));
+print(mixed());
+print(upto(1000));
+"#,
+        "46\ncaught\n9223372036854775806\n-23\n14\n499500",
+    );
+}
+
+#[test]
+fn range_bounds_lose_their_fraction() {
+    assert_prints(
+        r#"
+let hits = 0;
+let sum = 0.0;
+for i in 0.5..3.7 { hits = hits + 1; sum = sum + i; }
+for i in -1.5..1.5 { hits = hits + 1; sum = sum + i; }
+let limit = 2.5;
+for i in 0...limit { hits = hits + 1; }
+print(hits);
+print(sum + 0.5);
+"#,
+        "8\n2.5",
+    );
+}
+
+#[test]
+fn untyped_parameters_receive_elements_as_numbers() {
+    assert_prints(
+        r#"
+fn mix(a, b) { return a * b + a - b; }
+let xs = [3, 4];
+print(mix(xs[0], xs[1]));
+for x in xs { print(mix(x, 2)); }
+for i in range(1, 3) { print(mix(i, 5)); }
+"#,
+        "11\n7\n10\n1\n7",
+    );
+}
+
+#[test]
+fn a_loop_may_repeat_any_operator_with_a_constant() {
+    assert_prints(
+        r#"
+fn main() {
+    let a = 0; for i in 0..3 { a = a ^ 1; }
+    let b = 1; for i in 0..3 { b = b | 4; }
+    let c = 7; for i in 0..3 { c = c & 5; }
+    let d = 2; for i in 0..3 { d = d * 3; }
+    let e = 17; for i in 0..3 { e = e % 5; }
+    let f = 1; for i in 0..3 { f = f - 2; }
+    print(a); print(b); print(c); print(d); print(e); print(f);
+}
+main();
+"#,
+        "1\n5\n5\n54\n2\n-5",
+    );
+}
