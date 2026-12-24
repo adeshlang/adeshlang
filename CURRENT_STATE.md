@@ -1,6 +1,16 @@
 # Native correctness (arrays, integers, optimizer) — 2026-12-24
 
-Verified in debug builds on Linux x86-64 only. Out-of-range array access and integer overflow raise an error on the Interpreter, `--njit`, `--adesh-njit` and Native AOT. Runtime errors no longer depend on `catch_unwind`. Constant propagation, the other scalar passes and register allocation follow every branch and register write. Covered by `tests/native_correctness_test.rs`, `tests/native_differential_test.rs` (random programs, interpreter against AOT at `-O0`/`-O2`/`-O3`) and `crates/adesh-codegen/tests/opt_soundness_test.rs`. Arrays, structs and classes are still boxed runtime values, so array loops remain far slower than `rustc -O`. Release builds, Windows and macOS are pending.
+Source programs were verified in debug builds on Linux x86-64; the table lists the other targets. Out-of-range array access and integer overflow raise an error on the Interpreter, `--njit`, `--adesh-njit` and Native AOT. Runtime errors no longer depend on `catch_unwind`. Constant propagation, the other scalar passes and register allocation follow every branch and register write. Covered by `tests/native_correctness_test.rs`, `tests/native_differential_test.rs` (random programs, interpreter against AOT at `-O0`/`-O2`/`-O3`) and `crates/adesh-codegen/tests/opt_soundness_test.rs`. Arrays, structs and classes are still boxed runtime values, but element, field and push operations change them in place, without copying the container, and compiled code on Linux x86-64 and Windows x64 releases each value it makes once. Array fill and sum takes time proportional to its length. `tests/native_ownership_test.rs` covers this. Hot loops still call the runtime for every element, and enum payloads are not released.
+
+| Backend | Evidence for this work (debug builds) |
+|---|---|
+| Linux x86-64 | Source programs run on every engine; 3,000 random Machine IR functions run per test and compared with an evaluator (`crates/adesh-codegen/tests/target_execution_test.rs`) |
+| i686, AArch64, RISC-V 64 | The same random functions, run under QEMU user mode; encoding only if QEMU is not installed. No source programs were run locally |
+| i8086 | Encoding tests only |
+| Windows x64 | Two exception programs under Wine at `-O0`; see the CI job for native execution |
+| macOS | CI only |
+
+Machine IR may use the flags of arithmetic on x86 only. AArch64 and RISC-V reject that, and AArch64 rejects overflow and parity conditions, with a code generation error. Known gaps: `--njit` copies a container that is changed through `&mut`, the interpreter rejects some programs that index or measure a borrowed array, and release builds of this work have not been certified.
 
 # Phase 29 — Ownership and memory safety (in progress)
 
