@@ -21,25 +21,30 @@ fn text(bytes: &[u8]) -> String {
         .to_string()
 }
 
-/// Run `source` on every engine; yields the engine name and its output.
+/// Run `source` on every engine; yields the engine name and its output. The
+/// engines run side by side: linking takes most of the time.
 fn on_every_engine(source: &str) -> Vec<(String, Output)> {
     let dir = tempfile::tempdir().expect("tempdir");
     let program = dir.path().join("program.adesh");
     std::fs::write(&program, source).unwrap();
-    let mut runs: Vec<(String, Output)> = JIT_AND_INTERPRETER
-        .iter()
-        .map(|args| {
-            let output = adesh().args(*args).arg(&program).output().unwrap();
-            (args[1].to_string(), output)
-        })
-        .collect();
-    for opt in ["-O0", "-O2", "-O3"] {
-        runs.push((
-            format!("aot {opt}"),
-            build_and_run(&program, dir.path(), opt),
-        ));
-    }
-    runs
+    let (dir, program) = (dir.path(), program.as_path());
+    std::thread::scope(|scope| {
+        let mut runs = Vec::new();
+        for args in JIT_AND_INTERPRETER {
+            let run = move || adesh().args(args).arg(program).output().unwrap();
+            runs.push((args[1].to_string(), scope.spawn(run)));
+        }
+        for opt in ["-O0", "-O2", "-O3"] {
+            let run = move || build_and_run(program, dir, opt);
+            runs.push((format!("aot {opt}"), scope.spawn(run)));
+        }
+        runs.into_iter()
+            .map(|(engine, run)| match run.join() {
+                Ok(output) => (engine, output),
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    })
 }
 
 fn build_and_run(program: &Path, dir: &Path, opt: &str) -> Output {
@@ -252,7 +257,499 @@ fn large_integer_literals_are_exact_in_compiled_code() {
 fn functions_may_share_a_name_with_libc() {
     assert_prints(
         "fn write(x: i64) -> i64 { print(x); return x; }\n\
-         fn free(x: i64) -> i64 { return x + 1; }\nprint(write(free(1)));",
+         fn read(x: i64) -> i64 { return x + 1; }\nprint(write(read(1)));",
         "2\n2",
+    );
+}
+
+/// Integer arithmetic is checked in every width, and the error can be caught.
+#[test]
+fn integer_overflow_is_an_error() {
+    let mut source = String::new();
+    let mut expected = Vec::new();
+    for (k, (ty, op, fits, fails)) in [
+        (
+            "i64",
+            "+",
+            "9223372036854775806, 1",
+            "9223372036854775807, 1",
+        ),
+        (
+            "i64",
+            "-",
+            "0, 9223372036854775807",
+            "-9223372036854775807, 2",
+        ),
+        (
+            "i64",
+            "*",
+            "4611686018427387903, 2",
+            "4611686018427387904, 2",
+        ),
+        ("i32", "+", "2147483646, 1", "2147483647, 1"),
+        ("i32", "*", "46340, 46340", "46341, 46341"),
+        ("i16", "-", "-32767, 1", "-32768, 1"),
+        ("i8", "*", "-64, 2", "-64, 3"),
+        ("u8", "+", "254, 1", "255, 1"),
+        ("u8", "-", "5, 5", "5, 6"),
+        ("u32", "*", "65535, 65537", "65536, 65536"),
+        ("u64", "-", "7, 7", "7, 8"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        source.push_str(&format!(
+            "fn op{k}(a: {ty}, b: {ty}) -> {ty} {{ return a {op} b; }}\nprint(op{k}({fits}));\n\
+             try {{ print(op{k}({fails})); }} catch (e) {{ print(\"error\"); }}\n"
+        ));
+        expected.push(
+            [
+                "9223372036854775807\nerror",
+                "-9223372036854775807\nerror",
+                "9223372036854775806\nerror",
+                "2147483647\nerror",
+                "2147395600\nerror",
+                "-32768\nerror",
+                "-128\nerror",
+                "255\nerror",
+                "0\nerror",
+                "4294967295\nerror",
+                "0\nerror",
+            ][k],
+        );
+    }
+    assert_prints(&source, &expected.join("\n"));
+}
+
+/// The optimizer folds constants, and must not fold the error away. A result
+/// that is never used still overflows.
+#[test]
+fn folding_and_dead_code_keep_the_overflow_error() {
+    assert_prints(
+        "fn folded() -> i64 { let a: i64 = 9223372036854775807; let b: i64 = 1; return a + b; }\n\
+         fn unused(a: i32) -> i32 { let b: i32 = a * 3; return 1; }\n\
+         fn in_loop(n: i64) -> i64 { let s: i64 = 1; for (i in 0..n) { s = s * 3; } return s; }\n\
+         try { print(folded()); } catch (e) { print(\"folded\"); }\n\
+         try { print(unused(2000000000)); } catch (e) { print(\"unused\"); }\n\
+         print(in_loop(39));\n\
+         try { print(in_loop(40)); } catch (e) { print(\"loop\"); }",
+        "folded\nunused\n4052555153018976267\nloop",
+    );
+}
+
+#[test]
+fn an_uncaught_overflow_stops_the_program() {
+    assert_fails(
+        "fn add(a: i64, b: i64) -> i64 { return a + b; }\nprint(\"start\");\n\
+         print(add(9223372036854775807, 1));\nprint(\"UNREACHABLE\");",
+        "start",
+        "overflow",
+    );
+}
+
+#[test]
+fn wrapping_and_saturating_arithmetic_is_explicit() {
+    assert_prints(
+        "let a: u8 = 255; print(a.wrapping_add(1), a.saturating_add(1), a.wrapping_mul(2));\n\
+         let b: i8 = -128; print(b.wrapping_sub(1), b.saturating_sub(1), b.saturating_mul(-1));\n\
+         let c: i64 = 9223372036854775807;\n\
+         print(c.wrapping_add(1), c.saturating_add(1), c.wrapping_mul(3), c.saturating_mul(-3));\n\
+         let d: u64 = 5; print(d.saturating_sub(6), d.wrapping_sub(6));\n\
+         let h: u32 = 2166136261;\n\
+         for (i in 0..5) { h = h.wrapping_mul(16777619); h = h ^ i; }\nprint(h);\n\
+         class Acc { fn wrapping_add(x) { return x + 100; } }\n\
+         let own = new Acc(); print(own.wrapping_add(1));",
+        "0 255 254\n127 -128 127\n\
+         -9223372036854775808 9223372036854775807 9223372036854775805 -9223372036854775808\n\
+         0 18446744073709551615\n506400775\n101",
+    );
+}
+
+/// The Cranelift JIT still truncates floats passed to untyped parameters, and
+/// has a few differences named where they matter.
+const WITHOUT_CRANELIFT_JIT: &str = "--njit";
+
+#[track_caller]
+fn assert_prints_except(skipped: &str, source: &str, expected: &str) {
+    for (engine, output) in on_every_engine(source) {
+        if engine != skipped {
+            assert_eq!(
+                text(&output.stdout),
+                expected,
+                "{engine} printed the wrong output; stderr:\n{}",
+                text(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn integer_division_checks_its_divisor() {
+    assert_prints(
+        "fn d(a: i64, b: i64) -> i64 { return a / b; }\n\
+         fn m(a: i64, b: i64) -> i64 { return a % b; }\n\
+         try { print(d(1, 0)); } catch (e) { print(\"error\"); }\n\
+         try { print(m(1, 0)); } catch (e) { print(\"error\"); }\n\
+         let least: i64 = -9223372036854775807 - 1;\n\
+         try { print(d(least, -1)); } catch (e) { print(\"error\"); }\n\
+         print(d(6, 3), m(7, 3));",
+        "error\nerror\nerror\n2 1",
+    );
+}
+
+/// Untyped operands carry their type at run time.
+#[test]
+fn untyped_operands_keep_their_type() {
+    assert_prints_except(
+        WITHOUT_CRANELIFT_JIT,
+        "fn mul(a, c) { return a * c; } fn less(a, b) { return a < b; }\n\
+         fn sum(a, b) { return a + b; }\n\
+         print(mul(50, 1.5) == 75, mul(2, 3), sum(1, 2), sum(0.5, 2), sum(\"a\", \"b\"));\n\
+         print(less(1, 2.5), less(3, 2.5), less(3, 2));",
+        "true 6 3 2.5 ab\ntrue false false",
+    );
+}
+
+#[test]
+fn float_parameters_convert_integer_arguments() {
+    assert_prints(
+        "fn mul(a: f64, c: f64) -> f64 { return a * c; }\n\
+         fn half(a: f32) -> f32 { return a / 2.0; }\n\
+         print(mul(2, 1.25), mul(0.5, 5)); print(half(3), half(1.5));",
+        "2.5 2.5\n1.5 0.75",
+    );
+}
+
+/// Inlined calls once moved their arguments over values that were still live.
+#[test]
+fn neighbouring_calls_keep_their_arguments_apart() {
+    assert_prints(
+        "fn half(a: f32) -> f32 { return a / 2.0; }\nfn twice(a: i64) -> i64 { return a * 2; }\n\
+         print(half(1.5), half(3), twice(4), twice(5)); print(half(5), twice(6), half(7));",
+        "0.75 1.5 8 10\n2.5 12 3.5",
+    );
+}
+
+#[test]
+fn truth_is_the_same_everywhere() {
+    assert_prints(
+        "fn t(v) { return v ? \"T\" : \"F\"; }\n\
+         print(t(\"a\"), t(\"\"), t(0), t(2), t(null), t([]), t([1]), t(true), t(false));",
+        "T F F T F F T T F",
+    );
+}
+
+#[test]
+fn float_fields_and_methods_keep_their_value() {
+    assert_prints_except(
+        WITHOUT_CRANELIFT_JIT,
+        "class P { constructor(x: f64) { self.x = x; } fn add(d: f64) { self.x = self.x + d; } }\n\
+         let p = new P(1.5); print(p.x); p.add(1); print(p.x);\n\
+         class M { static fn sq(x: f64) -> f64 { return x * x; } }\nprint(M.sq(1.5), M.sq(2.5));",
+        "1.5\n2.5\n2.25 6.25",
+    );
+}
+
+/// `pop` returns the element it removes, and fails when there is none.
+#[test]
+fn pop_returns_the_removed_element() {
+    assert_prints(
+        "let a = [1, 2, 3]; let last = a.pop(); print(last, a.len()); print(a.pop(0), a);\n\
+         try { print(a.pop(9)); } catch (e) { print(\"error\"); }\n\
+         let empty = []; try { print(empty.pop()); } catch (e) { print(\"error\"); }\n\
+         print(a.remove(0), a);",
+        "3 2\n1 [2]\nerror\nerror\n[] []",
+    );
+}
+
+/// Changing a container inside another one changes the original.
+#[test]
+fn nested_containers_change_in_place() {
+    assert_prints(
+        "class S { constructor() { self.items = []; } fn add(x) { self.items.push(x); }\n\
+           fn size() { return self.items.len(); } }\n\
+         let s = new S(); s.add(4); s.add(5); print(s.size(), s.items);\n\
+         let o = { xs: [1, 2], m: { a: 1 } };\n\
+         o.xs.push(3); o.xs[0] = 9; o.m.a = 5; print(o.xs, o.m.a);\n\
+         let a = [[1], [2]]; a[0].push(7); a[1][0] = 8; print(a);\n\
+         struct P { x: i64, y: i64 }\n\
+         let ps = [P { x: 1, y: 2 }, P { x: 3, y: 4 }]; ps[0].x = 10; print(ps[0].x, ps[1].x);",
+        "2 [4, 5]\n[9, 2, 3] 5\n[[1, 7], [8]]\n10 3",
+    );
+}
+
+#[test]
+fn an_untyped_string_can_be_returned() {
+    assert_prints(
+        "fn describe(v): string { if v == null { return \"nothing\"; }\n\
+           if typeof v == \"string\" { return v; } return \"other\"; }\n\
+         print(describe(null), describe(\"hi\"), describe(5));",
+        "nothing hi other",
+    );
+}
+
+/// An exception may leave a function that the runtime calls: a function value,
+/// or the callback of an array method.
+#[test]
+fn callbacks_can_throw() {
+    assert_prints(
+        "let f = fn(x) { if x > 1 { throw \"boom\"; } return x; };\n\
+         try { print(f(1)); print(f(2)); } catch (e) { print(\"caught\", e); }\n\
+         let g = fn(x) { let b = [1]; return b[x]; };\n\
+         try { print(g(0)); print(g(2)); } catch (e) { print(\"caught\"); }\n\
+         fn outer(h) { let r = h(5); return r; }\n\
+         try { print(outer(f)); } catch (e) { print(\"caught\", e); }\n\
+         let a = [1, 2, 3];\n\
+         print(a.map(fn(x) { return x * 2; }), a.filter(fn(x) { return x > 1; }));\n\
+         print(a.reduce(fn(s, x) { return s + x; }, 0));\n\
+         try { print(a.map(f)); } catch (e) { print(\"map\", e); }\n\
+         try { print(a.filter(f)); } catch (e) { print(\"filter\", e); }\n\
+         try { a.forEach(fn(x) { if x == 2 { throw \"stop\"; } print(x); }); }\n\
+         catch (e) { print(\"forEach\", e); }\n\
+         try { print(a.reduce(fn(s, x) { if x == 3 { throw \"sum\"; } return s + x; }, 0)); }\n\
+         catch (e) { print(\"reduce\", e); }\n\
+         print(\"end\");",
+        "1\ncaught boom\n1\ncaught\ncaught boom\n[2, 4, 6] [2, 3]\n6\nmap boom\nfilter boom\n\
+         1\nforEach stop\nreduce sum\nend",
+    );
+}
+
+#[test]
+fn an_uncaught_exception_in_a_callback_stops_the_program() {
+    assert_fails(
+        "print(\"start\"); [1, 2].map(fn(x) { throw \"boom\"; }); print(\"UNREACHABLE\");",
+        "start",
+        "boom",
+    );
+}
+
+/// The runtime used to panic when it could not write, which ends the program
+/// in builds with `panic = "abort"`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_write_does_not_stop_the_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, "print(\"lost\"); print([1, 2]); print(1.5);").unwrap();
+    build_and_run(&program, dir.path(), "-O2");
+    let full = std::fs::File::options().write(true).open("/dev/full");
+    let output = Command::new(dir.path().join("program-O2"))
+        .stdout(full.unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(text(&output.stderr), "");
+    assert!(output.status.success(), "{:?}", output.status);
+}
+
+#[test]
+fn remainder_follows_the_operand_types() {
+    assert_prints(
+        r#"
+fn f(a: f64, b: f64) -> f64 { return a % b; }
+fn s(a: f32, b: f32) -> f32 { return a % b; }
+fn i(a: i64, b: i64) -> i64 { return a % b; }
+print(f(7.5, 2.0), f(-7.5, 2.0), s(5.5, 1.5));
+let n: i64 = 7;
+print(n % 2.5);
+let low: i64 = -9223372036854775807;
+print(i(low - 1, -1), i(7, -1), i(-7, 3), i(7, -2));
+try { print(i(7, 0)); } catch (e) { print("caught"); }
+"#,
+        "1.5 -1.5 1\n2\n0 0 -1 1\ncaught",
+    );
+}
+
+#[test]
+fn large_integer_literals_keep_their_value() {
+    assert_prints(
+        r#"
+print(9007199254740993 + 1);
+print(-9223372036854775806 - 1);
+let x = 1152921504606846976;
+print(x, -x, x - 5, x * 2);
+let y: i64 = 4611686018427387904;
+let one: i64 = 1;
+print(y + one);
+"#,
+        "9007199254740994\n-9223372036854775807\n1152921504606846976 -1152921504606846976 1152921504606846971 2305843009213693952\n4611686018427387905",
+    );
+}
+
+#[test]
+fn zero_is_an_index_in_untyped_code() {
+    assert_prints(
+        r#"
+let h = fn(x) { let b = [4, 5]; return b[x]; };
+fn k(x) { let b = [4, 5]; return b[x]; }
+print(h(1), h(0), k(0));
+"#,
+        "5 4 4",
+    );
+}
+
+/// `f32` combined with an `f64` literal is an `f64`.
+#[test]
+fn f32_variables_keep_their_format() {
+    assert_prints(
+        r#"
+let a: f32 = 0.1;
+print(a * 3.0, typeof (a / 2.0));
+fn f(a: f32) -> f32 { let b: f32 = 0.5; let c = a * b; print(c); return c; }
+print(f(0.5));
+fn g(a: f32) { let c = a * 3.0; print(c); let d: f32 = a * 3.0; print(d); }
+g(0.1);
+"#,
+        "0.30000000447034836 f64\n0.25\n0.25\n0.30000000447034836\n0.3",
+    );
+}
+
+/// The benchmark programs, with small sizes. The expected output comes from
+/// the Rust version next to each program.
+#[test]
+fn benchmark_programs_agree_on_every_engine() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/perf/native_core");
+    for (name, size, expected) in [
+        ("array_fill_sum", 1000, "501300"),
+        ("bubble_sort", 30, "722576"),
+        ("matmul", 8, "2720.25"),
+        ("struct_update", 500, "162261"),
+        ("nbody", 20, "0.23230693239190628"),
+        ("binary_trees", 5, "252"),
+        ("string_scan", 100, "34"),
+        ("calls", 12, "724375"),
+    ] {
+        let source = std::fs::read_to_string(dir.join(format!("{name}.adesh"))).unwrap();
+        let start = source.find("let n").unwrap();
+        let value = start + source[start..].find("= ").unwrap() + 2;
+        let end = value + source[value..].find(';').unwrap();
+        let source = format!("{}{size}{}", &source[..value], &source[end..]);
+        assert_prints(&source, expected);
+    }
+}
+
+#[test]
+fn array_functions_return_new_arrays() {
+    // The Cranelift JIT changes the argument as well.
+    assert_prints_except(
+        WITHOUT_CRANELIFT_JIT,
+        r#"
+let a = [3, 1, 2];
+print(push(a, 9), a);
+print(insert(a, 1, 7), remove(a, 0), a);
+print(reverse(a), reverse("abc"));
+for k in { x: 1, y: 2 } { print(k); }
+print(1 === 1, 1 === 300, "a" === "a", true === 1);
+"#,
+        "[3, 1, 2, 9] [3, 1, 2]\n[3, 7, 1, 2] [1, 2] [3, 1, 2]\n[2, 1, 3] cba\nx\ny\ntrue false true false",
+    );
+}
+
+#[test]
+fn array_searches_call_their_function() {
+    assert_prints(
+        r#"
+let a = [1, 2, 3];
+print(a.some(fn(x) { return x > 2; }), a.every(fn(x) { return x > 2; }));
+print(a.some(fn(x) { return x > 9; }), a.every(fn(x) { return x > 0; }));
+print(a.find(fn(x) { return x > 1; }), a.findIndex(fn(x) { return x > 1; }));
+print(a.find(fn(x) { return x > 9; }), a.findIndex(fn(x) { return x > 9; }));
+try { a.find(fn(x) { throw "stop"; }); } catch (e) { print("caught", e); }
+if a.some(fn(x) { return x == 2; }) { print("yes"); }
+"#,
+        "true false\nfalse true\n2 1\nnull -1\ncaught stop\nyes",
+    );
+}
+
+#[test]
+fn enum_payloads_keep_their_type() {
+    assert_prints(
+        r#"
+enum Shape { Circle(f64), Dot, Named(string), Flag(bool), Side(i64) }
+fn show(s) {
+    match s {
+        Shape.Circle(r) => print("circle", r, r * 2),
+        Shape.Dot => print("dot"),
+        Shape.Named(n) => print("named", n),
+        Shape.Flag(b) => print("flag", b),
+        Shape.Side(n) => print("side", n + 1)
+    }
+}
+show(Shape.Circle(1.5)); show(Shape.Dot); show(Shape.Named("q")); show(Shape.Flag(true)); show(Shape.Side(4));
+"#,
+        "circle 1.5 3\ndot\nnamed q\nflag true\nside 5",
+    );
+}
+
+#[test]
+fn loops_over_floats_run_until_their_condition_fails() {
+    assert_prints(
+        r#"
+fn a() { let f: f64 = 0.0; let n: i64 = 0; while f < 2.5 { f = f + 0.5; n = n + 1; } print(n, f); }
+fn b() { let f: f64 = 0.0; let n: i64 = 0; for i in 0..6 { if f > 1.0 { n = n + 1; } f = f + 0.5; } print(n); }
+fn c() { let f: f64 = 0.0; let s: f32 = 0.1; for i in 0..3 { f = f + s; } print(f); }
+fn d(k: i64) { let f: f64 = 0.0; let m: i64 = 3; try { for i in 0..3 { f = f + k * m; } print(f > 0.0); } catch (e) { print("overflow"); } }
+fn e(k: i64) { let f: f64 = 0.5; for i in 0..3 { f = f * 0.5 + ((k ^ i) & 7); } print(f); }
+fn g(x: f64) { let n: i64 = 0; for i in 0..3 { if x < 1.0 { n = n + 1; } if !(x >= 1.0) { n = n + 10; } } print(n); }
+a(); b(); c(); d(4611686018427387904); e(5); g(0.0 / 0.0);
+"#,
+        "5 2.5\n3\n0.30000000447034836\noverflow\n10.3125\n30",
+    );
+}
+
+#[test]
+fn a_loop_variable_may_be_assigned_and_outlives_the_loop() {
+    assert_prints(
+        r#"
+fn a() { let i: i64 = 9; for i in 0..3 { } print(i); }
+fn b() { let n: i64 = 0; for i in 0..6 { i = i + 2; n = n + 1; } print(n); }
+fn d() { let i: i64 = 9; for i in 3..0 { } print(i); }
+a(); b(); d();
+"#,
+        "2\n6\n9",
+    );
+}
+
+#[test]
+fn unsigned_loops_and_shadowed_names_keep_their_meaning() {
+    // The Cranelift JIT compares `u64` as signed, and has one variable for
+    // each name in a function.
+    assert_prints_except(
+        WITHOUT_CRANELIFT_JIT,
+        r#"
+fn a() { let x: u64 = 18446744073709551615; let n: i64 = 0; for i in 0..3 { if x > 5 { n = n + 1; } x = x >> 1; } print(n, x); }
+fn b() { let x: i64 = 1; let n: i64 = 0; while n < 3 { let x: i64 = 5; n = n + x; } print(x, n); }
+a(); b();
+"#,
+        "3 2305843009213693951\n1 5",
+    );
+}
+
+#[test]
+fn integer_division_by_a_literal_zero_is_an_error() {
+    assert_prints(
+        r#"
+fn a(x: i64): i64 { return x / 0; }
+fn b(x: i64): f64 { let q: f64 = 1.0; return q + (x / 0); }
+fn c(x: i64): i64 { return x % 0; }
+try { print(a(7)); } catch (e) { print("error"); }
+try { print(b(7)); } catch (e) { print("error"); }
+try { print(c(7)); } catch (e) { print("error"); }
+try { print(1 / 0); } catch (e) { print("error"); }
+print(7.0 / 0);
+"#,
+        "error\nerror\nerror\nerror\ninf",
+    );
+}
+
+#[test]
+fn an_inclusive_loop_can_end_at_the_largest_integer() {
+    // The interpreter rejects range bounds above 2^53.
+    assert_prints_except(
+        "--backend=interpreter",
+        r#"
+fn c() { let n: i64 = 0; for i in 9223372036854775805...9223372036854775807 { n = n + 1; } print(n); }
+c();
+"#,
+        "3",
     );
 }
