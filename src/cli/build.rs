@@ -1312,7 +1312,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                 fs::write(&output, bytes).map_err(|e| format!("Failed to write ADOB file: {}", e))
             } else {
                 // EmitType::Executable (and other executable formats)
-                let adob = if config.lto {
+                let mut adob = if config.lto {
                     emit_adob_via_driver(&module)?
                 } else {
                     let lowered = backend
@@ -1322,6 +1322,9 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                         .emit_object(&lowered)
                         .map_err(|e| format!("ADOB emit error: {}", e))?
                 };
+                if config.emit == EmitType::Executable {
+                    keep_private_functions_local(&mut adob, hir);
+                }
                 let bytes = AdobWriter::write(&adob)
                     .map_err(|e| format!("Failed to encode ADOB: {}", e))?;
 
@@ -1887,6 +1890,29 @@ For the legacy AOT command with full control: adesh compile-aot --help
         colors::BOLD,
         colors::RESET,
     )
+}
+
+/// Hide functions that are not exported from the rest of the executable.
+///
+/// The runtime archive resolves libc by name, so a program's own `write` or
+/// `free` must not take the place of libc's.
+fn keep_private_functions_local(
+    object: &mut adesh_object::AdobObject,
+    hir: &crate::parsing::hir::HirModule,
+) {
+    let private: std::collections::HashSet<&str> = hir
+        .functions
+        .iter()
+        .filter(|f| !f.is_exported && f.name != "main")
+        .map(|f| f.name.as_str())
+        .collect();
+    for symbol in &mut object.symbols {
+        if symbol.kind == adesh_object::SymbolKind::Function
+            && private.contains(symbol.name.as_str())
+        {
+            symbol.binding = adesh_object::SymbolBinding::Local;
+        }
+    }
 }
 
 #[cfg(test)]
