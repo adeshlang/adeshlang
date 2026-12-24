@@ -25,6 +25,7 @@ use crate::parsing::ast::*;
 use crate::parsing::error::{ErrorKind, LangError};
 use crate::parsing::lexer::Lexer;
 use crate::parsing::parser::Parser;
+use crate::runtime::abi::int_arith::{checked_int_op, checked_step, fold_int_loop, fold_int_step};
 use crate::types::value_optimized::BorrowHandle;
 use crate::utils::memory::OwnershipTracker;
 use crate::utils::timer::TimerManager;
@@ -530,19 +531,19 @@ fn eval_numeric_expr_with_var(e: &Expr, var_name: &str, var_val: i64) -> Option<
             let lv = eval_numeric_expr_with_var(l, var_name, var_val)?;
             let rv = eval_numeric_expr_with_var(r, var_name, var_val)?;
             match op {
-                TokenKind::Plus => Some(lv.wrapping_add(rv)),
-                TokenKind::Minus => Some(lv.wrapping_sub(rv)),
-                TokenKind::Star => Some(lv.wrapping_mul(rv)),
+                TokenKind::Plus => lv.checked_add(rv),
+                TokenKind::Minus => lv.checked_sub(rv),
+                TokenKind::Star => lv.checked_mul(rv),
                 TokenKind::Slash => {
                     if rv != 0 {
-                        Some(lv / rv)
+                        lv.checked_div(rv)
                     } else {
                         None
                     }
                 }
                 TokenKind::Percent => {
                     if rv != 0 {
-                        Some(lv % rv)
+                        lv.checked_rem(rv)
                     } else {
                         None
                     }
@@ -570,7 +571,7 @@ fn eval_numeric_expr_with_var(e: &Expr, var_name: &str, var_val: i64) -> Option<
         ExprKind::Unary(op, inner) => {
             let iv = eval_numeric_expr_with_var(inner, var_name, var_val)?;
             match op {
-                TokenKind::Minus => Some(iv.wrapping_neg()),
+                TokenKind::Minus => iv.checked_neg(),
                 TokenKind::Plus => Some(iv),
                 TokenKind::Tilde => Some(!iv),
                 _ => None,
@@ -661,27 +662,27 @@ fn extract_affine_coeffs(e: &Expr, var_name: &str) -> Option<(i64, i64)> {
         ExprKind::Binary(l, TokenKind::Plus, r) => {
             let (a1, b1) = extract_affine_coeffs(l, var_name)?;
             let (a2, b2) = extract_affine_coeffs(r, var_name)?;
-            Some((a1.wrapping_add(a2), b1.wrapping_add(b2)))
+            Some((a1.checked_add(a2)?, b1.checked_add(b2)?))
         }
         ExprKind::Binary(l, TokenKind::Minus, r) => {
             let (a1, b1) = extract_affine_coeffs(l, var_name)?;
             let (a2, b2) = extract_affine_coeffs(r, var_name)?;
-            Some((a1.wrapping_sub(a2), b1.wrapping_sub(b2)))
+            Some((a1.checked_sub(a2)?, b1.checked_sub(b2)?))
         }
         ExprKind::Binary(l, TokenKind::Star, r) => {
             let (a1, b1) = extract_affine_coeffs(l, var_name)?;
             let (a2, b2) = extract_affine_coeffs(r, var_name)?;
             if a1 == 0 {
-                Some((a2.wrapping_mul(b1), b2.wrapping_mul(b1)))
+                Some((a2.checked_mul(b1)?, b2.checked_mul(b1)?))
             } else if a2 == 0 {
-                Some((a1.wrapping_mul(b2), b1.wrapping_mul(b2)))
+                Some((a1.checked_mul(b2)?, b1.checked_mul(b2)?))
             } else {
                 None
             }
         }
         ExprKind::Unary(TokenKind::Minus, inner) => {
             let (a, b) = extract_affine_coeffs(inner, var_name)?;
-            Some((-a, -b))
+            Some((a.checked_neg()?, b.checked_neg()?))
         }
         _ => None,
     }
@@ -729,9 +730,8 @@ fn analyze_scev_expression(e: &Expr, var_name: &str, start: i64, limit: i64) -> 
             let sign_stable = if is_strictly_positive_polynomial(l, var_name) {
                 true
             } else if let Some((a, b)) = extract_affine_coeffs(l, var_name) {
-                let p_start = a.wrapping_mul(start).wrapping_add(b);
-                let p_end = a.wrapping_mul(limit - 1).wrapping_add(b);
-                p_start >= 0 && p_end >= 0
+                let at = |x: i64| a.checked_mul(x).and_then(|v| v.checked_add(b));
+                at(start).is_some_and(|v| v >= 0) && at(limit - 1).is_some_and(|v| v >= 0)
             } else {
                 false
             };
@@ -749,226 +749,6 @@ fn analyze_scev_expression(e: &Expr, var_name: &str, start: i64, limit: i64) -> 
             ScevAnalysis::Rejected(ScevRejectionReason::HasSideEffectsOrCall)
         }
         _ => ScevAnalysis::Rejected(ScevRejectionReason::NonModuloExpression),
-    }
-}
-
-fn apply_i64_accum_op(cur: i64, rhs: i64, op: TokenKind) -> i64 {
-    match op {
-        TokenKind::Plus => cur.wrapping_add(rhs),
-        TokenKind::Minus => cur.wrapping_sub(rhs),
-        TokenKind::Star => cur.wrapping_mul(rhs),
-        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
-        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
-        TokenKind::Caret => cur ^ rhs,
-        TokenKind::Ampersand => cur & rhs,
-        TokenKind::Pipe => cur | rhs,
-        TokenKind::ShiftLeft => {
-            if (0..64).contains(&rhs) {
-                cur.wrapping_shl(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        TokenKind::ShiftRight => {
-            if (0..64).contains(&rhs) {
-                cur.wrapping_shr(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        _ => cur,
-    }
-}
-
-fn apply_u64_accum_op(cur: u64, rhs: u64, op: TokenKind) -> u64 {
-    match op {
-        TokenKind::Plus => cur.wrapping_add(rhs),
-        TokenKind::Minus => cur.wrapping_sub(rhs),
-        TokenKind::Star => cur.wrapping_mul(rhs),
-        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
-        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
-        TokenKind::Caret => cur ^ rhs,
-        TokenKind::Ampersand => cur & rhs,
-        TokenKind::Pipe => cur | rhs,
-        TokenKind::ShiftLeft => {
-            if rhs < 64 {
-                cur.wrapping_shl(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        TokenKind::ShiftRight => {
-            if rhs < 64 {
-                cur.wrapping_shr(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        _ => cur,
-    }
-}
-
-fn fold_i64_range(orig: i64, start: i64, limit: i64, step: Option<i64>, op: TokenKind) -> i64 {
-    let iters = (limit - start).max(0);
-    if let Some(n) = step {
-        match op {
-            TokenKind::Plus => orig.wrapping_add(iters.wrapping_mul(n)),
-            TokenKind::Minus => orig.wrapping_sub(iters.wrapping_mul(n)),
-            _ => {
-                let mut cur = orig;
-                for _ in 0..iters {
-                    cur = apply_i64_accum_op(cur, n, op);
-                }
-                cur
-            }
-        }
-    } else {
-        let mut cur = orig;
-        for c in start..limit {
-            cur = apply_i64_accum_op(cur, c, op);
-        }
-        cur
-    }
-}
-
-fn fold_u64_range(orig: u64, start: i64, limit: i64, step: Option<u64>, op: TokenKind) -> u64 {
-    let iters = (limit - start).max(0) as u64;
-    if let Some(n) = step {
-        match op {
-            TokenKind::Plus => orig.wrapping_add(iters.wrapping_mul(n)),
-            TokenKind::Minus => orig.wrapping_sub(iters.wrapping_mul(n)),
-            _ => {
-                let mut cur = orig;
-                for _ in 0..iters {
-                    cur = apply_u64_accum_op(cur, n, op);
-                }
-                cur
-            }
-        }
-    } else {
-        let mut cur = orig;
-        for c in start..limit {
-            cur = apply_u64_accum_op(cur, c as u64, op);
-        }
-        cur
-    }
-}
-
-fn fold_narrow_int_range<T, F, C>(
-    orig: T,
-    start: i64,
-    limit: i64,
-    step: Option<T>,
-    op: TokenKind,
-    apply: F,
-    cast: C,
-) -> T
-where
-    T: Copy,
-    F: Fn(T, T, TokenKind) -> T,
-    C: Fn(i64) -> T,
-{
-    let iters = (limit - start).max(0);
-    if let Some(n) = step {
-        // Plus/minus on narrow integers previously widened, so keep that
-        // closed form in the caller. Other ops wrap at the value width.
-        let mut cur = orig;
-        for _ in 0..iters {
-            cur = apply(cur, n, op);
-        }
-        cur
-    } else {
-        let mut cur = orig;
-        let mut c = start;
-        while c < limit {
-            cur = apply(cur, cast(c), op);
-            c += 1;
-        }
-        cur
-    }
-}
-
-fn apply_i8_accum_op(cur: i8, rhs: i8, op: TokenKind) -> i8 {
-    match op {
-        TokenKind::Plus => cur.wrapping_add(rhs),
-        TokenKind::Minus => cur.wrapping_sub(rhs),
-        TokenKind::Star => cur.wrapping_mul(rhs),
-        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
-        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
-        TokenKind::Caret => cur ^ rhs,
-        TokenKind::Ampersand => cur & rhs,
-        TokenKind::Pipe => cur | rhs,
-        TokenKind::ShiftLeft => {
-            if (0..8).contains(&(rhs as i64)) {
-                cur.wrapping_shl(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        TokenKind::ShiftRight => {
-            if (0..8).contains(&(rhs as i64)) {
-                cur.wrapping_shr(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        _ => cur,
-    }
-}
-
-fn apply_i16_accum_op(cur: i16, rhs: i16, op: TokenKind) -> i16 {
-    match op {
-        TokenKind::Plus => cur.wrapping_add(rhs),
-        TokenKind::Minus => cur.wrapping_sub(rhs),
-        TokenKind::Star => cur.wrapping_mul(rhs),
-        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
-        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
-        TokenKind::Caret => cur ^ rhs,
-        TokenKind::Ampersand => cur & rhs,
-        TokenKind::Pipe => cur | rhs,
-        TokenKind::ShiftLeft => {
-            if (0..16).contains(&(rhs as i64)) {
-                cur.wrapping_shl(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        TokenKind::ShiftRight => {
-            if (0..16).contains(&(rhs as i64)) {
-                cur.wrapping_shr(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        _ => cur,
-    }
-}
-
-fn apply_i32_accum_op(cur: i32, rhs: i32, op: TokenKind) -> i32 {
-    match op {
-        TokenKind::Plus => cur.wrapping_add(rhs),
-        TokenKind::Minus => cur.wrapping_sub(rhs),
-        TokenKind::Star => cur.wrapping_mul(rhs),
-        TokenKind::Slash => cur.checked_div(rhs).unwrap_or(cur),
-        TokenKind::Percent => cur.checked_rem(rhs).unwrap_or(cur),
-        TokenKind::Caret => cur ^ rhs,
-        TokenKind::Ampersand => cur & rhs,
-        TokenKind::Pipe => cur | rhs,
-        TokenKind::ShiftLeft => {
-            if (0..32).contains(&(rhs as i64)) {
-                cur.wrapping_shl(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        TokenKind::ShiftRight => {
-            if (0..32).contains(&(rhs as i64)) {
-                cur.wrapping_shr(rhs as u32)
-            } else {
-                cur
-            }
-        }
-        _ => cur,
     }
 }
 
@@ -1032,116 +812,74 @@ fn integral_bitwise(value: f64, operand: i64, op: TokenKind) -> Option<f64> {
     Some(result as f64)
 }
 
+/// A returned number in the declared return type. A number that the type
+/// cannot hold is an error, like it is for a typed variable or parameter.
+fn coerce_returned_number(value: Value, declared: &Option<String>) -> Result<Value, String> {
+    let Some(declared) = declared else {
+        return Ok(value);
+    };
+    if matches!(value, Value::Number(_)) || narrow_integer(&value).is_some() {
+        match coerce_to_fixed_width(&value, declared) {
+            Ok(Some(converted)) => return Ok(converted),
+            Ok(None) => {}
+            Err(reason) => return Err(err(format!("return type mismatch: {reason}"))),
+        }
+    }
+    Ok(value)
+}
+
+/// `value + 1` or `value - 1`.
+fn step_value(value: &Value, up: bool) -> Result<Value, String> {
+    if let Some(result) = checked_step(value, up) {
+        return result.map_err(err);
+    }
+    let one = Value::Number(1.0);
+    if up {
+        bin_num(value.clone(), one, |a, b| a + b)
+    } else {
+        bin_num(value.clone(), one, |a, b| a - b)
+    }
+}
+
+/// The value of an integer of at most 64 bits.
+fn narrow_integer(value: &Value) -> Option<i128> {
+    use crate::execution::runtime_core::fast_int_loop::value_to_exact_i128;
+    match value {
+        Value::Number(_) | Value::Bool(_) => None,
+        _ => value_to_exact_i128(value),
+    }
+}
+
+/// `orig op operand` in the type of `orig`. `None` when the operation has to
+/// go through the normal evaluator, for example because it overflows.
 fn apply_accumulated_op_preserving_type(
     orig: Option<&Value>,
     operand: i64,
     op: TokenKind,
-) -> Value {
-    macro_rules! int_op {
-        ($x:expr, $t:ident) => {
-            match op {
-                TokenKind::Plus => $x.wrapping_add(operand as $t),
-                TokenKind::Minus => $x.wrapping_sub(operand as $t),
-                TokenKind::Star => $x.wrapping_mul(operand as $t),
-                TokenKind::Slash => {
-                    if operand != 0 {
-                        $x / (operand as $t)
-                    } else {
-                        *$x
-                    }
-                }
-                TokenKind::Percent => {
-                    if operand != 0 {
-                        $x % (operand as $t)
-                    } else {
-                        *$x
-                    }
-                }
-                TokenKind::Caret => *$x ^ (operand as $t),
-                TokenKind::Ampersand => *$x & (operand as $t),
-                TokenKind::Pipe => *$x | (operand as $t),
-                TokenKind::ShiftLeft => {
-                    if operand >= 0 && operand < 64 {
-                        *$x << (operand as u32)
-                    } else {
-                        *$x
-                    }
-                }
-                TokenKind::ShiftRight => {
-                    if operand >= 0 && operand < 64 {
-                        *$x >> (operand as u32)
-                    } else {
-                        *$x
-                    }
-                }
-                _ => *$x,
+) -> Option<Value> {
+    if let Some(value @ (Value::I128(_) | Value::U128(_))) = orig {
+        return match op {
+            TokenKind::Plus | TokenKind::Minus | TokenKind::Star => {
+                checked_int_op(op, value, &Value::I64(operand))?.ok()
             }
+            _ => None,
         };
     }
-
-    match orig {
-        Some(Value::U8(x)) => {
-            let widened = *x as i64;
-            let res = int_op!(&widened, i64);
-            u8::try_from(res).map(Value::U8).unwrap_or(Value::I64(res))
-        }
-        Some(Value::U16(x)) => {
-            let widened = *x as i64;
-            let res = int_op!(&widened, i64);
-            u16::try_from(res)
-                .map(Value::U16)
-                .unwrap_or(Value::I64(res))
-        }
-        Some(Value::U32(x)) => {
-            let widened = *x as i64;
-            let res = int_op!(&widened, i64);
-            u32::try_from(res)
-                .map(Value::U32)
-                .unwrap_or(Value::I64(res))
-        }
-        Some(Value::U64(x)) => Value::U64(int_op!(x, u64)),
-        Some(Value::U128(x)) => Value::U128(int_op!(x, u128)),
-        Some(Value::I8(x)) => {
-            let widened = *x as i64;
-            let res = int_op!(&widened, i64);
-            i8::try_from(res).map(Value::I8).unwrap_or(Value::I64(res))
-        }
-        Some(Value::I16(x)) => {
-            let widened = *x as i64;
-            let res = int_op!(&widened, i64);
-            i16::try_from(res)
-                .map(Value::I16)
-                .unwrap_or(Value::I64(res))
-        }
-        Some(Value::I32(x)) => {
-            let widened = *x as i64;
-            let res = int_op!(&widened, i64);
-            i32::try_from(res)
-                .map(Value::I32)
-                .unwrap_or(Value::I64(res))
-        }
-        Some(Value::I64(x)) => Value::I64(int_op!(x, i64)),
-        Some(Value::I128(x)) => Value::I128(int_op!(x, i128)),
+    if let Some(current) = orig.and_then(narrow_integer) {
+        return fold_int_step(orig?, current, i128::from(operand), op);
+    }
+    if operand == 0 && matches!(op, TokenKind::Slash | TokenKind::Percent) {
+        return None;
+    }
+    Some(match orig {
         Some(Value::F32(x)) => {
             let f = operand as f32;
             let res = match op {
                 TokenKind::Plus => *x + f,
                 TokenKind::Minus => *x - f,
                 TokenKind::Star => *x * f,
-                TokenKind::Slash => {
-                    if f != 0.0 {
-                        *x / f
-                    } else {
-                        *x
-                    }
-                }
-                TokenKind::Percent => {
-                    if f != 0.0 {
-                        *x % f
-                    } else {
-                        *x
-                    }
-                }
+                TokenKind::Slash => *x / f,
+                TokenKind::Percent => *x % f,
                 _ => integral_bitwise(*x as f64, operand, op)
                     .map(|value| value as f32)
                     .unwrap_or(*x),
@@ -1154,20 +892,8 @@ fn apply_accumulated_op_preserving_type(
                 TokenKind::Plus => *x + f,
                 TokenKind::Minus => *x - f,
                 TokenKind::Star => *x * f,
-                TokenKind::Slash => {
-                    if f != 0.0 {
-                        *x / f
-                    } else {
-                        *x
-                    }
-                }
-                TokenKind::Percent => {
-                    if f != 0.0 {
-                        *x % f
-                    } else {
-                        *x
-                    }
-                }
+                TokenKind::Slash => *x / f,
+                TokenKind::Percent => *x % f,
                 _ => integral_bitwise(*x, operand, op).unwrap_or(*x),
             };
             Value::F64(res)
@@ -1178,20 +904,8 @@ fn apply_accumulated_op_preserving_type(
                 TokenKind::Plus => *x + f,
                 TokenKind::Minus => *x - f,
                 TokenKind::Star => *x * f,
-                TokenKind::Slash => {
-                    if f != 0.0 {
-                        *x / f
-                    } else {
-                        *x
-                    }
-                }
-                TokenKind::Percent => {
-                    if f != 0.0 {
-                        *x % f
-                    } else {
-                        *x
-                    }
-                }
+                TokenKind::Slash => *x / f,
+                TokenKind::Percent => *x % f,
                 _ => integral_bitwise(*x, operand, op).unwrap_or(*x),
             };
             Value::Number(res)
@@ -1224,252 +938,70 @@ fn apply_accumulated_op_preserving_type(
             Value::BigInt(res)
         }
         _ => Value::Number(operand as f64),
-    }
+    })
 }
 
-#[allow(dead_code)]
-fn apply_accumulated_add_preserving_type(orig: Option<&Value>, total_add: i64) -> Value {
-    apply_accumulated_op_preserving_type(orig, total_add, TokenKind::Plus)
-}
-
-fn literal_i64(lit: &Value) -> i64 {
-    crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as i64
-}
-
+/// The final value of a loop accumulator. `None` when the loop has to run
+/// normally, for example because a step overflows or divides by zero.
 fn eval_accumulator_preserving_type(
     orig: Option<&Value>,
     start: i64,
     limit: i64,
     step: Option<&Value>,
     op: TokenKind,
-) -> Value {
-    match orig {
-        Some(Value::U8(x)) => {
-            let step_n = step.map(|lit| match lit {
-                Value::U8(v) => *v as i64,
-                _ => literal_i64(lit),
-            });
-            let res = fold_i64_range(*x as i64, start, limit, step_n, op);
-            u8::try_from(res).map(Value::U8).unwrap_or(Value::I64(res))
+) -> Option<Value> {
+    if let Some(value) = orig.filter(|value| narrow_integer(value).is_some()) {
+        return fold_int_loop(value, start, limit, step, op);
+    }
+    if matches!(
+        orig,
+        Some(Value::I128(_) | Value::U128(_) | Value::F32(_) | Value::BigInt(_))
+    ) {
+        return None;
+    }
+    if step.is_some_and(|lit| num(lit.clone()) == Ok(0.0))
+        && matches!(op, TokenKind::Slash | TokenKind::Percent)
+    {
+        return None;
+    }
+    if step.is_none()
+        && (start..limit).contains(&0)
+        && matches!(op, TokenKind::Slash | TokenKind::Percent)
+    {
+        return None;
+    }
+    let fold = |x: f64| -> Option<f64> {
+        let Some(lit) = step else {
+            return Some((start..limit).fold(x, |acc, c| apply_f64_accum_op(acc, c as f64, op)));
+        };
+        let n = num(lit.clone()).ok()?;
+        let count = (limit - start).max(0);
+        let total = match op {
+            TokenKind::Plus => x + count as f64 * n,
+            TokenKind::Minus => x - count as f64 * n,
+            _ => f64::NAN,
+        };
+        // Repeated addition rounds at every step unless all sums are integers.
+        if x.fract() == 0.0
+            && n.fract() == 0.0
+            && x.abs().max(total.abs()) < 9_007_199_254_740_992.0
+        {
+            return Some(total);
         }
-        Some(Value::U16(x)) => {
-            let step_n = step.map(|lit| match lit {
-                Value::U16(v) => *v as i64,
-                _ => literal_i64(lit),
-            });
-            let res = fold_i64_range(*x as i64, start, limit, step_n, op);
-            u16::try_from(res)
-                .map(Value::U16)
-                .unwrap_or(Value::I64(res))
+        Some((0..count).fold(x, |acc, _| apply_f64_accum_op(acc, n, op)))
+    };
+    match orig? {
+        Value::F64(x) => fold(*x).map(Value::F64),
+        Value::Number(x) => fold(*x).map(Value::Number),
+        Value::Str(s) if op == TokenKind::Plus => {
+            let rhs = match step? {
+                Value::Str(rhs) => rhs.clone(),
+                literal => fmt(literal),
+            };
+            let count = usize::try_from((limit - start).max(0)).ok()?;
+            Some(Value::Str(format!("{s}{}", rhs.repeat(count))))
         }
-        Some(Value::U32(x)) => {
-            let step_n = step.map(|lit| match lit {
-                Value::U32(v) => *v as i64,
-                _ => literal_i64(lit),
-            });
-            let res = fold_i64_range(*x as i64, start, limit, step_n, op);
-            u32::try_from(res)
-                .map(Value::U32)
-                .unwrap_or(Value::I64(res))
-        }
-        Some(Value::U64(x)) => {
-            let step_n = step.map(|lit| match lit {
-                Value::U64(v) => *v,
-                _ => literal_i64(lit) as u64,
-            });
-            Value::U64(fold_u64_range(*x, start, limit, step_n, op))
-        }
-        Some(Value::I8(x)) => {
-            let step_n = step.map(|lit| match lit {
-                Value::I8(v) => *v,
-                _ => literal_i64(lit) as i8,
-            });
-            if let (Some(n), TokenKind::Plus | TokenKind::Minus) = (step_n, op) {
-                let iters = (limit - start).max(0);
-                let res = match op {
-                    TokenKind::Plus => (*x as i64).wrapping_add(iters.wrapping_mul(n as i64)) as i8,
-                    _ => (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i8,
-                };
-                Value::I8(res)
-            } else {
-                Value::I8(fold_narrow_int_range(
-                    *x,
-                    start,
-                    limit,
-                    step_n,
-                    op,
-                    apply_i8_accum_op,
-                    |c| c as i8,
-                ))
-            }
-        }
-        Some(Value::I16(x)) => {
-            let step_n = step.map(|lit| match lit {
-                Value::I16(v) => *v,
-                _ => literal_i64(lit) as i16,
-            });
-            if let (Some(n), TokenKind::Plus | TokenKind::Minus) = (step_n, op) {
-                let iters = (limit - start).max(0);
-                let res = match op {
-                    TokenKind::Plus => {
-                        (*x as i64).wrapping_add(iters.wrapping_mul(n as i64)) as i16
-                    }
-                    _ => (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i16,
-                };
-                Value::I16(res)
-            } else {
-                Value::I16(fold_narrow_int_range(
-                    *x,
-                    start,
-                    limit,
-                    step_n,
-                    op,
-                    apply_i16_accum_op,
-                    |c| c as i16,
-                ))
-            }
-        }
-        Some(Value::I32(x)) => {
-            let step_n = step.map(|lit| match lit {
-                Value::I32(v) => *v,
-                _ => literal_i64(lit) as i32,
-            });
-            if let (Some(n), TokenKind::Plus | TokenKind::Minus) = (step_n, op) {
-                let iters = (limit - start).max(0);
-                let res = match op {
-                    TokenKind::Plus => {
-                        (*x as i64).wrapping_add(iters.wrapping_mul(n as i64)) as i32
-                    }
-                    _ => (*x as i64).wrapping_sub(iters.wrapping_mul(n as i64)) as i32,
-                };
-                Value::I32(res)
-            } else {
-                Value::I32(fold_narrow_int_range(
-                    *x,
-                    start,
-                    limit,
-                    step_n,
-                    op,
-                    apply_i32_accum_op,
-                    |c| c as i32,
-                ))
-            }
-        }
-        Some(Value::I64(x)) => {
-            let step_n = step.map(|lit| match lit {
-                Value::I64(v) => *v,
-                _ => literal_i64(lit),
-            });
-            Value::I64(fold_i64_range(*x, start, limit, step_n, op))
-        }
-        Some(Value::F32(x)) => {
-            let iters = (limit - start).max(0);
-            if let Some(lit) = step {
-                let n = crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0) as f32;
-                let res = match op {
-                    TokenKind::Plus => *x + (iters as f32) * n,
-                    TokenKind::Minus => *x - (iters as f32) * n,
-                    _ => {
-                        let mut cur = *x as f64;
-                        for _ in 0..iters {
-                            cur = apply_f64_accum_op(cur, n as f64, op);
-                        }
-                        cur as f32
-                    }
-                };
-                Value::F32(res)
-            } else {
-                let mut cur = *x as f64;
-                for c in start..limit {
-                    cur = apply_f64_accum_op(cur, c as f64, op);
-                }
-                Value::F32(cur as f32)
-            }
-        }
-        Some(Value::F64(x)) => {
-            let iters = (limit - start).max(0);
-            if let Some(lit) = step {
-                let n = crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0);
-                let res = match op {
-                    TokenKind::Plus => *x + (iters as f64) * n,
-                    TokenKind::Minus => *x - (iters as f64) * n,
-                    _ => {
-                        let mut cur = *x;
-                        for _ in 0..iters {
-                            cur = apply_f64_accum_op(cur, n, op);
-                        }
-                        cur
-                    }
-                };
-                Value::F64(res)
-            } else {
-                let mut cur = *x;
-                for c in start..limit {
-                    cur = apply_f64_accum_op(cur, c as f64, op);
-                }
-                Value::F64(cur)
-            }
-        }
-        Some(Value::Str(s)) => {
-            if op == TokenKind::Plus {
-                let iters = (limit - start).max(0) as usize;
-                if let Some(Value::Str(rhs)) = step {
-                    let mut res = String::with_capacity(s.len() + rhs.len() * iters);
-                    res.push_str(s);
-                    for _ in 0..iters {
-                        res.push_str(rhs);
-                    }
-                    Value::Str(res)
-                } else if let Some(lit) = step {
-                    let rhs = fmt(lit);
-                    let mut res = String::with_capacity(s.len() + rhs.len() * iters);
-                    res.push_str(s);
-                    for _ in 0..iters {
-                        res.push_str(&rhs);
-                    }
-                    Value::Str(res)
-                } else {
-                    Value::Str(s.clone())
-                }
-            } else {
-                Value::Str(s.clone())
-            }
-        }
-        _ => {
-            if let Some(v) = orig {
-                if let Ok(n) = crate::execution::runtime_core::ops::num(v.clone()) {
-                    let iters = (limit - start).max(0);
-                    if let Some(lit) = step {
-                        // `acc = acc + 1` must apply the constant once per
-                        // iteration. Summing the induction variable here made
-                        // `for i in 0..100 { n = n + 1 }` produce 4950.
-                        let step_n =
-                            crate::execution::runtime_core::ops::num(lit.clone()).unwrap_or(1.0);
-                        let mut a = n;
-                        match op {
-                            TokenKind::Plus => a += (iters as f64) * step_n,
-                            TokenKind::Minus => a -= (iters as f64) * step_n,
-                            _ => {
-                                for _ in 0..iters {
-                                    a = apply_f64_accum_op(a, step_n, op);
-                                }
-                            }
-                        }
-                        Value::Number(a)
-                    } else {
-                        let mut a = n;
-                        for c in start..limit {
-                            a = apply_f64_accum_op(a, c as f64, op);
-                        }
-                        Value::Number(a)
-                    }
-                } else {
-                    v.clone()
-                }
-            } else {
-                Value::Number(0.0)
-            }
-        }
+        _ => None,
     }
 }
 
@@ -6529,7 +6061,7 @@ impl Interpreter {
         compiled: &crate::execution::runtime_core::fast_int_loop::CompiledIntLoop,
     ) -> bool {
         use crate::execution::runtime_core::fast_int_loop::{
-            value_to_exact_i64, value_to_exact_i128, wrap_like, wrap_like_i128,
+            integer_range, value_to_exact_i64, value_to_exact_i128, wrap_like, wrap_like_i128,
         };
         let n = compiled.var_names.len();
         let mut templates: Vec<Value> = Vec::with_capacity(n);
@@ -6558,7 +6090,13 @@ impl Interpreter {
         }
 
         if needs_i128 {
-            if compiled.execute_i128(&mut regs_i128).is_none() {
+            let fits = |i: usize, n: i128| {
+                let same =
+                    |v: Value| std::mem::discriminant(&v) == std::mem::discriminant(&templates[i]);
+                !(n < 0 && matches!(templates[i], Value::U128(_)))
+                    && wrap_like_i128(&templates[i], n).is_some_and(same)
+            };
+            if compiled.execute_i128(&mut regs_i128, &fits).is_none() {
                 return false;
             }
             for (i, name) in compiled.var_names.iter().enumerate() {
@@ -6575,7 +6113,8 @@ impl Interpreter {
         }
 
         let mut regs_i64: Vec<i64> = regs_i128.iter().map(|&v| v as i64).collect();
-        if compiled.execute(&mut regs_i64).is_none() {
+        let ranges: Vec<(i64, i64)> = templates.iter().map(integer_range).collect();
+        if compiled.execute(&mut regs_i64, &ranges).is_none() {
             return false;
         }
         for (i, name) in compiled.var_names.iter().enumerate() {
@@ -7433,14 +6972,42 @@ impl Interpreter {
                                             if let ExprKind::Variable(rhs_name) = &accum_rhs.kind {
                                                 if rhs_name == name {
                                                     let orig_val = self.get_fast(env, target_name);
-                                                    let final_val =
+                                                    if let Some(final_val) =
                                                         eval_accumulator_preserving_type(
                                                             orig_val.as_ref(),
                                                             start_num,
                                                             limit,
                                                             None,
                                                             accum_op,
-                                                        );
+                                                        )
+                                                    {
+                                                        if !self.assign(
+                                                            env,
+                                                            target_name,
+                                                            final_val.clone(),
+                                                        ) {
+                                                            self.envs[env].insert_value(
+                                                                target_name.clone(),
+                                                                final_val,
+                                                            );
+                                                        }
+                                                        return Ok(Flow::Next);
+                                                    }
+                                                }
+                                            }
+
+                                            // Special-case 2: x op= literal (constant step)
+                                            if let ExprKind::Literal(lit) = &accum_rhs.kind {
+                                                let orig_val = self.get_fast(env, target_name);
+                                                if let Some(final_val) =
+                                                    eval_accumulator_preserving_type(
+                                                        orig_val.as_ref(),
+                                                        start_num,
+                                                        limit,
+                                                        Some(lit),
+                                                        accum_op,
+                                                    )
+                                                {
                                                     if !self.assign(
                                                         env,
                                                         target_name,
@@ -7453,26 +7020,6 @@ impl Interpreter {
                                                     }
                                                     return Ok(Flow::Next);
                                                 }
-                                            }
-
-                                            // Special-case 2: x op= literal (constant step)
-                                            if let ExprKind::Literal(lit) = &accum_rhs.kind {
-                                                let orig_val = self.get_fast(env, target_name);
-                                                let final_val = eval_accumulator_preserving_type(
-                                                    orig_val.as_ref(),
-                                                    start_num,
-                                                    limit,
-                                                    Some(lit),
-                                                    accum_op,
-                                                );
-                                                if !self.assign(env, target_name, final_val.clone())
-                                                {
-                                                    self.envs[env].insert_value(
-                                                        target_name.clone(),
-                                                        final_val,
-                                                    );
-                                                }
-                                                return Ok(Flow::Next);
                                             }
 
                                             // General expression in terms of induction variable: x op= expr(i)
@@ -7521,7 +7068,10 @@ impl Interpreter {
                                                             }
                                                             if valid {
                                                                 let total_add = if count <= period {
-                                                                    prefix[(count - 1) as usize]
+                                                                    Some(
+                                                                        prefix
+                                                                            [(count - 1) as usize],
+                                                                    )
                                                                 } else {
                                                                     let full_cycles =
                                                                         count / period;
@@ -7532,23 +7082,35 @@ impl Interpreter {
                                                                         0
                                                                     };
                                                                     full_cycles
-                                                                        .wrapping_mul(cycle_sum)
-                                                                        .wrapping_add(rem_sum)
+                                                                        .checked_mul(cycle_sum)
+                                                                        .and_then(|v| {
+                                                                            v.checked_add(rem_sum)
+                                                                        })
                                                                 };
                                                                 let orig_val =
                                                                     self.get_fast(env, target_name);
-                                                                let final_val = apply_accumulated_op_preserving_type(orig_val.as_ref(), total_add, TokenKind::Plus);
-                                                                if !self.assign(
-                                                                    env,
-                                                                    target_name,
-                                                                    final_val.clone(),
-                                                                ) {
-                                                                    self.envs[env].insert_value(
-                                                                        target_name.clone(),
-                                                                        final_val,
-                                                                    );
+                                                                let final_val = total_add
+                                                                    .and_then(|total| {
+                                                                        apply_accumulated_op_preserving_type(
+                                                                            orig_val.as_ref(),
+                                                                            total,
+                                                                            TokenKind::Plus,
+                                                                        )
+                                                                    });
+                                                                if let Some(final_val) = final_val {
+                                                                    if !self.assign(
+                                                                        env,
+                                                                        target_name,
+                                                                        final_val.clone(),
+                                                                    ) {
+                                                                        self.envs[env]
+                                                                            .insert_value(
+                                                                                target_name.clone(),
+                                                                                final_val,
+                                                                            );
+                                                                    }
+                                                                    handled = true;
                                                                 }
-                                                                handled = true;
                                                             }
                                                         }
                                                         ScevAnalysis::Rejected(_) => {}
@@ -7573,7 +7135,15 @@ impl Interpreter {
                                                                 accum_rhs, name, c,
                                                             )
                                                         {
-                                                            cur_val = apply_accumulated_op_preserving_type(Some(&cur_val), val, accum_op);
+                                                            match apply_accumulated_op_preserving_type(
+                                                                Some(&cur_val), val, accum_op,
+                                                            ) {
+                                                                Some(next) => cur_val = next,
+                                                                None => {
+                                                                    all_ok = false;
+                                                                    break;
+                                                                }
+                                                            }
                                                         } else {
                                                             all_ok = false;
                                                             break;
@@ -11671,7 +11241,7 @@ impl Interpreter {
                     return Ok(());
                 }
                 if !self.assign(env, var_name, value) {
-                    return Err(format!("Cannot assign to const '{}'", var_name));
+                    return Err(get_assign_error(var_name, true));
                 }
                 Ok(())
             }
@@ -11832,15 +11402,13 @@ impl Interpreter {
                         _ => Err(err("+ type error")),
                     },
                     TokenKind::Minus => {
+                        if let Some(result) = crate::runtime::abi::int_arith::checked_int_neg(&rv) {
+                            return result.map_err(err);
+                        }
                         // Handle fixed-width and BigInt types with proper negation
                         match rv {
                             Value::Number(n) => Ok(Value::Number(-n)),
                             Value::BigInt(n) => Ok(Value::BigInt(-n)),
-                            Value::I8(n) => Ok(Value::I8(-n)),
-                            Value::I16(n) => Ok(Value::I16(-n)),
-                            Value::I32(n) => Ok(Value::I32(-n)),
-                            Value::I64(n) => Ok(Value::I64(-n)),
-                            Value::I128(n) => Ok(Value::I128(-n)),
                             Value::F32(n) => Ok(Value::F32(-n)),
                             Value::F64(n) => Ok(Value::F64(-n)),
                             // Unsigned types: convert to signed equivalent and negate
@@ -12057,6 +11625,9 @@ impl Interpreter {
 
                 // TYPED FAST PATH: Primitive number arithmetic
                 // Avoids cloning, instance checks, and complex match dispatch for common numeric operations
+                if let Some(result) = checked_int_op(*op, &lv, &rv) {
+                    return result.map_err(err);
+                }
                 match (&lv, &rv) {
                     (Value::Number(ln), Value::Number(rn)) => match op {
                         TokenKind::Plus => return Ok(Value::Number(ln + rn)),
@@ -12087,11 +11658,6 @@ impl Interpreter {
                         _ => {}
                     },
                     (Value::I32(ln), Value::I32(rn)) => match op {
-                        TokenKind::Plus => return Ok(Value::I32(ln.wrapping_add(*rn))),
-                        TokenKind::Minus => return Ok(Value::I32(ln.wrapping_sub(*rn))),
-                        TokenKind::Star => return Ok(Value::I32(ln.wrapping_mul(*rn))),
-                        TokenKind::Slash => return Ok(Value::I32(ln / rn)),
-                        TokenKind::Percent => return Ok(Value::I32(ln % rn)),
                         TokenKind::Less => return Ok(Value::Bool(ln < rn)),
                         TokenKind::LessEqual => return Ok(Value::Bool(ln <= rn)),
                         TokenKind::Greater => return Ok(Value::Bool(ln > rn)),
@@ -12101,11 +11667,6 @@ impl Interpreter {
                         _ => {}
                     },
                     (Value::I64(ln), Value::I64(rn)) => match op {
-                        TokenKind::Plus => return Ok(Value::I64(ln.wrapping_add(*rn))),
-                        TokenKind::Minus => return Ok(Value::I64(ln.wrapping_sub(*rn))),
-                        TokenKind::Star => return Ok(Value::I64(ln.wrapping_mul(*rn))),
-                        TokenKind::Slash => return Ok(Value::I64(ln / rn)),
-                        TokenKind::Percent => return Ok(Value::I64(ln % rn)),
                         TokenKind::Less => return Ok(Value::Bool(ln < rn)),
                         TokenKind::LessEqual => return Ok(Value::Bool(ln <= rn)),
                         TokenKind::Greater => return Ok(Value::Bool(ln > rn)),
@@ -12115,26 +11676,6 @@ impl Interpreter {
                         _ => {}
                     },
                     (Value::U8(ln), Value::U8(rn)) => match op {
-                        TokenKind::Plus => {
-                            if let Some(res) = ln.checked_add(*rn) {
-                                return Ok(Value::U8(res));
-                            }
-                            return Ok(Value::I64(*ln as i64 + *rn as i64));
-                        }
-                        TokenKind::Minus => {
-                            if let Some(res) = ln.checked_sub(*rn) {
-                                return Ok(Value::U8(res));
-                            }
-                            return Ok(Value::I64(*ln as i64 - *rn as i64));
-                        }
-                        TokenKind::Star => {
-                            if let Some(res) = ln.checked_mul(*rn) {
-                                return Ok(Value::U8(res));
-                            }
-                            return Ok(Value::I64(*ln as i64 * *rn as i64));
-                        }
-                        TokenKind::Slash => return Ok(Value::U8(ln / rn)),
-                        TokenKind::Percent => return Ok(Value::U8(ln % rn)),
                         TokenKind::Less => return Ok(Value::Bool(ln < rn)),
                         TokenKind::LessEqual => return Ok(Value::Bool(ln <= rn)),
                         TokenKind::Greater => return Ok(Value::Bool(ln > rn)),
@@ -12144,11 +11685,6 @@ impl Interpreter {
                         _ => {}
                     },
                     (Value::U32(ln), Value::U32(rn)) => match op {
-                        TokenKind::Plus => return Ok(Value::U32(ln.wrapping_add(*rn))),
-                        TokenKind::Minus => return Ok(Value::U32(ln.wrapping_sub(*rn))),
-                        TokenKind::Star => return Ok(Value::U32(ln.wrapping_mul(*rn))),
-                        TokenKind::Slash => return Ok(Value::U32(ln / rn)),
-                        TokenKind::Percent => return Ok(Value::U32(ln % rn)),
                         TokenKind::Less => return Ok(Value::Bool(ln < rn)),
                         TokenKind::LessEqual => return Ok(Value::Bool(ln <= rn)),
                         TokenKind::Greater => return Ok(Value::Bool(ln > rn)),
@@ -12158,11 +11694,6 @@ impl Interpreter {
                         _ => {}
                     },
                     (Value::U64(ln), Value::U64(rn)) => match op {
-                        TokenKind::Plus => return Ok(Value::U64(ln.wrapping_add(*rn))),
-                        TokenKind::Minus => return Ok(Value::U64(ln.wrapping_sub(*rn))),
-                        TokenKind::Star => return Ok(Value::U64(ln.wrapping_mul(*rn))),
-                        TokenKind::Slash => return Ok(Value::U64(ln / rn)),
-                        TokenKind::Percent => return Ok(Value::U64(ln % rn)),
                         TokenKind::Less => return Ok(Value::Bool(ln < rn)),
                         TokenKind::LessEqual => return Ok(Value::Bool(ln <= rn)),
                         TokenKind::Greater => return Ok(Value::Bool(ln > rn)),
@@ -12291,6 +11822,9 @@ impl Interpreter {
                             s.push_str(&fa);
                             s.push_str(&b);
                             Ok(Value::Str(s))
+                        }
+                        (Value::BigInt(a), b) | (b, Value::BigInt(a)) => {
+                            Ok(Value::BigInt(a + promote_to_big(b)?))
                         }
                         _ => bin_num(lv, rv, |x, y| x + y),
                     },
@@ -15973,26 +15507,16 @@ impl Interpreter {
                     let cur = self.get_fast(env, name).ok_or_else(|| {
                         err_with_span(format!("Undefined '{}'", name), &target.span)
                     })?;
-                    let one = Value::Number(1.0);
-                    let nv = if *is_inc {
-                        bin_num(cur.clone(), one.clone(), |a, b| a + b)?
-                    } else {
-                        bin_num(cur.clone(), one.clone(), |a, b| a - b)?
-                    };
+                    let nv = step_value(&cur, *is_inc)?;
                     if !self.assign(env, name, nv.clone()) {
-                        return Err(err(format!("Cannot assign to const '{}'", name)));
+                        return Err(err(get_assign_error(name, true)));
                     }
                     if *is_post { Ok(cur) } else { Ok(nv) }
                 }
                 ExprKind::Get(obj, key) => {
                     let ov = self.eval_expr(obj, env, loader)?;
                     let cur = self.get_prop(ov.clone(), key)?;
-                    let one = Value::Number(1.0);
-                    let nv = if *is_inc {
-                        bin_num(cur.clone(), one.clone(), |a, b| a + b)?
-                    } else {
-                        bin_num(cur.clone(), one.clone(), |a, b| a - b)?
-                    };
+                    let nv = step_value(&cur, *is_inc)?;
                     set_object_prop(env, ov, key.clone(), nv.clone())?;
                     if *is_post { Ok(cur) } else { Ok(nv) }
                 }
@@ -16012,12 +15536,7 @@ impl Interpreter {
                         }
                         _ => Value::Null,
                     };
-                    let one = Value::Number(1.0);
-                    let nv = if *is_inc {
-                        bin_num(cur.clone(), one.clone(), |a, b| a + b)?
-                    } else {
-                        bin_num(cur.clone(), one.clone(), |a, b| a - b)?
-                    };
+                    let nv = step_value(&cur, *is_inc)?;
                     set_index_prop(env, ov, iv, nv.clone())?;
                     if *is_post { Ok(cur) } else { Ok(nv) }
                 }
@@ -16453,10 +15972,7 @@ impl Interpreter {
                         };
 
                         if !self.assign(env, name, nv.clone()) {
-                            return Err(err_with_span(
-                                format!("Cannot assign to const '{}'", name),
-                                &target.span,
-                            ));
+                            return Err(err_with_span(get_assign_error(name, true), &target.span));
                         }
                         Ok(nv)
                     }
@@ -16602,10 +16118,7 @@ impl Interpreter {
                 for (name, value) in names.iter().zip(values.iter()) {
                     if !self.assign(env, name, value.clone()) {
                         if self.get(env, name).is_some() {
-                            return Err(err_with_span(
-                                format!("Cannot assign to const '{}'", name),
-                                &e.span,
-                            ));
+                            return Err(err_with_span(get_assign_error(name, true), &e.span));
                         }
                         return Err(err_with_span(format!("Undefined '{}'", name), &e.span));
                     }
@@ -16634,10 +16147,7 @@ impl Interpreter {
 
                     if !self.assign(env, var_name, value) {
                         if self.get(env, var_name).is_some() {
-                            return Err(err_with_span(
-                                format!("Cannot assign to const '{}'", var_name),
-                                &e.span,
-                            ));
+                            return Err(err_with_span(get_assign_error(var_name, true), &e.span));
                         }
                         return Err(err_with_span(format!("Undefined '{}'", var_name), &e.span));
                     }
@@ -16944,6 +16454,12 @@ impl Interpreter {
                 );
             }
             _ => {}
+        }
+
+        if let Some(result) =
+            crate::runtime::abi::int_arith::explicit_int_method(obj, method_name, args)
+        {
+            return result;
         }
 
         match method_name {
@@ -18481,8 +17997,11 @@ impl Interpreter {
             for stmt in u.body.iter() {
                 match self.exec_stmt(stmt, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Return(Some(v))) => {
-                        result = v;
                         self.exec_defers(fn_env);
+                        result = match coerce_returned_number(v, &u.ret_type) {
+                            Ok(v) => v,
+                            Err(e) => break 'tco Err(e),
+                        };
                         had_flow = true;
                         break;
                     }
@@ -18799,8 +18318,11 @@ impl Interpreter {
             for stmt in u.body.iter() {
                 match self.exec_stmt(stmt, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Return(Some(v))) => {
-                        result = v;
                         self.exec_defers(fn_env);
+                        result = match coerce_returned_number(v, &u.ret_type) {
+                            Ok(v) => v,
+                            Err(e) => break 'tco Err(e),
+                        };
                         had_flow = true;
                         break;
                     }
@@ -18916,7 +18438,13 @@ impl Interpreter {
         for s in fun.body.iter() {
             match self.exec_stmt(s, fn_env, &mut loader, &module_id) {
                 Ok(Flow::Return(Some(v))) => {
-                    result = v;
+                    result = match coerce_returned_number(v, &fun.ret_type) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.release_scope(fn_env);
+                            return Err(e);
+                        }
+                    };
                     break;
                 }
                 Ok(Flow::Return(None)) => {
@@ -19560,6 +19088,9 @@ pub(crate) fn call_user_with_this(
         // declared return type (e.g. int, i32, u8) before checking compatibility.
         let coerced_result = match coerce_to_fixed_width(&result, rt_ann.as_str()) {
             Ok(Some(v)) => v,
+            Err(reason) if num(result.clone()).is_ok() => {
+                return Err(err(format!("return type mismatch: {reason}")));
+            }
             _ => result.clone(),
         };
         if !ann_matches_value(&Some(rt_ann.clone()), &coerced_result) {
@@ -19702,6 +19233,9 @@ pub(crate) fn call_user_with_this_value(
     if let Some(rt_ann) = &u.ret_type {
         let coerced_result = match coerce_to_fixed_width(&result, rt_ann.as_str()) {
             Ok(Some(v)) => v,
+            Err(reason) if num(result.clone()).is_ok() => {
+                return Err(err(format!("return type mismatch: {reason}")));
+            }
             _ => result.clone(),
         };
         if !ann_matches_value(&Some(rt_ann.clone()), &coerced_result) {
@@ -20586,7 +20120,43 @@ impl ExecLegacy {
                                                             if rhs_name == name {
                                                                 let orig_val =
                                                                     self.get(target_name);
-                                                                let final_val = eval_accumulator_preserving_type(orig_val.as_ref(), start_num, limit, None, *op);
+                                                                if let Some(final_val) =
+                                                                    eval_accumulator_preserving_type(
+                                                                        orig_val.as_ref(),
+                                                                        start_num,
+                                                                        limit,
+                                                                        None,
+                                                                        *op,
+                                                                    )
+                                                                {
+                                                                    if !self.assign(
+                                                                        target_name,
+                                                                        final_val.clone(),
+                                                                    ) {
+                                                                        self.envs[self.current]
+                                                                            .insert_value(
+                                                                                target_name.clone(),
+                                                                                final_val,
+                                                                            );
+                                                                    }
+                                                                    return Ok(ExecFlow::Next);
+                                                                }
+                                                            }
+                                                        }
+
+                                                        if let ExprKind::Literal(lit) =
+                                                            &bin_rhs.kind
+                                                        {
+                                                            let orig_val = self.get(target_name);
+                                                            if let Some(final_val) =
+                                                                eval_accumulator_preserving_type(
+                                                                    orig_val.as_ref(),
+                                                                    start_num,
+                                                                    limit,
+                                                                    Some(lit),
+                                                                    *op,
+                                                                )
+                                                            {
                                                                 if !self.assign(
                                                                     target_name,
                                                                     final_val.clone(),
@@ -20599,31 +20169,6 @@ impl ExecLegacy {
                                                                 }
                                                                 return Ok(ExecFlow::Next);
                                                             }
-                                                        }
-
-                                                        if let ExprKind::Literal(lit) =
-                                                            &bin_rhs.kind
-                                                        {
-                                                            let orig_val = self.get(target_name);
-                                                            let final_val =
-                                                                eval_accumulator_preserving_type(
-                                                                    orig_val.as_ref(),
-                                                                    start_num,
-                                                                    limit,
-                                                                    Some(lit),
-                                                                    *op,
-                                                                );
-                                                            if !self.assign(
-                                                                target_name,
-                                                                final_val.clone(),
-                                                            ) {
-                                                                self.envs[self.current]
-                                                                    .insert_value(
-                                                                        target_name.clone(),
-                                                                        final_val,
-                                                                    );
-                                                            }
-                                                            return Ok(ExecFlow::Next);
                                                         }
                                                     }
                                                 }
@@ -20767,10 +20312,7 @@ impl ExecLegacy {
                         })?;
                         let nv = apply_assign_op(cur, op.clone(), rv.clone())?;
                         if !self.assign(name, nv.clone()) {
-                            return Err(err_with_span(
-                                format!("Cannot assign to const '{}'", name),
-                                &target.span,
-                            ));
+                            return Err(err_with_span(get_assign_error(name, true), &target.span));
                         }
                         Ok(nv)
                     }
@@ -20834,7 +20376,7 @@ impl ExecLegacy {
                         // If the object came from a variable, write it back
                         if let ExprKind::Variable(var_name) = &obj.as_ref().kind {
                             if !self.assign(var_name, modified) {
-                                return Err(err(format!("Cannot assign to const '{}'", var_name)));
+                                return Err(err(get_assign_error(var_name, true)));
                             }
                         }
 
@@ -20857,7 +20399,7 @@ impl ExecLegacy {
                     if self.get_fast(name).is_some() {
                         #[cfg(debug_assertions)]
                         eprintln!("[debug exec] assign failed: const? name='{}'", name);
-                        return Err(err(format!("Cannot assign to const '{}'", name)));
+                        return Err(err(get_assign_error(name, true)));
                     }
                     #[cfg(debug_assertions)]
                     eprintln!("[debug exec] assign failed: undefined name='{}'", name);
@@ -20899,7 +20441,7 @@ impl ExecLegacy {
                 for (name, value) in names.iter().zip(values.iter()) {
                     if !self.assign(name, value.clone()) {
                         if self.get_fast(name).is_some() {
-                            return Err(err(format!("Cannot assign to const '{}'", name)));
+                            return Err(err(get_assign_error(name, true)));
                         }
                         return Err(err(format!("Undefined '{}'", name)));
                     }
@@ -20926,7 +20468,7 @@ impl ExecLegacy {
 
                     if !self.assign(var_name, value) {
                         if self.get_fast(var_name).is_some() {
-                            return Err(err(format!("Cannot assign to const '{}'", var_name)));
+                            return Err(err(get_assign_error(var_name, true)));
                         }
                         return Err(err(format!("Undefined '{}'", var_name)));
                     }
@@ -21098,14 +20640,12 @@ impl ExecLegacy {
                 }
                 match _op {
                     TokenKind::Minus => {
+                        if let Some(result) = crate::runtime::abi::int_arith::checked_int_neg(&rv) {
+                            return result.map_err(err);
+                        }
                         // Handle fixed-width types with proper negation
                         match rv {
                             Value::Number(n) => Ok(Value::Number(-n)),
-                            Value::I8(n) => Ok(Value::I8(-n)),
-                            Value::I16(n) => Ok(Value::I16(-n)),
-                            Value::I32(n) => Ok(Value::I32(-n)),
-                            Value::I64(n) => Ok(Value::I64(-n)),
-                            Value::I128(n) => Ok(Value::I128(-n)),
                             Value::F32(n) => Ok(Value::F32(-n)),
                             Value::F64(n) => Ok(Value::F64(-n)),
                             // For unsigned types, use the num() helper and return Number
@@ -21187,6 +20727,9 @@ impl ExecLegacy {
                         (Value::Array(mut a), Value::DynArray(b)) => {
                             a.extend(b.data);
                             Ok(Value::Array(a))
+                        }
+                        (Value::BigInt(a), b) | (b, Value::BigInt(a)) => {
+                            Ok(Value::BigInt(a + promote_to_big(b)?))
                         }
                         _ => bin_num(lv, rv, |x, y| x + y),
                     },

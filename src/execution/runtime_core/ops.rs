@@ -838,6 +838,19 @@ pub fn apply_assign_op(cur: Value, op: TokenKind, rhs: Value) -> Result<Value, S
     if let Some(op) = crate::runtime::abi::bitwise::BitOp::from_token(op) {
         return crate::runtime::abi::bitwise::binary(op, &cur, &rhs);
     }
+    let arithmetic = match op {
+        TokenKind::PlusEqual => Some(TokenKind::Plus),
+        TokenKind::MinusEqual => Some(TokenKind::Minus),
+        TokenKind::StarEqual => Some(TokenKind::Star),
+        TokenKind::SlashEqual => Some(TokenKind::Slash),
+        TokenKind::PercentEqual => Some(TokenKind::Percent),
+        _ => None,
+    };
+    if let Some(result) =
+        arithmetic.and_then(|op| crate::runtime::abi::int_arith::checked_int_op(op, &cur, &rhs))
+    {
+        return result;
+    }
     match op {
         TokenKind::Equal => Ok(rhs),
         TokenKind::PlusEqual => match (cur, rhs) {
@@ -845,7 +858,7 @@ pub fn apply_assign_op(cur: Value, op: TokenKind, rhs: Value) -> Result<Value, S
             (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::BigInt(a + b)),
             (Value::Str(a), v) => Ok(Value::Str(format!("{}{}", a, fmt(&v)))),
             (a, Value::Str(b)) => Ok(Value::Str(format!("{}{}", fmt(&a), b))),
-            _ => Err("+= type error".to_string()),
+            (a, b) => bin_num(a, b, |a, b| a + b).map_err(|_| "+= type error".to_string()),
         },
         TokenKind::MinusEqual => bin_num(cur, rhs, |a, b| a - b),
         TokenKind::StarEqual => bin_num(cur, rhs, |a, b| a * b),

@@ -46,7 +46,9 @@ impl Exec {
                 if !self.assign(name, src_val.clone()) {
                     if self.get_fast(name).is_some() {
                         return Err(err_with_span(
-                            format!("Cannot assign to const '{}'", name),
+                            crate::execution::runtime_core::interpreter_core::get_assign_error(
+                                name, true,
+                            ),
                             span,
                         ));
                     }
@@ -66,7 +68,11 @@ impl Exec {
                 let v = self.eval_expr(rhs)?;
                 if !self.assign(name, v.clone()) {
                     if self.get_fast(name).is_some() {
-                        return Err(err(format!("Cannot assign to const '{}'", name)));
+                        return Err(err(
+                            crate::execution::runtime_core::interpreter_core::get_assign_error(
+                                name, true,
+                            ),
+                        ));
                     }
                     return Err(err(format!("Undefined '{}'", name)));
                 }
@@ -97,7 +103,11 @@ impl Exec {
                     .ok_or_else(|| err(format!("Undefined '{}'", name)))?;
                 let new_val = apply_assign_op(current, op.clone(), rv)?;
                 if !self.assign(name, new_val.clone()) {
-                    return Err(err(format!("Cannot assign to const '{}'", name)));
+                    return Err(err(
+                        crate::execution::runtime_core::interpreter_core::get_assign_error(
+                            name, true,
+                        ),
+                    ));
                 }
                 Ok(new_val)
             }
@@ -200,7 +210,9 @@ impl Exec {
             if !self.assign(name, value.clone()) {
                 if self.get_fast(name).is_some() {
                     return Err(err_with_span(
-                        format!("Cannot assign to const '{}'", name),
+                        crate::execution::runtime_core::interpreter_core::get_assign_error(
+                            name, true,
+                        ),
                         span,
                     ));
                 }
@@ -237,7 +249,9 @@ impl Exec {
             if !self.assign(var_name, value) {
                 if self.get_fast(var_name).is_some() {
                     return Err(err_with_span(
-                        format!("Cannot assign to const '{}'", var_name),
+                        crate::execution::runtime_core::interpreter_core::get_assign_error(
+                            var_name, true,
+                        ),
                         span,
                     ));
                 }

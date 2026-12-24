@@ -5,7 +5,7 @@
 //! loops) and `while` loops whose bodies operate purely on `i64` integers.
 //!
 //! If any referenced variable is missing, not an exact integer, or a runtime
-//! division/modulo by zero occurs, execution bails out cleanly before writing
+//! division/modulo by zero or an overflow occurs, execution bails out cleanly before writing
 //! back to the environment so the standard interpreter handles it identically.
 
 use crate::parsing::ast::{Expr, ExprKind, Stmt, StmtKind, TokenKind, Value};
@@ -474,26 +474,47 @@ impl BcCompiler {
     }
 }
 
-fn exec_bytecode(code: &[BcOp], regs: &mut [i64]) -> Option<()> {
+/// `ranges` holds the range of each user variable. With `CHECK`, a write that
+/// leaves the range of its variable gives up on the loop.
+fn exec_bytecode<const CHECK: bool>(
+    code: &[BcOp],
+    regs: &mut [i64],
+    ranges: &[(i64, i64)],
+) -> Option<()> {
+    let in_range = |dst: u16, n: i64| {
+        !CHECK
+            || ranges
+                .get(dst as usize)
+                .is_none_or(|&(lo, hi)| lo <= n && n <= hi)
+    };
     let mut pc = 0usize;
     loop {
         match *unsafe { code.get_unchecked(pc) } {
             BcOp::LoadImm { dst, imm } => {
+                if !in_range(dst, imm) {
+                    return None;
+                }
                 unsafe { *regs.get_unchecked_mut(dst as usize) = imm };
                 pc += 1;
             }
             BcOp::Copy { dst, src } => {
                 let v = unsafe { *regs.get_unchecked(src as usize) };
+                if !in_range(dst, v) {
+                    return None;
+                }
                 unsafe { *regs.get_unchecked_mut(dst as usize) = v };
                 pc += 1;
             }
             BcOp::Unary { dst, op, src } => {
                 let v = unsafe { *regs.get_unchecked(src as usize) };
                 let r = match op {
-                    FastUnaryOp::Neg => v.wrapping_neg(),
+                    FastUnaryOp::Neg => v.checked_neg()?,
                     FastUnaryOp::Not => i64::from(v == 0),
                     FastUnaryOp::BitNot => !v,
                 };
+                if !in_range(dst, r) {
+                    return None;
+                }
                 unsafe { *regs.get_unchecked_mut(dst as usize) = r };
                 pc += 1;
             }
@@ -501,12 +522,18 @@ fn exec_bytecode(code: &[BcOp], regs: &mut [i64]) -> Option<()> {
                 let l = unsafe { *regs.get_unchecked(lhs as usize) };
                 let r = unsafe { *regs.get_unchecked(rhs as usize) };
                 let out = eval_op(op, l, r)?;
+                if !in_range(dst, out) {
+                    return None;
+                }
                 unsafe { *regs.get_unchecked_mut(dst as usize) = out };
                 pc += 1;
             }
             BcOp::BinImm { dst, op, lhs, imm } => {
                 let l = unsafe { *regs.get_unchecked(lhs as usize) };
                 let out = eval_op(op, l, imm)?;
+                if !in_range(dst, out) {
+                    return None;
+                }
                 unsafe { *regs.get_unchecked_mut(dst as usize) = out };
                 pc += 1;
             }
@@ -540,6 +567,9 @@ fn exec_bytecode(code: &[BcOp], regs: &mut [i64]) -> Option<()> {
             }
             BcOp::IncJumpIfLt { var, lim, target } => {
                 let v = unsafe { *regs.get_unchecked(var as usize) }.checked_add(1)?;
+                if !in_range(var, v) {
+                    return None;
+                }
                 unsafe { *regs.get_unchecked_mut(var as usize) = v };
                 let l = unsafe { *regs.get_unchecked(lim as usize) };
                 if v < l {
@@ -550,6 +580,9 @@ fn exec_bytecode(code: &[BcOp], regs: &mut [i64]) -> Option<()> {
             }
             BcOp::IncJumpIfLe { var, lim, target } => {
                 let v = unsafe { *regs.get_unchecked(var as usize) }.checked_add(1)?;
+                if !in_range(var, v) {
+                    return None;
+                }
                 unsafe { *regs.get_unchecked_mut(var as usize) = v };
                 let l = unsafe { *regs.get_unchecked(lim as usize) };
                 if v <= l {
@@ -796,6 +829,20 @@ pub fn value_to_exact_i128(val: &Value) -> Option<i128> {
     }
 }
 
+/// The values a variable with the type of `template` can hold.
+pub fn integer_range(template: &Value) -> (i64, i64) {
+    match template {
+        Value::I8(_) => (i64::from(i8::MIN), i64::from(i8::MAX)),
+        Value::I16(_) => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        Value::I32(_) => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        Value::U8(_) => (0, i64::from(u8::MAX)),
+        Value::U16(_) => (0, i64::from(u16::MAX)),
+        Value::U32(_) => (0, i64::from(u32::MAX)),
+        Value::U64(_) => (0, i64::MAX),
+        _ => (i64::MIN, i64::MAX),
+    }
+}
+
 /// Re-wrap an `i64` using the same `Value` variant it originally had,
 /// widening to `Value::I64` when a narrowed literal type (e.g. `U8` from `0`)
 /// cannot represent the computed result without truncation.
@@ -856,20 +903,20 @@ pub fn wrap_like_i128(template: &Value, n: i128) -> Option<Value> {
 #[inline]
 fn eval_op(op: FastOp, l: i64, r: i64) -> Option<i64> {
     Some(match op {
-        FastOp::Add => l.wrapping_add(r),
-        FastOp::Sub => l.wrapping_sub(r),
-        FastOp::Mul => l.wrapping_mul(r),
+        FastOp::Add => l.checked_add(r)?,
+        FastOp::Sub => l.checked_sub(r)?,
+        FastOp::Mul => l.checked_mul(r)?,
         FastOp::Div => {
             if r == 0 {
                 return None;
             }
-            l.wrapping_div(r)
+            l.checked_div(r)?
         }
         FastOp::Mod => {
             if r == 0 {
                 return None;
             }
-            l.wrapping_rem(r)
+            l.checked_rem(r)?
         }
         FastOp::BitAnd => l & r,
         FastOp::BitOr => l | r,
@@ -895,7 +942,7 @@ fn eval_expr(expr: &FastExpr, regs: &[i64]) -> Option<i64> {
         FastExpr::Unary(op, inner) => {
             let v = eval_expr(inner, regs)?;
             Some(match op {
-                FastUnaryOp::Neg => v.wrapping_neg(),
+                FastUnaryOp::Neg => v.checked_neg()?,
                 FastUnaryOp::Not => i64::from(v == 0),
                 FastUnaryOp::BitNot => !v,
             })
@@ -916,20 +963,20 @@ fn eval_expr(expr: &FastExpr, regs: &[i64]) -> Option<i64> {
 #[inline]
 fn eval_op_i128(op: FastOp, l: i128, r: i128) -> Option<i128> {
     Some(match op {
-        FastOp::Add => l.wrapping_add(r),
-        FastOp::Sub => l.wrapping_sub(r),
-        FastOp::Mul => l.wrapping_mul(r),
+        FastOp::Add => l.checked_add(r)?,
+        FastOp::Sub => l.checked_sub(r)?,
+        FastOp::Mul => l.checked_mul(r)?,
         FastOp::Div => {
             if r == 0 {
                 return None;
             }
-            l.wrapping_div(r)
+            l.checked_div(r)?
         }
         FastOp::Mod => {
             if r == 0 {
                 return None;
             }
-            l.wrapping_rem(r)
+            l.checked_rem(r)?
         }
         FastOp::BitAnd => l & r,
         FastOp::BitOr => l | r,
@@ -955,7 +1002,7 @@ fn eval_expr_i128(expr: &FastExpr, regs: &[i128]) -> Option<i128> {
         FastExpr::Unary(op, inner) => {
             let v = eval_expr_i128(inner, regs)?;
             Some(match op {
-                FastUnaryOp::Neg => v.wrapping_neg(),
+                FastUnaryOp::Neg => v.checked_neg()?,
                 FastUnaryOp::Not => i128::from(v == 0),
                 FastUnaryOp::BitNot => !v,
             })
@@ -973,10 +1020,17 @@ fn eval_expr_i128(expr: &FastExpr, regs: &[i128]) -> Option<i128> {
     }
 }
 
-fn exec_stmt_i128(stmt: &FastStmt, regs: &mut [i128]) -> Option<FastFlow> {
+fn exec_stmt_i128(
+    stmt: &FastStmt,
+    regs: &mut [i128],
+    fits: &dyn Fn(usize, i128) -> bool,
+) -> Option<FastFlow> {
     match stmt {
         FastStmt::Assign(slot, rhs) => {
             let v = eval_expr_i128(rhs, regs)?;
+            if !fits(*slot, v) {
+                return None;
+            }
             unsafe { *regs.get_unchecked_mut(*slot) = v };
             Some(FastFlow::Next)
         }
@@ -984,12 +1038,15 @@ fn exec_stmt_i128(stmt: &FastStmt, regs: &mut [i128]) -> Option<FastFlow> {
             let cur = unsafe { *regs.get_unchecked(*slot) };
             let r = eval_expr_i128(rhs, regs)?;
             let next = eval_op_i128(*op, cur, r)?;
+            if !fits(*slot, next) {
+                return None;
+            }
             unsafe { *regs.get_unchecked_mut(*slot) = next };
             Some(FastFlow::Next)
         }
         FastStmt::Block(stmts) => {
             for s in stmts {
-                match exec_stmt_i128(s, regs)? {
+                match exec_stmt_i128(s, regs, fits)? {
                     FastFlow::Next => {}
                     flow => return Some(flow),
                 }
@@ -1002,16 +1059,16 @@ fn exec_stmt_i128(stmt: &FastStmt, regs: &mut [i128]) -> Option<FastFlow> {
             else_b,
         } => {
             if eval_expr_i128(cond, regs)? != 0 {
-                exec_stmt_i128(then_b, regs)
+                exec_stmt_i128(then_b, regs, fits)
             } else if let Some(eb) = else_b {
-                exec_stmt_i128(eb, regs)
+                exec_stmt_i128(eb, regs, fits)
             } else {
                 Some(FastFlow::Next)
             }
         }
         FastStmt::While { cond, body } => {
             while eval_expr_i128(cond, regs)? != 0 {
-                match exec_stmt_i128(body, regs)? {
+                match exec_stmt_i128(body, regs, fits)? {
                     FastFlow::Next | FastFlow::Continue => {}
                     FastFlow::Break => break,
                 }
@@ -1034,7 +1091,7 @@ fn exec_stmt_i128(stmt: &FastStmt, regs: &mut [i128]) -> Option<FastFlow> {
             };
             while cur < limit {
                 unsafe { *regs.get_unchecked_mut(*var_slot) = cur };
-                match exec_stmt_i128(body, regs)? {
+                match exec_stmt_i128(body, regs, fits)? {
                     FastFlow::Next | FastFlow::Continue => {}
                     FastFlow::Break => break,
                 }
@@ -1175,21 +1232,39 @@ impl CompiledIntLoop {
 
     /// Execute the compiled loop against `regs` using the flat register bytecode
     /// VM when available (falling back to the tree evaluator). Returns `None` if
-    /// a runtime guard fails (e.g., division by zero or loop counter overflow).
-    pub fn execute(&self, regs: &mut [i64]) -> Option<()> {
+    /// a runtime guard fails (e.g., division by zero or integer overflow).
+    ///
+    /// `ranges` holds the range of each variable's type. The loop gives up when
+    /// a variable would leave it, so that the interpreter raises the error.
+    pub fn execute(&self, regs: &mut [i64], ranges: &[(i64, i64)]) -> Option<()> {
+        let check = ranges.iter().any(|&range| range != (i64::MIN, i64::MAX));
         if let Some((code, total_regs)) = &self.bc {
             let mut full = vec![0i64; *total_regs];
             full[..regs.len()].copy_from_slice(regs);
-            exec_bytecode(code, &mut full)?;
+            if check {
+                exec_bytecode::<true>(code, &mut full, ranges)?;
+            } else {
+                exec_bytecode::<false>(code, &mut full, ranges)?;
+            }
             regs.copy_from_slice(&full[..regs.len()]);
             return Some(());
+        }
+        if check {
+            // The tree evaluator does not check ranges.
+            return None;
         }
         exec_stmt(&self.entry, regs).map(|_| ())
     }
 
     /// Execute the compiled loop using full 128-bit signed integer registers
     /// (supports `i128` and `u128` values up to `i128::MAX`).
-    pub fn execute_i128(&self, regs: &mut [i128]) -> Option<()> {
-        exec_stmt_i128(&self.entry, regs).map(|_| ())
+    ///
+    /// `fits` tells whether a variable's type can hold a value.
+    pub fn execute_i128(
+        &self,
+        regs: &mut [i128],
+        fits: &dyn Fn(usize, i128) -> bool,
+    ) -> Option<()> {
+        exec_stmt_i128(&self.entry, regs, fits).map(|_| ())
     }
 }

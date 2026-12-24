@@ -3,6 +3,7 @@
 use crate::execution::runtime_core::err;
 use crate::parsing::ast::{Expr, TokenKind, Value};
 // Use unified runtime ABI for all operations
+use crate::runtime::abi::int_arith::checked_int_op;
 use crate::runtime::abi::{
     abi_add,
     // NanValue variants for dynamic operations
@@ -130,6 +131,10 @@ impl Exec {
             }
         }
 
+        if let Some(result) = checked_int_op(*op, &lv, &rv) {
+            return result.map_err(err);
+        }
+
         // ULTRA-FAST direct unboxed primitive path for high-performance numerical workloads
         match (&lv, &rv) {
             (Value::Number(a), Value::Number(b)) => match op {
@@ -170,21 +175,6 @@ impl Exec {
                 _ => {}
             },
             (Value::I64(a), Value::I64(b)) => match op {
-                TokenKind::Plus => return Ok(Value::I64(a.wrapping_add(*b))),
-                TokenKind::Minus => return Ok(Value::I64(a.wrapping_sub(*b))),
-                TokenKind::Star => return Ok(Value::I64(a.wrapping_mul(*b))),
-                TokenKind::Slash => {
-                    if *b == 0 {
-                        return Err(err("Division by zero"));
-                    }
-                    return Ok(Value::I64(a / b));
-                }
-                TokenKind::Percent => {
-                    if *b == 0 {
-                        return Err(err("Division by zero"));
-                    }
-                    return Ok(Value::I64(a % b));
-                }
                 TokenKind::Less => return Ok(Value::Bool(a < b)),
                 TokenKind::LessEqual => return Ok(Value::Bool(a <= b)),
                 TokenKind::Greater => return Ok(Value::Bool(a > b)),
@@ -194,21 +184,6 @@ impl Exec {
                 _ => {}
             },
             (Value::I32(a), Value::I32(b)) => match op {
-                TokenKind::Plus => return Ok(Value::I32(a.wrapping_add(*b))),
-                TokenKind::Minus => return Ok(Value::I32(a.wrapping_sub(*b))),
-                TokenKind::Star => return Ok(Value::I32(a.wrapping_mul(*b))),
-                TokenKind::Slash => {
-                    if *b == 0 {
-                        return Err(err("Division by zero"));
-                    }
-                    return Ok(Value::I32(a / b));
-                }
-                TokenKind::Percent => {
-                    if *b == 0 {
-                        return Err(err("Division by zero"));
-                    }
-                    return Ok(Value::I32(a % b));
-                }
                 TokenKind::Less => return Ok(Value::Bool(a < b)),
                 TokenKind::LessEqual => return Ok(Value::Bool(a <= b)),
                 TokenKind::Greater => return Ok(Value::Bool(a > b)),
