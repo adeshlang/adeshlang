@@ -60,23 +60,21 @@ impl MachinePass for LocalCSEPass {
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
+        // Detach the blocks so register metadata stays readable meanwhile.
+        let mut blocks = std::mem::take(&mut func.blocks);
 
-        for block in &mut func.blocks {
+        for block in &mut blocks {
             let mut available: HashMap<ExpressionKey, VirtualRegister> = HashMap::new();
-            let mut rewritten = Vec::with_capacity(block.instructions.len());
 
-            for inst in block.instructions.drain(..) {
-                let key = match &inst {
+            for inst in &mut block.instructions {
+                let loaded = match &*inst {
                     MachineInstruction::Load {
                         dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                        src: MachineOperand::StackSlot(_) | MachineOperand::Symbol(_),
+                        src: src @ (MachineOperand::StackSlot(_) | MachineOperand::Symbol(_)),
                         size,
                     } => Some((
                         ExpressionKey::Load {
-                            src: match &inst {
-                                MachineInstruction::Load { src, .. } => Self::op_key(src),
-                                _ => unreachable!(),
-                            },
+                            src: Self::op_key(src),
                             size: *size,
                         },
                         *dst_v,
@@ -84,33 +82,31 @@ impl MachinePass for LocalCSEPass {
                     _ => None,
                 };
 
-                let cse_hit = key.as_ref().and_then(|(key, dst_v)| {
-                    available
-                        .get(key)
-                        .copied()
-                        .filter(|prev_v| *prev_v != *dst_v)
-                });
-                if let Some(prev_v) = cse_hit {
-                    let dst_v = key.as_ref().expect("CSE key exists").1;
-                    changed = true;
-                    rewritten.push(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
+                if let Some((key, dst_v)) = &loaded
+                    && let Some(&prev_v) = available.get(key)
+                    && prev_v != *dst_v
+                    && func.is_full_copy(*dst_v, prev_v)
+                {
+                    *inst = MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(*dst_v)),
                         src: MachineOperand::Register(MachineRegister::Virtual(prev_v)),
-                    });
-                } else {
-                    if let Some((key, dst_v)) = key {
-                        available.insert(key, dst_v);
-                    }
-                    rewritten.push(inst);
+                    };
+                    changed = true;
                 }
 
-                if MemoryEffect::of_instruction(rewritten.last().unwrap()).may_write() {
+                // Any redefinition of a register ends the validity of the
+                // loaded value it was remembered for.
+                let clobbered = inst.clobbered_vregs();
+                available.retain(|_, holder| !clobbered.contains(holder));
+                if MemoryEffect::of_instruction(inst).may_write() {
                     available.clear();
                 }
+                if let Some((key, dst_v)) = loaded {
+                    available.entry(key).or_insert(dst_v);
+                }
             }
-
-            block.instructions = rewritten;
         }
+        func.blocks = blocks;
 
         Ok(changed)
     }

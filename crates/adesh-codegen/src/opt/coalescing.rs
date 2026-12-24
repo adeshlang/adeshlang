@@ -175,6 +175,7 @@ impl MachinePass for MoveCoalescingPass {
                     src: MachineOperand::Register(MachineRegister::Virtual(src_v)),
                 } = inst
                     && dst_v != src_v
+                    && func.is_full_copy(*dst_v, *src_v)
                 {
                     let copy_position = liveness
                         .inst_index_map

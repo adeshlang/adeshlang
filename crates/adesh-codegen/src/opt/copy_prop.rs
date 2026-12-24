@@ -63,11 +63,10 @@ impl MachinePass for CopyPropagationPass {
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
-        // Snapshot classes so cross-class bitcast Moves are not treated as
-        // copies while `func.blocks` is mutably borrowed.
-        let vreg_classes = func.vreg_classes.clone();
+        // Detach the blocks so register metadata stays readable meanwhile.
+        let mut blocks = std::mem::take(&mut func.blocks);
 
-        for block in &mut func.blocks {
+        for block in &mut blocks {
             let mut copies: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
             let mut rewritten = Vec::with_capacity(block.instructions.len());
 
@@ -125,6 +124,20 @@ impl MachinePass for CopyPropagationPass {
                             changed = true;
                         }
                     }
+                    MachineInstruction::Load { src, .. } => {
+                        if Self::replace_reg_use(src, &copies) {
+                            changed = true;
+                        }
+                    }
+                    // Both operands of a store are only read.
+                    MachineInstruction::Store { dst, src, .. } => {
+                        if Self::replace_reg_use(dst, &copies) {
+                            changed = true;
+                        }
+                        if Self::replace_reg_use(src, &copies) {
+                            changed = true;
+                        }
+                    }
                     MachineInstruction::Push { src } => {
                         if Self::replace_reg_use(src, &copies) {
                             changed = true;
@@ -138,49 +151,25 @@ impl MachinePass for CopyPropagationPass {
                     _ => {}
                 }
 
-                // 3. Update copy map if this is a same-class vreg-to-vreg Move.
-                // Cross-class Moves (GPR↔XMM bitcasts of IEEE float bits) must
-                // NOT be treated as copies — propagating them into FAdd/FMul
-                // replaces Float operands with Gpr and fails the verifier.
-                let same_class_copy = if let MachineInstruction::Move {
+                // 3. Any definition kills the register both as a copy and as
+                // the source of other copies.
+                for v in inst.clobbered_vregs() {
+                    copies.remove(&v);
+                    copies.retain(|_, &mut src| src != v);
+                }
+
+                // 4. Record the new copy. Moves between register classes are
+                // bit casts, and moves between widths truncate or extend, so
+                // neither may be propagated. `src` was already replaced by its
+                // root in step 2.
+                if let MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
                     src: MachineOperand::Register(MachineRegister::Virtual(src_v)),
                 } = &inst
+                    && dst_v != src_v
+                    && func.is_full_copy(*dst_v, *src_v)
                 {
-                    let dst_v = *dst_v;
-                    let src_v = *src_v;
-                    let dst_class = vreg_classes
-                        .get(&dst_v)
-                        .copied()
-                        .unwrap_or(crate::machine_ir::RegisterClass::Gpr);
-                    let src_class = vreg_classes
-                        .get(&src_v)
-                        .copied()
-                        .unwrap_or(crate::machine_ir::RegisterClass::Gpr);
-                    Some((dst_v, src_v, dst_class == src_class))
-                } else {
-                    None
-                };
-                if let Some((dst_v, src_v, same_class)) = same_class_copy {
-                    if same_class {
-                        // If src_v is itself a copy of root_v, map dst_v to root_v
-                        let root_v = copies.get(&src_v).copied().unwrap_or(src_v);
-                        if dst_v != root_v {
-                            copies.insert(dst_v, root_v);
-                        }
-                    } else {
-                        // Bitcast: kill dst as a copy destination; keep src alive.
-                        copies.remove(&dst_v);
-                        copies.retain(|_, &mut src| src != dst_v);
-                    }
-                } else {
-                    // Any definition of a register kills its presence as a copy destination or source
-                    for d in inst.defs() {
-                        if let MachineRegister::Virtual(v) = d {
-                            copies.remove(&v);
-                            copies.retain(|_, &mut src| src != v);
-                        }
-                    }
+                    copies.insert(*dst_v, *src_v);
                 }
 
                 rewritten.push(inst);
@@ -188,6 +177,7 @@ impl MachinePass for CopyPropagationPass {
 
             block.instructions = rewritten;
         }
+        func.blocks = blocks;
 
         Ok(changed)
     }

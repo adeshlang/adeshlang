@@ -237,7 +237,6 @@ impl DeadCodeElimination {
             | MachineInstruction::VectorMax { dst, src, .. }
             | MachineInstruction::VectorCmp { dst, src, .. }
             | MachineInstruction::VectorBlend { dst, src, .. }
-            | MachineInstruction::VectorSelect { dst, src, .. }
             | MachineInstruction::VectorShiftLeft { dst, src, .. }
             | MachineInstruction::VectorShiftRight { dst, src, .. }
             | MachineInstruction::VectorStore { dst, src, .. }
@@ -246,6 +245,11 @@ impl DeadCodeElimination {
             | MachineInstruction::AtomicFetchAdd { dst, src, .. } => {
                 check_operand(dst);
                 check_operand(src);
+            }
+            MachineInstruction::VectorSelect { dst, src, mask, .. } => {
+                check_operand(dst);
+                check_operand(src);
+                check_operand(mask);
             }
             MachineInstruction::VectorLoad { dst, src, .. }
             | MachineInstruction::AtomicLoad { dst, src, .. } => {

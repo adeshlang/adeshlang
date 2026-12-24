@@ -11,7 +11,7 @@ use crate::machine_ir::{
 use crate::opt::dominance::DominatorTree;
 use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GlobalExprKey {
@@ -46,7 +46,8 @@ impl ValueState {
         let key = match operand {
             MachineOperand::Immediate(value) => format!("i:{value}"),
             MachineOperand::FloatImmediate(value) => format!("f:{}", value.to_bits()),
-            MachineOperand::StackSlot(slot) => format!("s:{slot}"),
+            // A stack slot is memory: its value changes with every store, so
+            // it has no fixed number.
             MachineOperand::Symbol(symbol) => format!("sym:{symbol}"),
             _ => return None,
         };
@@ -128,20 +129,36 @@ fn arithmetic_shape(inst: &MachineInstruction) -> Option<(&'static str, bool, Op
     }
 }
 
+/// Facts about the function that stay fixed while the tree is walked.
+struct Context {
+    /// Registers with more than one static definition.
+    redefined: HashSet<VirtualRegister>,
+    flags_live: HashMap<u32, Vec<bool>>,
+}
+
 fn visit_block(
     block_id: u32,
     func: &mut MachineFunction,
     dom: &DominatorTree,
+    context: &Context,
     mut state: ValueState,
     changed: &mut bool,
 ) {
     let Some(block_index) = func.blocks.iter().position(|block| block.id == block_id) else {
         return;
     };
-    let mut rewritten = Vec::with_capacity(func.blocks[block_index].instructions.len());
+    // The dominator's state describes the end of the dominator block. Unless
+    // control comes straight from there, a register with several definitions may
+    // have been changed on the way.
+    if func.blocks[block_index].predecessors != [dom.idom[&block_id]] {
+        state.values.retain(|v, _| !context.redefined.contains(v));
+    }
+    let instructions = std::mem::take(&mut func.blocks[block_index].instructions);
+    let mut rewritten = Vec::with_capacity(instructions.len());
 
-    for mut inst in func.blocks[block_index].instructions.drain(..) {
+    for (inst_index, mut inst) in instructions.into_iter().enumerate() {
         let mut rewritten_binary = false;
+        let flags_dead = !context.flags_live[&block_id][inst_index];
 
         if let Some((op, commutative, shift_amount)) = arithmetic_shape(&inst)
             && let Some(dst) = inst.defs().into_iter().find_map(|reg| match reg {
@@ -174,6 +191,12 @@ fn visit_block(
             };
             if let Some((value, representative)) = state.expressions.get(&key).copied()
                 && representative != dst
+                // The representative must still hold the value...
+                && state.values.get(&representative) == Some(&value)
+                // ...the move must copy all of it...
+                && func.is_full_copy(dst, representative)
+                // ...and nobody may need the flags of the replaced operation.
+                && flags_dead
             {
                 inst = MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
@@ -196,7 +219,16 @@ fn visit_block(
                     dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
                     src,
                 } => {
-                    let value = state.operand(src).unwrap_or_else(|| state.fresh());
+                    let same_value = match src {
+                        MachineOperand::Register(MachineRegister::Virtual(src)) => {
+                            func.is_full_copy(*dst, *src)
+                        }
+                        _ => true,
+                    };
+                    let value = same_value
+                        .then(|| state.operand(src))
+                        .flatten()
+                        .unwrap_or_else(|| state.fresh());
                     state.set_register(*dst, value);
                 }
                 _ => {
@@ -206,11 +238,9 @@ fn visit_block(
                                 .operand(&MachineOperand::Register(MachineRegister::Virtual(vreg)));
                         }
                     }
-                    for reg in inst.defs() {
-                        if let MachineRegister::Virtual(vreg) = reg {
-                            let value = state.fresh();
-                            state.set_register(vreg, value);
-                        }
+                    for vreg in inst.clobbered_vregs() {
+                        let value = state.fresh();
+                        state.set_register(vreg, value);
                     }
                 }
             }
@@ -229,7 +259,7 @@ fn visit_block(
         .cloned()
         .unwrap_or_default();
     for child in children {
-        visit_block(child, func, dom, state.clone(), changed);
+        visit_block(child, func, dom, context, state.clone(), changed);
     }
 }
 
@@ -243,11 +273,30 @@ impl MachinePass for GVNPass {
             return Ok(false);
         }
         let dom = DominatorTree::compute(func);
+        let mut defined = HashSet::new();
+        let mut redefined = HashSet::new();
+        for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+            for v in inst.clobbered_vregs() {
+                if !defined.insert(v) {
+                    redefined.insert(v);
+                }
+            }
+        }
+        let context = Context {
+            redefined,
+            flags_live: func
+                .blocks
+                .iter()
+                .map(|b| b.id)
+                .zip(func.flags_live_after())
+                .collect(),
+        };
         let mut changed = false;
         visit_block(
             dom.entry_id,
             func,
             &dom,
+            &context,
             ValueState::default(),
             &mut changed,
         );
