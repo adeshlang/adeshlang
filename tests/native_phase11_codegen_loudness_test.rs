@@ -87,27 +87,6 @@ fn unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
         (MachineInstruction::Neg { dst: x(0) }, "Neg"),
         (MachineInstruction::Not { dst: x(0) }, "Not"),
         (
-            MachineInstruction::Shl {
-                dst: x(0),
-                src: x(1),
-            },
-            "Shl",
-        ),
-        (
-            MachineInstruction::Shr {
-                dst: x(0),
-                src: x(1),
-            },
-            "Shr",
-        ),
-        (
-            MachineInstruction::Sar {
-                dst: x(0),
-                src: x(1),
-            },
-            "Sar",
-        ),
-        (
             MachineInstruction::Test {
                 lhs: x(0),
                 rhs: x(1),
