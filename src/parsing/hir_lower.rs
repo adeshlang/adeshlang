@@ -24,7 +24,27 @@ thread_local! {
     static KNOWN_FN_PARAM_TYPES: RefCell<HashMap<String, Vec<Option<HirType>>>> = RefCell::new(HashMap::new());
 }
 
-/// Give a large integer literal the type of the place it initializes.
+/// The value of a sum, difference or product of integer literals, and whether
+/// one of them is kept in arbitrary precision.
+fn big_constant(expr: &HirExpr) -> Option<(num_bigint::BigInt, bool)> {
+    match expr {
+        HirExpr::Literal(HirLiteral::BigInt(n)) => Some((n.clone(), true)),
+        HirExpr::Literal(HirLiteral::Int(n)) => Some(((*n).into(), false)),
+        HirExpr::UnaryOp(UnaryOp::Neg, inner) => big_constant(inner).map(|(n, big)| (-n, big)),
+        HirExpr::BinaryOp(left, op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), right) => {
+            let ((l, l_big), (r, r_big)) = (big_constant(left)?, big_constant(right)?);
+            let value = match op {
+                BinOp::Add => l + r,
+                BinOp::Sub => l - r,
+                _ => l * r,
+            };
+            Some((value, l_big || r_big))
+        }
+        _ => None,
+    }
+}
+
+/// Give a large integer constant the type of the place it initializes.
 ///
 /// The parser keeps literals above 2^53 in arbitrary precision. Where the
 /// destination is `i64` or `u64` the value is an ordinary machine integer, and
@@ -32,18 +52,8 @@ thread_local! {
 /// Values that do not fit are left alone for the type checker to reject.
 fn literal_of_type(ty: Option<&HirType>, expr: HirExpr) -> HirExpr {
     use num_traits::ToPrimitive;
-    let (magnitude, negative) = match &expr {
-        HirExpr::Literal(HirLiteral::BigInt(n)) => (n, false),
-        HirExpr::UnaryOp(UnaryOp::Neg, inner) => match &**inner {
-            HirExpr::Literal(HirLiteral::BigInt(n)) => (n, true),
-            _ => return expr,
-        },
-        _ => return expr,
-    };
-    let value = if negative {
-        -magnitude.clone()
-    } else {
-        magnitude.clone()
+    let Some((value, true)) = big_constant(&expr) else {
+        return expr;
     };
     let literal = match ty {
         Some(HirType::Int | HirType::I64) => value.to_i64().map(HirLiteral::I64),
@@ -1837,8 +1847,8 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
         }
 
         ExprKind::Range(start, end, inclusive) => {
-            let hir_start = lower_expr(start)?;
-            let hir_end = lower_expr(end)?;
+            let hir_start = literal_of_type(Some(&HirType::I64), lower_expr(start)?);
+            let hir_end = literal_of_type(Some(&HirType::I64), lower_expr(end)?);
             Ok(HirExpr::Range(
                 Box::new(hir_start),
                 Box::new(hir_end),
