@@ -356,3 +356,66 @@ try { print(work(1)); print(work(2)); } catch (e) { print("caught", e); }
         "defer 21 a longer name 1\n30\ndefer 22 a longer name 2\ncaught failed",
     );
 }
+
+/// A borrow is the address of a variable, not the handle in it.
+#[test]
+fn a_borrowed_array_is_read_through_its_variable() {
+    assert_prints(
+        r#"
+fn third(): int {
+    let data = [10, 20, 30];
+    let r = &data;
+    return r[2] + r[0];
+}
+fn main() {
+    let data = [10, 20, 30];
+    println(third());
+    let names = ["a", "b"];
+    let q = &names;
+    println(q[1]);
+    let fl = [1.5, 2.5];
+    let g = &fl;
+    println(g[1]);
+    let grid = [[1, 2], [3, 4]];
+    let h = &grid;
+    println(h[1][0]);
+    println(data[2]);
+}
+main();
+"#,
+        "40\nb\n2.5\n3\n30",
+    );
+}
+
+/// The interpreter does not run this program.
+#[test]
+fn executables_change_and_measure_an_array_through_its_borrow() {
+    let source = r#"
+fn main() {
+    let data = [10, 20, 30];
+    let i = 1;
+    {
+        let m = &mut data;
+        m[i] = 99;
+        m.push(5);
+    }
+    let shared = &data;
+    println(shared.len());
+    println(data[1]);
+    println(data.len());
+    let grid = [[1, 2], [3, 4]];
+    {
+        let g = &mut grid;
+        g[1][0] = 8;
+    }
+    println(grid[1][0]);
+}
+main();
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    for opt in ["-O0", "-O2"] {
+        let run = build_and_run(source, opt, dir.path());
+        assert_eq!(text(&run.stdout), "4\n99\n4\n8", "{opt}");
+        assert!(run.status.success(), "{opt}: {:?}", run.status);
+    }
+}

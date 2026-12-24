@@ -4518,7 +4518,7 @@ impl<'a> FunctionLoweringContext<'a> {
         method_name: &str,
         args: &[HirExpr],
     ) -> VirtualRegister {
-        let target_handle = self.lower_to_handle(target);
+        let target_handle = self.lower_receiver(target);
         let handles = args
             .iter()
             .map(|a| self.lower_to_handle(a))
@@ -12706,7 +12706,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     field_name.as_str(),
                     "len" | "length" | "capacity" | "metadata_size"
                 ) {
-                    let target_handle = self.lower_to_handle(target);
+                    let target_handle = self.lower_receiver(target);
                     let helper = match field_name.as_str() {
                         "capacity" => "aot_capacity",
                         "metadata_size" => "aot_metadata_size",
@@ -12833,7 +12833,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 // Tuple / array positional fields: `t.0`, `t.1` → index access.
                 if let Ok(idx) = field_name.parse::<i64>() {
-                    let target_handle = self.lower_to_handle(target);
+                    let target_handle = self.lower_receiver(target);
                     let idx_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(idx_reg)),
@@ -13498,7 +13498,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.lower_callback_method("aot_array_for_each", target, &args[0], None);
                         return self.emit_imm_vreg(0);
                     }
-                    let target_handle = self.lower_to_handle(target);
+                    let target_handle = self.lower_receiver(target);
                     let cb_reg = self.lower_expression(&args[0]);
                     self.emit_call_with_args("aot_array_for_each", &[target_handle, cb_reg]);
                     self.emit_index_error_check();
@@ -13525,7 +13525,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     if self.counts_owners() {
                         return self.lower_callback_method(helper, target, &args[0], None);
                     }
-                    let target_handle = self.lower_to_handle(target);
+                    let target_handle = self.lower_receiver(target);
                     let cb_reg = self.lower_expression(&args[0]);
                     self.emit_call_with_args(helper, &[target_handle, cb_reg]);
                     self.emit_index_error_check();
@@ -13555,7 +13555,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             Some(&query),
                         );
                     }
-                    let target_handle = self.lower_to_handle(target);
+                    let target_handle = self.lower_receiver(target);
                     let callback = self.lower_expression(&args[0]);
                     let query_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
@@ -13583,7 +13583,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             Some(&args[1]),
                         );
                     }
-                    let target_handle = self.lower_to_handle(target);
+                    let target_handle = self.lower_receiver(target);
                     let cb_reg = self.lower_expression(&args[0]);
                     let init_handle = self.lower_to_handle(&args[1]);
                     self.emit_call_with_args(
@@ -13617,7 +13617,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         "len" | "length" | "capacity" | "metadata_size"
                     )
                 {
-                    let target_handle = self.lower_to_handle(target);
+                    let target_handle = self.lower_receiver(target);
                     let helper = match method_name.as_str() {
                         "capacity" => "aot_capacity",
                         "metadata_size" => "aot_metadata_size",
@@ -13773,7 +13773,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
 
                 // Otherwise dispatch via runtime aot_call_method
-                let target_handle = self.lower_to_handle(target);
+                let target_handle = self.lower_receiver(target);
                 let str_idx = self.module.add_string(method_name);
                 let sym_name = format!("__str_{}", str_idx);
                 let str_reg = self.func.alloc_vreg();
@@ -15428,7 +15428,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                 let handle_reg = self.wrap_vreg_to_handle(inner, value);
                                 self.emit_call_with_args("aot_typeof", &[handle_reg]);
                             } else {
-                                let target_handle = self.lower_to_handle(target);
+                                let target_handle = self.lower_receiver(target);
                                 let index_handle = self.lower_to_handle(index);
                                 self.emit_call_with_args(
                                     "aot_get_index",
@@ -18007,7 +18007,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(str_reg)),
                     src: MachineOperand::Symbol(sym_name),
                 });
-                let target_handle = self.lower_to_handle(target);
+                let target_handle = self.lower_receiver(target);
                 self.emit_call_with_args("aot_get_field_str", &[target_handle, str_reg]);
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),

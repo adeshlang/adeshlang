@@ -561,7 +561,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let mut held = Held::default();
         let (receiver, path) = match place {
             Some((root, steps)) => {
-                let root = self.lower_expression(root);
+                let root = self.lower_container(root);
                 (root, Some(self.lower_steps(&steps)))
             }
             None => (self.lower_copied(target, &mut held), None),
@@ -963,6 +963,56 @@ impl<'a> FunctionLoweringContext<'a> {
         Some(equal)
     }
 
+    fn is_borrow(&self, expr: &HirExpr) -> bool {
+        matches!(
+            self.infer_expr_type(expr),
+            Some(HirType::Borrow(..) | HirType::BorrowImmut(_) | HirType::BorrowMut(_))
+        )
+    }
+
+    /// The type of `expr`, or of what it borrows.
+    fn referent_type(&self, expr: &HirExpr) -> Option<HirType> {
+        match self.infer_expr_type(expr)? {
+            HirType::Borrow(inner, _) | HirType::BorrowImmut(inner) | HirType::BorrowMut(inner) => {
+                Some(*inner)
+            }
+            ty => Some(ty),
+        }
+    }
+
+    /// The handle of the value a method or field is used on.
+    pub(super) fn lower_receiver(&mut self, expr: &HirExpr) -> VirtualRegister {
+        let is_container = matches!(
+            self.referent_type(expr),
+            Some(HirType::Array(..) | HirType::Tuple(_))
+        );
+        if is_container && self.is_borrow(expr) {
+            self.lower_container(expr)
+        } else {
+            self.lower_to_handle(expr)
+        }
+    }
+
+    /// The handle of the container that `expr` is or borrows.
+    fn lower_container(&mut self, expr: &HirExpr) -> VirtualRegister {
+        let word = self.lower_expression(expr);
+        if !self.is_borrow(expr) {
+            return word;
+        }
+        // A borrow is the address of the variable that has the handle.
+        let handle = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Load {
+            dst: MachineOperand::Register(MachineRegister::Virtual(handle)),
+            src: MachineOperand::Memory {
+                base: MachineRegister::Virtual(word),
+                offset: 0,
+                index: None,
+            },
+            size: self.scalar_slot_size() as u8,
+        });
+        handle
+    }
+
     /// The variable that holds `expr` and the steps from it, if `expr` names a
     /// place that can be found again without side effects.
     fn place<'e>(&self, expr: &'e HirExpr) -> Option<(&'e HirExpr, Vec<PlaceStep<'e>>)> {
@@ -973,7 +1023,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     || self.captured_vars.contains_key(name)
                     || self.global_for(name).is_some();
                 let holds_value = matches!(
-                    self.infer_expr_type(expr),
+                    self.referent_type(expr),
                     Some(HirType::Array(..) | HirType::Tuple(_))
                 ) || self.is_instance(expr);
                 (is_variable
@@ -983,7 +1033,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 .then(|| (expr, Vec::new()))
             }
             HirExpr::Index(parent, index) => {
-                let is_array = matches!(self.infer_expr_type(parent), Some(HirType::Array(..)));
+                let is_array = matches!(self.referent_type(parent), Some(HirType::Array(..)));
                 if !is_array || !self.is_int_word(index) || !is_pure(index) {
                     return None;
                 }
@@ -1073,7 +1123,7 @@ impl<'a> FunctionLoweringContext<'a> {
         if element.is_none() && !is_untyped_field {
             return false;
         }
-        let root = self.lower_expression(root);
+        let root = self.lower_container(root);
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let index = self.lower_expression(index);
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
@@ -1107,7 +1157,7 @@ impl<'a> FunctionLoweringContext<'a> {
         if element.is_none() && !self.is_untyped_container(container, method) {
             return false;
         }
-        let root = self.lower_expression(root);
+        let root = self.lower_container(root);
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
         let word_kind = self.emit_imm_vreg(word_kind as i64);
@@ -1184,13 +1234,13 @@ impl<'a> FunctionLoweringContext<'a> {
             && is_pure(index)
         {
             steps.push(PlaceStep::Element(index));
-            let root = self.lower_expression(root);
+            let root = self.lower_container(root);
             let [path, len] = self.lower_steps(&steps);
             let load_form = self.emit_imm_vreg(load_form as i64);
             self.call_for_word("aot_place_load", &[root, path, len, load_form])
         } else {
-            let container = self.lower_expression(target);
-            if self.is_temporary(target, container) {
+            let container = self.lower_container(target);
+            if !self.is_borrow(target) && self.is_temporary(target, container) {
                 temporary = Some(container);
             }
             let index = self.lower_expression(index);
