@@ -2149,6 +2149,7 @@ impl<'a> LinearScanAllocator<'a> {
         &self,
         func: &mut MachineFunction,
     ) -> Result<AllocationResult, VerificationError> {
+        func.split_side_exits();
         let original = func.clone();
         match self.allocate_attempt(func, false) {
             Ok(result) => Ok(result),
@@ -3106,6 +3107,66 @@ mod tests {
     use crate::targets::x86_64::X86_64RegisterFile;
 
     #[test]
+    fn liveness_sees_every_conditional_exit_of_a_block() {
+        use crate::machine_ir::ConditionCode;
+        // loop: cmp a, 10; jge done; cmp a, 5; je next; inc: ...; done: use k
+        let mut func = MachineFunction::new("f");
+        let (a, k) = (func.alloc_vreg(), func.alloc_vreg());
+        let reg = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+        let set = |v, n| MachineInstruction::Move {
+            dst: reg(v),
+            src: MachineOperand::Immediate(n),
+        };
+        let exit = |n, cc, target: &str| {
+            [
+                MachineInstruction::Compare {
+                    lhs: reg(a),
+                    rhs: MachineOperand::Immediate(n),
+                },
+                MachineInstruction::BranchCc {
+                    cc,
+                    target: target.to_string(),
+                },
+            ]
+        };
+        let jump = |target: &str| MachineInstruction::Branch {
+            target: target.to_string(),
+        };
+        func.blocks[0].instructions = vec![set(a, 0), set(k, 7), jump("loop")];
+        let head = func.create_block("loop") as usize;
+        let mut body = exit(10, ConditionCode::GreaterOrEqual, "done").to_vec();
+        body.extend(exit(5, ConditionCode::Equal, "next"));
+        body.push(jump("next"));
+        func.blocks[head].instructions = body;
+        let next = func.create_block("next") as usize;
+        func.blocks[next].instructions = vec![
+            MachineInstruction::Add {
+                dst: reg(a),
+                src: MachineOperand::Immediate(1),
+            },
+            jump("loop"),
+        ];
+        let done = func.create_block("done") as usize;
+        func.blocks[done].instructions = vec![
+            MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                src: reg(k),
+            },
+            MachineInstruction::Return,
+        ];
+        func.split_side_exits();
+        assert!(func.blocks.iter().all(|b| b.side_exit().is_none()));
+        let liveness = LivenessAnalysis::compute(&mut func);
+        for block in func.blocks.iter().filter(|b| b.label != "entry") {
+            assert!(
+                liveness.live_in[&block.id].contains(&MachineRegister::Virtual(k)),
+                "{} loses the value read after the loop",
+                block.label
+            );
+        }
+    }
+
+    #[test]
     fn vector_spills_preserve_width_class_and_copy_chains() {
         use crate::{opt::VectorType, targets::aarch64::AArch64RegisterFile};
         let x86 = X86_64RegisterFile::sysv();
@@ -3965,12 +4026,12 @@ mod tests {
     }
 
     #[test]
-    fn test_pre_call_branch_in_split_block_keeps_general_path() {
+    fn test_pre_call_branch_gets_no_copy_of_the_post_call_value() {
         // A `while` loop whose condition test shares the block with the
         // loop body branches *before* the body's call. Copybacks inserted
         // before that first branch would copy an undefined post-call piece
-        // into the loop-carried value on the first (and zero) iteration, so
-        // the split must be rejected in favor of the general stack-copy path.
+        // into the loop-carried value on the first (and zero) iteration. The
+        // body becomes a block of its own, so they go to its end.
         let mut func = MachineFunction::new("test_while_call_split_rejected");
         let loop_id = func.create_block("loop");
         let exit_id = func.create_block("exit");
@@ -4005,10 +4066,7 @@ mod tests {
         let result = allocator
             .allocate(&mut func)
             .expect("loop carried value must survive the call");
-        assert_eq!(
-            func.vreg_count, 1,
-            "a pre-call branch in the split block must reject the local split"
-        );
+        assert!(func.blocks.iter().all(|b| b.side_exit().is_none()));
         assert!(
             result.vreg_map.contains_key(&VirtualRegister(0))
                 || result.spill_map.contains_key(&VirtualRegister(0)),

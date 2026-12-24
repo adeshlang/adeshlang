@@ -1065,6 +1065,22 @@ impl MachineBlock {
     pub fn push(&mut self, inst: MachineInstruction) {
         self.instructions.push(inst);
     }
+
+    /// The index of the first instruction that follows a conditional branch
+    /// without being a branch or return itself.
+    pub fn side_exit(&self) -> Option<usize> {
+        let mut branched = false;
+        for (i, inst) in self.instructions.iter().enumerate() {
+            match inst {
+                MachineInstruction::BranchCc { .. } => branched = true,
+                MachineInstruction::Branch { .. } | MachineInstruction::Return => return None,
+                MachineInstruction::Custom { name, .. } if name == "tail_jmp" => return None,
+                _ if branched => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 /// Machine Function representation.
@@ -1184,6 +1200,42 @@ impl MachineFunction {
         id
     }
 
+    /// Split blocks after conditional branches that more code follows, and
+    /// number the blocks in order. Everything that works on blocks, liveness
+    /// first of all, relies on control leaving a block only at its end.
+    pub fn split_side_exits(&mut self) {
+        let has_side_exit = |block: &MachineBlock| block.side_exit().is_some();
+        if !self.blocks.iter().any(has_side_exit) {
+            return;
+        }
+        let mut labels: std::collections::HashSet<String> =
+            self.blocks.iter().map(|b| b.label.clone()).collect();
+        let mut pending: Vec<MachineBlock> = std::mem::take(&mut self.blocks);
+        pending.reverse();
+        let mut count = 0usize;
+        while let Some(mut block) = pending.pop() {
+            if let Some(at) = block.side_exit() {
+                let label = loop {
+                    count += 1;
+                    let label = format!("{}_cont{count}", block.label);
+                    if labels.insert(label.clone()) {
+                        break label;
+                    }
+                };
+                let mut rest = MachineBlock::new(0, label.clone());
+                rest.instructions = block.instructions.split_off(at);
+                rest.eh_landing_pad = block.eh_landing_pad.clone();
+                block.push(MachineInstruction::Branch { target: label });
+                pending.push(rest);
+            }
+            self.blocks.push(block);
+        }
+        for (id, block) in self.blocks.iter_mut().enumerate() {
+            block.id = id as u32;
+        }
+        self.rebuild_cfg();
+    }
+
     /// Build and update control flow graph edges (`predecessors` and `successors`) for all basic blocks.
     /// Evaluates actual block terminators (Branch, BranchCc, Return, fallthrough) and maintains
     /// deterministic, deduplicated predecessor/successor lists.
@@ -1212,7 +1264,7 @@ impl MachineFunction {
             // 3. BranchCc { target, .. } followed by Branch { target: target2 }
             // 4. BranchCc { target, .. } (with fallthrough to block i + 1)
             // 5. Fallthrough to block i + 1 (no branches)
-            let mut branch_cc_target = None;
+            let mut branch_cc_targets = Vec::new();
             let mut unconditional_target = None;
             let mut is_return = false;
 
@@ -1223,7 +1275,7 @@ impl MachineFunction {
                 }
                 match inst {
                     MachineInstruction::BranchCc { target, .. } => {
-                        branch_cc_target = Some(target.clone());
+                        branch_cc_targets.push(target.clone());
                     }
                     MachineInstruction::Branch { target } => {
                         unconditional_target = Some(target.clone());
@@ -1240,10 +1292,10 @@ impl MachineFunction {
                 }
             }
 
-            if let Some(target) = branch_cc_target
-                && let Some(&tgt_id) = label_to_id.get(&target)
-            {
-                edges.push((src_id, tgt_id));
+            for target in branch_cc_targets {
+                if let Some(&tgt_id) = label_to_id.get(&target) {
+                    edges.push((src_id, tgt_id));
+                }
             }
 
             if let Some(target) = unconditional_target {
@@ -1382,7 +1434,8 @@ impl NativeModule {
         }
     }
 
-    pub fn add_function(&mut self, func: MachineFunction) {
+    pub fn add_function(&mut self, mut func: MachineFunction) {
+        func.split_side_exits();
         self.functions.push(func);
     }
 

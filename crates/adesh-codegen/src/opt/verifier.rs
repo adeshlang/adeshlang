@@ -156,6 +156,15 @@ impl MachineIRVerifier {
 
         // 2. Verify instructions in each block
         for block in &func.blocks {
+            if let Some(idx) = block.side_exit() {
+                return Err(CodegenError::new(
+                    "verifier",
+                    format!(
+                        "Instruction {} follows a conditional branch in block '{}' of function '{}'",
+                        idx, block.label, func.name
+                    ),
+                ));
+            }
             let mut saw_terminator = false;
             for (idx, inst) in block.instructions.iter().enumerate() {
                 if saw_terminator {
