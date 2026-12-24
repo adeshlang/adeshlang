@@ -388,7 +388,10 @@ impl BcCompiler {
                 inclusive,
                 body,
             } => {
-                let v = u16::try_from(*var_slot).ok()?;
+                // The body sees a copy of the counter: it may assign the variable,
+                // which also keeps its last value after the loop.
+                let var = u16::try_from(*var_slot).ok()?;
+                let v = self.alloc_temp()?;
                 let s = self.emit_expr(start, Some(v))?;
                 if s != v {
                     self.code.push(BcOp::Copy { dst: v, src: s });
@@ -414,6 +417,7 @@ impl BcCompiler {
                     }
                 });
                 let body_pc = u32::try_from(self.code.len()).ok()?;
+                self.code.push(BcOp::Copy { dst: var, src: v });
                 self.loops.push((Vec::new(), Vec::new()));
                 self.emit_stmt(body)?;
                 let (cont_patches, break_patches) = self.loops.pop()?;
