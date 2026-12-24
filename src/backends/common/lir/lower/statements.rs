@@ -667,7 +667,13 @@ pub(super) fn lower_stmt(
                                         );
                                         // A sum of floats rounds at every step, so it
                                         // has no closed form.
-                                        if (is_add || is_sub) && !is_float_target {
+                                        // An overflow leaves the partial sum behind, so
+                                        // nothing may be able to read it afterwards.
+                                        let sum_is_private = ctx.try_defer_depths.is_empty()
+                                            && !ctx.boxed_vars.contains(target_name)
+                                            && !lir.globals.contains_key(target_name);
+                                        if (is_add || is_sub) && !is_float_target && sum_is_private
+                                        {
                                             let sum_type = ctx
                                                 .int_vars
                                                 .get(target_name)
