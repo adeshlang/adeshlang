@@ -977,12 +977,13 @@ fn eval_accumulator_preserving_type(
         let n = num(lit.clone()).ok()?;
         let count = (limit - start).max(0);
         let total = match op {
-            TokenKind::Plus => x + count as f64 * n,
-            TokenKind::Minus => x - count as f64 * n,
-            _ => f64::NAN,
+            TokenKind::Plus => Some(x + count as f64 * n),
+            TokenKind::Minus => Some(x - count as f64 * n),
+            _ => None,
         };
         // Repeated addition rounds at every step unless all sums are integers.
-        if x.fract() == 0.0
+        if let Some(total) = total
+            && x.fract() == 0.0
             && n.fract() == 0.0
             && x.abs().max(total.abs()) < 9_007_199_254_740_992.0
         {
