@@ -5549,6 +5549,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let slot = self.alloc_stack_slot(bytes);
         let ptr = self.func.alloc_vreg();
         let fp = self.frame_pointer_reg();
+        self.func.frame_address_taken = true;
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(ptr)),
             src: MachineOperand::Register(MachineRegister::Physical(fp)),
@@ -9639,6 +9640,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         let buf_slot = self.alloc_stack_slot(byte_size);
                         let base_reg = self.func.alloc_vreg();
                         let fp_reg = self.frame_pointer_reg();
+                        self.func.frame_address_taken = true;
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(base_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(fp_reg)),
