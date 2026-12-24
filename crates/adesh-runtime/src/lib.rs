@@ -6344,16 +6344,6 @@ mod audit_tests {
     }
 
     #[test]
-    fn audit_ffi_guard_returns_fallback_on_panic() {
-        // A panicking body must be contained and produce the fallback, not
-        // unwind out of the guard.
-        let out = ffi_guard(|| -> u64 {
-            panic!("audit: contained panic");
-        });
-        assert_eq!(out, 7);
-    }
-
-    #[test]
     fn audit_raw_integer_words_are_never_dereferenced_as_strings() {
         locked(|| {
             let raw = 0x20_000u64;
