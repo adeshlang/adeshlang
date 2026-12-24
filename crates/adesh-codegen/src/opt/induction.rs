@@ -28,13 +28,29 @@ pub fn analyze_induction_variables(func: &MachineFunction) -> Vec<InductionVaria
     let mut induction_vars = HashMap::<VirtualRegister, InductionVariable>::new();
 
     for nat_loop in loop_info.loops.values() {
+        let mut def_counts = HashMap::<VirtualRegister, usize>::new();
+        for block in func
+            .blocks
+            .iter()
+            .filter(|b| nat_loop.block_ids.contains(&b.id))
+        {
+            for v in block.instructions.iter().flat_map(|i| i.clobbered_vregs()) {
+                *def_counts.entry(v).or_insert(0) += 1;
+            }
+        }
         for &b_id in &nat_loop.block_ids {
+            // The step must run exactly once per iteration: in a block that
+            // every back edge passes through, and with no other definition.
+            if !nat_loop.latch_ids.iter().all(|&l| dom.dominates(b_id, l)) {
+                continue;
+            }
             if let Some(block) = func.blocks.iter().find(|b| b.id == b_id) {
                 for inst in &block.instructions {
                     if let MachineInstruction::Add {
                         dst: MachineOperand::Register(MachineRegister::Virtual(v)),
                         src: MachineOperand::Immediate(step),
                     } = inst
+                        && def_counts.get(v) == Some(&1)
                     {
                         induction_vars.insert(
                             *v,
@@ -81,34 +97,28 @@ impl MachinePass for InductionVariablePass {
         }
 
         let mut changed = false;
-        // 1. Detect basic induction variables (`v = v + step`) in loop bodies.
-        // The shared read-only analysis owns discovery; this pass only uses it
-        // as input for the transformation below.
-        let induction_vars = analyze_induction_variables(func)
-            .into_iter()
-            .map(|iv| (iv.primary_vreg, iv))
-            .collect::<HashMap<_, _>>();
+        let flags_live = func.flags_live_after();
 
-        // 2. Simplify derived induction multiplications (`d = v * power_of_two`) inside the loop
-        for nat_loop in loop_info.loops.values() {
-            for &b_id in &nat_loop.block_ids {
-                if let Some(block) = func.blocks.iter_mut().find(|b| b.id == b_id) {
-                    for inst in &mut block.instructions {
-                        if let MachineInstruction::Mul {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
-                            src: MachineOperand::Immediate(scale),
-                        } = inst
-                            && *scale > 0
-                            && (*scale as u64).is_power_of_two()
-                        {
-                            let shift = (*scale as u64).trailing_zeros() as i64;
-                            *inst = MachineInstruction::Shl {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(*dst_v)),
-                                src: MachineOperand::Immediate(shift),
-                            };
-                            changed = true;
-                        }
-                    }
+        // Reduce multiplications by a power of two inside loops to shifts.
+        for (b, block) in func.blocks.iter_mut().enumerate() {
+            if !loop_info.is_in_loop(block.id) {
+                continue;
+            }
+            for (i, inst) in block.instructions.iter_mut().enumerate() {
+                if let MachineInstruction::Mul {
+                    dst: dst @ MachineOperand::Register(MachineRegister::Virtual(_)),
+                    src: MachineOperand::Immediate(scale),
+                } = inst
+                    && *scale > 0
+                    && (*scale as u64).is_power_of_two()
+                    && !flags_live[b][i]
+                {
+                    let shift = i64::from((*scale as u64).trailing_zeros());
+                    *inst = MachineInstruction::Shl {
+                        dst: dst.clone(),
+                        src: MachineOperand::Immediate(shift),
+                    };
+                    changed = true;
                 }
             }
         }

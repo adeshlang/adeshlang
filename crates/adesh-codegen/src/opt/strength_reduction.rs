@@ -54,17 +54,19 @@ pub fn magic_u64(d: u64) -> (u64, u32, bool) {
     (m_full as u64, shift, add_indicator)
 }
 
-pub struct StrengthReductionPass;
-
-impl Default for StrengthReductionPass {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Default)]
+pub struct StrengthReductionPass {
+    /// Native register width in bytes, when the target is known.
+    word_bytes: Option<u8>,
 }
 
 impl StrengthReductionPass {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    pub fn with_word_bytes(word_bytes: Option<u8>) -> Self {
+        Self { word_bytes }
     }
 }
 
@@ -75,12 +77,18 @@ impl MachinePass for StrengthReductionPass {
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
+        // Every rewrite below removes or changes the flag result.
+        let flags_live = func.flags_live_after();
 
         for block_idx in 0..func.blocks.len() {
             let old_insts = std::mem::take(&mut func.blocks[block_idx].instructions);
             let mut rewritten = Vec::with_capacity(old_insts.len());
 
-            for inst in old_insts {
+            for (inst_idx, inst) in old_insts.into_iter().enumerate() {
+                if flags_live[block_idx][inst_idx] {
+                    rewritten.push(inst);
+                    continue;
+                }
                 match inst {
                     // Multiplication by zero/one is an exact two-address
                     // simplification; the destination's previous value is
@@ -146,9 +154,19 @@ impl MachinePass for StrengthReductionPass {
                     }
                     // udiv vreg, d (d >= 3, non-pow2) -> Granlund-Montgomery multiply-high + shifts
                     MachineInstruction::UDiv {
-                        dst: dst @ MachineOperand::Register(MachineRegister::Virtual(_)),
+                        dst: dst @ MachineOperand::Register(MachineRegister::Virtual(dividend)),
                         src: MachineOperand::Immediate(val),
-                    } if val >= 3 && !(val as u64).is_power_of_two() => {
+                    } if val >= 3
+                        && !(val as u64).is_power_of_two()
+                        // The multiplier is derived for 64-bit dividends.
+                        && func
+                            .vreg_widths
+                            .get(&dividend)
+                            .copied()
+                            .or(self.word_bytes)
+                            .unwrap_or(8)
+                            == 8 =>
+                    {
                         let (m, shift, add_ind) = magic_u64(val as u64);
                         if !add_ind {
                             rewritten.push(MachineInstruction::UMulHigh {

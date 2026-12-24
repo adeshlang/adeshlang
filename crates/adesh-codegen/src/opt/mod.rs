@@ -121,6 +121,9 @@ pub struct OptimizationPipelineConfig {
     enabled_passes: BTreeSet<OptimizationPassKind>,
     pub verify_ir: bool,
     pub vector_features: CpuFeatures,
+    /// Native register width of the target. `None` when unknown: passes then
+    /// apply only rewrites that are valid for every width.
+    pub word_bytes: Option<u8>,
 }
 
 impl Default for OptimizationPipelineConfig {
@@ -147,6 +150,7 @@ impl Default for OptimizationPipelineConfig {
             ]),
             verify_ir: cfg!(debug_assertions),
             vector_features: CpuFeatures::detect_host(),
+            word_bytes: None,
         }
     }
 }
@@ -155,6 +159,7 @@ impl OptimizationPipelineConfig {
     pub fn for_target(target: &crate::target_spec::TargetSpec) -> Self {
         Self {
             vector_features: target.cpu_features(),
+            word_bytes: (target.pointer_width_bits == 64).then_some(8),
             ..Self::default()
         }
     }
@@ -355,6 +360,8 @@ impl OptimizationPipeline {
     pub fn with_config(opt_level: OptLevel, config: OptimizationPipelineConfig) -> Self {
         let mut pipeline = Self::new(opt_level);
         pipeline.vectorize = AutoVectorizePass::new(config.vector_features);
+        pipeline.sccp = SCCPPass::with_word_bytes(config.word_bytes);
+        pipeline.strength_red = StrengthReductionPass::with_word_bytes(config.word_bytes);
         pipeline.config = config;
         pipeline
     }

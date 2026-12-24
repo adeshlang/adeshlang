@@ -32,8 +32,10 @@ impl ArrayOptimizer {
     /// Optimize array accesses and eliminate redundant bounds checks when length and index are known.
     pub fn optimize_function(&self, func: &mut MachineFunction) -> usize {
         let mut eliminated_checks = 0;
+        let flags_live = func.flags_live_after();
 
-        for block in &mut func.blocks {
+        for (block, flags_live) in func.blocks.iter_mut().zip(flags_live) {
+            let mut flags_live = flags_live;
             let mut i = 0;
             while i < block.instructions.len() {
                 // Look for pattern:
@@ -51,8 +53,16 @@ impl ArrayOptimizer {
                     } = &block.instructions[i + 1]
                 {
                     // Statically proven within bounds! Eliminate compare and branch.
+                    // Keep the compare if something after the branch reads it.
+                    let compare_needed = flags_live[i + 1];
                     block.instructions.remove(i + 1);
-                    block.instructions.remove(i);
+                    flags_live.remove(i + 1);
+                    if compare_needed {
+                        i += 1;
+                    } else {
+                        block.instructions.remove(i);
+                        flags_live.remove(i);
+                    }
                     eliminated_checks += 1;
                     continue;
                 }
@@ -79,8 +89,16 @@ impl ArrayOptimizer {
                         ..
                     } = &block.instructions[i + 1]
                 {
+                    // Keep the compare if something after the branch reads it.
+                    let compare_needed = flags_live[i + 1];
                     block.instructions.remove(i + 1);
-                    block.instructions.remove(i);
+                    flags_live.remove(i + 1);
+                    if compare_needed {
+                        i += 1;
+                    } else {
+                        block.instructions.remove(i);
+                        flags_live.remove(i);
+                    }
                     eliminated_checks += 1;
                     continue;
                 }
@@ -88,6 +106,9 @@ impl ArrayOptimizer {
             }
         }
 
+        if eliminated_checks > 0 {
+            func.rebuild_cfg();
+        }
         eliminated_checks
     }
 
