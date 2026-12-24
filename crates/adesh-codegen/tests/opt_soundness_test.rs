@@ -1592,8 +1592,8 @@ fn flags_stay_live_across_branches_loops_and_merges() {
     let live = f.flags_live_after();
     assert_eq!(live[0], [true, true], "entry");
     // `first` still reads them after both branches of `head` were tested.
-    assert_eq!(live[1][0], true, "between the two branches");
-    assert_eq!(live[1][2], false, "body compares again");
+    assert!(live[1][0], "between the two branches");
+    assert!(!live[1][2], "body compares again");
     assert_eq!(live[2], [false, true, true], "back edge");
     assert_eq!(live[3], [false, false], "first");
     assert_eq!(live[4], [false, false], "second");

@@ -563,10 +563,11 @@ fn execute(target: &Target, program: &[MachineFunction]) -> Option<Vec<Option<i6
     for f in program {
         let mut module = NativeModule::new("m");
         module.functions.push(f.clone());
+        let what = format!("{} {}", target.triple, f.name);
+        let lowered = backend.lower_module(&module).expect(&what);
         let bytes = backend
-            .lower_module(&module)
-            .and_then(|lowered| backend.generate_function(&lowered.functions[0]))
-            .unwrap_or_else(|e| panic!("{} {}: {e}", target.triple, f.name));
+            .generate_function(&lowered.functions[0])
+            .expect(&what);
         code.resize(code.len().next_multiple_of(16), 0);
         functions.push(code.len() as u64);
         code.extend(bytes);

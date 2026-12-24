@@ -1366,10 +1366,7 @@ impl FunctionEncoding {
 
     /// An address and a scratch register that it does not use. When both are part
     /// of the address, it is first computed into one of them.
-    fn address_and_scratch(
-        &mut self,
-        (base, offset, index): (u8, i32, Option<(u8, u8)>),
-    ) -> ((u8, i32, Option<(u8, u8)>), u8) {
+    fn address_and_scratch(&mut self, (base, offset, index): MemAddress) -> (MemAddress, u8) {
         let uses = |reg| base == reg || index.is_some_and(|(i, _)| i == reg);
         if !uses(SCRATCH) {
             ((base, offset, index), SCRATCH)

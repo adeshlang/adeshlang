@@ -84,8 +84,6 @@ fn unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
             },
             "Mod",
         ),
-        (MachineInstruction::Neg { dst: x(0) }, "Neg"),
-        (MachineInstruction::Not { dst: x(0) }, "Not"),
         (
             MachineInstruction::Test {
                 lhs: x(0),
