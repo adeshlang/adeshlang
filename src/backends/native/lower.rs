@@ -5063,42 +5063,28 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    /// Drop the scope enter/exit bracket from a function that never touches the
-    /// runtime, so purely scalar functions stay freestanding (no runtime archive
-    /// pulled into static links). Any other runtime call keeps every bracket.
+    /// Drop the scope enter/exit brackets from a function that attaches nothing
+    /// to its scopes. Only the two calls below do so: every other function that
+    /// allocates in a scope opens one of its own, and handles are released one
+    /// by one. This also keeps scalar functions freestanding (no runtime archive
+    /// pulled into static links).
     pub fn strip_unneeded_tracked_scopes(&mut self) {
         if self.scope_call_ranges.is_empty() {
             return;
         }
-        let mut ranges = std::mem::take(&mut self.scope_call_ranges);
-        let in_range = |ranges: &[(u32, usize, usize)], block: u32, idx: usize| {
-            ranges
-                .iter()
-                .any(|&(b, start, end)| b == block && idx >= start && idx < end)
-        };
-        let needs_runtime = self.func.blocks.iter().any(|block| {
-            block
-                .instructions
-                .iter()
-                .enumerate()
-                .any(|(idx, inst)| match inst {
-                    MachineInstruction::Call {
-                        target: MachineOperand::Symbol(name),
-                        ..
-                    } => {
-                        !in_range(&ranges, block.id as u32, idx)
-                            && (name.starts_with("aot_")
-                                || name.starts_with("adesh_rt_")
-                                || name.starts_with("__adesh"))
-                    }
-                    MachineInstruction::Call { .. } => true,
-                    _ => false,
-                })
-        });
-        if needs_runtime {
-            self.scope_call_ranges = ranges;
+        let uses_scopes = self
+            .func
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|inst| {
+                matches!(inst, MachineInstruction::Call { target: MachineOperand::Symbol(name), .. }
+                    if name == "adesh_rt_alloc_tracked" || name == "adesh_rt_alloc_scoped_closure")
+            });
+        if uses_scopes {
             return;
         }
+        let mut ranges = std::mem::take(&mut self.scope_call_ranges);
         ranges.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
         for (block_id, start, end) in ranges {
             if let Some(block) = self

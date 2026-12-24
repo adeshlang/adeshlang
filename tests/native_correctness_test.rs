@@ -807,3 +807,22 @@ fn main() {
         "-30 26",
     );
 }
+
+#[test]
+fn an_exception_releases_scoped_allocations() {
+    // Only functions that allocate in a scope open one at run time.
+    assert_prints(
+        r#"
+fn plain(x: i64) -> i64 { if x > 2 { throw "stop"; } return x + 1; }
+fn holder(x: i64) -> i64 {
+    let r: i64 = 0;
+    unsafe { let p = alloc(16); r = plain(x); free(p); }
+    return r;
+}
+let caught = 0;
+for i in 0..50 { try { holder(i % 5); } catch (e) { caught = caught + 1; } }
+print(caught);
+"#,
+        "20",
+    );
+}

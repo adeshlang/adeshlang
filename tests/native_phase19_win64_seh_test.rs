@@ -1657,9 +1657,12 @@ fn dead_xdata_len(data: &[u8]) -> u32 {
 fn win64_comdat_associative_pdata_xdata_and_dead_pdata_do_not_hijack_adob_rvas() {
     let src = r#"
         fn throwing_leaf(x: int): int {
+            // The scoped allocation has to be released when this throws.
+            let p = alloc(8);
             if x < 0 {
                 throw x;
             }
+            free(p);
             return x + 1;
         }
 
