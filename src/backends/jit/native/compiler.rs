@@ -1513,6 +1513,15 @@ impl NativeJitCompiler {
                                 AotValueType::String if param_is_untyped => {
                                     Self::call_wrap_str(builder, module, v)?
                                 }
+                                // It also receives integers unboxed.
+                                AotValueType::Handle if param_is_untyped => {
+                                    Self::call_runtime_fn_1(
+                                        builder,
+                                        module,
+                                        "jit_unwrap_if_int",
+                                        v,
+                                    )?
+                                }
                                 _ if ty == types::F64 => Self::call_wrap_f64(builder, module, v)?,
                                 _ if ty == types::F32 => Self::call_wrap_f32(builder, module, v)?,
                                 _ if ty.is_int() && ty != types::I64 => {
