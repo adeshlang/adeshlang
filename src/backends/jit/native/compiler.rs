@@ -6043,6 +6043,8 @@ impl NativeJitCompiler {
                     CheckedOp::Add => LirInst::AddI64(*dst, *a, *b),
                     CheckedOp::Sub => LirInst::SubI64(*dst, *a, *b),
                     CheckedOp::Mul => LirInst::MulI64(*dst, *a, *b),
+                    CheckedOp::UDiv => LirInst::DivI64(*dst, *a, *b),
+                    CheckedOp::URem => LirInst::ModI64(*dst, *a, *b),
                 };
                 let no = builder.ins().iconst(types::I8, 0);
                 value_map.insert(*overflow, no);

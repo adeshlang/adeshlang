@@ -224,6 +224,69 @@ pub(super) fn check_division(
     Ok(())
 }
 
+/// `left / right` or `left % right` if that is unsigned 64-bit arithmetic,
+/// which differs from signed. `check_division` has checked the divisor.
+pub(super) fn emit_unsigned_division(
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    left: (&HirExpr, ValueId),
+    right: (&HirExpr, ValueId),
+    remainder: bool,
+) -> Option<ValueId> {
+    if !is_unsigned_word(ctx, left, right) {
+        return None;
+    }
+    let (dst, overflow) = (func.alloc_value(), func.alloc_value());
+    let op = match remainder {
+        true => CheckedOp::URem,
+        false => CheckedOp::UDiv,
+    };
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CheckedInt {
+            op,
+            dst,
+            overflow,
+            a: left.1,
+            b: right.1,
+            ty: LirType::U64,
+        },
+    );
+    ctx.value_types.insert(overflow, LirType::Bool);
+    ctx.value_types.insert(dst, LirType::U64);
+    ctx.int_values.insert(dst, LirType::U64);
+    Some(dst)
+}
+
+/// Whether both operands are integers that are compared and divided as `u64`.
+fn is_unsigned_word(ctx: &LowerCtx, left: (&HirExpr, ValueId), right: (&HirExpr, ValueId)) -> bool {
+    is_int(ctx, left.1)
+        && is_int(ctx, right.1)
+        && matches!(result_type(ctx, left, right), LirType::U64)
+}
+
+/// The operands of a signed comparison that orders `left` and `right`. Two
+/// `u64` have the order of their words with the top bit flipped.
+pub(super) fn ordered_operands(
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    left: (&HirExpr, ValueId),
+    right: (&HirExpr, ValueId),
+) -> (ValueId, ValueId) {
+    if !is_unsigned_word(ctx, left, right) {
+        return (left.1, right.1);
+    }
+    let top = func.alloc_value();
+    func.push_to_block(ctx.current_block, LirInst::ConstI64(top, i64::MIN));
+    let mut flip = |value| {
+        let flipped = func.alloc_value();
+        func.push_to_block(ctx.current_block, LirInst::BitXor(flipped, value, top));
+        ctx.value_types.insert(flipped, LirType::I64);
+        flipped
+    };
+    (flip(left.1), flip(right.1))
+}
+
 /// `left op right` for two integer operands that are already lowered.
 pub(super) fn emit_int_binary(
     lir: &mut LirModule,

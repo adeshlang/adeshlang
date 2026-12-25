@@ -38,6 +38,10 @@ pub enum CheckedOp {
     Add,
     Sub,
     Mul,
+    /// Unsigned quotient of two `u64`. The divisor is not zero.
+    UDiv,
+    /// Unsigned remainder of two `u64`. The divisor is not zero.
+    URem,
 }
 
 /// LIR Instruction

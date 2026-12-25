@@ -199,6 +199,8 @@ fn lower_checked_int(
             CheckedOp::Add => builder.ins().iadd(a, b),
             CheckedOp::Sub => builder.ins().isub(a, b),
             CheckedOp::Mul => builder.ins().imul(a, b),
+            CheckedOp::UDiv => builder.ins().udiv(a, b),
+            CheckedOp::URem => builder.ins().urem(a, b),
         };
         return (v, outside_range(builder, v, range));
     }
@@ -209,6 +211,13 @@ fn lower_checked_int(
         (CheckedOp::Add, true) => builder.ins().uadd_overflow(a, b),
         (CheckedOp::Sub, true) => builder.ins().usub_overflow(a, b),
         (CheckedOp::Mul, true) => builder.ins().umul_overflow(a, b),
+        (CheckedOp::UDiv | CheckedOp::URem, _) => {
+            let value = match op {
+                CheckedOp::UDiv => builder.ins().udiv(a, b),
+                _ => builder.ins().urem(a, b),
+            };
+            (value, builder.ins().iconst(types::I8, 0))
+        }
     }
 }
 

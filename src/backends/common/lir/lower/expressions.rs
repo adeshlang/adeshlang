@@ -869,6 +869,15 @@ pub(super) fn lower_expr(
                             (right, right_val),
                             false,
                         )?;
+                        if let Some(value) = super::checked_int::emit_unsigned_division(
+                            func,
+                            ctx,
+                            (left, left_val),
+                            (right, right_val),
+                            false,
+                        ) {
+                            return Ok(value);
+                        }
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::DivI64(result, left_val, right_val),
@@ -920,6 +929,15 @@ pub(super) fn lower_expr(
                             true,
                         )?;
                     }
+                    if let Some(value) = super::checked_int::emit_unsigned_division(
+                        func,
+                        ctx,
+                        (left, left_val),
+                        (right, right_val),
+                        true,
+                    ) {
+                        return Ok(value);
+                    }
                     let inst = LirInst::ModI64(result, left_val, right_val);
                     func.push_to_block(ctx.current_block, inst);
                     ctx.value_types.insert(result, LirType::I64);
@@ -948,7 +966,13 @@ pub(super) fn lower_expr(
                     let inst = if is_float {
                         LirInst::CmpLtF64(result, left_val, right_val)
                     } else {
-                        LirInst::CmpLtI64(result, left_val, right_val)
+                        let (l, r) = super::checked_int::ordered_operands(
+                            func,
+                            ctx,
+                            (left, left_val),
+                            (right, right_val),
+                        );
+                        LirInst::CmpLtI64(result, l, r)
                     };
                     func.push_to_block(ctx.current_block, inst);
                     ctx.value_types.insert(result, LirType::Bool);
@@ -958,7 +982,13 @@ pub(super) fn lower_expr(
                     let inst = if is_float {
                         LirInst::CmpLeF64(result, left_val, right_val)
                     } else {
-                        LirInst::CmpLeI64(result, left_val, right_val)
+                        let (l, r) = super::checked_int::ordered_operands(
+                            func,
+                            ctx,
+                            (left, left_val),
+                            (right, right_val),
+                        );
+                        LirInst::CmpLeI64(result, l, r)
                     };
                     func.push_to_block(ctx.current_block, inst);
                     ctx.value_types.insert(result, LirType::Bool);
@@ -968,7 +998,13 @@ pub(super) fn lower_expr(
                     let inst = if is_float {
                         LirInst::CmpGtF64(result, left_val, right_val)
                     } else {
-                        LirInst::CmpGtI64(result, left_val, right_val)
+                        let (l, r) = super::checked_int::ordered_operands(
+                            func,
+                            ctx,
+                            (left, left_val),
+                            (right, right_val),
+                        );
+                        LirInst::CmpGtI64(result, l, r)
                     };
                     func.push_to_block(ctx.current_block, inst);
                     ctx.value_types.insert(result, LirType::Bool);
@@ -978,7 +1014,13 @@ pub(super) fn lower_expr(
                     let inst = if is_float {
                         LirInst::CmpGeF64(result, left_val, right_val)
                     } else {
-                        LirInst::CmpGeI64(result, left_val, right_val)
+                        let (l, r) = super::checked_int::ordered_operands(
+                            func,
+                            ctx,
+                            (left, left_val),
+                            (right, right_val),
+                        );
+                        LirInst::CmpGeI64(result, l, r)
                     };
                     func.push_to_block(ctx.current_block, inst);
                     ctx.value_types.insert(result, LirType::Bool);
