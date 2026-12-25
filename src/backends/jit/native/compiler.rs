@@ -2253,7 +2253,7 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, AotValueType::Bool);
                         }
                     }
-                    "make_array" => {
+                    "make_array" | "make_cell" => {
                         // Create array using runtime bridge
                         let handle = Self::call_runtime_fn_0(builder, module, "jit_make_array")?;
 
@@ -2427,6 +2427,15 @@ impl NativeJitCompiler {
                             }
                         }
 
+                        if builtin_name == "make_cell" {
+                            // A variable has no element type to check against.
+                            current_handle = Self::call_runtime_fn_1(
+                                builder,
+                                module,
+                                "jit_array_to_cell",
+                                current_handle,
+                            )?;
+                        }
                         value_map.insert(*dst, current_handle);
                         value_types.insert(*dst, AotValueType::Handle);
                     }

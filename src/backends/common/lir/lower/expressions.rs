@@ -2247,11 +2247,13 @@ pub(super) fn lower_expr(
                 try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
                 // Captured cells must keep unboxing/assignment semantics inside
-                // the lambda (the capture param is the cell handle).
+                // the lambda (the capture param is the cell handle). So must
+                // what this lambda shares with those inside it.
                 boxed_vars: captured_vars
                     .iter()
                     .filter(|v| ctx.boxed_vars.contains(*v))
                     .cloned()
+                    .chain(super::functions::compute_boxed_vars(body))
                     .collect(),
                 int_vars: std::collections::HashMap::new(),
                 big_values: std::collections::HashSet::new(),
@@ -2261,6 +2263,9 @@ pub(super) fn lower_expr(
             for (name, value, ty) in capture_types {
                 lambda_ctx.value_types.insert(value, ty);
                 lambda_ctx.var_types.insert(name, ty);
+            }
+            for (name, _) in params.iter() {
+                super::functions::share_parameter(&mut lambda_func, &lambda_ctx, name);
             }
 
             // If the body is a single expression statement, capture its value as the return

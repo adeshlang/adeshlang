@@ -324,6 +324,26 @@ fn collect_lambdas_from_expr(expr: &HirExpr, out: &mut Vec<LambdaInfo>) {
     }
 }
 
+/// Put a parameter in a cell if closures share it.
+pub(super) fn share_parameter(func: &mut LirFunction, ctx: &LowerCtx, name: &str) {
+    if !ctx.boxed_vars.contains(name) {
+        return;
+    }
+    // The parameters of a lambda have a value but no variable.
+    let value = func.get_var(name).unwrap_or_else(|| {
+        let value = func.alloc_value();
+        func.push_to_block(ctx.current_block, LirInst::LoadVar(value, name.to_string()));
+        value
+    });
+    let cell = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CallBuiltin(cell, "make_cell".to_string(), vec![value]),
+    );
+    func.push_to_block(ctx.current_block, LirInst::StoreVar(name.to_string(), cell));
+    func.set_var(name.to_string(), cell);
+}
+
 /// Locals that must be heap-cell boxed: captured by a nested lambda/IIFE and
 /// mutated either in the enclosing function or inside that lambda.
 pub(super) fn compute_boxed_vars(body: &[HirStmt]) -> HashSet<String> {
@@ -905,6 +925,15 @@ pub(super) fn lower_hir_function(
     for (param_name, param_type, _) in &hir_func.params {
         if let Some(ty) = param_type {
             record_var_kind(&mut ctx, param_name, ty);
+            // In its cell, a value that is no scalar stays a handle.
+            let is_scalar = declared_int(ty).is_some()
+                || matches!(
+                    ty,
+                    HirType::Float | HirType::F64 | HirType::F32 | HirType::Bool | HirType::Char
+                );
+            if !is_scalar && ctx.boxed_vars.contains(param_name) {
+                ctx.var_types.insert(param_name.clone(), LirType::Ptr);
+            }
             if let Some(int) = declared_int(ty) {
                 ctx.int_vars.insert(param_name.clone(), int);
             }
@@ -949,6 +978,10 @@ pub(super) fn lower_hir_function(
 
             ctx.current_block = after_default;
         }
+    }
+
+    for (name, ..) in &hir_func.params {
+        share_parameter(&mut func, &ctx, name.trim_start_matches("..."));
     }
 
     for (idx, stmt) in hir_func.body.iter().enumerate() {

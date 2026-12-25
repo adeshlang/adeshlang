@@ -147,7 +147,7 @@ pub(super) fn lower_stmt(
                     let cell = func.alloc_value();
                     func.push_to_block(
                         ctx.current_block,
-                        LirInst::CallBuiltin(cell, "make_array".to_string(), vec![converted_val]),
+                        LirInst::CallBuiltin(cell, "make_cell".to_string(), vec![converted_val]),
                     );
                     cell
                 } else {

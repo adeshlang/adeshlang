@@ -610,6 +610,7 @@ impl BuiltinRegistry {
         self.register("get_index", runtime_get_index);
         self.register("set_index", runtime_set_index);
         self.register("make_array", runtime_make_array);
+        self.register("make_cell", |args| RuntimeValue::Array(args.to_vec()));
         self.register("make_array_spread", runtime_make_array_spread);
         self.register("__array_init", runtime_array_init);
         self.register("__array_repeat", runtime_array_init);

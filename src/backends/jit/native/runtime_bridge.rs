@@ -1029,6 +1029,20 @@ pub extern "C" fn jit_make_array() -> u64 {
     })
 }
 
+/// Forget the element type of the array that holds a shared variable, which can
+/// take any value later.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_array_to_cell(cell: u64) -> u64 {
+    RUNTIME_VALUES.with(|values| {
+        if let Some(value) = values.borrow_mut().get_mut(cell)
+            && let RuntimeValue::DynArray { data, .. } = value
+        {
+            *value = RuntimeValue::Array(std::mem::take(data));
+        }
+    });
+    cell
+}
+
 /// Create an array with a specific capacity
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_make_array_capacity(capacity: u64) -> u64 {
@@ -6166,6 +6180,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_wrap_str", jit_wrap_str as *const u8),
         ("jit_char_from_str", jit_char_from_str as *const u8),
         ("jit_make_array", jit_make_array as *const u8),
+        ("jit_array_to_cell", jit_array_to_cell as *const u8),
         (
             "jit_make_array_capacity",
             jit_make_array_capacity as *const u8,
