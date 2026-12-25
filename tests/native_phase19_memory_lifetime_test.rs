@@ -344,14 +344,22 @@ fn phase19_3_closures_and_enums_use_tracked_alloc_not_aot_alloc() {
         "expected adesh_rt_alloc_closure for escaping lambda: {:?}",
         module.imports
     );
+    // An enum value is a counted value of the runtime, whether it escapes or
+    // not, and has to be released. Cells from
+    // `adesh_rt_alloc_enum` were never freed.
     assert!(
-        module_calls_symbol(&module, "adesh_rt_alloc_tracked"),
-        "expected adesh_rt_alloc_tracked for non-escaping enum: {:?}",
+        module_calls_symbol(&module, "aot_make_enum"),
+        "expected aot_make_enum for enum values: {:?}",
         module.imports
     );
     assert!(
-        module_calls_symbol(&module, "adesh_rt_alloc_enum"),
-        "expected adesh_rt_alloc_enum for escaping enum: {:?}",
+        module_calls_symbol(&module, "aot_release_handle"),
+        "enum values must be released: {:?}",
+        module.imports
+    );
+    assert!(
+        !module_calls_symbol(&module, "adesh_rt_alloc_enum"),
+        "enum values must not be cells that nothing frees: {:?}",
         module.imports
     );
 }
