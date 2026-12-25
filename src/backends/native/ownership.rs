@@ -512,6 +512,46 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Lower a struct literal with few fields to an object whose fields have
+    /// fixed positions, without a string for each name.
+    pub(super) fn try_lower_struct(
+        &mut self,
+        name: &str,
+        clean_name: &str,
+        fields: &[(String, HirExpr)],
+    ) -> Option<VirtualRegister> {
+        // More go to the handle table, where storing them at once is cheaper.
+        const MOST_FIELDS: usize = 6;
+        if !self.counts_owners()
+            || self.coro_frame_slot.is_some()
+            || fields.len() > MOST_FIELDS
+            || fields.iter().any(|(field, _)| field == "...")
+        {
+            return None;
+        }
+        let declared = self.scope.struct_fields.get(name).cloned();
+        let clean_name = self.literal_address(clean_name);
+        let object = self.call_for_word("aot_new_struct", &[clean_name]);
+        // An exception in the value of a field releases the struct.
+        let mut guards = Vec::new();
+        self.push_guard(object, &mut guards);
+        let mut unchecked = Vec::new();
+        for (field, value) in fields {
+            let ty = declared.as_ref().and_then(|declared| declared.get(field));
+            let (word, word_kind) = self.lower_operand(value, ty);
+            if ty.and_then(number_kind) != Some(word_kind) {
+                unchecked.push((field.clone(), value.clone()));
+            }
+            let word_kind = self.emit_imm_vreg(word_kind as i64);
+            let field = self.literal_address(field);
+            self.emit_call_with_args("aot_field_store", &[object, field, word, word_kind]);
+        }
+        // The caller becomes the owner.
+        self.forget_guards(guards);
+        self.declare_fields(name, &unchecked, object);
+        Some(object)
+    }
+
     /// Release a value made by `expr` that nothing holds.
     pub(super) fn release_temporary(&mut self, expr: &HirExpr, value: VirtualRegister) {
         if self.is_temporary(expr, value) {

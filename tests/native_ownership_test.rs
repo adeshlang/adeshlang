@@ -83,7 +83,13 @@ fn use(a: string, b: int) -> int { return a.len() + b; }
 /// Repeating each body, which may use `i`, must not add live handles.
 #[track_caller]
 fn assert_flat(bodies: &[&str]) {
-    let mut source = format!("{DECLARATIONS}\nlet before = 0; let after = 0;\n");
+    assert_flat_with("", bodies);
+}
+
+/// [`assert_flat`] with more declarations.
+#[track_caller]
+fn assert_flat_with(declarations: &str, bodies: &[&str]) {
+    let mut source = format!("{DECLARATIONS}{declarations}\nlet before = 0; let after = 0;\n");
     let mut expected = String::new();
     for (n, body) in bodies.iter().enumerate() {
         source.push_str(&format!(
@@ -575,4 +581,24 @@ fn typed_arrays_change_storage_without_changing_values() {
          no write\nno write\n[1.5, 2.5, 0.1]\n5.85\n0 0\nempty\n[2, 4, 6, 7, 8, 100] 2\n\
          [5, 4, 6, 7, 8, 100]\n0\n1\n2\n2 2",
     );
+}
+
+#[test]
+fn structs_that_leave_their_function_are_released() {
+    let source = "struct Q { x: f64, n: i64 }
+struct L { a: Q, s: string }
+fn make(i: i64): Q { return Q { x: 1.5, n: i }; }
+fn bad(i: i64): i64 { if (i % 2 == 0) { throw \"even\"; } return i; }
+fn odd(i: i64): Q { return Q { x: 0.5, n: bad(i) }; }
+fn part(i: i64): L { return L { s: \"text number \" + i, a: odd(i) }; }
+";
+    let bodies = [
+        "let q = make(i); q.n = q.n + 1; return q.n;",
+        "let l = L { a: make(i), s: \"some longer text \" + i }; l.a.n = 4; return l.a.n;",
+        "let xs = [make(i), make(2)]; xs[0].n = 8; xs.push(make(3)); return xs[2].n;",
+        "try { let l = part(i); l.s = \"other text\"; } catch (e) { return 1; }",
+        "if (make(i) == make(3)) { return 1; }",
+        "let q = make(i); let f = fn() { return q.n; }; return f();",
+    ];
+    assert_flat_with(source, &bodies);
 }

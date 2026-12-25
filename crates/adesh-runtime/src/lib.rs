@@ -913,6 +913,9 @@ pub const fn is_adesh_runtime_handle(raw: u64) -> bool {
 /// Hidden object key naming an instance's class. It travels with the value
 /// (into arrays, fields, copies) and is skipped by printing and key iteration.
 pub const CLASS_TAG_KEY: &str = "__class__";
+
+/// Field with the name of the type of a struct.
+pub(crate) const STRUCT_TAG_KEY: &str = "__struct";
 /// A stored value and who keeps it alive.
 struct Entry {
     value: RuntimeValue,
@@ -996,7 +999,7 @@ impl HandleTable {
             let entry = Entry {
                 value: RuntimeValue::Object(moved.fields.into()),
                 owners: moved.owners,
-                object: Some(Box::new(moved.record)),
+                object: moved.record.map(Box::new),
                 requests: 0,
                 typed: None,
             };

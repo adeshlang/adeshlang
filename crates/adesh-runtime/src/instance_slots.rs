@@ -1,4 +1,4 @@
-//! Class instances with a few fields, kept outside the handle table.
+//! Class instances and structs with a few fields, kept outside the handle table.
 //!
 //! An instance here is one [`Slot`]: its owners, its class and its fields next
 //! to each other. A class has a [`Shape`] that gives each field name a fixed
@@ -14,13 +14,17 @@
 //! It keeps its handle and stays there. So an instance is in one place at any
 //! time, and the general code works on it unchanged.
 //!
+//! A struct is a value: a container copies it, and two with equal fields are
+//! equal. So the functions that are about the identity of an instance do not
+//! know structs, and the general code does those things in the table.
+//!
 //! Locks: a shard may be locked before the slots, never after them. No value
 //! is dropped while the slots are locked, because that can release others.
 
 use crate::fields::{FieldMap, Name};
 use crate::instance::InstanceRef;
 use crate::object_lifetime::ObjectRecord;
-use crate::{CLASS_TAG_KEY, HANDLE_TAG, RuntimeMutex, RuntimeValue};
+use crate::{CLASS_TAG_KEY, HANDLE_TAG, RuntimeMutex, RuntimeValue, STRUCT_TAG_KEY};
 
 /// Set in the handles of slots. Handles of the table count up from zero and
 /// never get here.
@@ -81,6 +85,7 @@ impl Drop for Dropped {
 /// The class of an instance and the positions of its fields.
 struct Shape {
     class: &'static str,
+    is_struct: bool,
     fields: Vec<&'static str>,
 }
 
@@ -137,14 +142,22 @@ impl Slots {
         self.slots.get_mut(index)
     }
 
-    fn shape(&mut self, class: &'static str) -> Option<u32> {
+    /// The slot of `handle` if it is a class instance.
+    fn instance(&self, handle: u64) -> Option<usize> {
+        let index = self.index(handle)?;
+        let shape = self.slots[index].shape as usize;
+        (!self.shapes[shape].is_struct).then_some(index)
+    }
+
+    fn shape(&mut self, class: &'static str, is_struct: bool) -> Option<u32> {
         let known = self
             .shapes
             .iter()
-            .position(|shape| same(shape.class, class));
+            .position(|shape| shape.is_struct == is_struct && same(shape.class, class));
         let shape = known.unwrap_or_else(|| {
             self.shapes.push(Shape {
                 class,
+                is_struct,
                 fields: Vec::new(),
             });
             self.shapes.len() - 1
@@ -189,6 +202,16 @@ impl Slots {
 /// A new instance of the class whose name is the literal at `class`, without
 /// fields, or `None` if it has to be in the table.
 pub(crate) fn create(class: *const std::ffi::c_char) -> Option<u64> {
+    create_as(class, false)
+}
+
+/// [`create`] for a struct.
+pub(crate) fn create_struct(name: *const std::ffi::c_char) -> Option<u64> {
+    create_as(name, true)
+}
+
+#[inline]
+fn create_as(class: *const std::ffi::c_char, is_struct: bool) -> Option<u64> {
     // Destructors, and resources bound to objects, are run by the general code.
     if !crate::typed_array::is_single_threaded()
         || crate::object_lifetime::program_has_destructors()
@@ -198,17 +221,16 @@ pub(crate) fn create(class: *const std::ffi::c_char) -> Option<u64> {
     }
     let mut slots = SLOTS.lock();
     // A literal of the program has one address, so no text is compared.
-    let known = slots
-        .shapes
-        .iter()
-        .position(|shape| std::ptr::eq(shape.class.as_ptr(), class.cast()));
+    let known = slots.shapes.iter().position(|shape| {
+        shape.is_struct == is_struct && std::ptr::eq(shape.class.as_ptr(), class.cast())
+    });
     let shape = match known {
         Some(shape) => u32::try_from(shape).ok()?,
-        None => slots.shape(crate::field_name(class)?)?,
+        None => slots.shape(crate::field_name(class)?, is_struct)?,
     };
     let class = slots.shapes[shape as usize].class;
     // The table of parents has a lock of its own, and takes no other.
-    let parent_complete = crate::native_abi::class_parent_of(class).is_none();
+    let parent_complete = is_struct || crate::native_abi::class_parent_of(class).is_none();
     let index = match slots.unused.pop() {
         Some(index) => index,
         None => {
@@ -237,7 +259,8 @@ pub(crate) fn create(class: *const std::ffi::c_char) -> Option<u64> {
 /// What the table needs to continue with an instance.
 pub(crate) struct Moved {
     pub(crate) fields: FieldMap,
-    pub(crate) record: ObjectRecord,
+    /// `None` for a struct.
+    pub(crate) record: Option<ObjectRecord>,
     pub(crate) owners: u32,
 }
 
@@ -253,8 +276,14 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     let mut taken = slots.take(index);
     let class = slots.shapes[shape].class;
     let mut fields = FieldMap::new();
-    fields.insert(CLASS_TAG_KEY, RuntimeValue::String(class.to_string()));
-    let mut record = ObjectRecord::new(class, complete.0, complete.1);
+    let is_struct = slots.shapes[shape].is_struct;
+    let tag = if is_struct {
+        STRUCT_TAG_KEY
+    } else {
+        CLASS_TAG_KEY
+    };
+    fields.insert(tag, RuntimeValue::String(class.to_string()));
+    let mut record = (!is_struct).then(|| ObjectRecord::new(class, complete.0, complete.1));
     for at in 0..taken.written {
         let name = slots.shapes[shape].fields[at];
         let value = match std::mem::take(&mut taken.fields[at]) {
@@ -269,7 +298,9 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
                 RuntimeValue::Instance(InstanceRef::from_owned(handle, class.into()))
             }
         };
-        record.note_field(&Name::Static(name));
+        if let Some(record) = &mut record {
+            record.note_field(&Name::Static(name));
+        }
         fields.insert(name, value);
     }
     Some(Moved {
@@ -279,9 +310,9 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     })
 }
 
-/// Whether `handle` is an instance in a slot.
+/// Whether `handle` is a class instance in a slot.
 pub(crate) fn contains(handle: u64) -> bool {
-    may_be_in_slot(handle) && SLOTS.lock().index(handle).is_some()
+    may_be_in_slot(handle) && SLOTS.lock().instance(handle).is_some()
 }
 
 pub(crate) fn count() -> u64 {
@@ -293,8 +324,8 @@ pub(crate) fn class_of(handle: u64) -> Option<&'static str> {
     if !may_be_in_slot(handle) {
         return None;
     }
-    let mut slots = SLOTS.lock();
-    let shape = slots.get(handle)?.shape as usize;
+    let slots = SLOTS.lock();
+    let shape = slots.slots[slots.instance(handle)?].shape as usize;
     Some(slots.shapes[shape].class)
 }
 
@@ -304,13 +335,14 @@ pub(crate) fn retain(handle: u64) -> bool {
     may_be_in_slot(handle) && SLOTS.lock().add_owner(handle)
 }
 
-/// Add an owner and return the class.
+/// Add an owner of a class instance and return the class.
 pub(crate) fn share(handle: u64) -> Option<&'static str> {
     if !may_be_in_slot(handle) {
         return None;
     }
     let mut slots = SLOTS.lock();
-    let slot = slots.get(handle)?;
+    let index = slots.instance(handle)?;
+    let slot = &mut slots.slots[index];
     slot.owners = slot.owners.saturating_add(1);
     let shape = slot.shape as usize;
     Some(slots.shapes[shape].class)
@@ -379,8 +411,10 @@ pub(crate) fn complete(handle: u64, whole: bool) -> bool {
     if !may_be_in_slot(handle) {
         return false;
     }
-    match SLOTS.lock().get(handle) {
-        Some(slot) => {
+    let mut slots = SLOTS.lock();
+    match slots.instance(handle) {
+        Some(index) => {
+            let slot = &mut slots.slots[index];
             slot.construction_complete |= whole;
             slot.parent_complete = true;
             true
@@ -484,7 +518,7 @@ pub(crate) fn store_instance(
         return None;
     }
     let mut slots = SLOTS.lock();
-    let shape = slots.get(child)?.shape;
+    let shape = slots.slots[slots.instance(child)?].shape;
     let index = slots.index(handle)?;
     let at = slots.position(index, name)?;
     if !owned {
@@ -521,6 +555,25 @@ pub(crate) fn load_word(handle: u64, name: u64) -> Option<u64> {
     }
 }
 
+/// Like [`load_word`], the bits of a float.
+#[inline]
+pub(crate) fn load_float(handle: u64, name: u64) -> Option<u64> {
+    if !may_be_in_slot(handle) {
+        return None;
+    }
+    let slots = SLOTS.lock();
+    let slot = &slots.slots[slots.index(handle)?];
+    let names = &slots.shapes[slot.shape as usize].fields;
+    let at = names
+        .iter()
+        .take(usize::from(slot.written))
+        .position(|field| field.as_ptr() as u64 == name)?;
+    match slot.fields[at] {
+        Field::F64(value) => Some(value.to_bits()),
+        _ => None,
+    }
+}
+
 /// Store a word of one of the kinds in [`crate::words::kind`] in the field
 /// whose name is the literal at `name`. False, and nothing happened, if the
 /// general code has to do it.
@@ -536,8 +589,8 @@ pub(crate) fn store_word(handle: u64, name: u64, word: u64, kind: u64) -> bool {
         kind::I64 => Field::I64(word as i64),
         kind::F64 => Field::F64(f64::from_bits(word)),
         kind::BORROWED | kind::OWNED if word == crate::immediate::NULL_WORD => Field::Null,
-        kind::BORROWED | kind::OWNED => match slots.get(word) {
-            Some(child) => Field::Instance(word, child.shape),
+        kind::BORROWED | kind::OWNED => match slots.instance(word) {
+            Some(child) => Field::Instance(word, slots.slots[child].shape),
             None => return false,
         },
         _ => return false,
@@ -650,6 +703,33 @@ mod tests {
         }
         assert!(store(one, "g", RuntimeValue::Null).is_err());
         assert!(release(one) && release(two));
+    }
+
+    #[test]
+    fn structs_are_values() {
+        let Some(object) = create_struct(c"SlotsPoint".as_ptr()) else {
+            return;
+        };
+        let other = create_struct(c"SlotsPoint".as_ptr()).unwrap();
+        for handle in [object, other] {
+            assert!(store(handle, "x", RuntimeValue::F64(1.5)).is_ok());
+            assert!(!contains(handle) && class_of(handle).is_none() && share(handle).is_none());
+        }
+        // A field copies a struct, so it does not keep the handle.
+        let holder = instance("SlotsHolder").unwrap();
+        assert!(store_instance(holder, "point", object, false).is_none());
+        assert!(release(holder));
+
+        assert_eq!(crate::native_abi::aot_value_eq(object, other), 1);
+        let Some(RuntimeValue::Object(fields)) = crate::aot_get_value(object) else {
+            panic!("no object");
+        };
+        let tag = RuntimeValue::String("SlotsPoint".into());
+        assert_eq!(fields.get(STRUCT_TAG_KEY), Some(&tag));
+        assert!(fields.get(CLASS_TAG_KEY).is_none());
+        crate::release_value(object);
+        crate::release_value(other);
+        assert!(crate::aot_get_value(object).is_none());
     }
 
     #[test]

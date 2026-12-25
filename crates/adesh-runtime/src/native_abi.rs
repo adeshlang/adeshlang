@@ -777,6 +777,19 @@ pub extern "C" fn aot_new_instance(name: *const c_char) -> u64 {
     aot_set_class_tag(object, name)
 }
 
+/// A new struct without fields. `name` is a literal. The caller owns it.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_new_struct(name: *const c_char) -> u64 {
+    if let Some(handle) = crate::instance_slots::create_struct(name) {
+        return handle;
+    }
+    let mut fields = crate::fields::FieldMap::new();
+    if let Some(name) = crate::field_name(name) {
+        fields.insert(crate::STRUCT_TAG_KEY, RuntimeValue::String(name.into()));
+    }
+    crate::aot_store_value(RuntimeValue::Object(fields.into()))
+}
+
 /// `obj instanceof class`: `class` is a class-name C string or string handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {

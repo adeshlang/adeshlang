@@ -505,6 +505,11 @@ pub unsafe extern "C" fn aot_field_load(root: u64, name: u64, form: u64) -> u64 
     {
         return word;
     }
+    if form == form::F64_BITS
+        && let Some(bits) = crate::instance_slots::load_float(root, name)
+    {
+        return bits;
+    }
     let word = crate::aot_get_field_str(root, name as *const c_char);
     match form {
         form::F64_BITS => crate::aot_unbox_f64_bits(word),

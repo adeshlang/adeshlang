@@ -21,6 +21,7 @@ fn reason(function: &str) -> Option<&'static str> {
         "aot_make_enum" | "aot_enum_is" | "aot_enum_load" => "an enum value",
         "aot_make_string" | "aot_make_string_lit" => "a string",
         "aot_new_instance" => "a class instance",
+        "aot_new_struct" => "a struct that leaves its function",
         "aot_make_object" | "aot_make_dict" | "aot_object_spread" => "an object or a dictionary",
         "aot_make_array" | "aot_make_plain_array" | "aot_make_range" => "an array",
         "aot_make_function" | "adesh_rt_alloc_closure" | "aot_register_closure" => "a closure",
