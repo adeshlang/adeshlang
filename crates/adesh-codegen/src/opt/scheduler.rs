@@ -117,6 +117,9 @@ impl SchedNode {
     }
 }
 
+/// The longest run of instructions that is scheduled as a whole.
+const MAX_RUN: usize = 256;
+
 /// Conservative Basic Block Instruction Scheduler.
 pub struct BasicBlockScheduler;
 
@@ -151,14 +154,31 @@ impl BasicBlockScheduler {
             return block.instructions.clone();
         }
 
-        // Build nodes
-        let mut nodes: Vec<SchedNode> = block
-            .instructions
-            .iter()
-            .enumerate()
-            .map(|(i, inst)| SchedNode::new(i, inst.clone()))
-            .collect();
+        // Nothing moves across a barrier, so each run between two of them is
+        // scheduled alone. The time to schedule a run is quadratic.
+        let mut scheduled = Vec::with_capacity(n);
+        let mut run = Vec::new();
+        for inst in &block.instructions {
+            let node = SchedNode::new(run.len(), inst.clone());
+            if node.is_barrier || run.len() == MAX_RUN {
+                Self::schedule_run(std::mem::take(&mut run), &mut scheduled);
+            }
+            if node.is_barrier {
+                scheduled.push(node.inst);
+            } else {
+                run.push(SchedNode {
+                    id: run.len(),
+                    ..node
+                });
+            }
+        }
+        Self::schedule_run(run, &mut scheduled);
+        scheduled
+    }
 
+    /// Append `nodes`, none of them a barrier, to `scheduled` in a new order.
+    fn schedule_run(mut nodes: Vec<SchedNode>, scheduled: &mut Vec<MachineInstruction>) {
+        let n = nodes.len();
         // Build dependency DAG
         for i in 0..n {
             for j in (i + 1)..n {
@@ -189,10 +209,6 @@ impl BasicBlockScheduler {
                 {
                     has_dep = true;
                 }
-                // 5. Barriers, control flow terminators, atomics
-                if nodes[i].is_barrier || nodes[j].is_barrier {
-                    has_dep = true;
-                }
 
                 if has_dep {
                     nodes[i].successors.push(j);
@@ -215,7 +231,6 @@ impl BasicBlockScheduler {
         // Priority list scheduling
         let mut in_degree: Vec<usize> = nodes.iter().map(|nd| nd.predecessors.len()).collect();
         let mut ready: Vec<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
-        let mut scheduled: Vec<MachineInstruction> = Vec::with_capacity(n);
 
         while !ready.is_empty() {
             // Pick ready node with highest critical-path height, break ties with original program order
@@ -237,11 +252,46 @@ impl BasicBlockScheduler {
             }
         }
 
-        // Safety fallback: if DAG had an unexpected cycle or leftover node, preserve original order
-        if scheduled.len() == n {
-            scheduled
-        } else {
-            block.instructions.clone()
+        debug_assert!(in_degree.iter().all(|&d| d == 0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine_ir::{MachineOperand, PhysicalRegister};
+
+    fn reg(n: u8) -> MachineOperand {
+        MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(n)))
+    }
+
+    /// Runs move on their own: a long block costs as much as its runs do, and
+    /// nothing crosses a barrier.
+    #[test]
+    fn runs_between_barriers_are_scheduled_alone() {
+        let mut block = MachineBlock::new(0, "entry");
+        for i in 0..20_000 {
+            block.instructions.extend([
+                MachineInstruction::Move {
+                    dst: reg(1),
+                    src: MachineOperand::Immediate(i),
+                },
+                MachineInstruction::FMul {
+                    dst: reg(33),
+                    src: reg(34),
+                    size: 8,
+                },
+                MachineInstruction::Barrier,
+            ]);
+        }
+        let scheduled = BasicBlockScheduler::new().schedule_block(&block);
+        assert_eq!(scheduled.len(), block.instructions.len());
+        for (i, run) in scheduled.chunks(3).enumerate() {
+            assert!(matches!(run[0], MachineInstruction::FMul { .. }), "{i}");
+            assert!(
+                matches!(&run[1], MachineInstruction::Move { src: MachineOperand::Immediate(n), .. } if *n == i as i64)
+            );
+            assert!(matches!(run[2], MachineInstruction::Barrier));
         }
     }
 }
