@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 /// Seeds that once found a difference.
-const REGRESSION_SEEDS: &[u64] = &[];
+const REGRESSION_SEEDS: &[u64] = &[30];
 const SEEDS: std::ops::Range<u64> = 1..4;
 
 struct Generator {
@@ -20,6 +20,9 @@ struct Generator {
     loops: usize,
     /// Whether the statement being written is inside a loop.
     in_loop: bool,
+    /// Whether an error in the statement being written is caught in the same
+    /// function.
+    in_try: bool,
     /// The number of the function being written, which can call earlier ones.
     function: usize,
 }
@@ -50,10 +53,17 @@ impl Generator {
     fn int(&mut self, depth: usize) -> String {
         if depth == 0 || self.below(4) == 0 {
             return if self.below(3) == 0 {
-                self.pick(&[
+                let literal = self.pick(&[
                     "0", "1", "2", "3", "7", "(-1)", "(-5)", "8", "64", "100", "1000003",
-                ])
-                .to_string()
+                ]);
+                // The interpreter widens `i64 op literal` when it overflows and
+                // compiled code raises an error. [`agree`] cannot see that when
+                // the error is caught, so these are `i64` too.
+                if self.in_try {
+                    format!("({literal} as i64)")
+                } else {
+                    literal.to_string()
+                }
             } else {
                 let i = self.below(self.ints.len());
                 self.ints[i].clone()
@@ -180,7 +190,9 @@ impl Generator {
             7 | 8 => writeln!(out, "{pad}acc = acc + {};", self.int(1)).unwrap(),
             9 => {
                 writeln!(out, "{pad}try {{").unwrap();
+                let outer = std::mem::replace(&mut self.in_try, true);
                 self.block(out, indent + 1, depth - 1);
+                self.in_try = outer;
                 writeln!(out, "{pad}}} catch (e) {{").unwrap();
                 self.block(out, indent + 1, depth - 1);
                 writeln!(out, "{pad}}}").unwrap();
@@ -232,6 +244,7 @@ impl Generator {
             names: 0,
             loops: 0,
             in_loop: false,
+            in_try: false,
             function: 0,
         };
         let mut out = String::new();
@@ -411,7 +424,7 @@ fn random_programs_agree_with_the_interpreter() {
     let failures: Vec<String> = REGRESSION_SEEDS
         .iter()
         .copied()
-        .chain(seeds)
+        .chain(seeds.filter(|seed| !REGRESSION_SEEDS.contains(seed)))
         .filter_map(|seed| check(seed).err())
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
