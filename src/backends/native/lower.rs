@@ -17819,19 +17819,31 @@ impl<'a> FunctionLoweringContext<'a> {
                         false,
                     );
                 }
-                let zero_vreg = self.func.alloc_vreg();
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(zero_vreg)),
-                    src: MachineOperand::Immediate(0),
-                });
-                let obj_handle = self.func.alloc_vreg();
-                self.emit_call_with_args("aot_make_object", &[zero_vreg, zero_vreg]);
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
-                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-                });
                 let cls_reg = self.lower_literal(&HirLiteral::String(cls_name.to_string()));
-                self.emit_call_with_args("aot_set_class_tag", &[obj_handle, cls_reg]);
+                let obj_handle = self.func.alloc_vreg();
+                if self.counts_owners() {
+                    self.emit_call_with_args("aot_new_instance", &[cls_reg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                } else {
+                    let zero_vreg = self.func.alloc_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(zero_vreg)),
+                        src: MachineOperand::Immediate(0),
+                    });
+                    self.emit_call_with_args("aot_make_object", &[zero_vreg, zero_vreg]);
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
+                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
+                            0,
+                        ))),
+                    });
+                    self.emit_call_with_args("aot_set_class_tag", &[obj_handle, cls_reg]);
+                }
                 // Keep the in-construction handle in an owned slot so a native
                 // unwind out of field defaults or the constructor still destroys
                 // the initialized prefix exactly once.

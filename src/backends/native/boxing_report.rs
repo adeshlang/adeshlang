@@ -20,6 +20,7 @@ fn reason(function: &str) -> Option<&'static str> {
         | "aot_word_to_declared" => "a value without static type is used as a number",
         "aot_make_enum" | "aot_enum_is" | "aot_enum_load" => "an enum value",
         "aot_make_string" | "aot_make_string_lit" => "a string",
+        "aot_new_instance" => "a class instance",
         "aot_make_object" | "aot_make_dict" | "aot_object_spread" => "an object or a dictionary",
         "aot_make_array" | "aot_make_plain_array" | "aot_make_range" => "an array",
         "aot_make_function" | "adesh_rt_alloc_closure" | "aot_register_closure" => "a closure",

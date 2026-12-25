@@ -45,6 +45,7 @@ pub mod free_functions;
 mod handle_map;
 pub mod immediate;
 pub mod instance;
+mod instance_slots;
 pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;
@@ -988,6 +989,20 @@ impl HandleTable {
         })
     }
 
+    /// Take over an instance that is still in a slot.
+    fn adopt_instance(&mut self, handle: u64) {
+        if let Some(moved) = instance_slots::move_out(handle) {
+            let entry = Entry {
+                value: RuntimeValue::Object(moved.fields.into()),
+                owners: moved.owners,
+                object: Some(Box::new(moved.record)),
+                requests: 0,
+                typed: None,
+            };
+            self.values.insert(handle, entry);
+        }
+    }
+
     /// The value to change, and what is known about it as an object.
     fn get_with_record(
         &mut self,
@@ -1064,7 +1079,11 @@ fn shard_index(handle: u64) -> usize {
 /// Lock the shard owning `handle`. Never lock two shards at once, and never
 /// call back into the runtime while holding one: the lock is not reentrant.
 pub(crate) fn lock_shard(handle: u64) -> RuntimeMutexGuard<'static, HandleTable> {
-    HANDLE_SHARDS[shard_index(handle)].lock()
+    let mut shard = HANDLE_SHARDS[shard_index(handle)].lock();
+    if instance_slots::may_be_in_slot(handle) {
+        shard.adopt_instance(handle);
+    }
+    shard
 }
 
 /// A word for `value`: the value itself if it is small, else a table handle
@@ -1174,7 +1193,7 @@ pub fn aot_get_value(handle: u64) -> Option<RuntimeValue> {
 }
 
 pub fn aot_value_exists(handle: u64) -> bool {
-    with_value(handle, |_| ()).is_some()
+    instance_slots::contains(handle) || with_value(handle, |_| ()).is_some()
 }
 
 /// Format a stored runtime value without cloning the `RuntimeValue` itself.
@@ -1197,6 +1216,9 @@ pub(crate) fn retain_value(handle: u64) -> bool {
     if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
         return false;
     }
+    if instance_slots::retain(handle) {
+        return true;
+    }
     match lock_shard(handle).values.get_mut(&handle) {
         Some(entry) => {
             // A count that reached the limit stays there, and the value is
@@ -1211,6 +1233,9 @@ pub(crate) fn retain_value(handle: u64) -> bool {
 /// Give up one ownership of a handle, and destroy the value with the last.
 pub(crate) fn release_value(handle: u64) {
     if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return;
+    }
+    if instance_slots::release(handle) {
         return;
     }
     let mut shard = lock_shard(handle);
@@ -1239,6 +1264,9 @@ pub(crate) fn release_value(handle: u64) {
 /// goes for the class instances in its fields: the value holds them.
 pub(crate) fn take_if_last_owner(handle: u64) -> Option<RuntimeValue> {
     if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return None;
+    }
+    if instance_slots::contains(handle) {
         return None;
     }
     let entry = {
@@ -2414,6 +2442,10 @@ pub extern "C" fn aot_set_field_str(
         let Some(field) = field_name(field_ptr) else {
             return 0;
         };
+        if let Some(old) = instance_slots::store_instance(obj_handle, field, val_handle, false) {
+            drop(old);
+            return obj_handle;
+        }
         write_field(obj_handle, field, stored_value(val_handle))
     })
 }
@@ -2480,6 +2512,16 @@ pub fn set_field_int(handle: u64, field: *const c_char, value: i64) -> u64 {
 
 fn write_field(handle: u64, field: impl Into<Name>, value: RuntimeValue) -> u64 {
     let field = field.into();
+    let value = match &field {
+        Name::Static(name) => match instance_slots::store(handle, name, value) {
+            Ok(old) => {
+                drop(old);
+                return handle;
+            }
+            Err(value) => value,
+        },
+        Name::Owned(_) => value,
+    };
     if arc_set_object_field(handle, &field, &value) {
         return handle;
     }
@@ -2521,6 +2563,12 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
         let Some(field_name) = field_name(field_ptr) else {
             return aot_store_value(RuntimeValue::Null);
         };
+
+        match instance_slots::load(obj_handle, field_name) {
+            Some(instance_slots::Loaded::Instance(handle)) => return handle,
+            Some(instance_slots::Loaded::Value(value)) => return field_word(value),
+            None => {}
+        }
 
         // Project while borrowed. Release the lock before allocating a result handle.
         let project = |v: &RuntimeValue| match v {
@@ -3547,7 +3595,8 @@ pub extern "C" fn aot_live_handles() -> u64 {
     HANDLE_SHARDS
         .iter()
         .map(|shard| shard.lock().values.len() as u64)
-        .sum()
+        .sum::<u64>()
+        + instance_slots::count()
 }
 
 // ============================================================================

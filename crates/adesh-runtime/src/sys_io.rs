@@ -244,6 +244,11 @@ fn object_owners() -> &'static Mutex<BTreeMap<u64, ObjectResourceOwner>> {
     OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+/// Whether an object was ever bound to a resource.
+pub(crate) fn any_object_owners() -> bool {
+    ANY_OBJECT_OWNERS.load(Ordering::Acquire)
+}
+
 /// Bind a resource owner to an AOT object handle so abandoning the value closes it.
 pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceOwner) {
     if object_handle == 0 {
@@ -259,7 +264,7 @@ pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceO
 
 /// Invoked when an AOT handle is removed; releases any bound resource owner.
 pub fn release_object_resource_owner(object_handle: u64) {
-    if object_handle == 0 || !ANY_OBJECT_OWNERS.load(Ordering::Acquire) {
+    if object_handle == 0 || !any_object_owners() {
         return;
     }
     if let Some(owner) = lock_mutex(object_owners()).remove(&object_handle) {

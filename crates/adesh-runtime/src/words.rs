@@ -471,6 +471,13 @@ pub unsafe extern "C" fn aot_call_named(
 pub unsafe extern "C" fn aot_field_store(root: u64, name: u64, word: u64, kind: u64) -> u64 {
     ffi_guard(|| {
         if kind <= kind::OWNED {
+            let owned = kind == kind::OWNED;
+            if let Some(name) = crate::field_name(name as *const c_char)
+                && let Some(old) = crate::instance_slots::store_instance(root, name, word, owned)
+            {
+                drop(old);
+                return root;
+            }
             let written = crate::aot_set_field_str(root, name as *const c_char, word);
             if kind == kind::OWNED {
                 crate::native_abi::aot_release_handle(word);

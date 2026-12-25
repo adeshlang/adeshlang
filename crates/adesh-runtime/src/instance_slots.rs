@@ -1,0 +1,568 @@
+//! Class instances with a few fields, kept outside the handle table.
+//!
+//! An instance here is one [`Slot`]: its owners, its class and its fields next
+//! to each other. A class has a [`Shape`] that gives each field name a fixed
+//! position, so instances hold no names. Creating or destroying one allocates
+//! nothing: slots are used again.
+//!
+//! The handle of an instance is the number of its slot and the generation of
+//! that slot, which changes when the instance leaves. An old handle, or an
+//! integer that looks like a handle, therefore matches nothing.
+//!
+//! Only the operations here know about slots. Everything else goes through
+//! [`crate::lock_shard`], which moves the instance to the handle table first.
+//! It keeps its handle and stays there. So an instance is in one place at any
+//! time, and the general code works on it unchanged.
+//!
+//! Locks: a shard may be locked before the slots, never after them. No value
+//! is dropped while the slots are locked, because that can release others.
+
+use crate::fields::{FieldMap, Name};
+use crate::instance::InstanceRef;
+use crate::object_lifetime::ObjectRecord;
+use crate::{CLASS_TAG_KEY, HANDLE_TAG, RuntimeMutex, RuntimeValue};
+
+/// Set in the handles of slots. Handles of the table count up from zero and
+/// never get here.
+const IN_SLOT: u64 = HANDLE_TAG | 0x1800_0000_0000_0000;
+const IN_SLOT_MASK: u64 = 0xF800_0000_0000_0000;
+const GENERATION_BITS: u32 = 27;
+const MAX_FIELDS: usize = 6;
+
+/// Whether `handle` can be the handle of a slot.
+#[inline]
+pub(crate) const fn may_be_in_slot(handle: u64) -> bool {
+    handle & IN_SLOT_MASK == IN_SLOT
+}
+
+/// The value of a field. The common ones need no allocation.
+#[derive(Default)]
+enum Field {
+    /// Never written.
+    #[default]
+    Absent,
+    Null,
+    Bool(bool),
+    Int(i64),
+    I64(i64),
+    F64(f64),
+    /// One owner of an instance that was in a slot when it was stored, and the
+    /// shape of its class.
+    Instance(u64, u32),
+    Other(Box<RuntimeValue>),
+}
+
+impl Field {
+    fn new(value: RuntimeValue) -> Self {
+        match value {
+            RuntimeValue::Null => Field::Null,
+            RuntimeValue::Bool(value) => Field::Bool(value),
+            RuntimeValue::Int(value) => Field::Int(value),
+            RuntimeValue::I64(value) => Field::I64(value),
+            RuntimeValue::F64(value) => Field::F64(value),
+            value => Field::Other(Box::new(value)),
+        }
+    }
+}
+
+/// What a field held before a write, or a field of a dead instance.
+/// Drop it only after the slots are unlocked.
+#[must_use]
+pub(crate) struct Dropped(Field);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        if let Field::Instance(handle, _) = self.0 {
+            crate::release_value(handle);
+        }
+    }
+}
+
+/// The class of an instance and the positions of its fields.
+struct Shape {
+    class: &'static str,
+    fields: Vec<&'static str>,
+}
+
+struct Slot {
+    generation: u32,
+    /// Zero if the slot is free.
+    owners: u32,
+    shape: u32,
+    /// How many fields were written. They were written in the order of the
+    /// shape: an instance that does it differently goes to the table.
+    written: u8,
+    construction_complete: bool,
+    parent_complete: bool,
+    fields: [Field; MAX_FIELDS],
+}
+
+struct Slots {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    shapes: Vec<Shape>,
+}
+
+static SLOTS: RuntimeMutex<Slots> = RuntimeMutex::new(Slots {
+    slots: Vec::new(),
+    free: Vec::new(),
+    shapes: Vec::new(),
+});
+
+/// Whether two names are the same. Equal names mostly have equal addresses.
+#[inline]
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && (std::ptr::eq(a.as_ptr(), b.as_ptr()) || a == b)
+}
+
+/// Contents of a slot that is free again.
+struct Taken {
+    fields: [Field; MAX_FIELDS],
+    written: usize,
+}
+
+impl Slots {
+    fn index(&self, handle: u64) -> Option<usize> {
+        if !may_be_in_slot(handle) {
+            return None;
+        }
+        let index = handle as u32 as usize;
+        let slot = self.slots.get(index)?;
+        let generation = (handle & !IN_SLOT_MASK) >> 32;
+        (slot.owners != 0 && u64::from(slot.generation) == generation).then_some(index)
+    }
+
+    fn get(&mut self, handle: u64) -> Option<&mut Slot> {
+        let index = self.index(handle)?;
+        self.slots.get_mut(index)
+    }
+
+    fn shape(&mut self, class: &'static str) -> Option<u32> {
+        let known = self
+            .shapes
+            .iter()
+            .position(|shape| same(shape.class, class));
+        let shape = known.unwrap_or_else(|| {
+            self.shapes.push(Shape {
+                class,
+                fields: Vec::new(),
+            });
+            self.shapes.len() - 1
+        });
+        u32::try_from(shape).ok()
+    }
+
+    /// Move the fields out and free the slot. The handle dies.
+    fn take(&mut self, index: usize) -> Taken {
+        let slot = &mut self.slots[index];
+        let taken = Taken {
+            fields: std::mem::take(&mut slot.fields),
+            written: usize::from(slot.written),
+        };
+        slot.owners = 0;
+        slot.generation += 1;
+        // A slot whose generations are used up stays free for ever, so that no
+        // handle is given out twice.
+        if slot.generation < 1 << GENERATION_BITS {
+            self.free.push(index as u32);
+        }
+        taken
+    }
+
+    fn add_owner(&mut self, handle: u64) -> bool {
+        match self.get(handle) {
+            Some(slot) => {
+                slot.owners = slot.owners.saturating_add(1);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// A new instance of `class` without fields, or `None` if it has to be in the
+/// table.
+pub(crate) fn create(class: &'static str) -> Option<u64> {
+    // Destructors, and resources bound to objects, are run by the general code.
+    if !crate::typed_array::is_single_threaded()
+        || crate::object_lifetime::program_has_destructors()
+        || crate::sys_io::any_object_owners()
+    {
+        return None;
+    }
+    let parent_complete = crate::native_abi::class_parent_of(class).is_none();
+    let mut slots = SLOTS.lock();
+    let shape = slots.shape(class)?;
+    let index = match slots.free.pop() {
+        Some(index) => index,
+        None => {
+            let index = u32::try_from(slots.slots.len()).ok()?;
+            slots.slots.push(Slot {
+                generation: 0,
+                owners: 0,
+                shape: 0,
+                written: 0,
+                construction_complete: false,
+                parent_complete: false,
+                fields: Default::default(),
+            });
+            index
+        }
+    };
+    let slot = &mut slots.slots[index as usize];
+    slot.owners = 1;
+    slot.shape = shape;
+    slot.written = 0;
+    slot.construction_complete = false;
+    slot.parent_complete = parent_complete;
+    Some(IN_SLOT | u64::from(slot.generation) << 32 | u64::from(index))
+}
+
+/// What the table needs to continue with an instance.
+pub(crate) struct Moved {
+    pub(crate) fields: FieldMap,
+    pub(crate) record: ObjectRecord,
+    pub(crate) owners: u32,
+}
+
+/// Take `handle` out of its slot for good. The caller holds the lock of its
+/// shard and puts the result there, so nobody sees it missing.
+#[cold]
+pub(crate) fn move_out(handle: u64) -> Option<Moved> {
+    let mut slots = SLOTS.lock();
+    let index = slots.index(handle)?;
+    let slot = &slots.slots[index];
+    let (owners, shape) = (slot.owners, slot.shape as usize);
+    let complete = (slot.construction_complete, slot.parent_complete);
+    let mut taken = slots.take(index);
+    let class = slots.shapes[shape].class;
+    let mut fields = FieldMap::new();
+    fields.insert(CLASS_TAG_KEY, RuntimeValue::String(class.to_string()));
+    let mut record = ObjectRecord::new(class, complete.0, complete.1);
+    for at in 0..taken.written {
+        let name = slots.shapes[shape].fields[at];
+        let value = match std::mem::take(&mut taken.fields[at]) {
+            Field::Absent | Field::Null => RuntimeValue::Null,
+            Field::Bool(value) => RuntimeValue::Bool(value),
+            Field::Int(value) => RuntimeValue::Int(value),
+            Field::I64(value) => RuntimeValue::I64(value),
+            Field::F64(value) => RuntimeValue::F64(value),
+            Field::Other(value) => *value,
+            Field::Instance(handle, shape) => {
+                let class = slots.shapes[shape as usize].class;
+                RuntimeValue::Instance(InstanceRef::from_owned(handle, class.into()))
+            }
+        };
+        record.note_field(&Name::Static(name));
+        fields.insert(name, value);
+    }
+    Some(Moved {
+        fields,
+        record,
+        owners,
+    })
+}
+
+/// Whether `handle` is an instance in a slot.
+pub(crate) fn contains(handle: u64) -> bool {
+    may_be_in_slot(handle) && SLOTS.lock().index(handle).is_some()
+}
+
+pub(crate) fn count() -> u64 {
+    let slots = SLOTS.lock();
+    slots.slots.iter().filter(|slot| slot.owners != 0).count() as u64
+}
+
+pub(crate) fn class_of(handle: u64) -> Option<&'static str> {
+    if !may_be_in_slot(handle) {
+        return None;
+    }
+    let mut slots = SLOTS.lock();
+    let shape = slots.get(handle)?.shape as usize;
+    Some(slots.shapes[shape].class)
+}
+
+/// Add an owner. False if `handle` is not in a slot.
+#[inline]
+pub(crate) fn retain(handle: u64) -> bool {
+    may_be_in_slot(handle) && SLOTS.lock().add_owner(handle)
+}
+
+/// Add an owner and return the class.
+pub(crate) fn share(handle: u64) -> Option<&'static str> {
+    if !may_be_in_slot(handle) {
+        return None;
+    }
+    let mut slots = SLOTS.lock();
+    let slot = slots.get(handle)?;
+    slot.owners = slot.owners.saturating_add(1);
+    let shape = slot.shape as usize;
+    Some(slots.shapes[shape].class)
+}
+
+/// Give up an owner. The last one destroys the fields, the last written first.
+/// False if `handle` is not in a slot.
+pub(crate) fn release(handle: u64) -> bool {
+    if !may_be_in_slot(handle) {
+        return false;
+    }
+    // An instance made before a destructor was registered.
+    if crate::object_lifetime::program_has_destructors() || crate::sys_io::any_object_owners() {
+        return false;
+    }
+    let mut slots = SLOTS.lock();
+    if slots.index(handle).is_none() {
+        return false;
+    }
+    // What is left to destroy, in reverse order. A list instead of recursion:
+    // a long chain of instances must not use up the stack.
+    let mut rest: Vec<Dropped> = Vec::new();
+    let mut next = handle;
+    loop {
+        if let Some(index) = slots.index(next) {
+            let slot = &mut slots.slots[index];
+            if slot.owners > 1 {
+                // A count that reached the limit stays there.
+                if slot.owners != u32::MAX {
+                    slot.owners -= 1;
+                }
+            } else {
+                let taken = slots.take(index);
+                let fields = taken.fields.into_iter().take(taken.written);
+                rest.extend(
+                    fields
+                        .filter(|field| matches!(field, Field::Instance(..) | Field::Other(_)))
+                        .map(Dropped),
+                );
+            }
+        } else {
+            // It moved to the table since it was stored.
+            drop(slots);
+            crate::release_value(next);
+            slots = SLOTS.lock();
+        }
+        loop {
+            let Some(mut dropped) = rest.pop() else {
+                return true;
+            };
+            if let Field::Instance(handle, _) = dropped.0 {
+                // Released by the next round instead of by `Dropped`.
+                dropped.0 = Field::Absent;
+                next = handle;
+                break;
+            }
+            drop(slots);
+            drop(dropped);
+            slots = SLOTS.lock();
+        }
+    }
+}
+
+/// Note the progress of a constructor. False if `handle` is not in a slot.
+pub(crate) fn complete(handle: u64, whole: bool) -> bool {
+    if !may_be_in_slot(handle) {
+        return false;
+    }
+    match SLOTS.lock().get(handle) {
+        Some(slot) => {
+            slot.construction_complete |= whole;
+            slot.parent_complete = true;
+            true
+        }
+        None => false,
+    }
+}
+
+/// The result of reading a field.
+pub(crate) enum Loaded {
+    Value(RuntimeValue),
+    /// An instance, with one owner for the caller.
+    Instance(u64),
+}
+
+/// The field `name`, or `None` if the general code has to read it.
+pub(crate) fn load(handle: u64, name: &str) -> Option<Loaded> {
+    if !may_be_in_slot(handle) {
+        return None;
+    }
+    let mut slots = SLOTS.lock();
+    let index = slots.index(handle)?;
+    let slot = &slots.slots[index];
+    let written = usize::from(slot.written);
+    let names = &slots.shapes[slot.shape as usize].fields;
+    // A name that was never written, or the hidden name of the class.
+    let at = names[..written.min(names.len())]
+        .iter()
+        .position(|field| same(field, name))?;
+    let value = match &slot.fields[at] {
+        Field::Absent => return None,
+        Field::Null => RuntimeValue::Null,
+        Field::Bool(value) => RuntimeValue::Bool(*value),
+        Field::Int(value) => RuntimeValue::Int(*value),
+        Field::I64(value) => RuntimeValue::I64(*value),
+        Field::F64(value) => RuntimeValue::F64(*value),
+        Field::Other(value) => RuntimeValue::clone(value),
+        Field::Instance(child, _) => {
+            let child = *child;
+            // If it moved to the table, this instance follows it: the slots
+            // must be unlocked to reach the child, and it could die meanwhile.
+            return slots.add_owner(child).then_some(Loaded::Instance(child));
+        }
+    };
+    Some(Loaded::Value(value))
+}
+
+impl Slots {
+    /// The position to write `name` at, or `None` if it does not fit.
+    fn position(&mut self, index: usize, name: &'static str) -> Option<usize> {
+        let slot = &mut self.slots[index];
+        let written = usize::from(slot.written);
+        let names = &mut self.shapes[slot.shape as usize].fields;
+        if let Some(at) = names.iter().position(|field| same(field, name)) {
+            if at > written {
+                return None;
+            }
+            if at == written {
+                slot.written += 1;
+            }
+            return Some(at);
+        }
+        if written != names.len() || written == MAX_FIELDS || name == CLASS_TAG_KEY {
+            return None;
+        }
+        names.push(name);
+        slot.written += 1;
+        Some(written)
+    }
+}
+
+/// Write a field. Gives `value` back if the general code has to do it.
+pub(crate) fn store(
+    handle: u64,
+    name: &'static str,
+    value: RuntimeValue,
+) -> Result<Dropped, RuntimeValue> {
+    if !may_be_in_slot(handle) {
+        return Err(value);
+    }
+    let mut slots = SLOTS.lock();
+    let Some(index) = slots.index(handle) else {
+        return Err(value);
+    };
+    let Some(at) = slots.position(index, name) else {
+        return Err(value);
+    };
+    let field = &mut slots.slots[index].fields[at];
+    Ok(Dropped(std::mem::replace(field, Field::new(value))))
+}
+
+/// Store the instance `child` in a field. If `owned`, the caller gives its
+/// owner up. `None`, and nothing happened, if the general code has to do it.
+pub(crate) fn store_instance(
+    handle: u64,
+    name: &'static str,
+    child: u64,
+    owned: bool,
+) -> Option<Dropped> {
+    if !may_be_in_slot(handle) || !may_be_in_slot(child) {
+        return None;
+    }
+    let mut slots = SLOTS.lock();
+    let shape = slots.get(child)?.shape;
+    let index = slots.index(handle)?;
+    let at = slots.position(index, name)?;
+    if !owned {
+        slots.add_owner(child);
+    }
+    let field = &mut slots.slots[index].fields[at];
+    Some(Dropped(std::mem::replace(
+        field,
+        Field::Instance(child, shape),
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The other tests of this process may register destructors.
+    fn instance(class: &'static str) -> Option<u64> {
+        create(class)
+    }
+
+    #[test]
+    fn a_handle_dies_with_its_instance() {
+        let Some(first) = instance("SlotsA") else {
+            return;
+        };
+        assert!(contains(first));
+        assert!(retain(first));
+        assert!(release(first));
+        assert!(contains(first));
+        assert!(release(first));
+        assert!(!contains(first) && !retain(first) && !release(first));
+        assert!(load(first, "x").is_none());
+        let second = instance("SlotsA").unwrap();
+        assert_ne!(first, second);
+        assert!(!contains(first));
+        assert!(release(second));
+    }
+
+    #[test]
+    fn the_general_code_finds_the_same_instance() {
+        let Some(child) = instance("SlotsChild") else {
+            return;
+        };
+        let parent = instance("SlotsParent").unwrap();
+        drop(store(parent, "n", RuntimeValue::Int(7)));
+        drop(store_instance(parent, "child", child, true).unwrap());
+        // Reads through the table, which moves the parent there.
+        let fields = crate::aot_get_value(parent).unwrap();
+        assert!(!contains(parent) && contains(child));
+        let RuntimeValue::Object(fields) = &fields else {
+            panic!("expected an object, got {fields:?}");
+        };
+        assert_eq!(fields.get("n"), Some(&RuntimeValue::Int(7)));
+        let Some(RuntimeValue::Instance(found)) = fields.get("child") else {
+            panic!("expected an instance");
+        };
+        assert_eq!(found.handle(), child);
+        assert_eq!(found.class_name(), "SlotsChild");
+        assert!(crate::object_lifetime::is_class_object(parent));
+        let _ = fields;
+    }
+
+    #[test]
+    fn a_long_chain_does_not_use_the_stack() {
+        let Some(mut head) = instance("SlotsLink") else {
+            return;
+        };
+        let first = head;
+        for _ in 0..200_000 {
+            let link = instance("SlotsLink").unwrap();
+            drop(store_instance(link, "next", head, true).unwrap());
+            head = link;
+        }
+        assert!(contains(first));
+        assert!(release(head));
+        assert!(!contains(first) && !contains(head));
+    }
+
+    #[test]
+    fn fields_out_of_order_or_too_many_go_to_the_table() {
+        let Some(one) = instance("SlotsOrder") else {
+            return;
+        };
+        assert!(store(one, "a", RuntimeValue::Int(1)).is_ok());
+        assert!(store(one, "b", RuntimeValue::Int(2)).is_ok());
+        assert!(store(one, "a", RuntimeValue::Int(3)).is_ok());
+        let two = instance("SlotsOrder").unwrap();
+        assert!(store(two, "b", RuntimeValue::Int(1)).is_err());
+        assert!(load(two, "b").is_none());
+        for name in ["c", "d", "e", "f"] {
+            assert!(store(one, name, RuntimeValue::Null).is_ok());
+        }
+        assert!(store(one, "g", RuntimeValue::Null).is_err());
+        assert!(release(one) && release(two));
+    }
+}

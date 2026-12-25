@@ -76,6 +76,9 @@ static DROPS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
 /// A new owner of the class instance `handle`, or `None` for anything else.
 pub(crate) fn share(handle: u64) -> Option<InstanceRef> {
+    if let Some(class) = crate::instance_slots::share(handle) {
+        return Some(InstanceRef::from_owned(handle, class.into()));
+    }
     let class_name = crate::share_instance(handle, |record| {
         let life = record.lifetime.as_ref().filter(|life| !life.destroyed)?;
         Some(life.class_name.clone())
@@ -85,6 +88,9 @@ pub(crate) fn share(handle: u64) -> Option<InstanceRef> {
 
 /// The class instance `handle`, whose owner gives it up to the reference.
 pub(crate) fn adopt(handle: u64) -> Option<InstanceRef> {
+    if let Some(class) = crate::instance_slots::class_of(handle) {
+        return Some(InstanceRef::from_owned(handle, class.into()));
+    }
     let class_name = with_lifetime(handle, |life| {
         (!life.destroyed).then(|| life.class_name.clone())
     })??;
@@ -169,6 +175,23 @@ impl ObjectLifetime {
 }
 
 impl ObjectRecord {
+    /// The record of an instance whose fields are still to be noted.
+    pub(crate) fn new(
+        class: &'static str,
+        construction_complete: bool,
+        parent_complete: bool,
+    ) -> Self {
+        Self {
+            lifetime: Some(ObjectLifetime {
+                class_name: class.into(),
+                initialized: NameList::default(),
+                construction_complete,
+                parent_complete,
+                destroyed: false,
+            }),
+        }
+    }
+
     /// Mark a class instance as destroyed. The fields to destroy, last one
     /// first, or `None` if this is no instance or it is being destroyed.
     pub(crate) fn begin_teardown(&mut self) -> Option<NameList> {
@@ -190,6 +213,9 @@ impl ObjectRecord {
 }
 
 pub fn finish_class_object(handle: u64) {
+    if crate::instance_slots::complete(handle, true) {
+        return;
+    }
     with_lifetime(handle, |life| {
         life.construction_complete = true;
         life.parent_complete = true;
@@ -197,11 +223,14 @@ pub fn finish_class_object(handle: u64) {
 }
 
 pub fn mark_parent_complete(handle: u64) {
+    if crate::instance_slots::complete(handle, false) {
+        return;
+    }
     with_lifetime(handle, |life| life.parent_complete = true);
 }
 
 pub fn is_class_object(handle: u64) -> bool {
-    with_lifetime(handle, |_| ()).is_some()
+    crate::instance_slots::contains(handle) || with_lifetime(handle, |_| ()).is_some()
 }
 
 /// Tear down a class object: run the language destructor chain, destroy
@@ -305,6 +334,9 @@ impl Drop for OwnedAbiWord {
 }
 
 pub fn class_name_of(handle: u64) -> Option<String> {
+    if let Some(class) = crate::instance_slots::class_of(handle) {
+        return Some(class.to_string());
+    }
     with_lifetime(handle, |life| life.class_name.to_string())
 }
 

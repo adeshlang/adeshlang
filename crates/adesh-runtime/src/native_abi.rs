@@ -766,19 +766,35 @@ pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
     obj
 }
 
+/// A new instance of the class `name`, without fields. The caller owns it.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_new_instance(name: *const c_char) -> u64 {
+    if let Some(handle) = crate::field_name(name).and_then(crate::instance_slots::create) {
+        return handle;
+    }
+    let object =
+        crate::aot_store_value(RuntimeValue::Object(crate::fields::FieldMap::new().into()));
+    aot_set_class_tag(object, name)
+}
+
 /// `obj instanceof class`: `class` is a class-name C string or string handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {
     let RuntimeValue::String(target) = get_runtime_value_or_cstr(class) else {
         return 0;
     };
-    let mut current = match crate::aot_get_value(obj).or_else(|| crate::arc_get_runtime_value(obj))
+    let in_slot = crate::instance_slots::class_of(obj).map(str::to_string);
+    let mut current = match in_slot
+        .is_none()
+        .then(|| crate::aot_get_value(obj).or_else(|| crate::arc_get_runtime_value(obj)))
+        .flatten()
     {
         Some(RuntimeValue::Object(map)) => match map.get(crate::CLASS_TAG_KEY) {
             Some(RuntimeValue::String(tag)) => Some(tag.clone()),
             _ => None,
         },
         Some(RuntimeValue::Enum(value)) => return i64::from(value.enum_name() == target),
+        None => in_slot,
         _ => None,
     };
     let parents = CLASS_PARENTS.lock();
@@ -879,6 +895,14 @@ pub extern "C" fn aot_assert_ne(left_handle: u64, right_handle: u64, msg_handle:
 pub extern "C" fn aot_value_eq(left_handle: u64, right_handle: u64) -> i64 {
     if left_handle == right_handle {
         return 1;
+    }
+    // An instance equals neither another one nor a plain value.
+    let plain =
+        |word| crate::immediate::is_immediate(word) || crate::instance_slots::contains(word);
+    if (crate::instance_slots::contains(left_handle) && plain(right_handle))
+        || (crate::instance_slots::contains(right_handle) && plain(left_handle))
+    {
+        return 0;
     }
     let left = crate::aot_get_value(left_handle).unwrap_or_else(|| unpack_aot_arg(left_handle));
     let right = crate::aot_get_value(right_handle).unwrap_or_else(|| unpack_aot_arg(right_handle));
