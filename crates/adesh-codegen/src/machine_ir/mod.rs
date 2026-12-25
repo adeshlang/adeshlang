@@ -1076,9 +1076,21 @@ impl MachineBlock {
         self.instructions.push(inst);
     }
 
-    /// The index of the first instruction that follows a conditional branch
-    /// without being a branch or return itself.
+    /// The index of the first instruction that follows a point where control
+    /// may leave the block, without being a branch or return itself. That point
+    /// is a conditional branch or, with a landing pad, a call: what comes after
+    /// a call that throws has not happened when the handler runs.
     pub fn side_exit(&self) -> Option<usize> {
+        self.exit_before_end(self.eh_landing_pad.is_some())
+    }
+
+    /// [`Self::side_exit`] for allocated code, where registers are reloaded
+    /// after calls. The allocator keeps what a landing pad needs elsewhere.
+    pub fn allocated_side_exit(&self) -> Option<usize> {
+        self.exit_before_end(false)
+    }
+
+    fn exit_before_end(&self, calls_leave: bool) -> Option<usize> {
         let mut branched = false;
         for (i, inst) in self.instructions.iter().enumerate() {
             match inst {
@@ -1086,6 +1098,7 @@ impl MachineBlock {
                 MachineInstruction::Branch { .. } | MachineInstruction::Return => return None,
                 MachineInstruction::Custom { name, .. } if name == "tail_jmp" => return None,
                 _ if branched => return Some(i),
+                MachineInstruction::Call { .. } => branched = calls_leave,
                 _ => {}
             }
         }
@@ -1210,7 +1223,8 @@ impl MachineFunction {
         id
     }
 
-    /// Split blocks after conditional branches that more code follows, and
+    /// Split blocks after conditional branches, and after calls that may leave
+    /// for a landing pad, where more code follows, and
     /// number the blocks in order. Everything that works on blocks, liveness
     /// first of all, relies on control leaving a block only at its end.
     pub fn split_side_exits(&mut self) {
@@ -1234,7 +1248,16 @@ impl MachineFunction {
                 };
                 let mut rest = MachineBlock::new(0, label.clone());
                 rest.instructions = block.instructions.split_off(at);
-                rest.eh_landing_pad = block.eh_landing_pad.clone();
+                // Only calls can leave for the landing pad.
+                let is_call = |i: &MachineInstruction| {
+                    matches!(
+                        i,
+                        MachineInstruction::Call { .. } | MachineInstruction::Custom { .. }
+                    )
+                };
+                if rest.instructions.iter().any(is_call) {
+                    rest.eh_landing_pad = block.eh_landing_pad.clone();
+                }
                 block.push(MachineInstruction::Branch { target: label });
                 pending.push(rest);
             }
@@ -1324,17 +1347,14 @@ impl MachineFunction {
             }
         }
 
+        let mut position = std::collections::HashMap::with_capacity(num_blocks);
+        for (i, block) in self.blocks.iter().enumerate() {
+            position.entry(block.id).or_insert(i);
+        }
+        // Repeated edges are dropped below.
         for (src, dst) in edges {
-            if let Some(src_block) = self.blocks.iter_mut().find(|b| b.id == src)
-                && !src_block.successors.contains(&dst)
-            {
-                src_block.successors.push(dst);
-            }
-            if let Some(dst_block) = self.blocks.iter_mut().find(|b| b.id == dst)
-                && !dst_block.predecessors.contains(&src)
-            {
-                dst_block.predecessors.push(src);
-            }
+            self.blocks[position[&src]].successors.push(dst);
+            self.blocks[position[&dst]].predecessors.push(src);
         }
 
         for block in &mut self.blocks {

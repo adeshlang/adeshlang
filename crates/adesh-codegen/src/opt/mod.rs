@@ -660,7 +660,7 @@ impl OptimizationPipeline {
     ) -> Result<usize, CodegenError> {
         if !self.opt_level.is_optimized() {
             if self.should_verify() {
-                MachineIRVerifier::verify(func)?;
+                MachineIRVerifier::verify_allocated(func)?;
             }
             return Ok(0);
         }
@@ -688,7 +688,7 @@ impl OptimizationPipeline {
         total += remove_jumps_to_next_block(func);
 
         if self.should_verify() {
-            MachineIRVerifier::verify(func)?;
+            MachineIRVerifier::verify_allocated(func)?;
         }
         Ok(total)
     }

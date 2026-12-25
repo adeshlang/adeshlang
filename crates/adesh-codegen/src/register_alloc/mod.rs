@@ -517,6 +517,23 @@ impl LivenessAnalysis {
         ranges
     }
 
+    /// Whether a landing pad that calls in `block` can leave for needs `vreg`.
+    /// Only memory and callee-saved registers keep a value on that path:
+    /// nothing that follows the call runs.
+    fn is_live_on_unwind(
+        &self,
+        func: &MachineFunction,
+        block: &crate::machine_ir::MachineBlock,
+        vreg: VirtualRegister,
+    ) -> bool {
+        block
+            .eh_landing_pad
+            .as_ref()
+            .and_then(|label| func.blocks.iter().find(|b| b.label == *label))
+            .and_then(|pad| self.live_in.get(&pad.id))
+            .is_some_and(|live| live.contains(&MachineRegister::Virtual(vreg)))
+    }
+
     pub fn live_before_inst(&self, inst_idx: usize) -> Option<&HashSet<MachineRegister>> {
         self.live_before.get(inst_idx)
     }
@@ -2333,8 +2350,14 @@ impl<'a> LinearScanAllocator<'a> {
                         })
                 })
                 .collect();
+            let live_on_unwind = call_sites
+                .iter()
+                .filter(|(call_idx, _, _)| crossed_calls.contains(call_idx))
+                .filter_map(|(_, id, _)| func.blocks.iter().find(|block| block.id == *id))
+                .any(|block| liveness.is_live_on_unwind(func, block, current.vreg));
             let can_preserve_in_caller_saved = |reg: PhysicalRegister| {
                 class == RegisterClass::Gpr
+                    && !live_on_unwind
                     && self.reg_file.caller_saved_for_class(class).contains(&reg)
                     && !call_result_registers.contains(&reg)
             };
@@ -2767,6 +2790,7 @@ impl<'a> LinearScanAllocator<'a> {
                         continue;
                     };
                     if func.vreg_class(*vreg) != RegisterClass::Gpr
+                        || liveness.is_live_on_unwind(func, block, *vreg)
                         || !(live_in
                             .is_some_and(|regs| regs.contains(&MachineRegister::Virtual(*vreg)))
                             || block.instructions[..local_idx].iter().any(|prior| {
@@ -4074,6 +4098,79 @@ mod tests {
                 .any(|inst| matches!(inst, MachineInstruction::Store { .. })),
             "the loop backedge must refresh the call snapshot"
         );
+    }
+
+    /// When the call throws, nothing after it runs, so what the handler reads
+    /// must be in memory or in a register that the unwinder restores.
+    #[test]
+    fn values_of_a_handler_do_not_depend_on_code_after_the_call() {
+        // More values than there are callee-saved registers.
+        for count in [1, 12] {
+            let mut func = MachineFunction::new("guarded");
+            let pad = func.create_block("pad");
+            func.blocks[pad as usize].is_landing_pad = true;
+            func.eh_landing_pads
+                .insert("pad".into(), crate::machine_ir::MachineEhKind::Catch);
+            let values: Vec<_> = (0..count).map(|_| func.alloc_vreg()).collect();
+            let result = func.alloc_vreg();
+            let reg = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+            let entry = func.entry_block_mut();
+            entry.eh_landing_pad = Some("pad".into());
+            for (i, v) in values.iter().enumerate() {
+                entry.push(MachineInstruction::Move {
+                    dst: reg(*v),
+                    src: MachineOperand::Immediate(i as i64),
+                });
+            }
+            entry.push(MachineInstruction::Call {
+                target: MachineOperand::Symbol("may_throw".into()),
+                num_args: 0,
+            });
+            entry.push(MachineInstruction::Move {
+                dst: reg(result),
+                src: MachineOperand::phys(0),
+            });
+            for v in &values {
+                entry.push(MachineInstruction::Add {
+                    dst: reg(result),
+                    src: reg(*v),
+                });
+            }
+            entry.push(MachineInstruction::Return);
+            for v in &values {
+                func.blocks[pad as usize].push(MachineInstruction::Add {
+                    dst: reg(values[0]),
+                    src: reg(*v),
+                });
+            }
+            func.blocks[pad as usize].push(MachineInstruction::Return);
+
+            let reg_file = X86_64RegisterFile::sysv();
+            let allocation = LinearScanAllocator::new(&reg_file)
+                .allocate(&mut func)
+                .expect("allocates");
+            for v in &values {
+                let kept = allocation.spill_map.contains_key(v)
+                    || allocation
+                        .vreg_map
+                        .get(v)
+                        .is_some_and(|r| reg_file.callee_saved().contains(r));
+                assert!(kept, "{v:?} of {count} is lost when the call throws");
+            }
+            let entry = func.entry_block();
+            assert!(
+                matches!(
+                    entry.instructions.last(),
+                    Some(MachineInstruction::Branch { .. })
+                ) && entry
+                    .instructions
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|i| matches!(i, MachineInstruction::Call { .. })),
+                "the guarded block ends with its call"
+            );
+        }
     }
 
     #[test]

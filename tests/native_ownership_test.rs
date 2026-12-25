@@ -419,3 +419,35 @@ main();
         assert!(run.status.success(), "{opt}: {:?}", run.status);
     }
 }
+
+/// Constants moved out of the loop, and the loop's variables, have their
+/// values in the handler and after it.
+#[test]
+fn a_loop_keeps_its_values_when_a_call_in_it_throws() {
+    let source = r#"
+fn leaf(n: int): int {
+    if n % 2 == 0 { throw n + 100; }
+    return n + 1;
+}
+fn middle(n: int): int {
+    try { return leaf(n); } catch (e) { throw e; }
+}
+fn main() {
+    let sum = 0;
+    let i = 0;
+    while i < 20 {
+        try { sum = sum + middle(i); } catch (e) { sum = sum + i + 100; }
+        i = i + 1;
+    }
+    println(i);
+    println(sum);
+}
+main();
+"#;
+    assert_prints(source, "20\n1200");
+    let dir = tempfile::tempdir().unwrap();
+    for opt in ["-O1", "-O3"] {
+        let run = build_and_run(source, opt, dir.path());
+        assert_eq!(text(&run.stdout), "20\n1200", "{opt}");
+    }
+}
