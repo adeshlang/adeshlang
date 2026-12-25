@@ -1098,3 +1098,20 @@ main();
          9223372036854775809 9223372036854775808\n4503599627370497\nout of range",
     );
 }
+
+/// The interpreter gave a field without a type the type of its first value,
+/// and dropped every later value of another type.
+#[test]
+fn untyped_fields_can_hold_any_type() {
+    assert_prints(
+        r#"
+class P { any; constructor() { this.any = 0; } put(x) { this.any = x; } }
+fn main() {
+    let p = new P(); p.any = "text"; println(p.any); p.any = [1]; println(p.any); p.any = 2; println(p.any); p.any = null; println(p.any); p.put("in"); println(p.any);
+    p.any = 9007199254740993; println(p.any);
+}
+main();
+"#,
+        "text\n[1]\n2\nnull\nin\n9007199254740993",
+    );
+}

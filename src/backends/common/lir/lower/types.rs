@@ -123,6 +123,16 @@ pub(super) fn apply_type_conversion(
     val: ValueId,
     hir_type: &HirType,
 ) -> Result<ValueId, String> {
+    let is_float = matches!(hir_type, HirType::Float | HirType::F64 | HirType::F32);
+    let val = if is_float && _ctx.big_values.contains(&val) {
+        // The builtins below would convert the handle of a BigInt.
+        let number = func.alloc_value();
+        func.push_to_block(_ctx.current_block, LirInst::I64ToF64(number, val));
+        _ctx.value_types.insert(number, LirType::F64);
+        number
+    } else {
+        val
+    };
     match hir_type {
         HirType::Int => {
             if matches!(
