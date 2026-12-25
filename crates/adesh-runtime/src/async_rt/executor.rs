@@ -939,6 +939,7 @@ impl BlockingPool {
             let shared = inner.clone();
             let handle = thread::Builder::new()
                 .name(format!("adesh-blocking-{}", idx))
+                .stack_size(crate::stack::PROGRAM_STACK_SIZE)
                 .spawn(move || {
                     loop {
                         let job = {
@@ -1075,6 +1076,7 @@ impl AsyncRuntime {
                 let c = core.clone();
                 let handle = thread::Builder::new()
                     .name(format!("adesh-async-worker-{}", worker_id))
+                    .stack_size(crate::stack::PROGRAM_STACK_SIZE)
                     .spawn(move || worker_loop(c, worker_id))
                     .expect("failed to spawn adesh async worker thread");
                 workers.push(handle);

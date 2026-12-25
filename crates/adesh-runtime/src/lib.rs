@@ -58,6 +58,7 @@ pub mod resource_trace;
 pub mod sanitizer_rt;
 pub(crate) mod sequence_methods;
 pub mod shared;
+pub mod stack;
 pub mod stream_io;
 pub mod sys_io;
 pub mod threading;

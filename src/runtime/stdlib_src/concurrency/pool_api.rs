@@ -66,6 +66,7 @@ fn make_pool(workers: usize) -> Value {
         let inn = inner.clone();
         if std::thread::Builder::new()
             .name(format!("adesh-pool-{i}"))
+            .stack_size(adesh_runtime::stack::PROGRAM_STACK_SIZE)
             .spawn(move || worker_loop(inn, i))
             .is_err()
         {
