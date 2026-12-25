@@ -142,8 +142,9 @@ pub fn value_to_display_string(val: &Value) -> String {
             s
         }
         Value::Object(obj) => {
+            let fields = adesh_runtime::fields::in_print_order(obj);
             let mut s = String::from("{");
-            for (i, (k, v)) in obj.iter().enumerate() {
+            for (i, (k, v)) in fields.into_iter().enumerate() {
                 if i > 0 {
                     s.push_str(", ");
                 }

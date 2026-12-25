@@ -72,8 +72,9 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
             } else if depth + 1 >= max_depth {
                 "{<...>}".to_string()
             } else {
+                let fields = adesh_runtime::fields::in_print_order(m);
                 let mut parts = Vec::new();
-                for (k, vv) in m.iter() {
+                for (k, vv) in fields {
                     let vstr = fmt_with_depth_inner(vv, max_depth, depth + 1);
                     parts.push(format!("{}: {}", k, vstr));
                 }

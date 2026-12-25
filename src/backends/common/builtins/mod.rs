@@ -473,8 +473,9 @@ impl RuntimeValue {
                 }
             }
             RuntimeValue::Object(obj) => {
+                let fields = adesh_runtime::fields::in_print_order(obj);
                 let mut entries: Vec<String> = Vec::new();
-                for (k, v) in obj.iter() {
+                for (k, v) in fields {
                     let value_str = match v {
                         RuntimeValue::String(st) => format!("\"{}\"", st),
                         _ => v.as_string_with_depth(depth + 1),

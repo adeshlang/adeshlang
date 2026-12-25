@@ -203,7 +203,8 @@ thread_local! {
     static RUNTIME_VALUES: RefCell<HandleSlab> = RefCell::new(HandleSlab::new());
     static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
     static JIT_BOOL_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
-    /// The fields that each class declares as floats, inherited ones included.
+    /// The fields that each class or struct declares as floats, inherited ones
+    /// included.
     static JIT_FLOAT_FIELDS: RefCell<FastMap<String, Vec<String>>> = RefCell::new(FastMap::default());
     static JIT_F64_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static JIT_F32_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
@@ -387,7 +388,8 @@ fn field_value(
     let is_declared_float = || {
         JIT_FLOAT_FIELDS.with(|classes| {
             let classes = classes.borrow();
-            let Some(RuntimeValue::String(class)) = object.get("__class") else {
+            let name = object.get("__class").or_else(|| object.get("__struct"));
+            let Some(RuntimeValue::String(class)) = name else {
                 return false;
             };
             let fields = classes.get(class);
@@ -1948,9 +1950,10 @@ fn format_object(
         return s;
     }
 
+    let fields = adesh_runtime::fields::in_print_order(obj);
     if is_compact {
         // Inline format for compact mode
-        let items: Vec<String> = obj
+        let items: Vec<String> = fields
             .iter()
             .map(|(k, v)| format!("{}: {}", k, pretty_format(v, mode, depth + 1)))
             .collect();
@@ -1958,7 +1961,7 @@ fn format_object(
     } else {
         let new_indent = indent_str.repeat(depth + 1);
         let close_indent = indent_str.repeat(depth);
-        let items: Vec<String> = obj
+        let items: Vec<String> = fields
             .iter()
             .map(|(k, v)| {
                 format!(

@@ -358,6 +358,10 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
         lir.globals.insert(class.name.clone(), LirType::Ptr);
         seed_class_metadata(&mut lir, class);
     }
+    for declared in &hir.structs {
+        let name = crate::parsing::hir_lower::clean_type_name(&declared.name);
+        note_float_fields(&mut lir, name, &declared.fields);
+    }
     // Also seed inheritance / ctor presence from top-level ClassDef statements
     // so `super` / `new Class` resolve even when `fn main` lowers before class
     // method bodies are appended to `lir.functions`.

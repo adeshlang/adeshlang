@@ -382,6 +382,11 @@ impl NativeJitCompiler {
             }
             super::runtime_bridge::register_jit_float_fields(class.clone(), fields);
         }
+        for (name, fields) in &lir_module.float_fields {
+            if !lir_module.class_names.contains(name) {
+                super::runtime_bridge::register_jit_float_fields(name.clone(), fields.clone());
+            }
+        }
 
         // Register compiled functions with runtime bridge
         for func in &lir_module.functions {

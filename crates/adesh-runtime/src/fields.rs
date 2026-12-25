@@ -126,6 +126,17 @@ impl fmt::Debug for Name {
     }
 }
 
+/// The fields of an object in the order in which every engine prints them: by
+/// name, and the type of an enum value after its tag and payload. The order of
+/// a hash map depends on how the object was built.
+pub fn in_print_order<V, S>(
+    fields: &std::collections::HashMap<String, V, S>,
+) -> Vec<(&String, &V)> {
+    let mut fields: Vec<_> = fields.iter().collect();
+    fields.sort_unstable_by_key(|(name, _)| (*name == "__enum", *name));
+    fields
+}
+
 /// The most fields that are kept in a vector.
 const MOST_IN_VECTOR: usize = 16;
 
@@ -412,6 +423,21 @@ mod tests {
     use super::*;
 
     /// The same operations on a tree, over the size where the form changes.
+    #[test]
+    fn printing_sorts_by_name_and_puts_the_enum_last() {
+        let of = |names: &[&str]| {
+            let map: std::collections::HashMap<_, _> =
+                names.iter().map(|name| (name.to_string(), ())).collect();
+            let fields = in_print_order(&map);
+            fields
+                .iter()
+                .map(|(name, ())| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(&["b", "__struct", "a"]), ["__struct", "a", "b"]);
+        assert_eq!(of(&["__enum", "value", "tag"]), ["tag", "value", "__enum"]);
+    }
+
     #[test]
     fn it_is_an_ordered_map() {
         let mut state = 7u64;

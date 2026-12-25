@@ -268,8 +268,9 @@ impl RuntimeValue {
                 }
             }
             RuntimeValue::Object(obj) => {
+                let fields = adesh_runtime::fields::in_print_order(obj);
                 let mut entries: Vec<String> = Vec::new();
-                for (k, v) in obj.iter() {
+                for (k, v) in fields {
                     // For object formatting we intentionally don't quote strings: `b: x`
                     let value_str = v.as_string();
                     entries.push(format!("{}: {}", k, value_str));

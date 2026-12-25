@@ -1189,8 +1189,9 @@ impl Value {
                     write!(f, "<Collection Instance>")
                 } else {
                     write!(f, "{{")?;
+                    let fields = adesh_runtime::fields::in_print_order(map);
                     let mut first = true;
-                    for (k, v) in map.iter() {
+                    for (k, v) in fields {
                         if !first {
                             write!(f, ", ")?;
                         }

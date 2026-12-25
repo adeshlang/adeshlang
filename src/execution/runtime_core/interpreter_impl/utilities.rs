@@ -299,7 +299,8 @@ pub fn value_to_string(value: &Value) -> String {
             format!("{{{}}}", elements.join(", "))
         }
         Value::Object(obj) => {
-            let pairs: Vec<String> = obj
+            let fields = adesh_runtime::fields::in_print_order(obj);
+            let pairs: Vec<String> = fields
                 .iter()
                 .map(|(k, v)| format!("{}: {}", k, value_to_string(v)))
                 .collect();

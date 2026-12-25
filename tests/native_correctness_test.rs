@@ -1669,3 +1669,56 @@ print(h(7), h(9) + 1, [1, 2, 4].sum() / 4);
         "0.5\n0.5 1.5 1.0\n3 4 true\n0.5 0\n1.5 0.5\n7\n7.0\n3 5 1",
     );
 }
+
+/// A struct that leaves its function is an object with fixed field positions.
+/// It is still a value: containers copy it, and equal fields make it equal.
+#[test]
+fn structs_that_leave_their_function_stay_values() {
+    assert_prints(
+        r#"
+struct P { x: f64, n: i64 }
+struct L { a: P, s: string }
+struct B { small: u8, flag: bool, t: [i64] }
+struct Big { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64 }
+fn make(i: i64): P { return P { x: 1.5, n: i }; }
+fn line(i: i64): L { return L { a: make(i), s: "s" + i }; }
+fn bad(i: i64): i64 { if (i > 2) { throw "too big"; } return i; }
+fn risky(i: i64): P { return P { n: bad(i), x: 0.5 }; }
+fn untyped(v): P { return P { x: v, n: v }; }
+fn add(a: P, b: P): P { return P { x: a.x + b.x, n: a.n + b.n }; }
+let sum = make(0);
+for (let i = 0; i < 20; i++) { sum = add(sum, make(i)); }
+print(sum.n, sum.x);
+print(make(3) == make(3), make(3) == make(4));
+let l = line(7);
+l.a.n = 4;
+print(l.a.n, l.s);
+print(l);
+let xs = [make(1), make(2)];
+xs[0].n = 8;
+xs.push(make(3));
+print(xs[0].n, xs[2].n, xs.length);
+try { print(risky(1).n); print(risky(3).n); } catch (e) { print("caught"); }
+print(untyped(4).n);
+let b = B { small: 200, flag: true, t: [1, 2] };
+b.t.push(3);
+print(b);
+print(Big { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }.g);
+"#,
+        "190 31.5\ntrue false\n4 s7\n{__struct: \"L\", a: {__struct: \"P\", n: 4, x: 1.5}, s: \"s7\"}\n\
+         8 3 3\n1\ncaught\n4\n{__struct: \"B\", flag: true, small: 200, t: [1, 2, 3]}\n7",
+    );
+}
+
+#[test]
+fn an_integer_in_a_float_field_of_a_struct_literal_is_a_float() {
+    assert_prints(
+        "struct P { x: f64, n: i64 }\n\
+         fn make(): P { return P { x: 5, n: 1 }; }\n\
+         let p = P { x: 3, n: 2 }; print(p.x / 2, p);\n\
+         let q = make(); print(q.x / 2, q);\n\
+         q.x = 7; print(q.x / 2, q);",
+        "1.5 {__struct: \"P\", n: 2, x: 3.0}\n2.5 {__struct: \"P\", n: 1, x: 5.0}\n\
+         3.5 {__struct: \"P\", n: 1, x: 7.0}",
+    );
+}

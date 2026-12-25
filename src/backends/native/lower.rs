@@ -13033,7 +13033,17 @@ impl<'a> FunctionLoweringContext<'a> {
                 // added by link_ast for imported modules) so __struct and
                 // sizeof match the interpreter across all engines.
                 let clean_name = clean_type_name(&name);
+                if let Some(object) = self.try_lower_struct(name, clean_name, fields) {
+                    return object;
+                }
                 let mut all_fields = fields.clone();
+                let declared = self.scope.struct_fields.get(name);
+                for (field, value) in &mut all_fields {
+                    let ty = declared.and_then(|declared| declared.get(field));
+                    if is_float_type(ty) && self.is_int_word(value) {
+                        *value = HirExpr::Cast(Box::new(value.clone()), HirType::F64);
+                    }
+                }
                 all_fields.push((
                     "__struct".to_string(),
                     HirExpr::Literal(HirLiteral::String(clean_name.to_string())),
