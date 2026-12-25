@@ -469,6 +469,9 @@ pub unsafe extern "C" fn aot_call_named(
 /// word of kind [`kind::LITERAL`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_field_store(root: u64, name: u64, word: u64, kind: u64) -> u64 {
+    if crate::instance_slots::store_word(root, name, word, kind) {
+        return root;
+    }
     ffi_guard(|| {
         if kind <= kind::OWNED {
             let owned = kind == kind::OWNED;
@@ -496,6 +499,12 @@ pub unsafe extern "C" fn aot_field_store(root: u64, name: u64, word: u64, kind: 
 /// `name` must satisfy the compiler's contract for string data.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_field_load(root: u64, name: u64, form: u64) -> u64 {
+    if form != form::F64_BITS
+        && form != form::F32_BITS
+        && let Some(word) = crate::instance_slots::load_word(root, name)
+    {
+        return word;
+    }
     let word = crate::aot_get_field_str(root, name as *const c_char);
     match form {
         form::F64_BITS => crate::aot_unbox_f64_bits(word),

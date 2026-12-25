@@ -99,13 +99,13 @@ struct Slot {
 
 struct Slots {
     slots: Vec<Slot>,
-    free: Vec<u32>,
+    unused: Vec<u32>,
     shapes: Vec<Shape>,
 }
 
 static SLOTS: RuntimeMutex<Slots> = RuntimeMutex::new(Slots {
     slots: Vec::new(),
-    free: Vec::new(),
+    unused: Vec::new(),
     shapes: Vec::new(),
 });
 
@@ -159,14 +159,20 @@ impl Slots {
             fields: std::mem::take(&mut slot.fields),
             written: usize::from(slot.written),
         };
+        self.free(index);
+        taken
+    }
+
+    /// Make the slot available again. Its fields were taken before.
+    fn free(&mut self, index: usize) {
+        let slot = &mut self.slots[index];
         slot.owners = 0;
         slot.generation += 1;
         // A slot whose generations are used up stays free for ever, so that no
         // handle is given out twice.
         if slot.generation < 1 << GENERATION_BITS {
-            self.free.push(index as u32);
+            self.unused.push(index as u32);
         }
-        taken
     }
 
     fn add_owner(&mut self, handle: u64) -> bool {
@@ -180,9 +186,9 @@ impl Slots {
     }
 }
 
-/// A new instance of `class` without fields, or `None` if it has to be in the
-/// table.
-pub(crate) fn create(class: &'static str) -> Option<u64> {
+/// A new instance of the class whose name is the literal at `class`, without
+/// fields, or `None` if it has to be in the table.
+pub(crate) fn create(class: *const std::ffi::c_char) -> Option<u64> {
     // Destructors, and resources bound to objects, are run by the general code.
     if !crate::typed_array::is_single_threaded()
         || crate::object_lifetime::program_has_destructors()
@@ -190,10 +196,20 @@ pub(crate) fn create(class: &'static str) -> Option<u64> {
     {
         return None;
     }
-    let parent_complete = crate::native_abi::class_parent_of(class).is_none();
     let mut slots = SLOTS.lock();
-    let shape = slots.shape(class)?;
-    let index = match slots.free.pop() {
+    // A literal of the program has one address, so no text is compared.
+    let known = slots
+        .shapes
+        .iter()
+        .position(|shape| std::ptr::eq(shape.class.as_ptr(), class.cast()));
+    let shape = match known {
+        Some(shape) => u32::try_from(shape).ok()?,
+        None => slots.shape(crate::field_name(class)?)?,
+    };
+    let class = slots.shapes[shape as usize].class;
+    // The table of parents has a lock of its own, and takes no other.
+    let parent_complete = crate::native_abi::class_parent_of(class).is_none();
+    let index = match slots.unused.pop() {
         Some(index) => index,
         None => {
             let index = u32::try_from(slots.slots.len()).ok()?;
@@ -327,13 +343,13 @@ pub(crate) fn release(handle: u64) -> bool {
                     slot.owners -= 1;
                 }
             } else {
-                let taken = slots.take(index);
-                let fields = taken.fields.into_iter().take(taken.written);
-                rest.extend(
-                    fields
-                        .filter(|field| matches!(field, Field::Instance(..) | Field::Other(_)))
-                        .map(Dropped),
-                );
+                for field in &mut slot.fields[..usize::from(slot.written)] {
+                    // The rest owns nothing.
+                    if matches!(field, Field::Instance(..) | Field::Other(_)) {
+                        rest.push(Dropped(std::mem::take(field)));
+                    }
+                }
+                slots.free(index);
             }
         } else {
             // It moved to the table since it was stored.
@@ -481,13 +497,83 @@ pub(crate) fn store_instance(
     )))
 }
 
+/// The field whose name is the literal at `name`, as a word: what
+/// [`crate::aot_get_field_str`] gives. `None` if the general code has to read
+/// it. A literal of the program has one address, so no text is compared.
+#[inline]
+pub(crate) fn load_word(handle: u64, name: u64) -> Option<u64> {
+    if !may_be_in_slot(handle) {
+        return None;
+    }
+    let mut slots = SLOTS.lock();
+    let index = slots.index(handle)?;
+    let slot = &slots.slots[index];
+    let names = &slots.shapes[slot.shape as usize].fields;
+    let at = names
+        .iter()
+        .take(usize::from(slot.written))
+        .position(|field| field.as_ptr() as u64 == name)?;
+    match slot.fields[at] {
+        Field::Null => Some(crate::immediate::NULL_WORD),
+        Field::Int(value) | Field::I64(value) => Some(value as u64),
+        Field::Instance(child, _) => slots.add_owner(child).then_some(child),
+        _ => None,
+    }
+}
+
+/// Store a word of one of the kinds in [`crate::words::kind`] in the field
+/// whose name is the literal at `name`. False, and nothing happened, if the
+/// general code has to do it.
+#[inline]
+pub(crate) fn store_word(handle: u64, name: u64, word: u64, kind: u64) -> bool {
+    use crate::words::kind;
+    if !may_be_in_slot(handle) {
+        return false;
+    }
+    let mut slots = SLOTS.lock();
+    let new = match kind {
+        kind::INT => Field::Int(word as i64),
+        kind::I64 => Field::I64(word as i64),
+        kind::F64 => Field::F64(f64::from_bits(word)),
+        kind::BORROWED | kind::OWNED if word == crate::immediate::NULL_WORD => Field::Null,
+        kind::BORROWED | kind::OWNED => match slots.get(word) {
+            Some(child) => Field::Instance(word, child.shape),
+            None => return false,
+        },
+        _ => return false,
+    };
+    let Some(index) = slots.index(handle) else {
+        return false;
+    };
+    let slot = &slots.slots[index];
+    let written = usize::from(slot.written);
+    let names = &slots.shapes[slot.shape as usize].fields;
+    let known = names
+        .iter()
+        .take(written + 1)
+        .position(|field| field.as_ptr() as u64 == name);
+    let Some(at) = known else {
+        return false;
+    };
+    if kind == kind::BORROWED && matches!(new, Field::Instance(..)) {
+        slots.add_owner(word);
+    }
+    let slot = &mut slots.slots[index];
+    slot.written = slot.written.max(at as u8 + 1);
+    let old = Dropped(std::mem::replace(&mut slot.fields[at], new));
+    drop(slots);
+    drop(old);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// The other tests of this process may register destructors.
     fn instance(class: &'static str) -> Option<u64> {
-        create(class)
+        let class = std::ffi::CString::new(class).unwrap();
+        create(Box::leak(class.into_boxed_c_str()).as_ptr())
     }
 
     #[test]
@@ -564,5 +650,34 @@ mod tests {
         }
         assert!(store(one, "g", RuntimeValue::Null).is_err());
         assert!(release(one) && release(two));
+    }
+
+    #[test]
+    fn words_and_values_agree() {
+        use crate::words::kind;
+        let Some(object) = instance("SlotsWords") else {
+            return;
+        };
+        let name = |text: &'static std::ffi::CStr| text.as_ptr() as u64;
+        let text = |text: &'static std::ffi::CStr| text.to_str().unwrap();
+        // The first write of a name goes through the general code.
+        assert!(!store_word(object, name(c"a"), 5, kind::INT));
+        assert!(store(object, text(c"a"), RuntimeValue::Int(1)).is_ok());
+        assert_eq!(load_word(object, name(c"a")), Some(1));
+        assert!(store_word(object, name(c"a"), 5, kind::INT));
+        assert_eq!(load_word(object, name(c"a")), Some(5));
+        assert_eq!(load_word(object, name(c"b")), None);
+
+        let child = instance("SlotsWordsChild").unwrap();
+        assert!(store_word(object, name(c"a"), child, kind::BORROWED));
+        assert!(release(child) && contains(child));
+        // Overwriting the field gives up the last owner.
+        let null = crate::immediate::NULL_WORD;
+        assert!(store_word(object, name(c"a"), null, kind::BORROWED));
+        assert!(!contains(child));
+        assert_eq!(load_word(object, name(c"a")), Some(null));
+        assert!(!store_word(object, name(c"a"), child, kind::OWNED));
+        assert!(release(object));
+        assert!(!store_word(object, name(c"a"), 1, kind::INT));
     }
 }

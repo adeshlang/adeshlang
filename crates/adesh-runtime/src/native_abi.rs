@@ -769,7 +769,7 @@ pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
 /// A new instance of the class `name`, without fields. The caller owns it.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_new_instance(name: *const c_char) -> u64 {
-    if let Some(handle) = crate::field_name(name).and_then(crate::instance_slots::create) {
+    if let Some(handle) = crate::instance_slots::create(name) {
         return handle;
     }
     let object =
