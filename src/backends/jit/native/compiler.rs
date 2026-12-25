@@ -4600,6 +4600,9 @@ impl NativeJitCompiler {
                                     Some(AotValueType::F32) => {
                                         Self::call_wrap_f32(builder, module, raw)?
                                     }
+                                    Some(AotValueType::Bool) => {
+                                        Self::call_wrap_bool(builder, module, raw)?
+                                    }
                                     _ => Self::to_i64_unsigned(builder, raw),
                                 };
                                 packed_args.push(packed);

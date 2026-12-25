@@ -324,17 +324,18 @@ fn collect_lambdas_from_expr(expr: &HirExpr, out: &mut Vec<LambdaInfo>) {
     }
 }
 
-/// Put a parameter in a cell if closures share it.
-pub(super) fn share_parameter(func: &mut LirFunction, ctx: &LowerCtx, name: &str) {
+/// Put a parameter in a cell if closures share it. `passed` is the variable
+/// that has its value.
+pub(super) fn share_parameter(func: &mut LirFunction, ctx: &LowerCtx, name: &str, passed: &str) {
     if !ctx.boxed_vars.contains(name) {
         return;
     }
-    // The parameters of a lambda have a value but no variable.
-    let value = func.get_var(name).unwrap_or_else(|| {
-        let value = func.alloc_value();
-        func.push_to_block(ctx.current_block, LirInst::LoadVar(value, name.to_string()));
-        value
-    });
+    // Only the variable has the value, also after a default was assigned.
+    let value = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::LoadVar(value, passed.to_string()),
+    );
     let cell = func.alloc_value();
     func.push_to_block(
         ctx.current_block,
@@ -981,7 +982,8 @@ pub(super) fn lower_hir_function(
     }
 
     for (name, ..) in &hir_func.params {
-        share_parameter(&mut func, &ctx, name.trim_start_matches("..."));
+        let name = name.trim_start_matches("...");
+        share_parameter(&mut func, &ctx, name, name);
     }
 
     for (idx, stmt) in hir_func.body.iter().enumerate() {

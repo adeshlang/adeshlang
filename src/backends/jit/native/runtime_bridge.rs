@@ -638,6 +638,20 @@ pub extern "C" fn jit_box_word(value: i64) -> u64 {
     }
 }
 
+/// The value of a word that the compiler knows only as "handle". An integer
+/// that went through an untyped call is its own word; null has a handle.
+fn stored_word(word: u64) -> RuntimeValue {
+    if let Some(value) = get_value(word) {
+        value
+    } else if let Some(text) = get_string_val(word) {
+        RuntimeValue::String(text)
+    } else if adesh_runtime::is_handle_tagged(word) {
+        RuntimeValue::Null
+    } else {
+        RuntimeValue::Int(word as i64)
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_wrap_fixed_i64(value: i64) -> u64 {
     store_value(RuntimeValue::I64(value))
@@ -1245,13 +1259,7 @@ pub extern "C" fn jit_array_push_null(arr_handle: u64) -> u64 {
 /// Push a nested value (another handle) to an array
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_array_push_handle(arr_handle: u64, value_handle: u64) -> u64 {
-    let nested_value = if let Some(val) = get_value(value_handle) {
-        val
-    } else if let Some(s) = get_string_val(value_handle) {
-        RuntimeValue::String(s)
-    } else {
-        RuntimeValue::Null
-    };
+    let nested_value = stored_word(value_handle);
     push_elem_to_array(arr_handle, nested_value)
 }
 
@@ -1452,13 +1460,7 @@ pub extern "C" fn jit_tuple_push_null(tuple_handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_tuple_push_handle(tuple_handle: u64, value_handle: u64) -> u64 {
-    let nested_value = if let Some(val) = get_value(value_handle) {
-        val
-    } else if let Some(s) = get_string_val(value_handle) {
-        RuntimeValue::String(s)
-    } else {
-        RuntimeValue::Null
-    };
+    let nested_value = stored_word(value_handle);
 
     if let Some(RuntimeValue::Tuple(mut tup)) = remove_value(tuple_handle) {
         tup.push(nested_value);
@@ -1597,16 +1599,7 @@ pub unsafe extern "C" fn jit_object_set_handle(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    let nested_value = if let Some(val) = get_value(value_handle) {
-        val
-    } else if let Some(s) = get_string_val(value_handle) {
-        RuntimeValue::String(s)
-    } else if value_handle != 0 && value_handle < 0x10000 {
-        // Raw primitive value (e.g., an unboxed integer passed through generic parameter)
-        RuntimeValue::Int(value_handle as i64)
-    } else {
-        RuntimeValue::Null
-    };
+    let nested_value = stored_word(value_handle);
 
     if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field_name, &nested_value) {
         return obj_handle;

@@ -2175,10 +2175,20 @@ pub(super) fn lower_expr(
                 .iter()
                 .map(|name| (format!("__capture_{}", name), LirType::Ptr))
                 .collect();
+            // The variable of a shared parameter has the cell, so the value
+            // needs another name.
+            let shared = super::functions::compute_boxed_vars(body);
+            let passed_as = |name: &String| {
+                if shared.contains(name) {
+                    format!("__passed_{name}")
+                } else {
+                    name.clone()
+                }
+            };
             lir_params.extend(
                 params
                     .iter()
-                    .map(|(name, _ty)| (name.clone(), LirType::Ptr)),
+                    .map(|(name, _ty)| (passed_as(name), LirType::Ptr)),
             );
 
             // Create a new function for this lambda
@@ -2253,7 +2263,7 @@ pub(super) fn lower_expr(
                     .iter()
                     .filter(|v| ctx.boxed_vars.contains(*v))
                     .cloned()
-                    .chain(super::functions::compute_boxed_vars(body))
+                    .chain(shared.iter().cloned())
                     .collect(),
                 int_vars: std::collections::HashMap::new(),
                 big_values: std::collections::HashSet::new(),
@@ -2265,7 +2275,12 @@ pub(super) fn lower_expr(
                 lambda_ctx.var_types.insert(name, ty);
             }
             for (name, _) in params.iter() {
-                super::functions::share_parameter(&mut lambda_func, &lambda_ctx, name);
+                super::functions::share_parameter(
+                    &mut lambda_func,
+                    &lambda_ctx,
+                    name,
+                    &passed_as(name),
+                );
             }
 
             // If the body is a single expression statement, capture its value as the return
