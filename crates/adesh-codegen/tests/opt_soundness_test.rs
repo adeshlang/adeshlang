@@ -7,8 +7,9 @@
 //!    behaviour (return register, stack contents seen by calls) must match.
 
 use adesh_codegen::machine_ir::{
-    ConditionCode as Cc, MachineFunction, MachineInstruction as I, MachineOperand as Op,
-    MachineRegister, NativeModule, PhysicalRegister, RegisterClass, VirtualRegister,
+    ConditionCode as Cc, MachineEhKind, MachineFunction, MachineInstruction as I,
+    MachineOperand as Op, MachineRegister, NativeModule, PhysicalRegister, RegisterClass,
+    VirtualRegister,
 };
 use adesh_codegen::opt::{
     ArrayOptimizer, BasicBlockScheduler, BranchOptimizationPass, ConditionalMovePass,
@@ -16,6 +17,7 @@ use adesh_codegen::opt::{
     GVNPass, InductionVariablePass, LICMPass, LoadStoreForwardingPass, LocalCSEPass, LtoConfig,
     LtoEngine, MachineIRVerifier, MachinePass, MoveCoalescingPass, OptLevel, OptimizationPipeline,
     OptimizationPipelineConfig, PeepholeOptimizer, SCCPPass, StrengthReductionPass,
+    TailCallOptimizationPass,
 };
 use std::collections::HashMap;
 
@@ -101,6 +103,8 @@ struct Machine {
 
 const TRACED_SLOTS: [i32; 4] = [-8, -16, -24, -32];
 const HEAP: i64 = 1 << 20;
+/// The result of a function that an exception leaves.
+const THROWN: i64 = -0x7777;
 /// Frame slots that hold pointers when the function starts. They overlap: the
 /// second points into the object of the first.
 const POINTER_SLOTS: [(i32, i64); 2] = [(-48, HEAP), (-56, HEAP + 4)];
@@ -365,7 +369,7 @@ fn run(f: &MachineFunction) -> Result<Option<Outcome>, String> {
                     i = 0;
                 }
             }
-            I::Call { .. } => {
+            I::Call { target, .. } => {
                 let mut seen: Vec<_> = TRACED_SLOTS
                     .iter()
                     .map(|&s| (s, m.load(s.into(), 8)))
@@ -374,6 +378,19 @@ fn run(f: &MachineFunction) -> Result<Option<Outcome>, String> {
                 m.trace.push(seen);
                 m.flags = None;
                 m.regs.retain(|r, _| !r.is_physical());
+                let throws = matches!(target, Op::Symbol(s) if s == "may_throw")
+                    && !m.trace.len().is_multiple_of(3);
+                if throws {
+                    let Some(pad) = &block.eh_landing_pad else {
+                        return Ok(Some(Outcome {
+                            result: THROWN,
+                            trace: m.trace,
+                        }));
+                    };
+                    b = jump(pad)?;
+                    i = 0;
+                    continue;
+                }
                 let result = 7 + m.trace.len() as i64;
                 m.write(&Op::phys(0), result)?;
             }
@@ -405,9 +422,7 @@ fn pipeline(name: &'static str, level: OptLevel) -> Pass {
     (
         name,
         Box::new(move |f| {
-            let mut config = OptimizationPipelineConfig::default();
-            config.disable(adesh_codegen::opt::OptimizationPassKind::AutoVectorization);
-            OptimizationPipeline::with_config(level, config)
+            OptimizationPipeline::with_config(level, OptimizationPipelineConfig::default())
                 .optimize_function_pre_alloc(f)
                 .expect("pipeline succeeds");
         }),
@@ -429,6 +444,7 @@ fn passes() -> Vec<Pass> {
         machine_pass("branch_opt", BranchOptimizationPass::new),
         machine_pass("cmov", ConditionalMovePass::new),
         machine_pass("coalescing", MoveCoalescingPass::new),
+        machine_pass("tail_call", TailCallOptimizationPass::new),
         (
             "array_opt",
             Box::new(|f| {
@@ -1301,7 +1317,7 @@ fn random_inst(r: &mut Rng, out: &mut Vec<I>) {
         }
         11 => {
             out.push(I::Call {
-                target: Op::Symbol("observe".into()),
+                target: Op::Symbol(["observe", "may_throw"][r.below(2) as usize].into()),
                 num_args: 0,
             });
             // The result is in a fixed register until something else calls.
@@ -1420,6 +1436,20 @@ fn random_function(seed: u64) -> MachineFunction {
     for _ in 0..POINTERS.end {
         f.alloc_vreg();
     }
+    // Some blocks are guarded by a later block.
+    if r.below(2) == 0 {
+        let pad = 1 + r.below(n as u64 - 1) as usize;
+        let label = f.blocks[pad].label.clone();
+        f.blocks[pad].is_landing_pad = true;
+        f.eh_landing_pads
+            .insert(label.clone(), MachineEhKind::Catch);
+        for block in &mut f.blocks[..pad] {
+            if r.below(3) > 0 {
+                block.eh_landing_pad = Some(label.clone());
+            }
+        }
+    }
+    f.split_side_exits();
     f.stack_size = 64;
     f.rebuild_cfg();
     f
