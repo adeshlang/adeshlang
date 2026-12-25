@@ -4,8 +4,8 @@
 //! fields in reverse declaration order, releases nested owned handles exactly
 //! once, and never destroys a field that was never written.
 
-use crate::{CLASS_TAG_KEY, RuntimeValue, is_handle_tagged};
-use std::collections::{HashMap, HashSet};
+use crate::{AllHandles, CLASS_TAG_KEY, HandleSet, RuntimeValue, is_handle_tagged};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone)]
@@ -19,9 +19,9 @@ struct ObjectLifetime {
 }
 
 /// Name and handle of the fields of each object that own a value.
-type FieldHandles = HashMap<u64, Vec<(String, u64)>>;
+type FieldHandles = AllHandles<Vec<(String, u64)>>;
 
-static OBJECTS: Mutex<Option<HashMap<u64, ObjectLifetime>>> = Mutex::new(None);
+static OBJECTS: Mutex<Option<AllHandles<ObjectLifetime>>> = Mutex::new(None);
 static DROPS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 /// Handles owned by the fields of an object.
 static FIELD_HANDLES: Mutex<Option<FieldHandles>> = Mutex::new(None);
@@ -48,7 +48,7 @@ pub fn set_owned_field(owner: u64, field: &str, child: u64) {
         if crate::mark_owns_fields(owner) {
             let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
             guard
-                .get_or_insert_with(HashMap::new)
+                .get_or_insert_with(FieldHandles::default)
                 .entry(owner)
                 .or_default()
                 .push((field.to_string(), child));
@@ -119,13 +119,13 @@ fn run_drop_chain(handle: u64, start: &str) {
     }
 }
 
-fn table() -> std::sync::MutexGuard<'static, Option<HashMap<u64, ObjectLifetime>>> {
+fn table() -> std::sync::MutexGuard<'static, Option<AllHandles<ObjectLifetime>>> {
     OBJECTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn with_table<R>(f: impl FnOnce(&mut HashMap<u64, ObjectLifetime>) -> R) -> R {
+fn with_table<R>(f: impl FnOnce(&mut AllHandles<ObjectLifetime>) -> R) -> R {
     let mut guard = table();
-    let map = guard.get_or_insert_with(HashMap::new);
+    let map = guard.get_or_insert_with(AllHandles::default);
     f(map)
 }
 
@@ -250,7 +250,7 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
         keys.reverse();
         keys
     };
-    let mut visiting = HashSet::new();
+    let mut visiting = HandleSet::default();
     visiting.insert(handle);
     for name in names.drain(..) {
         let field = map.remove(&name);
@@ -265,7 +265,7 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
     RuntimeValue::Object(map)
 }
 
-fn destroy_owned_value(value: RuntimeValue, visiting: &mut HashSet<u64>) {
+fn destroy_owned_value(value: RuntimeValue, visiting: &mut HandleSet) {
     match value {
         RuntimeValue::Object(map) => {
             let mut keys: Vec<_> = map

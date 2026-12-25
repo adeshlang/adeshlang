@@ -867,26 +867,34 @@ pub const fn is_adesh_runtime_handle(raw: u64) -> bool {
 /// Hidden object key naming an instance's class. It travels with the value
 /// (into arrays, fields, copies) and is skipped by printing and key iteration.
 pub const CLASS_TAG_KEY: &str = "__class__";
-/// Hash of a handle. Handles in one shard are `16 * n + shard`, so `n` times an
-/// odd constant spreads them over both ends of the word without collisions.
+/// Hash of a handle: without its low `SKIP` bits, times an odd constant. That
+/// spreads consecutive handles over both ends of the word without collisions.
+/// Programs cannot choose handles, so no input can make them collide either.
 #[derive(Default, Clone, Copy)]
-pub(crate) struct HandleHasher(u64);
+pub(crate) struct HandleHasher<const SKIP: u32>(u64);
 
-impl std::hash::Hasher for HandleHasher {
+impl<const SKIP: u32> std::hash::Hasher for HandleHasher<SKIP> {
     fn finish(&self) -> u64 {
         self.0
     }
     fn write(&mut self, bytes: &[u8]) {
         for byte in bytes {
-            self.write_u64(u64::from(*byte) << 4);
+            self.write_u64(u64::from(*byte) << SKIP);
         }
     }
     fn write_u64(&mut self, handle: u64) {
-        self.0 = (self.0 ^ (handle >> 4)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = (self.0 ^ (handle >> SKIP)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 }
 
-type HandleMap = std::collections::HashMap<u64, Entry, std::hash::BuildHasherDefault<HandleHasher>>;
+/// Handles in one shard are `16 * n + shard`.
+type HandleMap =
+    std::collections::HashMap<u64, Entry, std::hash::BuildHasherDefault<HandleHasher<4>>>;
+/// A table of the handles of all shards.
+pub(crate) type AllHandles<V> =
+    std::collections::HashMap<u64, V, std::hash::BuildHasherDefault<HandleHasher<0>>>;
+pub(crate) type HandleSet =
+    std::collections::HashSet<u64, std::hash::BuildHasherDefault<HandleHasher<0>>>;
 
 /// A stored value and who keeps it alive.
 struct Entry {
