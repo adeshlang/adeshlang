@@ -389,7 +389,7 @@ fn runtime_value_to_format_value(v: &RuntimeValue) -> adesh_format::FormatValue 
         ),
         RuntimeValue::Object(map) => adesh_format::FormatValue::Object(
             map.iter()
-                .map(|(k, val)| (k.clone(), runtime_value_to_format_value(val)))
+                .map(|(k, val)| (k.to_string(), runtime_value_to_format_value(val)))
                 .collect(),
         ),
         other => adesh_format::FormatValue::Other(other.as_string()),
@@ -740,13 +740,11 @@ pub fn class_parent_of(class_name: &str) -> Option<String> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
-    if let Some(name) = cstr_to_string(name)
+    if let Some(name) = crate::field_name(name)
         && let Some(Some(previous)) = {
-            let tag = RuntimeValue::String(name.clone());
+            let tag = RuntimeValue::String(name.to_string());
             crate::with_value_mut(obj, |value| match value {
-                RuntimeValue::Object(map) => {
-                    Some(map.insert(crate::CLASS_TAG_KEY.to_string(), tag))
-                }
+                RuntimeValue::Object(map) => Some(map.insert(crate::CLASS_TAG_KEY, tag)),
                 _ => None,
             })
         }

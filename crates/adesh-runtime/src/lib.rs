@@ -40,6 +40,7 @@ pub mod backtrace;
 pub mod concurrency_v2;
 pub mod enum_value;
 pub mod explicit_int;
+pub mod fields;
 pub mod free_functions;
 mod handle_map;
 pub mod immediate;
@@ -86,6 +87,7 @@ pub use sys_io::*;
 pub use threading::*;
 pub use unwind_abi::*;
 
+use fields::{FieldMap, Name};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fmt::Write as FmtWrite;
@@ -186,7 +188,7 @@ impl<'a, T> Drop for RuntimeMutexGuard<'a, T> {
 /// Elements of an array, tuple or set. Cloning is O(1); see [`shared`].
 pub type SharedVec = shared::Shared<Vec<RuntimeValue>>;
 /// Fields of an object. Cloning is O(1); see [`shared`].
-pub type SharedMap = shared::Shared<BTreeMap<String, RuntimeValue>>;
+pub type SharedMap = shared::Shared<FieldMap>;
 
 #[derive(Debug, Clone)]
 pub enum RuntimeValue {
@@ -963,6 +965,22 @@ impl HandleTable {
             entry.settle();
             &mut entry.value
         })
+    }
+
+    /// The value to change, and what is known about it as an object.
+    fn get_with_record(
+        &mut self,
+        handle: u64,
+    ) -> Option<(
+        &mut RuntimeValue,
+        Option<&mut object_lifetime::ObjectRecord>,
+    )> {
+        if self.ascii.0 == handle {
+            self.ascii = (0, 0);
+        }
+        let entry = self.values.get_mut(&handle)?;
+        entry.settle();
+        Some((&mut entry.value, entry.object.as_deref_mut()))
     }
 
     /// Handles are never reused, so a new entry cannot match `ascii`.
@@ -2150,7 +2168,7 @@ fn print_array_impl(
 }
 
 fn print_object_impl(
-    obj: &BTreeMap<String, RuntimeValue>,
+    obj: &crate::fields::FieldMap,
     options: &PrettyPrintOptions,
     output: &mut String,
     depth: usize,
@@ -2270,7 +2288,7 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
                 _ => return 0,
             },
         };
-        write_field(obj_handle, &field_name, stored_value(val_handle))
+        write_field(obj_handle, field_name, stored_value(val_handle))
     })
 }
 
@@ -2346,37 +2364,57 @@ pub extern "C" fn aot_write_back_field(owner: u64, field: *const c_char, child: 
     })
 }
 
-fn write_field(handle: u64, field: &str, value: RuntimeValue) -> u64 {
-    if arc_set_object_field(handle, field, &value) {
+/// [`aot_set_field_str`] for programs that do not live as long as this process,
+/// as those of the JIT: the object gets its own copy of the name.
+pub fn set_field_word(handle: u64, field: *const c_char, word: u64) -> u64 {
+    match field_name(field) {
+        Some(field) => write_field(handle, field.to_string(), stored_value(word)),
+        None => 0,
+    }
+}
+
+/// [`aot_set_field_i64`] for the callers of [`set_field_word`].
+pub fn set_field_int(handle: u64, field: *const c_char, value: i64) -> u64 {
+    match field_name(field) {
+        Some(field) => write_field(handle, field.to_string(), RuntimeValue::Int(value)),
+        None => 0,
+    }
+}
+
+fn write_field(handle: u64, field: impl Into<Name>, value: RuntimeValue) -> u64 {
+    let field = field.into();
+    if arc_set_object_field(handle, &field, &value) {
         return handle;
     }
     if !is_handle_tagged(handle) {
         return 0;
     }
     let mut shard = lock_shard(handle);
-    let obj = match shard.get_mut(&handle) {
-        Some(RuntimeValue::Object(obj)) => obj,
-        Some(RuntimeValue::Enum(target)) if field == "value" => {
+    let Some((slot, record)) = shard.get_with_record(handle) else {
+        return 0;
+    };
+    let obj = match slot {
+        RuntimeValue::Object(obj) => obj,
+        RuntimeValue::Enum(target) if field == "value" => {
             let old = enum_value::EnumValue::set_payload(target, value);
             drop(shard);
             drop(old);
             return handle;
         }
-        Some(RuntimeValue::Enum(_)) => {
+        RuntimeValue::Enum(_) => {
             drop(shard);
             return fail_invalid_index("only the value of an enum value can be assigned");
         }
         _ => return 0,
     };
-    let old = match obj.get_mut(field) {
-        Some(slot) => Some(core::mem::replace(slot, value)),
-        None => obj.insert(field.to_string(), value),
-    };
+    if let Some(record) = record {
+        record.note_field(&field);
+    }
+    let old = obj.insert(field, value);
     drop(shard);
     // Dropped after the lock. What the field owned is in the object record: a
     // number is never a reference, whatever its bits are.
     drop(old);
-    crate::object_lifetime::note_field_init(handle, field);
     handle
 }
 
@@ -2645,10 +2683,10 @@ pub unsafe extern "C" fn aot_slice_array(array_handle: u64, start: u64, end: u64
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_object_spread(target_handle: u64, source_handle: u64) -> u64 {
     ffi_guard(move || {
-        let get_obj = |handle: u64| -> std::collections::BTreeMap<String, RuntimeValue> {
+        let get_obj = |handle: u64| -> crate::fields::FieldMap {
             match unpack_aot_arg(handle) {
                 RuntimeValue::Object(map) => map.into_inner(),
-                _ => std::collections::BTreeMap::new(),
+                _ => FieldMap::new(),
             }
         };
         let mut merged = get_obj(target_handle);
@@ -5231,7 +5269,7 @@ pub extern "C" fn aot_date_now() -> i64 {
         .unwrap_or(0)
 }
 
-fn date_method(map: &BTreeMap<String, RuntimeValue>, method: &str) -> Option<RuntimeValue> {
+fn date_method(map: &crate::fields::FieldMap, method: &str) -> Option<RuntimeValue> {
     use chrono::{Datelike, Timelike};
     let ms = map.get("__date_ts")?.as_i64()?;
     let utc = chrono::DateTime::from_timestamp_millis(ms)
@@ -5800,7 +5838,7 @@ fn method_in_place(
             "keys" => {
                 let keys = map
                     .keys()
-                    .map(|k| RuntimeValue::String(k.clone()))
+                    .map(|k| RuntimeValue::String(k.to_string()))
                     .collect();
                 RuntimeValue::Array(keys)
             }
@@ -6028,11 +6066,7 @@ fn method_in_place(
 /// Whether an object is more than a dictionary: class instances, dates and
 /// runtime resources are marked with keys that start with two underscores.
 fn has_hidden_key(fields: &SharedMap) -> bool {
-    use std::ops::Bound;
-    fields
-        .range::<str, _>((Bound::Included("__"), Bound::Unbounded))
-        .next()
-        .is_some_and(|(key, _)| key.starts_with("__"))
+    fields.has_name_with_prefix("__")
 }
 
 /// Methods of a ring buffer given as `(buffer, head, tail, count, capacity)`.
@@ -6261,7 +6295,7 @@ fn call_named_method(
                     match method_name {
                         "keys" => aot_store_value(RuntimeValue::Array(
                             map.keys()
-                                .map(|k| RuntimeValue::String(k.clone()))
+                                .map(|k| RuntimeValue::String(k.to_string()))
                                 .collect(),
                         )),
                         "values" => {
@@ -6271,7 +6305,7 @@ fn call_named_method(
                             map.iter()
                                 .map(|(k, v)| {
                                     RuntimeValue::Tuple(
-                                        vec![RuntimeValue::String(k.clone()), v.clone()].into(),
+                                        vec![RuntimeValue::String(k.to_string()), v.clone()].into(),
                                     )
                                 })
                                 .collect(),

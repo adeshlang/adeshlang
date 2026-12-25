@@ -170,15 +170,13 @@ pub fn adesh_rv_to_value(v: &adesh_runtime::RuntimeValue) -> Value {
     }
 }
 
-fn convert_object_map(
-    map: &std::collections::BTreeMap<String, adesh_runtime::RuntimeValue>,
-) -> Value {
+fn convert_object_map(map: &adesh_runtime::fields::FieldMap) -> Value {
     // Keep `__net_callable` objects as Objects (matching Cranelift/NJIT).
     // Flattening them to bare NativeFn breaks `Net.IPAddress.parse(...)` /
     // `HTTP.Router.get(...)` style static method access on constructors.
     let mut out: FastMap<String, Value> = FastMap::default();
     for (k, val) in map {
-        out.insert(k.clone(), adesh_rv_to_value(val));
+        out.insert(k.to_string(), adesh_rv_to_value(val));
     }
     Value::Object(Arc::new(out))
 }

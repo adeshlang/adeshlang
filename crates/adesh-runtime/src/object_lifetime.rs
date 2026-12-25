@@ -4,10 +4,11 @@
 //! fields in reverse declaration order, releases nested owned handles exactly
 //! once, and never destroys a field that was never written.
 
+use crate::fields::Name;
 use crate::instance::InstanceRef;
 use crate::{CLASS_TAG_KEY, RuntimeValue, is_handle_tagged, with_object_record};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// Kept in the handle table next to the value of an object.
 #[derive(Debug, Default)]
@@ -18,9 +19,9 @@ pub(crate) struct ObjectRecord {
 
 #[derive(Debug)]
 struct ObjectLifetime {
-    class_name: Arc<str>,
+    class_name: Name,
     /// The fields written so far, in the order of the first write.
-    initialized: Vec<Box<str>>,
+    initialized: Vec<Name>,
     construction_complete: bool,
     parent_complete: bool,
     destroyed: bool,
@@ -88,14 +89,15 @@ fn with_lifetime<R>(handle: u64, f: impl FnOnce(&mut ObjectLifetime) -> R) -> Op
 }
 
 /// Record a newly tagged class instance. Fields start uninitialized.
-pub fn begin_class_object(handle: u64, class_name: String) {
+pub fn begin_class_object(handle: u64, class_name: impl Into<Name>) {
+    let class_name = class_name.into();
     let parent_complete = crate::native_abi::class_parent_of(&class_name).is_none();
     let previous = with_object_record(handle, |record| {
         record
             .get_or_insert_default()
             .lifetime
             .replace(ObjectLifetime {
-                class_name: class_name.into(),
+                class_name,
                 initialized: Vec::new(),
                 construction_complete: false,
                 parent_complete,
@@ -105,16 +107,17 @@ pub fn begin_class_object(handle: u64, class_name: String) {
     drop(previous);
 }
 
-/// Mark a field initialized after a successful store.
-pub fn note_field_init(handle: u64, field: &str) {
-    if field == CLASS_TAG_KEY {
-        return;
-    }
-    with_lifetime(handle, |life| {
-        if !life.destroyed && !life.initialized.iter().any(|name| **name == *field) {
-            life.initialized.push(field.into());
+impl ObjectRecord {
+    /// Mark a field initialized by a store.
+    pub(crate) fn note_field(&mut self, field: &Name) {
+        if let Some(life) = &mut self.lifetime
+            && !life.destroyed
+            && *field != CLASS_TAG_KEY
+            && !life.initialized.contains(field)
+        {
+            life.initialized.push(field.clone());
         }
-    });
+    }
 }
 
 pub fn finish_class_object(handle: u64) {
@@ -140,10 +143,10 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
     /// What is left to do for an object.
     struct Teardown {
         /// The class whose destructor chain runs.
-        class_name: Arc<str>,
+        class_name: Name,
         construction_complete: bool,
         parent_complete: bool,
-        initialized: Vec<Box<str>>,
+        initialized: Vec<Name>,
     }
     let life = with_lifetime(handle, |life| {
         if life.destroyed {
@@ -187,7 +190,7 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
         .unwrap_or_default();
     for name in life.initialized.iter().chain(&written).rev() {
         // Releases the instance that the field refers to.
-        drop(map.remove(&**name));
+        drop(map.remove(name));
     }
     RuntimeValue::Object(map)
 }
@@ -248,8 +251,10 @@ mod tests {
         map.insert("b".into(), RuntimeValue::Int(2));
         let value = RuntimeValue::Object(map.into());
         let handle = crate::aot_store_value(value.clone());
-        begin_class_object(handle, "C".into());
-        note_field_init(handle, "a");
+        begin_class_object(handle, "C");
+        with_object_record(handle, |record| {
+            record.as_mut().unwrap().note_field(&"a".into())
+        });
         let residual = destroy_class_object(handle, value);
         crate::aot_remove_value(handle);
         match residual {

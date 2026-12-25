@@ -10,13 +10,14 @@
 //! a value that may hold one while a shard of the table is locked: move it out
 //! and drop it after the lock. Cloning, comparing and printing are safe.
 
+use crate::fields::Name;
 use crate::{RuntimeValue, with_value};
 use std::sync::Arc;
 
 /// One owner in the table, however often the reference is cloned.
 struct Owner {
     handle: u64,
-    class_name: Arc<str>,
+    class_name: Name,
 }
 
 impl Drop for Owner {
@@ -30,7 +31,7 @@ pub struct InstanceRef(Arc<Owner>);
 
 impl InstanceRef {
     /// A reference that takes over one owner of `handle`.
-    pub(crate) fn from_owned(handle: u64, class_name: Arc<str>) -> Self {
+    pub(crate) fn from_owned(handle: u64, class_name: Name) -> Self {
         Self(Arc::new(Owner { handle, class_name }))
     }
 

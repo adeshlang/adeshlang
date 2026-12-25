@@ -31,7 +31,7 @@ pub fn adesh_rv_to_core_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeValue {
         adesh_runtime::RuntimeValue::Object(map) => {
             let mut out = FastMap::default();
             for (k, val) in map {
-                out.insert(k.clone(), adesh_rv_to_core_rv(val));
+                out.insert(k.to_string(), adesh_rv_to_core_rv(val));
             }
             RuntimeValue::Object(out)
         }

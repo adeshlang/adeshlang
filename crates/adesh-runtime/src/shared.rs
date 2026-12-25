@@ -5,7 +5,6 @@
 //! the container. A [`Shared`] copy is a reference count increment, and the
 //! elements are copied only when one of two holders writes.
 
-use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -47,12 +46,6 @@ impl<T: Clone> From<T> for Shared<T> {
 
 impl<T> FromIterator<T> for Shared<Vec<T>> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        Self(Arc::new(iter.into_iter().collect()))
-    }
-}
-
-impl<K: Ord, V> FromIterator<(K, V)> for Shared<BTreeMap<K, V>> {
-    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
         Self(Arc::new(iter.into_iter().collect()))
     }
 }

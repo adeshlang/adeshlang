@@ -362,7 +362,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
         adesh_runtime::RuntimeValue::Object(map) => {
             let mut out = FastMap::default();
             for (k, val) in map {
-                out.insert(k.clone(), adesh_rv_to_bridge_rv(val));
+                out.insert(k.to_string(), adesh_rv_to_bridge_rv(val));
             }
             RuntimeValue::Object(out)
         }
@@ -975,7 +975,7 @@ pub extern "C" fn aot_set_field_str(
     val_handle: u64,
 ) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
-        return adesh_runtime::aot_set_field_str(obj_handle, field_ptr, val_handle);
+        return adesh_runtime::set_field_word(obj_handle, field_ptr, val_handle);
     }
     if field_ptr.is_null() {
         return 0;
@@ -1060,7 +1060,7 @@ pub extern "C" fn aot_write_back_field(
 
 pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const std::ffi::c_char, value: i64) -> u64 {
     if adesh_runtime::is_adesh_runtime_handle(obj) {
-        return adesh_runtime::aot_set_field_i64(obj, ptr, value);
+        return adesh_runtime::set_field_int(obj, ptr, value);
     }
     if ptr.is_null() {
         return 0;
