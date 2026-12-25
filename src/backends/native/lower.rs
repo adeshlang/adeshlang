@@ -22087,6 +22087,8 @@ fn lower_hir_module_internal(
             }
         }
     }
+    let separated = crate::parsing::user_functions::separate_main(hir);
+    let hir = separated.as_ref().unwrap_or(hir);
     // Fields of 64 bits need a register for each of the new variables.
     let has_wide_registers = matches!(
         target.architecture,

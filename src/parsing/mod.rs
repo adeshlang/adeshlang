@@ -47,7 +47,7 @@ pub mod safety_hir_adapter;
 pub mod unified_safety_pass;
 pub mod unsafe_pointer_tracking;
 pub mod unused_warnings;
-mod user_functions;
+pub(crate) mod user_functions;
 pub mod variance;
 
 pub use error::{

@@ -186,35 +186,63 @@ pub(super) fn rename(module: &mut HirModule) {
         .collect();
     let mut pass = Rename {
         functions,
+        uses: 0,
         variables: Vec::new(),
     };
-    // Variables of the module are visible in all of it.
-    for stmt in &mut module.statements {
-        if let HirStmt::Let { name, init, .. } = stmt {
-            pass.bind(name, matches!(init, Some(HirExpr::Lambda(..))));
-        }
+    pass.module(module);
+}
+
+/// The function that runs when the module itself is done.
+const MAIN: &str = "main";
+
+fn calls_main(stmt: &HirStmt) -> bool {
+    matches!(stmt, HirStmt::Expr(HirExpr::Call(callee, args, _))
+        if args.is_empty()
+            && matches!(&**callee, HirExpr::LoadVar(name) if name == MAIN))
+}
+
+/// Make `main` a function like any other if the module uses it like one, for a
+/// backend that otherwise puts the code of the module in front of its body.
+/// That is the same only if the one call of `main` comes last.
+///
+/// Returns `None` if nothing has to change.
+pub(crate) fn separate_main(module: &HirModule) -> Option<HirModule> {
+    let function = module.functions.iter().find(|f| f.name == MAIN)?;
+    if function.is_async {
+        return None;
     }
-    pass.block(&mut module.statements);
-    let mut exported = Vec::new();
-    for function in &mut module.functions {
-        pass.function(&mut function.params, &mut function.body);
-        if pass.functions.contains(&function.name) {
-            let name = new_name(&function.name);
-            if function.is_exported {
-                exported.push(forwarder(function, &name));
-                function.is_exported = false;
-            }
-            function.name = name;
-        }
+    let mut module = module.clone();
+    // The entry point of the program is not for others to call.
+    for function in module.functions.iter_mut().filter(|f| f.name == MAIN) {
+        function.is_exported = false;
     }
-    module.functions.extend(exported);
-    for class in &mut module.classes {
-        pass.class(class);
+    let is_called = module.statements.iter().any(calls_main);
+    let was_last = module.statements.last().is_some_and(calls_main);
+    if was_last {
+        module.statements.pop();
     }
+    let mut pass = Rename {
+        functions: HashSet::from([MAIN.to_string()]),
+        variables: Vec::new(),
+        uses: 0,
+    };
+    pass.module(&mut module);
+    if pass.uses == 0 {
+        return None;
+    }
+    // Without a call in the module `main` runs at its end.
+    if was_last || !is_called {
+        let callee = Box::new(HirExpr::LoadVar(new_name(MAIN)));
+        let call = HirExpr::Call(callee, Vec::new(), Vec::new());
+        module.statements.push(HirStmt::Expr(call));
+    }
+    Some(module)
 }
 
 struct Rename {
     functions: HashSet<String>,
+    /// How often one of the functions was mentioned.
+    uses: usize,
     /// Variables in scope, and whether they have a new name. They hide
     /// functions, and earlier variables, of the same name.
     variables: Vec<(String, bool)>,
@@ -223,6 +251,32 @@ struct Rename {
 type Parameter = (String, Option<HirType>, Option<HirExpr>);
 
 impl Rename {
+    fn module(&mut self, module: &mut HirModule) {
+        // Variables of the module are visible in all of it.
+        for stmt in &mut module.statements {
+            if let HirStmt::Let { name, init, .. } = stmt {
+                self.bind(name, matches!(init, Some(HirExpr::Lambda(..))));
+            }
+        }
+        self.block(&mut module.statements);
+        let mut exported = Vec::new();
+        for function in &mut module.functions {
+            self.function(&mut function.params, &mut function.body);
+            if self.functions.contains(&function.name) {
+                let name = new_name(&function.name);
+                if function.is_exported {
+                    exported.push(forwarder(function, &name));
+                    function.is_exported = false;
+                }
+                function.name = name;
+            }
+        }
+        module.functions.extend(exported);
+        for class in &mut module.classes {
+            self.class(class);
+        }
+    }
+
     fn class(&mut self, class: &mut HirClass) {
         for (_, default) in &mut class.fields {
             if let Some(default) = default {
@@ -234,13 +288,14 @@ impl Rename {
         }
     }
 
-    fn name(&self, name: &mut String) {
+    fn name(&mut self, name: &mut String) {
         let variable = self.variables.iter().rev().find(|(v, _)| v == name);
         let is_renamed = match variable {
             Some((_, is_renamed)) => *is_renamed,
             None => self.functions.contains(name),
         };
         if is_renamed {
+            self.uses += 1;
             *name = new_name(name);
         }
     }
