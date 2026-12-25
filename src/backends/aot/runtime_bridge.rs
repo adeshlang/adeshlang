@@ -1534,6 +1534,21 @@ pub extern "C" fn aot_clear_exception() -> i64 {
     0
 }
 
+/// `adesh_thread_spawn` for the JIT, whose exceptions are kept here.
+pub extern "C" fn aot_thread_spawn(callee: usize, arg: u64) -> u64 {
+    adesh_runtime::threading::start_thread(move || {
+        let result = adesh_runtime::native_abi::call_callable(callee, &[arg as i64]);
+        let failure = crate::backends::common::builtins::CURRENT_EXCEPTION
+            .with(|exc| exc.borrow_mut().take());
+        let Some(value) = failure else {
+            return result;
+        };
+        let id = std::thread::current().id();
+        eprintln!("[thread {id:?} error]: {}", value.as_string());
+        0
+    })
+}
+
 pub extern "C" fn aot_throw_exception(val_handle: u64) -> i64 {
     let val = unpack_aot_arg(val_handle);
     crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {

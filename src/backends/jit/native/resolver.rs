@@ -1147,7 +1147,7 @@ impl StandardHostSymbolResolver {
             }
             symbols.insert(
                 "adesh_thread_spawn".to_string(),
-                adesh_runtime::adesh_thread_spawn as *const u8,
+                crate::backends::aot::runtime_bridge::aot_thread_spawn as *const u8,
             );
             symbols.insert(
                 "adesh_thread_join".to_string(),

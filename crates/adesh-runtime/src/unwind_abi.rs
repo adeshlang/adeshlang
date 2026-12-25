@@ -781,6 +781,18 @@ pub extern "C" fn adesh_rt_exit_if_uncaught() -> i64 {
     0
 }
 
+/// Take the pending exception of a thread that it ended, and print it.
+pub(crate) fn report_failed_thread() {
+    if let Some(value) = crate::with_current_exception(|exc| exc.take()) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "[thread {:?} error]: {}",
+            std::thread::current().id(),
+            format_exception_value(&value)
+        );
+    }
+}
+
 /// An exception that starts while another one runs cleanup code is fatal.
 fn abort_in_cleanup() {
     if current_cleanup_depth() > 0 {

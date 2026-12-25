@@ -4651,52 +4651,46 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    /// `thread.spawn(fn…)` / `Thread.spawn(fn…)` → `adesh_thread_spawn`.
-    /// Native JIT closures are not AST `Value::Function`s, so the interpreter
-    /// NativeFn path cannot run them; use the same C-ABI helper as `spawn`.
-    fn emit_native_thread_spawn(&mut self, callable: &HirExpr) -> VirtualRegister {
-        let (fn_reg, arg_reg) = match callable {
+    /// Run `callable` in a new thread with at most one argument, and return the
+    /// number of the thread. Closures of the program are no functions of the
+    /// interpreter, so this also serves `thread.spawn`.
+    fn lower_thread_start(
+        &mut self,
+        callable: &HirExpr,
+        argument: Option<&HirExpr>,
+    ) -> VirtualRegister {
+        // The thread may still need the closure when this scope is gone.
+        self.current_let_non_escaping = false;
+        let adapter = match callable {
+            HirExpr::LoadVar(name) => self.function_as_closure(name),
+            _ => None,
+        };
+        let callee = match callable {
+            _ if let Some(adapter) = &adapter => self.lower_expression(adapter),
             HirExpr::LoadVar(name) if self.module.functions.iter().any(|f| f.name == *name) => {
-                let f = self.func.alloc_vreg();
+                let function = self.func.alloc_vreg();
                 self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(f)),
+                    dst: MachineOperand::Register(MachineRegister::Virtual(function)),
                     src: MachineOperand::Symbol(name.clone()),
                 });
-                let a = self.func.alloc_vreg();
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(a)),
-                    src: MachineOperand::Immediate(0),
-                });
-                (f, a)
+                function
             }
-            other => {
-                // Lambdas / closures: code pointer at offset 0 of the closure.
-                let closure = self.lower_expression(other);
-                let f = self.func.alloc_vreg();
-                self.emit(MachineInstruction::Load {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(f)),
-                    src: MachineOperand::Memory {
-                        base: MachineRegister::Virtual(closure),
-                        offset: 0,
-                        index: None,
-                    },
-                    size: 8,
-                });
-                let a = self.func.alloc_vreg();
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(a)),
-                    src: MachineOperand::Immediate(0),
-                });
-                (f, a)
+            HirExpr::Lambda(..) => self.lower_expression(callable),
+            _ => {
+                let value = self.lower_expression(callable);
+                let closure = self.call_for_word("aot_closure_of", &[value]);
+                self.emit_index_error_check();
+                closure
             }
         };
-        self.emit_call_with_args("adesh_thread_spawn", &[fn_reg, arg_reg]);
-        let out = self.func.alloc_vreg();
-        self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
-            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-        });
-        out
+        let argument = match argument {
+            Some(argument) => {
+                let value = self.lower_expression(argument);
+                self.closure_argument(argument, value)
+            }
+            None => self.emit_imm_vreg(0),
+        };
+        self.call_for_word("adesh_thread_spawn", &[callee, argument])
     }
 
     /// `IO.MemoryWriter` → `MemoryWriter` when the bare class is what HIR owns.
@@ -13852,7 +13846,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                 self.unsupported("thread.spawn expects a callable");
                                 return out_reg;
                             };
-                            return self.emit_native_thread_spawn(callable);
+                            return self.lower_thread_start(callable, None);
                         }
                         // Resolve a concrete native call before materializing a
                         // module object.  The latter is a compiler/JIT bridge for
@@ -18884,46 +18878,15 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     return out_reg;
                 }
-                let (fn_reg, arg_reg) = if let HirExpr::Call(callee, args, _) = &**inner {
-                    let f = match &**callee {
-                        HirExpr::LoadVar(name) => {
-                            let r = self.func.alloc_vreg();
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(r)),
-                                src: MachineOperand::Symbol(name.clone()),
-                            });
-                            r
+                match &**inner {
+                    HirExpr::Call(callee, args, _) => {
+                        if args.len() > 1 {
+                            self.unsupported("spawn of a call with more than one argument");
                         }
-                        other => self.lower_expression(other),
-                    };
-                    let a = if let Some(first_arg) = args.first() {
-                        self.lower_expression(first_arg)
-                    } else {
-                        let r = self.func.alloc_vreg();
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(r)),
-                            src: MachineOperand::Immediate(0),
-                        });
-                        r
-                    };
-                    (f, a)
-                } else {
-                    let f = self.lower_expression(inner);
-                    let a = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(a)),
-                        src: MachineOperand::Immediate(0),
-                    });
-                    (f, a)
-                };
-
-                self.emit_call_with_args("adesh_thread_spawn", &[fn_reg, arg_reg]);
-                let out_reg = self.func.alloc_vreg();
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-                });
-                out_reg
+                        self.lower_thread_start(callee, args.first())
+                    }
+                    callable => self.lower_thread_start(callable, None),
+                }
             }
             HirExpr::Await(inner) => {
                 let is_thread_handle = match inner.as_ref() {
