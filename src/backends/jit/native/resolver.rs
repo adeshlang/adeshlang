@@ -286,6 +286,7 @@ impl StandardHostSymbolResolver {
             aot_set_index,
             aot_set_index_i64,
             aot_len,
+            aot_length,
             aot_capacity,
             aot_metadata_size,
             aot_first,

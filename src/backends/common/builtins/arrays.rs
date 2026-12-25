@@ -74,12 +74,21 @@ pub(crate) fn compare_runtime_values(a: &RuntimeValue, b: &RuntimeValue) -> Orde
 // ============================================================================
 
 /// Get length of an array, string, tuple, or object
+/// `value.len()` and `value.length`: characters for a string.
+pub(crate) fn runtime_length(args: &[RuntimeValue]) -> RuntimeValue {
+    match args.first() {
+        Some(RuntimeValue::String(s)) => RuntimeValue::Int(s.chars().count() as i64),
+        _ => runtime_len(args),
+    }
+}
+
+/// `len(value)`: bytes for a string.
 pub(crate) fn runtime_len(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {
         return RuntimeValue::Int(0);
     }
     match &args[0] {
-        RuntimeValue::String(s) => RuntimeValue::Int(s.chars().count() as i64),
+        RuntimeValue::String(s) => RuntimeValue::Int(s.len() as i64),
         RuntimeValue::Array(arr) => RuntimeValue::Int(arr.len() as i64),
         RuntimeValue::RawArray(_, arr) => RuntimeValue::Int(arr.len() as i64),
         RuntimeValue::DynArray { data, .. } => RuntimeValue::Int(data.len() as i64),

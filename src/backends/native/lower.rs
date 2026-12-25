@@ -5127,6 +5127,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_array_view"
                 | "adesh_rt_array_grow"
                 | "aot_len"
+                | "aot_length"
                 | "aot_finish_class_object"
                 | "aot_abort_class_if_exception"
                 | "aot_mark_parent_complete"
@@ -7670,6 +7671,7 @@ impl<'a> FunctionLoweringContext<'a> {
             "aot_alloc"
             | "aot_live_handles"
             | "aot_len"
+            | "aot_length"
             | "aot_unbox"
             | "aot_unbox_int"
             | "aot_call_method"
@@ -11721,7 +11723,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
 
                 let len_reg = self.func.alloc_vreg();
-                self.emit_call_with_args("aot_len", &[iter_handle]);
+                self.emit_call_with_args("aot_length", &[iter_handle]);
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(len_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
@@ -13050,7 +13052,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let helper = match field_name.as_str() {
                         "capacity" => "aot_capacity",
                         "metadata_size" => "aot_metadata_size",
-                        _ => "aot_len",
+                        _ => "aot_length",
                     };
                     self.emit_call_with_args(helper, &[target_handle]);
                     let out_reg = self.func.alloc_vreg();
@@ -13976,7 +13978,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let helper = match method_name.as_str() {
                         "capacity" => "aot_capacity",
                         "metadata_size" => "aot_metadata_size",
-                        _ => "aot_len",
+                        _ => "aot_length",
                     };
                     self.emit_call_with_args(helper, &[target_handle]);
                     self.emit(MachineInstruction::Move {

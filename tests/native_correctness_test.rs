@@ -1266,12 +1266,15 @@ fn main() {
     let s = "héllo wörld";
     let n = 0;
     for i in 0..s.len() { if s[i] == "l" { n = n + 1; } }
-    println(n, s.len(), len(s), s.charAt(len(s) - 1));
+    let text = "";
+    for c in s { text = c + text; }
+    println(text);
+    println(n, s.len(), s.length, len(s), s.charAt(s.len() - 1));
     println(s.substring(1, 5), "abcdef".substring(2, 4));
     println([2.5, 1.25].sum(), [1, 2].toString(), "é".toString());
 }
 main();
 "#,
-        "3 11 11 d\néllo cd\n3.75 [1, 2] é",
+        "dlröw olléh\n3 11 11 13 d\néllo cd\n3.75 [1, 2] é",
     );
 }

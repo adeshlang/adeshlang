@@ -378,10 +378,9 @@ impl CoroNormalizer {
                             out.push(HirStmt::Let {
                                 name: end_name.clone(),
                                 ty: None,
-                                init: Some(HirExpr::Call(
-                                    Box::new(HirExpr::LoadVar("len".to_string())),
-                                    vec![HirExpr::LoadVar(iter_name.clone())],
-                                    Vec::new(),
+                                init: Some(HirExpr::MemberAccess(
+                                    Box::new(HirExpr::LoadVar(iter_name.clone())),
+                                    "length".to_string(),
                                 )),
                                 is_const: false,
                                 is_borrowed: None,

@@ -2423,6 +2423,26 @@ pub unsafe extern "C" fn aot_set_index_i64(
     )
 }
 
+/// `value.len()` and `value.length`: characters for a string.
+pub extern "C" fn aot_length(handle: u64) -> i64 {
+    let characters = |value: &RuntimeValue| match value {
+        RuntimeValue::String(text) => Some(text.chars().count() as i64),
+        _ => None,
+    };
+    if adesh_runtime::is_adesh_runtime_handle(handle) {
+        adesh_runtime::aot_length(handle)
+    } else if let Some(length) = aot_with_value_ref(handle, characters).flatten() {
+        length
+    } else if adesh_runtime::is_handle_tagged(handle)
+        || crate::execution::arc_bridge::is_arc_handle(handle)
+    {
+        aot_len(handle)
+    } else {
+        adesh_runtime::text_length(handle).unwrap_or_else(|| aot_len(handle))
+    }
+}
+
+/// `len(value)`: bytes for a string.
 pub extern "C" fn aot_len(handle: u64) -> i64 {
     if adesh_runtime::is_adesh_runtime_handle(handle) {
         return adesh_runtime::aot_len(handle);
@@ -2464,7 +2484,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         RuntimeValue::Set(v) => v.len() as i64,
         RuntimeValue::RawArray(_, v) => v.len() as i64,
         RuntimeValue::DynArray { data, .. } => data.len() as i64,
-        RuntimeValue::String(s) => s.chars().count() as i64,
+        RuntimeValue::String(s) => s.len() as i64,
         RuntimeValue::Object(obj) => obj.len() as i64,
         _ => 0,
     }) {
@@ -2486,7 +2506,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         RuntimeValue::Set(v) => v.len() as i64,
         RuntimeValue::RawArray(_, v) => v.len() as i64,
         RuntimeValue::DynArray { data, .. } => data.len() as i64,
-        RuntimeValue::String(s) => s.chars().count() as i64,
+        RuntimeValue::String(s) => s.len() as i64,
         RuntimeValue::Object(obj) => obj.len() as i64,
         _ => 0,
     }

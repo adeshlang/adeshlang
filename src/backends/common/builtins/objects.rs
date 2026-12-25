@@ -772,7 +772,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         // Primitive length queries. Without this arm, `.len()`/`.length()` fall
         // through to the stdlib bridge which returns `Value::Number` (Float) for
         // strings and drops DynArray receivers to Null — breaking Adesh Native JIT.
-        "len" | "length" => super::runtime_len(&method_args),
+        "len" | "length" => super::runtime_length(&method_args),
         "first" => super::runtime_first(&method_args),
         "last" => super::runtime_last(&method_args),
         "find" => super::runtime_find(&method_args),

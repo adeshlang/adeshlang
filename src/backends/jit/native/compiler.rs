@@ -4361,7 +4361,12 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                        let res = Self::call_runtime_fn_1(builder, module, "jit_len", arr)?;
+                        let symbol = if builtin_name == "len" {
+                            "jit_len"
+                        } else {
+                            "jit_length"
+                        };
+                        let res = Self::call_runtime_fn_1(builder, module, symbol, arr)?;
                         value_map.insert(*dst, res);
                         value_types.insert(*dst, AotValueType::Int);
                     }

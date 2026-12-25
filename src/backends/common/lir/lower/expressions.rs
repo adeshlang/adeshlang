@@ -1648,7 +1648,7 @@ pub(super) fn lower_expr(
                     "len" => {
                         func.push_to_block(
                             ctx.current_block,
-                            LirInst::CallBuiltin(result, "len".to_string(), vec![target_val]),
+                            LirInst::CallBuiltin(result, "length".to_string(), vec![target_val]),
                         );
                         ctx.value_types.insert(result, LirType::I64);
                     }
@@ -1962,7 +1962,7 @@ pub(super) fn lower_expr(
                     let result = func.alloc_value();
                     func.push_to_block(
                         ctx.current_block,
-                        LirInst::CallBuiltin(result, "len".to_string(), vec![target_val]),
+                        LirInst::CallBuiltin(result, "length".to_string(), vec![target_val]),
                     );
                     ctx.value_types.insert(result, LirType::I64);
                     return Ok(result);
@@ -2323,7 +2323,7 @@ pub(super) fn lower_expr(
                     let result = func.alloc_value();
                     func.push_to_block(
                         ctx.current_block,
-                        LirInst::CallBuiltin(result, "len".to_string(), vec![obj_val]),
+                        LirInst::CallBuiltin(result, "length".to_string(), vec![obj_val]),
                     );
                     ctx.value_types.insert(result, LirType::I64);
                     return Ok(result);

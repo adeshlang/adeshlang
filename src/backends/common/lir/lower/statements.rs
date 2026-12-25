@@ -1100,7 +1100,7 @@ pub(super) fn lower_stmt(
                 let len_val = func.alloc_value();
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::CallBuiltin(len_val, "len".to_string(), vec![iter_val]),
+                    LirInst::CallBuiltin(len_val, "length".to_string(), vec![iter_val]),
                 );
 
                 func.push_to_block(ctx.current_block, LirInst::Jump(cond_block));

@@ -5167,6 +5167,24 @@ pub extern "C" fn jit_last(arr_handle: u64) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+/// `value.len()` and `value.length`: characters for a string.
+pub extern "C" fn jit_length(handle: u64) -> i64 {
+    let characters = |value: &RuntimeValue| match value {
+        RuntimeValue::String(text) => Some(text.chars().count() as i64),
+        _ => None,
+    };
+    if let Some(length) = with_value_ref(handle, characters).flatten() {
+        length
+    } else if adesh_runtime::is_handle_tagged(handle)
+        || crate::execution::arc_bridge::is_arc_handle(handle)
+    {
+        jit_len(handle)
+    } else {
+        adesh_runtime::text_length(handle).unwrap_or_else(|| jit_len(handle))
+    }
+}
+
+/// `len(value)`: bytes for a string.
 pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
     if let Some(len) = with_value_ref(arr_handle, |v| match v {
         RuntimeValue::Array(arr) => Some(arr.len() as i64),
@@ -5174,7 +5192,7 @@ pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
         RuntimeValue::Set(set) => Some(set.len() as i64),
         RuntimeValue::RawArray(_, arr) => Some(arr.len() as i64),
         RuntimeValue::DynArray { data, .. } => Some(data.len() as i64),
-        RuntimeValue::String(s) => Some(s.chars().count() as i64),
+        RuntimeValue::String(s) => Some(s.len() as i64),
         _ => None,
     })
     .flatten()
@@ -6235,6 +6253,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_first", jit_first as *const u8),
         ("jit_last", jit_last as *const u8),
         ("jit_len", jit_len as *const u8),
+        ("jit_length", jit_length as *const u8),
         ("jit_capacity", jit_capacity as *const u8),
         ("jit_metadata_size", jit_metadata_size as *const u8),
         ("jit_push", jit_push as *const u8),

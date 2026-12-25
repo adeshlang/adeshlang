@@ -1552,7 +1552,7 @@ pub fn try_cstr_abi_string(raw: u64) -> Option<String> {
 
 /// Apply the same ABI checks as string conversion without allocating a copy.
 pub fn try_cstr_abi_len(raw: u64) -> Option<usize> {
-    with_checked_string(raw, |text| text.chars().count())
+    with_checked_string(raw, str::len)
 }
 
 fn with_checked_string<T>(raw: u64, project: impl FnOnce(&str) -> T) -> Option<T> {
@@ -3421,6 +3421,25 @@ pub extern "C" fn aot_live_handles() -> u64 {
 // Sequence / Collection Operations
 // ============================================================================
 
+/// The characters of the text that `handle` is, or `None` if it is no string.
+pub fn text_length(handle: u64) -> Option<i64> {
+    if is_handle_tagged(handle) {
+        return with_value(handle, |value| match value {
+            RuntimeValue::String(text) => Some(text.chars().count() as i64),
+            _ => None,
+        })?;
+    }
+    with_checked_string(handle, |text| text.chars().count() as i64)
+}
+
+/// `value.len()` and `value.length`. The length of a string is the number of
+/// its characters, which are also what an index counts.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_length(handle: u64) -> i64 {
+    ffi_guard(|| text_length(handle).unwrap_or_else(|| aot_len(handle)))
+}
+
+/// `len(value)`. The length of a string is the number of its bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_len(handle: u64) -> i64 {
     ffi_guard(|| {
@@ -3437,7 +3456,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
                 RuntimeValue::Array(v) => v.len() as i64,
                 RuntimeValue::Tuple(v) => v.len() as i64,
                 RuntimeValue::Set(v) => v.len() as i64,
-                RuntimeValue::String(s) => s.chars().count() as i64,
+                RuntimeValue::String(s) => s.len() as i64,
                 RuntimeValue::Object(m) => m.len() as i64,
                 RuntimeValue::BTreeMap(m) => m.len() as i64,
                 RuntimeValue::HashSet(s) => s.len() as i64,

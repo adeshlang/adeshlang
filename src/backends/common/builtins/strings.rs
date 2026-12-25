@@ -53,7 +53,7 @@ pub(crate) fn runtime_strlen(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {
         return RuntimeValue::Int(0);
     }
-    RuntimeValue::Int(args[0].as_string().chars().count() as i64)
+    RuntimeValue::Int(args[0].as_string().len() as i64)
 }
 
 /// Split a string by a delimiter
