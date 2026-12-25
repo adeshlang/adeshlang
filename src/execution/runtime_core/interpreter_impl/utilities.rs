@@ -313,7 +313,7 @@ pub fn value_to_string(value: &Value) -> String {
         Value::BoundMethod(f, _) => format!("<method {}>", f.name),
         Value::Promise(id) => format!("<Promise {}>", id),
         Value::Enum(e) => format!("<enum {}>", e.name),
-        Value::EnumCtor(e, v) => format!("<enum ctor {}::{}>", e.name, v),
+        Value::EnumCtor(e, v) => format!("{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
         Value::Super(_, _) => "<super>".to_string(),
         Value::Complex(re, im) => format!("{}+{}i", re, im),
         Value::LazyRange(s, e, step) => format!("range({}, {}, {})", s, e, step),

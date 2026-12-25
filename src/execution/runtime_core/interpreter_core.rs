@@ -1611,6 +1611,11 @@ impl Interpreter {
                 }
                 Ok(Null)
             }
+            EnumCtor(e, variant) => Ok(match key {
+                "tag" => Str(variant.clone()),
+                "__enum" => Str(e.name.clone()),
+                _ => Null,
+            }),
             Enum(e) => {
                 let enum_name_interned = crate::utils::interner::intern(&e.name);
                 let key_interned = crate::utils::interner::intern(key);

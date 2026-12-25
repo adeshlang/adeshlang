@@ -1224,7 +1224,7 @@ impl Value {
             Enum(e) => write!(f, "<enum {}>", e.name),
             Interface(i) => write!(f, "<interface {}>", i.name),
             Ref(v, _) => v.fmt_depth_impl(f, max_depth, current_depth),
-            EnumCtor(e, v) => write!(f, "<enum ctor {}::{}>", e.name, v),
+            EnumCtor(e, v) => write!(f, "{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
             Error(le) => write!(f, "<error {}>", le.message),
             Promise(id) => write!(f, "<promise {}>", id),
             Share(sr) => {

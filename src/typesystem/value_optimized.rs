@@ -596,7 +596,7 @@ impl std::fmt::Debug for Value {
             Value::Struct(s) => write!(f, "<struct {}>", s.name),
             Value::Enum(e) => write!(f, "<enum {}>", e.name),
             Value::Interface(i) => write!(f, "<interface {}>", i.name),
-            Value::EnumCtor(e, v) => write!(f, "<enum ctor {}::{}>", e.name, v),
+            Value::EnumCtor(e, v) => write!(f, "{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
             Value::Error(le) => write!(f, "<error {}>", le.message),
             Value::Promise(id) => write!(f, "<promise {}>", id),
             Value::Share(sr) => {

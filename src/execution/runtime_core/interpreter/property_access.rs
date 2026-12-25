@@ -155,6 +155,11 @@ pub(in crate::execution::runtime_core) fn get_prop(
             // Struct access on the type returns Null for fields; construction uses `new` syntax instead
             Ok(Null)
         }
+        EnumCtor(e, variant) => Ok(match key {
+            "tag" => Str(variant.clone()),
+            "__enum" => Str(e.name.clone()),
+            _ => Null,
+        }),
         Enum(e) => {
             // Accessing Enum.Variant should return a callable constructor which we represent
             // as EnumCtor that is later handled by Expr::New evaluation when called via `new`.

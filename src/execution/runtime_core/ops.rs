@@ -429,6 +429,12 @@ pub fn equals(a: &Value, b: &Value) -> bool {
             x.iter()
                 .all(|(k, v)| y.get(k).map_or(false, |yv| equals(v, yv)))
         }
+        // A variant without payload, by its name or made by a call.
+        (EnumCtor(ax, vx), EnumCtor(ay, vy)) => ax.name == ay.name && vx == vy,
+        (EnumCtor(e, variant), Object(o)) | (Object(o), EnumCtor(e, variant)) => {
+            let is = |key: &str, text: &str| matches!(o.get(key), Some(Str(s)) if s == text);
+            o.len() == 2 && is("__enum", &e.name) && is("tag", variant)
+        }
         (Complex(ar, ai), Complex(br, bi)) => (ar - br).abs() < 1e-12 && (ai - bi).abs() < 1e-12,
         (Share(x), Share(y)) => x.ptr_eq(y),
         (Weak(x), Weak(y)) => x.ptr_eq(y),
