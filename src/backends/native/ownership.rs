@@ -661,7 +661,11 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Release a value made by `expr` that nothing holds.
     pub(super) fn release_temporary(&mut self, expr: &HirExpr, value: VirtualRegister) {
         if self.is_temporary(expr, value) {
-            self.emit_call_with_args("aot_release_handle", &[value]);
+            if matches!(expr, HirExpr::MemberAccess(..)) {
+                self.release_field_value(value);
+            } else {
+                self.emit_call_with_args("aot_release_handle", &[value]);
+            }
         }
     }
 
@@ -842,17 +846,15 @@ impl<'a> FunctionLoweringContext<'a> {
             return false;
         }
         let (word, word_kind) = self.lower_operand(value, declared);
-        let word_kind = self.emit_imm_vreg(word_kind as i64);
-        let name = self.literal_address(field);
-        self.emit_call_with_args("aot_field_store", &[object, name, word, word_kind]);
+        self.store_field_word(object, field, word, word_kind);
         true
     }
 
-    /// Read a field of an object handle; `name` is the address of its name.
+    /// Read a field of an object handle.
     pub(super) fn load_field(
         &mut self,
         object: VirtualRegister,
-        name: VirtualRegister,
+        name: &str,
         ty: Option<&HirType>,
     ) -> VirtualRegister {
         let load_form = match ty {
@@ -860,8 +862,7 @@ impl<'a> FunctionLoweringContext<'a> {
             Some(HirType::F32) => form::F32_BITS,
             _ => form::WORD,
         };
-        let load_form_word = self.emit_imm_vreg(load_form as i64);
-        let word = self.call_for_word("aot_field_load", &[object, name, load_form_word]);
+        let word = self.load_field_word(object, name, load_form, ty);
         if load_form == form::WORD {
             word
         } else {

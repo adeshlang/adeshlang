@@ -45,7 +45,7 @@ pub mod free_functions;
 mod handle_map;
 pub mod immediate;
 pub mod instance;
-mod instance_slots;
+pub mod instance_slots;
 pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;

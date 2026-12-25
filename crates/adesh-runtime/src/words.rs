@@ -522,6 +522,45 @@ pub unsafe extern "C" fn aot_field_load(root: u64, name: u64, form: u64) -> u64 
     }
 }
 
+/// [`aot_field_load`] for an access that compiled code tried itself. Writes
+/// down in `cache` where to look the next time.
+///
+/// # Safety
+/// As for [`aot_field_load`], and `cache` must be the memory of this access.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_field_load_at(
+    root: u64,
+    name: u64,
+    form: u64,
+    cache: *mut crate::instance_slots::FieldCache,
+) -> u64 {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        crate::instance_slots::remember(root, name, cache);
+        aot_field_load(root, name, form)
+    }
+}
+
+/// [`aot_field_store`], like [`aot_field_load_at`].
+///
+/// # Safety
+/// As for [`aot_field_store`] and [`aot_field_load_at`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_field_store_at(
+    root: u64,
+    name: u64,
+    word: u64,
+    kind: u64,
+    cache: *mut crate::instance_slots::FieldCache,
+) -> u64 {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let root = aot_field_store(root, name, word, kind);
+        crate::instance_slots::remember(root, name, cache);
+        root
+    }
+}
+
 /// [`aot_call_named`] on a container inside another one, changed where it is.
 /// Only for methods that run no code of the program: while the method runs,
 /// the place is empty.

@@ -22,6 +22,9 @@
 //! and its payload is the first field. So whatever asks for a field by name
 //! leaves it to the general code.
 //!
+//! Compiled code reads and writes numbers in slots itself, see [`layout`]. It
+//! takes no lock, so that ends when the program starts a thread.
+//!
 //! Locks: a shard may be locked before the slots, never after them. No value
 //! is dropped while the slots are locked, because that can release others.
 
@@ -29,6 +32,8 @@ use crate::enum_value::{EnumValue, Name as EnumName};
 use crate::fields::{FieldMap, Name};
 use crate::instance::InstanceRef;
 use crate::object_lifetime::ObjectRecord;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+
 use crate::{CLASS_TAG_KEY, HANDLE_TAG, RuntimeMutex, RuntimeValue, STRUCT_TAG_KEY};
 
 /// Set in the handles of slots. Handles of the table count up from zero and
@@ -44,21 +49,80 @@ pub(crate) const fn may_be_in_slot(handle: u64) -> bool {
     handle & IN_SLOT_MASK == IN_SLOT
 }
 
+/// What compiled code knows about slots.
+pub mod layout {
+    use super::{Field, Slot, SlotTable};
+    use std::mem::{offset_of, size_of};
+
+    /// The symbol of the [`SlotTable`] of the program.
+    pub const TABLE: &str = "adesh_rt_slots";
+    pub const TABLE_BASE: i32 = offset_of!(SlotTable, base) as i32;
+    pub const TABLE_BYTES: i32 = offset_of!(SlotTable, bytes) as i32;
+
+    pub const SLOT_SHIFT: u32 = size_of::<Slot>().trailing_zeros();
+    pub const HANDLE: i32 = offset_of!(Slot, handle) as i32;
+    pub const SHAPE: i32 = offset_of!(Slot, shape) as i32;
+    pub const OWNERS: i32 = offset_of!(Slot, owners) as i32;
+    pub(super) const FIELDS: usize = offset_of!(Slot, fields);
+    const _: () = assert!(size_of::<Slot>().is_power_of_two());
+
+    /// In a field, a tag of four bytes and a word.
+    pub const TAG: i32 = 0;
+    pub const WORD: i32 = 8;
+    pub const NULL: i64 = 1;
+    pub const INT: i64 = 4;
+    pub const I64: i64 = 5;
+    pub const F64: i64 = 6;
+    pub const INSTANCE: i64 = 7;
+    const _: () = assert!(size_of::<Field>() == 16);
+
+    /// In a [`super::FieldCache`] that knows nothing yet.
+    pub const NO_SHAPE: u64 = u64::MAX;
+}
+
 /// The value of a field. The common ones need no allocation.
+// Every variant starts with the tag, and has its word at `layout::WORD`.
+#[repr(u32)]
 #[derive(Default)]
 enum Field {
     /// Never written.
     #[default]
-    Absent,
-    Null,
-    Bool(bool),
-    Int(i64),
-    I64(i64),
-    F64(f64),
-    /// One owner of an instance that was in a slot when it was stored, and the
-    /// shape of its class.
-    Instance(u64, u32),
-    Other(Box<RuntimeValue>),
+    Absent = 0,
+    Null = layout::NULL as u32,
+    Bool(bool) = 2,
+    Int(i64) = layout::INT as u32,
+    I64(i64) = layout::I64 as u32,
+    F64(f64) = layout::F64 as u32,
+    /// One owner of an instance that was in a slot when it was stored, after
+    /// the shape of its class.
+    Instance {
+        shape: u32,
+        handle: u64,
+    } = layout::INSTANCE as u32,
+    Other(Box<RuntimeValue>) = 8,
+}
+
+/// Where the slots are. Compiled code reads this symbol.
+#[repr(C)]
+pub struct SlotTable {
+    base: AtomicPtr<Slot>,
+    /// Zero as long as compiled code has to leave the slots alone.
+    bytes: AtomicU64,
+}
+
+#[allow(non_upper_case_globals)]
+#[unsafe(no_mangle)]
+pub static adesh_rt_slots: SlotTable = SlotTable {
+    base: AtomicPtr::new(std::ptr::null_mut()),
+    bytes: AtomicU64::new(0),
+};
+
+/// Where one access in compiled code found its field the last time.
+#[repr(C)]
+pub struct FieldCache {
+    shape: u64,
+    /// From the start of the slot, in bytes.
+    offset: u64,
 }
 
 impl Field {
@@ -81,7 +145,7 @@ pub(crate) struct Dropped(Field);
 
 impl Drop for Dropped {
     fn drop(&mut self) {
-        if let Field::Instance(handle, _) = self.0 {
+        if let Field::Instance { handle, .. } = self.0 {
             crate::release_value(handle);
         }
     }
@@ -104,11 +168,14 @@ struct Shape {
     fields: Vec<&'static str>,
 }
 
-struct Slot {
-    generation: u32,
+#[repr(C, align(128))]
+pub struct Slot {
+    /// The handle of what is here, or zero if the slot is free.
+    handle: u64,
+    shape: u32,
     /// Zero if the slot is free.
     owners: u32,
-    shape: u32,
+    generation: u32,
     /// How many fields were written. They were written in the order of the
     /// shape: an instance that does it differently goes to the table.
     written: u8,
@@ -148,8 +215,7 @@ impl Slots {
         }
         let index = handle as u32 as usize;
         let slot = self.slots.get(index)?;
-        let generation = (handle & !IN_SLOT_MASK) >> 32;
-        (slot.owners != 0 && u64::from(slot.generation) == generation).then_some(index)
+        (slot.handle == handle).then_some(index)
     }
 
     fn get(&mut self, handle: u64) -> Option<&mut Slot> {
@@ -187,6 +253,7 @@ impl Slots {
             None => {
                 let index = u32::try_from(self.slots.len()).ok()?;
                 self.slots.push(Slot {
+                    handle: 0,
                     generation: 0,
                     owners: 0,
                     shape: 0,
@@ -195,6 +262,7 @@ impl Slots {
                     parent_complete: false,
                     fields: Default::default(),
                 });
+                self.publish();
                 index
             }
         };
@@ -205,7 +273,18 @@ impl Slots {
         slot.construction_complete = false;
         slot.parent_complete = parent_complete;
         let handle = IN_SLOT | u64::from(slot.generation) << 32 | u64::from(index);
+        slot.handle = handle;
         Some((handle, slot))
+    }
+
+    /// Tell compiled code where the slots are now.
+    fn publish(&mut self) {
+        if crate::typed_array::is_single_threaded() {
+            let bytes = std::mem::size_of_val(&self.slots[..]) as u64;
+            let base = self.slots.as_mut_ptr();
+            adesh_rt_slots.base.store(base, Ordering::Release);
+            adesh_rt_slots.bytes.store(bytes, Ordering::Release);
+        }
     }
 
     /// Move the fields out and free the slot. The handle dies.
@@ -222,6 +301,7 @@ impl Slots {
     /// Make the slot available again. Its fields were taken before.
     fn free(&mut self, index: usize) {
         let slot = &mut self.slots[index];
+        slot.handle = 0;
         slot.owners = 0;
         slot.generation += 1;
         // A slot whose generations are used up stays free for ever, so that no
@@ -343,7 +423,7 @@ pub(crate) fn payload(handle: u64) -> Option<RuntimeValue> {
         Field::I64(value) => RuntimeValue::I64(*value),
         Field::F64(value) => RuntimeValue::F64(*value),
         Field::Other(value) => RuntimeValue::clone(value),
-        Field::Instance(..) => return None,
+        Field::Instance { .. } => return None,
     })
 }
 
@@ -473,9 +553,11 @@ pub(crate) fn release(handle: u64) -> bool {
                 }
             } else {
                 for field in &mut slot.fields[..usize::from(slot.written)] {
+                    // Compiled code takes what is not absent for written.
+                    let old = std::mem::take(field);
                     // The rest owns nothing.
-                    if matches!(field, Field::Instance(..) | Field::Other(_)) {
-                        rest.push(Dropped(std::mem::take(field)));
+                    if matches!(old, Field::Instance { .. } | Field::Other(_)) {
+                        rest.push(Dropped(old));
                     }
                 }
                 slots.free(index);
@@ -490,7 +572,7 @@ pub(crate) fn release(handle: u64) -> bool {
             let Some(mut dropped) = rest.pop() else {
                 return true;
             };
-            if let Field::Instance(handle, _) = dropped.0 {
+            if let Field::Instance { handle, .. } = dropped.0 {
                 // Released by the next round instead of by `Dropped`.
                 dropped.0 = Field::Absent;
                 next = handle;
@@ -549,7 +631,7 @@ pub(crate) fn load(handle: u64, name: &str) -> Option<Loaded> {
         Field::I64(value) => RuntimeValue::I64(*value),
         Field::F64(value) => RuntimeValue::F64(*value),
         Field::Other(value) => RuntimeValue::clone(value),
-        Field::Instance(child, _) => {
+        Field::Instance { handle: child, .. } => {
             let child = *child;
             // If it moved to the table, this instance follows it: the slots
             // must be unlocked to reach the child, and it could die meanwhile.
@@ -569,7 +651,7 @@ impl Slots {
             Field::I64(value) => RuntimeValue::I64(value),
             Field::F64(value) => RuntimeValue::F64(value),
             Field::Other(value) => *value,
-            Field::Instance(handle, shape) => {
+            Field::Instance { shape, handle } => {
                 let class = self.shapes[shape as usize].class;
                 RuntimeValue::Instance(InstanceRef::from_owned(handle, class.into()))
             }
@@ -644,7 +726,10 @@ pub(crate) fn store_instance(
     let field = &mut slots.slots[index].fields[at];
     Some(Dropped(std::mem::replace(
         field,
-        Field::Instance(child, shape),
+        Field::Instance {
+            shape,
+            handle: child,
+        },
     )))
 }
 
@@ -667,7 +752,7 @@ pub(crate) fn load_word(handle: u64, name: u64) -> Option<u64> {
     match slot.fields[at] {
         Field::Null => Some(crate::immediate::NULL_WORD),
         Field::Int(value) | Field::I64(value) => Some(value as u64),
-        Field::Instance(child, _) => slots.add_owner(child).then_some(child),
+        Field::Instance { handle: child, .. } => slots.add_owner(child).then_some(child),
         _ => None,
     }
 }
@@ -691,6 +776,43 @@ pub(crate) fn load_float(handle: u64, name: u64) -> Option<u64> {
     }
 }
 
+/// Note in `cache` where the slot of `handle` has the field `name`.
+///
+/// # Safety
+/// `name` must be the address of a literal of the program, and `cache` valid
+/// for writes.
+#[cold]
+pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
+    if !may_be_in_slot(handle) {
+        return;
+    }
+    let slots = SLOTS.lock();
+    let Some(index) = slots.index(handle) else {
+        return;
+    };
+    let shape = slots.slots[index].shape;
+    let kind = slots.shapes[shape as usize].kind;
+    let names = &slots.shapes[shape as usize].fields;
+    // A variant has no names.
+    let known = names.iter().position(|field| field.as_ptr() as u64 == name);
+    if let Some(at) = known.filter(|_| !matches!(kind, Kind::Variant(..))) {
+        let offset = layout::FIELDS + at * size_of::<Field>();
+        // SAFETY: guaranteed by the caller. A position in a shape never changes.
+        unsafe {
+            cache.write(FieldCache {
+                shape: shape.into(),
+                offset: offset as u64,
+            });
+        }
+    }
+}
+
+/// Another thread is about to run code of the program.
+pub(crate) fn end_inline_access() {
+    let _slots = SLOTS.lock();
+    adesh_rt_slots.bytes.store(0, Ordering::Release);
+}
+
 /// Store a word of one of the kinds in [`crate::words::kind`] in the field
 /// whose name is the literal at `name`. False, and nothing happened, if the
 /// general code has to do it.
@@ -707,7 +829,10 @@ pub(crate) fn store_word(handle: u64, name: u64, word: u64, kind: u64) -> bool {
         kind::F64 => Field::F64(f64::from_bits(word)),
         kind::BORROWED | kind::OWNED if word == crate::immediate::NULL_WORD => Field::Null,
         kind::BORROWED | kind::OWNED => match slots.instance(word) {
-            Some(child) => Field::Instance(word, slots.slots[child].shape),
+            Some(child) => Field::Instance {
+                shape: slots.slots[child].shape,
+                handle: word,
+            },
             None => return false,
         },
         _ => return false,
@@ -725,7 +850,7 @@ pub(crate) fn store_word(handle: u64, name: u64, word: u64, kind: u64) -> bool {
     let Some(at) = known else {
         return false;
     };
-    if kind == kind::BORROWED && matches!(new, Field::Instance(..)) {
+    if kind == kind::BORROWED && matches!(new, Field::Instance { .. }) {
         slots.add_owner(word);
     }
     let slot = &mut slots.slots[index];
@@ -762,6 +887,53 @@ mod tests {
         assert_ne!(first, second);
         assert!(!contains(first));
         assert!(release(second));
+    }
+
+    /// Compiled code relies on all of this.
+    #[test]
+    fn a_slot_looks_as_compiled_code_expects() {
+        let Some(object) = instance("SlotsLayout") else {
+            return;
+        };
+        let name = c"y".as_ptr() as u64;
+        // SAFETY: a literal, and a store of a word that is a number.
+        unsafe {
+            crate::words::aot_field_store(object, name, 2.5f64.to_bits(), crate::words::kind::F64)
+        };
+        let mut cache = FieldCache {
+            shape: layout::NO_SHAPE,
+            offset: 0,
+        };
+        // SAFETY: a literal and a cache of our own.
+        unsafe { remember(object, name, &mut cache) };
+        assert_ne!(cache.shape, layout::NO_SHAPE);
+
+        let slots = SLOTS.lock();
+        let index = (object & 0xffff_ffff) as usize;
+        let slot = &slots.slots[index];
+        let base = std::ptr::from_ref(slot).cast::<u8>();
+        assert_eq!(
+            base as usize,
+            slots.slots.as_ptr() as usize + (index << layout::SLOT_SHIFT)
+        );
+        // SAFETY: all of it lies in the slot, whose lock is held.
+        let read = |at: i32| unsafe { base.offset(at as isize).cast::<u64>().read() };
+        let read_half = |at: i32| unsafe { base.offset(at as isize).cast::<u32>().read() };
+        assert_eq!(read(layout::HANDLE), object);
+        assert_eq!(u64::from(read_half(layout::SHAPE)), cache.shape);
+        assert_eq!(read_half(layout::OWNERS), 1);
+        let field = cache.offset as i32;
+        assert_eq!(i64::from(read_half(field + layout::TAG)), layout::F64);
+        assert_eq!(read(field + layout::WORD), 2.5f64.to_bits());
+        drop(slots);
+
+        assert!(release(object));
+        assert_eq!(SLOTS.lock().slots[index].handle, 0);
+        // A handle that is gone teaches nothing.
+        cache.shape = layout::NO_SHAPE;
+        // SAFETY: as above.
+        unsafe { remember(object, name, &mut cache) };
+        assert_eq!(cache.shape, layout::NO_SHAPE);
     }
 
     #[test]

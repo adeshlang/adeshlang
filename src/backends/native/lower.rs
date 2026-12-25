@@ -13506,6 +13506,12 @@ impl<'a> FunctionLoweringContext<'a> {
                     return out_reg;
                 }
                 let target_reg = self.lower_expression(target);
+                if self.counts_owners() {
+                    let field_ty = self.infer_expr_type(expr);
+                    let value = self.load_field(target_reg, field_name, field_ty.as_ref());
+                    self.release_temporary(target, target_reg);
+                    return value;
+                }
                 let str_idx = self.module.add_string(field_name);
                 let sym_name = format!("__str_{}", str_idx);
                 let str_reg = self.func.alloc_vreg();
@@ -13514,12 +13520,6 @@ impl<'a> FunctionLoweringContext<'a> {
                     src: MachineOperand::Symbol(sym_name),
                 });
 
-                if self.counts_owners() {
-                    let field_ty = self.infer_expr_type(expr);
-                    let value = self.load_field(target_reg, str_reg, field_ty.as_ref());
-                    self.release_temporary(target, target_reg);
-                    return value;
-                }
                 self.emit_call_with_args("aot_get_field_str", &[target_reg, str_reg]);
 
                 let out_reg = self.func.alloc_vreg();
@@ -22635,6 +22635,9 @@ mod ownership;
 
 #[path = "typed_array.rs"]
 mod typed_array;
+
+#[path = "inline_fields.rs"]
+mod inline_fields;
 
 #[cfg(test)]
 mod tests {

@@ -279,6 +279,7 @@ pub(crate) fn is_single_threaded() -> bool {
 pub fn leave_single_thread() {
     if !MANY_THREADS.swap(true, Ordering::AcqRel) {
         crate::retire_typed_arrays();
+        crate::instance_slots::end_inline_access();
     }
 }
 
