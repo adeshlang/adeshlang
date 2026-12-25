@@ -2168,7 +2168,15 @@ pub(super) fn lower_expr(
             let lambda_name = next_lambda_name();
 
             // Collect free variables that need to be captured
-            let captured_vars = collect_free_vars(params, body);
+            let mut captured_vars = collect_free_vars(params, body);
+            // Variables of the module have one place, which every function
+            // reads and writes.
+            let is_top_level = func.name == "__top_level_wrapper";
+            captured_vars.retain(|name| {
+                !lir.globals.contains_key(name)
+                    || ctx.boxed_vars.contains(name)
+                    || !is_top_level && func.get_var(name).is_some()
+            });
 
             // Create LIR parameters - captured vars come first as hidden params
             let mut lir_params: Vec<(String, LirType)> = captured_vars

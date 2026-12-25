@@ -1197,8 +1197,9 @@ impl<'a> HirTypeVerifier<'a> {
                         format!("unknown enum variant `{}` in match pattern", vname),
                     );
                 }
+                // The payload can be of another enum than the value.
                 for p in sub {
-                    self.verify_pattern(p, scope, enum_seen);
+                    self.verify_pattern(p, scope, &mut None);
                 }
             }
             _ => {}
