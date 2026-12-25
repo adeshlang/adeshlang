@@ -394,6 +394,19 @@ impl FunctionLoweringContext<'_> {
             (_, true) => MachineInstruction::UMod { dst, src },
             (_, false) => MachineInstruction::Mod { dst, src },
         });
+        // The guard looks for the smallest word. In a narrower type only
+        // `MIN / -1` leaves the range.
+        let ty = self.int_result_type(lhs.0, rhs.0);
+        if matches!(op, BinOp::Div)
+            && !unsigned
+            && !dynamic
+            && self.checks_overflow()
+            && matches!(ty, HirType::I8 | HirType::I16 | HirType::I32)
+            && eval_const_expr(rhs.0).is_none_or(|c| c == -1)
+        {
+            self.emit_range_test(out, &ty);
+            self.emit_overflow_branch(ConditionCode::Above);
+        }
         if !dynamic {
             return;
         }
