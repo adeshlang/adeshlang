@@ -8107,9 +8107,9 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// A closure that calls the function `name`, if the function takes or
-    /// returns floats. Those travel in float registers, and the caller of a
-    /// closure passes and expects words.
-    fn float_function_as_closure(&self, name: &str) -> Option<HirExpr> {
+    /// returns values that travel differently in closures: floats, and booleans
+    /// and characters, which are handles there.
+    fn function_as_closure(&self, name: &str) -> Option<HirExpr> {
         let (params, ret) = self.fn_signatures.get(name)?;
         let has_words = self.scalar_slot_size() == 8
             && self
@@ -8117,9 +8117,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 .arch_descriptor()
                 .runtime_capabilities
                 .allocation;
-        if !has_words
-            || !(is_float_type(ret.as_ref()) || params.iter().any(|ty| is_float_type(Some(ty))))
-        {
+        let differs = |ty: Option<&HirType>| {
+            is_float_type(ty)
+                || self.counts_owners() && matches!(ty, Some(HirType::Bool | HirType::Char))
+        };
+        if !has_words || !(differs(ret.as_ref()) || params.iter().any(|ty| differs(Some(ty)))) {
             return None;
         }
         let params: Vec<_> = params
@@ -9829,6 +9831,50 @@ impl<'a> FunctionLoweringContext<'a> {
         self.counts_owners() || self.uses_jit_values()
     }
 
+    /// Whether `expr`, which a closure returns, has to be a handle for callers
+    /// that do not know its type.
+    fn returns_value_of_closure(&self, expr: &HirExpr) -> bool {
+        self.is_lambda_body
+            && self.counts_owners()
+            && matches!(
+                self.infer_expr_type(expr),
+                Some(HirType::Bool | HirType::Char)
+            )
+    }
+
+    /// The caller of a closure knows that the result is a boolean or character.
+    fn closure_result_to_word(&mut self, call: &HirExpr) {
+        let ty = self.infer_expr_type(call);
+        let Some(ty @ (HirType::Bool | HirType::Char)) = ty else {
+            return;
+        };
+        if !self.counts_owners() {
+            return;
+        }
+        let result = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(result)),
+            src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+        });
+        let kind = ownership::word_kind(&ty).unwrap_or_default();
+        let kind = self.emit_imm_vreg(kind as i64);
+        self.emit_call_with_args("aot_word_of_kind", &[result, kind]);
+    }
+
+    /// What a closure gets for `arg`, whose value is `value`: integers as
+    /// words, and anything else as a handle.
+    fn closure_argument(&mut self, arg: &HirExpr, value: VirtualRegister) -> VirtualRegister {
+        let ty = self.infer_expr_type(arg);
+        let is_float =
+            self.func.vreg_class(value) == RegisterClass::Float || is_float_type(ty.as_ref());
+        let is_small = matches!(ty, Some(HirType::Bool | HirType::Char));
+        if is_float || is_small && self.closures_take_values() {
+            self.wrap_vreg_to_handle(arg, value)
+        } else {
+            value
+        }
+    }
+
     /// Call a value of the program: a closure, or a handle of a function that
     /// was stored in a container.
     fn call_value(
@@ -9837,22 +9883,9 @@ impl<'a> FunctionLoweringContext<'a> {
         args: &[HirExpr],
         arg_regs: &[VirtualRegister],
     ) {
-        // Closures take integers as words, and anything else as a handle.
         let mut words = Vec::with_capacity(5);
         for (arg, &reg) in args.iter().zip(arg_regs) {
-            let is_float = self.func.vreg_class(reg) == RegisterClass::Float
-                || is_float_type(self.infer_expr_type(arg).as_ref());
-            let is_word = !is_float
-                && !(self.closures_take_values()
-                    && matches!(
-                        self.infer_expr_type(arg),
-                        Some(HirType::Bool | HirType::Char)
-                    ));
-            words.push(if !is_word {
-                self.wrap_vreg_to_handle(arg, reg)
-            } else {
-                reg
-            });
+            words.push(self.closure_argument(arg, reg));
         }
         if words.len() > 3 {
             if !self.counts_owners() && !self.uses_jit_values() {
@@ -11220,7 +11253,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                     PhysicalRegister(0),
                                 )),
                             });
-                            self.emit_call_with_args("aot_unbox", &[elem_reg]);
+                            self.emit_call_with_args("aot_unbox_int", &[elem_reg]);
                             self.emit(MachineInstruction::Move {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                                 src: MachineOperand::Register(MachineRegister::Physical(
@@ -11233,9 +11266,8 @@ impl<'a> FunctionLoweringContext<'a> {
                                 dst: MachineOperand::StackSlot(off),
                                 src: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                             });
-                            // `aot_unbox` only unboxes integer/char payloads and leaves
-                            // floats/bools/objects as boxed handles, so only propagate
-                            // integer/char element types to `local_vars`.
+                            // `aot_unbox_int` only unboxes integers, so only propagate
+                            // integer element types to `local_vars`.
                             let elem_ty = tuple_elem_tys
                                 .as_ref()
                                 .and_then(|tys| tys.get(i))
@@ -11251,7 +11283,6 @@ impl<'a> FunctionLoweringContext<'a> {
                                             | HirType::U16
                                             | HirType::U32
                                             | HirType::U64
-                                            | HirType::Char
                                     )
                                 })
                                 .cloned()
@@ -11737,7 +11768,10 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.coerce_argument(expr, vreg, ty.as_ref(), &mut Vec::new())
                     } else if !is_fp {
                         let vreg = match expr_opt.as_ref() {
-                            Some(expr) if self.returns_untyped() && self.needs_handle(expr) => {
+                            Some(expr)
+                                if self.returns_untyped() && self.needs_handle(expr)
+                                    || self.returns_value_of_closure(expr) =>
+                            {
                                 self.wrap_vreg_to_handle(expr, vreg)
                             }
                             Some(expr) => {
@@ -12113,11 +12147,18 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
-                self.emit_call_with_args("aot_unbox", &[elem_reg]);
+                let unbox = ownership::unbox_symbol(self.var_type(var).as_ref());
+                let boxed = elem_reg;
+                let elem_reg = self.func.alloc_vreg();
+                self.emit_call_with_args(unbox, &[boxed]);
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
+                if counts_owners {
+                    // An integer that did not fit in its handle.
+                    self.emit_call_with_args("aot_release_replaced", &[boxed, elem_reg]);
+                }
 
                 if counts_owners {
                     let var_ty = self.var_type(var);
@@ -12790,7 +12831,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Immediate(0),
                     });
-                } else if let Some(adapter) = self.float_function_as_closure(name) {
+                } else if let Some(adapter) = self.function_as_closure(name) {
                     return self.lower_expression(&adapter);
                 } else if self.module.functions.iter().any(|f| f.name == *name) {
                     // Function referenced as a value: allocate 16-byte closure [fn_ptr, 0]
@@ -13690,7 +13731,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let unbox_sym = match self.index_elem_type(target, index_expr) {
                         Some(HirType::Float | HirType::F64) => "aot_unbox_f64_bits",
                         Some(HirType::F32) => "aot_unbox_f32_bits",
-                        _ => "aot_unbox",
+                        ty => ownership::unbox_symbol(ty.as_ref()),
                     };
                     self.emit_call_with_args(unbox_sym, &[out_reg]);
                     self.emit(MachineInstruction::Move {
@@ -17126,7 +17167,16 @@ impl<'a> FunctionLoweringContext<'a> {
                                 } else {
                                     let ty = self.infer_expr_type(arg);
                                     let mut value_reg = self.lower_expression(arg);
+                                    let has_values = self
+                                        .target
+                                        .arch_descriptor()
+                                        .runtime_capabilities
+                                        .allocation;
                                     let print_fn = match ty {
+                                        Some(HirType::Char) if has_values => {
+                                            value_reg = self.wrap_vreg_to_handle(arg, value_reg);
+                                            "aot_print_string"
+                                        }
                                         Some(HirType::Bool) => "aot_print_bool",
                                         Some(HirType::F32) => "aot_print_f32",
                                         Some(HirType::Float | HirType::F64)
@@ -17643,6 +17693,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     if is_value_callee {
                         let callee_reg = self.lower_expression(callee);
                         self.call_value(callee_reg, args, &arg_regs);
+                        self.closure_result_to_word(expr);
                     } else {
                         self.emit_call_with_args_and_pops(target_sym, &arg_regs, callee_pops);
                     }
@@ -17654,6 +17705,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.call_value(callee_reg, args, &arg_regs);
                         self.release_temporary(callee, callee_reg);
                     }
+                    self.closure_result_to_word(expr);
                 }
 
                 let is_ret_fp = if is_sret {
@@ -19221,7 +19273,8 @@ impl<'a> FunctionLoweringContext<'a> {
                                 PhysicalRegister(0),
                             )),
                         });
-                        self.emit_call_with_args("aot_unbox", &[elem_reg]);
+                        let unbox = ownership::unbox_symbol(self.var_type(name).as_ref());
+                        self.emit_call_with_args(unbox, &[elem_reg]);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(

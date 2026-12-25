@@ -4460,7 +4460,6 @@ pub extern "C" fn aot_unbox_int(handle: u64) -> u64 {
             RuntimeValue::I8(n) => n as u64,
             RuntimeValue::I16(n) => n as u64,
             RuntimeValue::I32(n) => n as u64,
-            RuntimeValue::Null => 0,
             _ => handle,
         }
     } else if adesh_runtime::is_handle_tagged(handle) {

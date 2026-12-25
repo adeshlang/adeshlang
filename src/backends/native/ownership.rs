@@ -49,6 +49,16 @@ pub(super) struct Held {
     boxed: Vec<VirtualRegister>,
 }
 
+/// What turns a handle into the word of a value of type `ty`. If the type does
+/// not say that it is one, a boolean or character stays a handle: its word would
+/// print and compare as a number.
+pub(super) fn unbox_symbol(ty: Option<&HirType>) -> &'static str {
+    match ty {
+        Some(HirType::Bool | HirType::Char) => "aot_unbox",
+        _ => "aot_unbox_int",
+    }
+}
+
 impl<'a> FunctionLoweringContext<'a> {
     /// Whether this function counts owners; see the module documentation.
     pub(super) fn counts_owners(&self) -> bool {
@@ -898,7 +908,8 @@ impl<'a> FunctionLoweringContext<'a> {
         if symbol != "aot_array_reduce" {
             return result;
         }
-        let word = self.call_for_word("aot_unbox", &[result]);
+        // The type is not known.
+        let word = self.call_for_word("aot_unbox_int", &[result]);
         self.emit_call_with_args("aot_release_replaced", &[result, word]);
         word
     }
@@ -988,7 +999,9 @@ impl<'a> FunctionLoweringContext<'a> {
         if is_in_place || method_can_fail(method) {
             self.emit_index_error_check_of(boxed);
         }
-        let word = self.call_for_word("aot_unbox", &[boxed]);
+        let call = HirExpr::MethodCall(Box::new(target.clone()), method.into(), args.to_vec());
+        let unbox = unbox_symbol(self.infer_expr_type(&call).as_ref());
+        let word = self.call_for_word(unbox, &[boxed]);
         self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
         Some(word)
     }

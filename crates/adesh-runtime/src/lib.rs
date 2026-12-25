@@ -516,6 +516,15 @@ impl RuntimeValue {
         }
     }
 
+    /// The text of an element: strings and characters are in quotes.
+    fn text_in_container(&self) -> String {
+        match self {
+            RuntimeValue::String(s) => format!("\"{s}\""),
+            RuntimeValue::Char(c) => format!("'{c}'"),
+            other => other.as_string(),
+        }
+    }
+
     pub fn as_string(&self) -> String {
         match self {
             RuntimeValue::Null => "null".to_string(),
@@ -546,11 +555,7 @@ impl RuntimeValue {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    if let RuntimeValue::String(s) = v {
-                        out.push_str(&format!("\"{}\"", s));
-                    } else {
-                        out.push_str(&v.as_string());
-                    }
+                    out.push_str(&v.text_in_container());
                 }
                 out.push(']');
                 out
@@ -561,11 +566,7 @@ impl RuntimeValue {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    if let RuntimeValue::String(s) = v {
-                        out.push_str(&format!("\"{}\"", s));
-                    } else {
-                        out.push_str(&v.as_string());
-                    }
+                    out.push_str(&v.text_in_container());
                 }
                 out.push(')');
                 out
@@ -576,11 +577,7 @@ impl RuntimeValue {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    if let RuntimeValue::String(s) = v {
-                        out.push_str(&format!("\"{}\"", s));
-                    } else {
-                        out.push_str(&v.as_string());
-                    }
+                    out.push_str(&v.text_in_container());
                 }
                 out.push('}');
                 out
@@ -602,11 +599,7 @@ impl RuntimeValue {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    if let RuntimeValue::String(s) = v {
-                        out.push_str(&format!("{}: \"{}\"", k, s));
-                    } else {
-                        out.push_str(&format!("{}: {}", k, v.as_string()));
-                    }
+                    out.push_str(&format!("{}: {}", k, v.text_in_container()));
                 }
                 out.push('}');
                 out
@@ -2705,11 +2698,13 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
     })
 }
 
-/// Word for a field that is read without a static type. Booleans and floats
-/// stay boxed: their bits would be taken for an integer.
+/// Word for a field that is read without a static type, or for an argument of a
+/// callback. Booleans, characters and floats stay boxed: their bits would be
+/// taken for an integer.
 fn field_word(value: RuntimeValue) -> u64 {
     match value {
         RuntimeValue::Bool(_)
+        | RuntimeValue::Char(_)
         | RuntimeValue::Float(_)
         | RuntimeValue::F64(_)
         | RuntimeValue::F32(_) => aot_store_value(value),
@@ -5674,18 +5669,7 @@ fn callback_arguments(array: u64) -> impl Iterator<Item = (i64, RuntimeValue)> {
     };
     items
         .into_iter()
-        .map(|item| (callback_word(item.clone()) as i64, item))
-}
-
-/// An argument of a callback. A closure cannot tell the bits of a float from
-/// an integer, so a float is a handle here.
-fn callback_word(value: RuntimeValue) -> u64 {
-    match value {
-        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
-            aot_store_value(value)
-        }
-        value => runtime_value_to_raw_or_handle(value),
-    }
+        .map(|item| (field_word(item.clone()) as i64, item))
 }
 
 /// `arr.forEach(cb)`. Like the three below, it stops at the first exception,
@@ -5779,9 +5763,9 @@ pub extern "C" fn aot_array_reduce(array: u64, callback: u64, init: u64) -> u64 
 }
 
 fn reduce(callback: usize, items: impl Iterator<Item = RuntimeValue>, init: RuntimeValue) -> u64 {
-    let mut acc = callback_word(init);
+    let mut acc = field_word(init);
     for item in items {
-        let word = callback_word(item);
+        let word = field_word(item);
         let Some(result) = native_abi::try_call_callable(callback, &[acc as i64, word as i64])
         else {
             return INDEX_ERROR_WORD;
@@ -5789,7 +5773,7 @@ fn reduce(callback: usize, items: impl Iterator<Item = RuntimeValue>, init: Runt
         let value = words::take_owned(result);
         native_abi::aot_release_handle(acc);
         native_abi::aot_release_handle(word);
-        acc = callback_word(value);
+        acc = field_word(value);
     }
     aot_store_value(words::take_owned(acc))
 }
