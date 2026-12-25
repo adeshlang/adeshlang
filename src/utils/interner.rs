@@ -121,9 +121,17 @@ pub fn hit_rate() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// These tests clear the table that they share, so they take turns.
+    fn take_turn() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     #[test]
     fn test_basic_interning() {
+        let _turn = take_turn();
         clear_interner();
         let s1 = intern("hello");
         let s2 = intern("hello");
@@ -134,6 +142,7 @@ mod tests {
 
     #[test]
     fn test_different_strings() {
+        let _turn = take_turn();
         clear_interner();
         let s1 = intern("hello");
         let s2 = intern("world");
@@ -144,6 +153,7 @@ mod tests {
 
     #[test]
     fn test_stats() {
+        let _turn = take_turn();
         let (t0, _, _) = interner_stats();
         intern("test_stat_str_1");
         intern("test_stat_str_1");
@@ -156,6 +166,7 @@ mod tests {
 
     #[test]
     fn test_hit_rate() {
+        let _turn = take_turn();
         clear_interner();
         for _ in 0..10 {
             intern("repeated");
