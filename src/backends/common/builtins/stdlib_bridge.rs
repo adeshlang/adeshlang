@@ -38,7 +38,7 @@ pub fn bitwise_binary(
 pub fn runtime_val_to_ast_val(rv: &RuntimeValue) -> Value {
     match rv {
         RuntimeValue::Int(n) => Value::Number(*n as f64),
-        RuntimeValue::Float(n) => Value::Number(*n),
+        RuntimeValue::Float(n) => Value::F64(*n),
         RuntimeValue::Bool(b) => Value::Bool(*b),
         RuntimeValue::Char(c) => Value::Char(*c),
         RuntimeValue::String(s) => Value::Str(s.clone()),

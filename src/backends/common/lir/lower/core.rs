@@ -23,11 +23,38 @@ pub(super) fn next_lambda_name() -> String {
     format!("__lambda_{}", id)
 }
 
+fn note_float_fields(
+    lir: &mut LirModule,
+    name: &str,
+    fields: &[(String, crate::parsing::hir::HirType)],
+) {
+    let floats: Vec<String> = fields
+        .iter()
+        .filter(|(_, ty)| {
+            use crate::parsing::hir::HirType;
+            matches!(ty, HirType::Float | HirType::F64 | HirType::F32)
+        })
+        .map(|(field, _)| field.clone())
+        .collect();
+    if !floats.is_empty() {
+        lir.float_fields.insert(name.to_string(), floats);
+    }
+}
+
 fn seed_class_metadata(lir: &mut LirModule, class: &HirClass) {
     lir.class_names.insert(class.name.clone());
     if let Some(parent) = &class.extends {
         lir.class_parents.insert(class.name.clone(), parent.clone());
         lir.class_names.insert(parent.clone());
+    }
+    note_float_fields(lir, &class.name, &class.field_types);
+    let defaults: Vec<_> = class
+        .fields
+        .iter()
+        .filter_map(|(field, value)| Some((field.clone(), value.clone()?)))
+        .collect();
+    if !defaults.is_empty() {
+        lir.field_defaults.insert(class.name.clone(), defaults);
     }
     let has_ctor = class
         .methods

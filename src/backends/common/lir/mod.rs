@@ -380,6 +380,10 @@ pub struct LirModule {
     pub class_parents: FastMap<String, String>,
     /// Classes that declare a constructor (`__ctor__` / `ClassName(...)`).
     pub class_ctors: FastSet<String>,
+    /// The fields that each class or struct declares as floats.
+    pub float_fields: FastMap<String, Vec<String>>,
+    /// The fields of each class that have a default value.
+    pub field_defaults: FastMap<String, Vec<(String, crate::parsing::hir::HirExpr)>>,
 }
 
 impl LirModule {
@@ -394,6 +398,8 @@ impl LirModule {
             class_names: FastSet::default(),
             class_parents: FastMap::default(),
             class_ctors: FastSet::default(),
+            float_fields: FastMap::default(),
+            field_defaults: FastMap::default(),
         }
     }
 

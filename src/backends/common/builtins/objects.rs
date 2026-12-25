@@ -112,7 +112,7 @@ pub(crate) fn runtime_make_object(args: &[RuntimeValue]) -> RuntimeValue {
         // Process arguments as key-value pairs
         for chunk in args.chunks(2) {
             if chunk.len() == 2 {
-                let key = chunk[0].as_string();
+                let key = chunk[0].key_text();
                 let value = chunk[1].clone();
                 obj.insert(key, value);
             }
@@ -157,7 +157,7 @@ pub(crate) fn runtime_get_field(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Null;
     }
-    let key = args[1].as_string();
+    let key = args[1].key_text();
     match &args[0] {
         RuntimeValue::Object(obj) => obj.get(&key).cloned().unwrap_or(RuntimeValue::Null),
         RuntimeValue::Array(arr) => match key.as_str() {
@@ -291,7 +291,7 @@ pub(crate) fn runtime_set_field(args: &[RuntimeValue]) -> RuntimeValue {
     match &args[0] {
         RuntimeValue::Object(obj) => {
             let mut new_obj = (*obj).clone();
-            let key = args[1].as_string();
+            let key = args[1].key_text();
             new_obj.insert(key, args[2].clone());
             RuntimeValue::Object(new_obj)
         }
@@ -310,7 +310,7 @@ pub(crate) fn runtime_dict_set(args: &[RuntimeValue]) -> RuntimeValue {
     match &args[0] {
         RuntimeValue::Object(obj) => {
             let mut new_obj = (*obj).clone();
-            let key = args[1].as_string();
+            let key = args[1].key_text();
             new_obj.insert(key, args[2].clone());
             RuntimeValue::Object(new_obj)
         }
@@ -784,12 +784,8 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         // Date methods
         "toISOString" => super::runtime_date_to_iso_string(&method_args),
         "getTime" => super::runtime_date_get_time(&method_args),
-        "toString"
-            if matches!(
-                obj,
-                RuntimeValue::String(_) | RuntimeValue::Array(_) | RuntimeValue::DynArray { .. }
-            ) =>
-        {
+        // A date is an object.
+        "toString" if !matches!(obj, RuntimeValue::Object(_) | RuntimeValue::Null) => {
             RuntimeValue::String(obj.as_string())
         }
         "toString" => super::runtime_date_to_string(&method_args),
@@ -850,7 +846,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
             if method_args.len() < 2 {
                 RuntimeValue::Null
             } else if let RuntimeValue::Object(m) = &method_args[0] {
-                m.get(&method_args[1].as_string())
+                m.get(&method_args[1].key_text())
                     .cloned()
                     .unwrap_or(RuntimeValue::Null)
             } else {
@@ -862,7 +858,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
                 method_args[0].clone()
             } else if let RuntimeValue::Object(m) = &method_args[0] {
                 let mut out = m.clone();
-                out.insert(method_args[1].as_string(), method_args[2].clone());
+                out.insert(method_args[1].key_text(), method_args[2].clone());
                 RuntimeValue::Object(out)
             } else {
                 method_args[0].clone()

@@ -24,6 +24,35 @@ thread_local! {
     static KNOWN_FN_PARAM_TYPES: RefCell<HashMap<String, Vec<Option<HirType>>>> = RefCell::new(HashMap::new());
 }
 
+/// Number literals of one array have one type: with a float among them, the
+/// integers are floats too, as in the interpreter.
+fn widen_number_literals(mut elements: Vec<HirExpr>) -> Vec<HirExpr> {
+    fn is_float(element: &HirExpr) -> Option<bool> {
+        match element {
+            HirExpr::Literal(HirLiteral::Float(_) | HirLiteral::F64(_)) => Some(true),
+            HirExpr::Literal(HirLiteral::Int(_)) => Some(false),
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) => is_float(inner),
+            _ => None,
+        }
+    }
+    fn widen(element: &mut HirExpr) {
+        match element {
+            HirExpr::Literal(literal) => {
+                if let HirLiteral::Int(n) = literal {
+                    *literal = HirLiteral::Float(*n as f64);
+                }
+            }
+            HirExpr::UnaryOp(_, inner) => widen(inner),
+            _ => {}
+        }
+    }
+    let kinds: Option<Vec<bool>> = elements.iter().map(is_float).collect();
+    if kinds.is_some_and(|kinds| kinds.contains(&true)) {
+        elements.iter_mut().for_each(widen);
+    }
+    elements
+}
+
 /// The value of a sum, difference or product of integer literals, and whether
 /// one of them is kept in arbitrary precision.
 fn big_constant(expr: &HirExpr) -> Option<(num_bigint::BigInt, bool)> {
@@ -1041,7 +1070,11 @@ fn lower_class(class_decl: &ClassDecl) -> Result<HirClass, String> {
 
     // ClassDecl fields: (name, type, visibility, decorators, optional init)
     let mut fields = Vec::with_capacity(class_decl.fields.len());
-    for (fname, _ty, _vis, _decs, init) in &class_decl.fields {
+    let mut field_types = Vec::new();
+    for (fname, ty, _vis, _decs, init) in &class_decl.fields {
+        if !ty.trim().is_empty() {
+            field_types.push((fname.clone(), type_from_annotation(ty)));
+        }
         let hir_init = match init {
             Some(e) => Some(lower_expr(e)?),
             None => None,
@@ -1056,6 +1089,7 @@ fn lower_class(class_decl: &ClassDecl) -> Result<HirClass, String> {
         static_methods,
         decorators: decorators?,
         fields,
+        field_types,
     })
 }
 
@@ -1659,7 +1693,7 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
 
         ExprKind::Array(elements) => {
             let hir_elements: Result<Vec<_>, _> = elements.iter().map(lower_expr).collect();
-            Ok(HirExpr::ArrayLiteral(hir_elements?))
+            Ok(HirExpr::ArrayLiteral(widen_number_literals(hir_elements?)))
         }
 
         ExprKind::Tuple(elements) => {

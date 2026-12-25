@@ -263,6 +263,8 @@ pub struct HirClass {
     pub decorators: Vec<HirExpr>,
     /// Instance fields: `(name, optional default initializer)`.
     pub fields: Vec<(String, Option<HirExpr>)>,
+    /// Declared types of the instance fields that have one.
+    pub field_types: Vec<(String, HirType)>,
 }
 
 /// HIR Statement

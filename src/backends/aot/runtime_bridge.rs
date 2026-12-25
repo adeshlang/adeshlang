@@ -786,7 +786,7 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
 
     match rv {
         RuntimeValue::Int(i) => infer_int_value_type(*i),
-        RuntimeValue::Float(f) => Value::Number(*f),
+        RuntimeValue::Float(f) => Value::F64(*f),
         RuntimeValue::Bool(b) => Value::Bool(*b),
         RuntimeValue::Char(c) => Value::Char(*c),
         RuntimeValue::String(s) => Value::Str(normalize_runtime_string(s)),
@@ -2915,9 +2915,9 @@ pub extern "C" fn aot_print_u64(value: u64, newline: i64) -> u64 {
 /// Print an f32 float with optional newline
 pub extern "C" fn aot_print_f32(value: f32, newline: i64) -> u64 {
     if newline != 0 {
-        println!("{}", value);
+        println!("{}", adesh_runtime::ShownFloat(value));
     } else {
-        print!("{}", value);
+        print!("{}", adesh_runtime::ShownFloat(value));
     }
     let _ = std::io::stdout().flush();
     0
@@ -2942,15 +2942,17 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
         14 => x.round(),
         15 => x.atan2(y),
         16 => x.powf(y),
+        17 => x.min(y),
+        18 => x.max(y),
         _ => 0.0,
     }
 }
 
 pub extern "C" fn aot_print_f64(value: f64, newline: i64) -> u64 {
     if newline != 0 {
-        println!("{}", value);
+        println!("{}", adesh_runtime::ShownFloat(value));
     } else {
-        print!("{}", value);
+        print!("{}", adesh_runtime::ShownFloat(value));
     }
     let _ = std::io::stdout().flush();
     0
@@ -3891,10 +3893,15 @@ pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64,
 }
 
 /// What [`adesh_runtime::words::aot_declared_word`] is to executables, for the
-/// one kind of value the Adesh JIT passes: a BigInt.
+/// two kinds of value the Adesh JIT passes: a BigInt and a float.
 pub extern "C" fn aot_declared_word(value: u64, kind: u64, _owned: u64) -> u64 {
-    let number = aot_value_to_bigint(unpack_aot_arg(value));
-    bigint_word(&number, kind).unwrap_or_else(|message| raise_index_error(&message))
+    let word = match unpack_aot_arg(value) {
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => {
+            adesh_runtime::words::to_declared(&adesh_runtime::RuntimeValue::F64(n), kind)
+        }
+        number => bigint_word(&aot_value_to_bigint(number), kind),
+    };
+    word.unwrap_or_else(|message| raise_index_error(&message))
 }
 
 /// Fields and elements without a static type are read as 64-bit integers, so
@@ -3994,7 +4001,7 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
         match rv {
             RuntimeValue::String(s) => s.clone(),
             RuntimeValue::Int(n) => n.to_string(),
-            RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_string(),
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => adesh_runtime::float_text(*f),
             RuntimeValue::Bool(b) => b.to_string(),
             other => {
                 let ast = runtime_value_to_ast_value(other);
@@ -4130,7 +4137,7 @@ pub extern "C" fn aot_string_concat(left_handle: u64, right_handle: u64) -> u64 
         match rv {
             RuntimeValue::String(s) => s.clone(),
             RuntimeValue::Int(n) => n.to_string(),
-            RuntimeValue::Float(f) => f.to_string(),
+            RuntimeValue::Float(f) => adesh_runtime::float_text(*f),
             RuntimeValue::Bool(b) => b.to_string(),
             RuntimeValue::Char(c) => c.to_string(),
             RuntimeValue::I8(n) => n.to_string(),
@@ -4141,8 +4148,8 @@ pub extern "C" fn aot_string_concat(left_handle: u64, right_handle: u64) -> u64 
             RuntimeValue::U16(n) => n.to_string(),
             RuntimeValue::U32(n) => n.to_string(),
             RuntimeValue::U64(n) => n.to_string(),
-            RuntimeValue::F32(f) => f.to_string(),
-            RuntimeValue::F64(f) => f.to_string(),
+            RuntimeValue::F32(f) => adesh_runtime::float_text(*f),
+            RuntimeValue::F64(f) => adesh_runtime::float_text(*f),
             _ => {
                 let ast = runtime_value_to_ast_value(rv);
                 crate::execution::runtime_core::format::fmt(&ast)
@@ -4176,7 +4183,7 @@ pub extern "C" fn adesh_int_to_string(n: i64) -> *mut std::os::raw::c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_double_to_string(f: f64) -> *mut std::os::raw::c_char {
-    let s = f.to_string();
+    let s = adesh_runtime::float_text(f);
     let c_str = std::ffi::CString::new(s).unwrap();
     let bytes = c_str.as_bytes_with_nul();
     unsafe {

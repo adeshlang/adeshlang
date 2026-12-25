@@ -111,6 +111,8 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
         13 => x.ceil(),
         14 => x.round(),
         16 => x.powf(y),
+        17 => x.min(y),
+        18 => x.max(y),
         _ => f64::NAN,
     }
 }
@@ -118,6 +120,16 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
 // ============================================================================
 // Strings / ranges / dicts / membership
 // ============================================================================
+
+/// The key of an object or a map that a value names.
+fn map_key(handle: u64) -> String {
+    match crate::stored_value(handle) {
+        value @ (RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_)) => {
+            value.key_text()
+        }
+        _ => value_as_string(handle),
+    }
+}
 
 pub(crate) fn value_as_string(handle: u64) -> String {
     if let Some(text) = aot_value_as_string(handle) {
@@ -978,9 +990,9 @@ pub extern "C" fn aot_contains(container_handle: u64, item_handle: u64) -> i64 {
             RuntimeValue::Tuple(v) => v.contains(&item) as i64,
             RuntimeValue::Set(v) => v.contains(&item) as i64,
             RuntimeValue::String(s) => s.contains(&item.as_string()) as i64,
-            RuntimeValue::Object(obj) => obj.contains_key(&item.as_string()) as i64,
-            RuntimeValue::BTreeMap(map) => map.contains_key(&item.as_string()) as i64,
-            RuntimeValue::HashSet(set) => set.contains(&item.as_string()) as i64,
+            RuntimeValue::Object(obj) => obj.contains_key(&item.key_text()) as i64,
+            RuntimeValue::BTreeMap(map) => map.contains_key(&item.key_text()) as i64,
+            RuntimeValue::HashSet(set) => set.contains(&item.key_text()) as i64,
             _ => 0,
         }
     })
@@ -1341,7 +1353,7 @@ pub extern "C" fn aot_col_vec_set(vec_handle: u64, index: i64, val_handle: u64) 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_map_set(map_handle: u64, key_handle: u64, val_handle: u64) -> i64 {
     crate::ffi_guard(|| {
-        let key = value_as_string(key_handle);
+        let key = map_key(key_handle);
         let val = crate::stored_value(val_handle);
         let mut replaced = None;
         let stored = crate::with_value_mut(map_handle, |held| match held {
@@ -1360,7 +1372,7 @@ pub extern "C" fn aot_col_map_set(map_handle: u64, key_handle: u64, val_handle: 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_map_get(map_handle: u64, key_handle: u64) -> u64 {
     crate::ffi_guard(|| {
-        let key = value_as_string(key_handle);
+        let key = map_key(key_handle);
         let val = {
             let mut guard = crate::lock_shard(map_handle);
             match guard.get(&map_handle) {
@@ -1381,7 +1393,7 @@ pub extern "C" fn aot_col_map_get(map_handle: u64, key_handle: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_map_remove(map_handle: u64, key_handle: u64) -> i64 {
     crate::ffi_guard(|| {
-        let key = value_as_string(key_handle);
+        let key = map_key(key_handle);
         let removed = crate::with_value_mut(map_handle, |held| match held {
             RuntimeValue::Object(m) | RuntimeValue::BTreeMap(m) => m.remove(&key),
             _ => None,
@@ -1413,7 +1425,7 @@ pub extern "C" fn aot_col_set_add(set_handle: u64, item_handle: u64) -> i64 {
                 }
             }
             Some(RuntimeValue::HashSet(items)) => {
-                if items.insert(item.as_string()) {
+                if items.insert(item.key_text()) {
                     1
                 } else {
                     0
@@ -1442,7 +1454,7 @@ pub extern "C" fn aot_col_set_remove(set_handle: u64, item_handle: u64) -> i64 {
                 }
             }
             Some(RuntimeValue::HashSet(items)) => {
-                if items.remove(&item.as_string()) {
+                if items.remove(&item.key_text()) {
                     1
                 } else {
                     0

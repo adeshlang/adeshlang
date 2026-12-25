@@ -276,8 +276,17 @@ pub(super) fn lower_stmt(
             }
             match target {
                 HirExpr::LoadVar(name) => {
-                    let val = lower_expr(lir, func, ctx, value)?;
+                    let mut val = lower_expr(lir, func, ctx, value)?;
                     check_store(lir, func, ctx, name, val)?;
+                    // A float variable holds no integers.
+                    if matches!(ctx.var_types.get(name), Some(LirType::F64 | LirType::F32))
+                        && (super::checked_int::is_int(ctx, val) || ctx.big_values.contains(&val))
+                    {
+                        let number = func.alloc_value();
+                        func.push_to_block(ctx.current_block, LirInst::I64ToF64(number, val));
+                        ctx.value_types.insert(number, LirType::F64);
+                        val = number;
+                    }
                     if ctx.boxed_vars.contains(name) {
                         let cell = func.alloc_value();
                         func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));

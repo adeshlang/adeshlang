@@ -20,6 +20,7 @@
 pub mod compiler;
 pub mod context;
 pub mod loader;
+mod print_floats;
 pub mod resolver;
 pub mod runtime;
 pub mod runtime_bridge;

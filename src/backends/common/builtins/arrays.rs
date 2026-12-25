@@ -302,7 +302,7 @@ pub(crate) fn runtime_push(args: &[RuntimeValue]) -> RuntimeValue {
                 return args[0].clone();
             }
             let mut new_data = data.clone();
-            new_data.push(args[1].clone());
+            new_data.push(float_element(args[1].clone(), concrete_type));
             let (element_type, concrete_type) = if fits {
                 (element_type.clone(), concrete_type.clone())
             } else {
@@ -665,6 +665,7 @@ pub(crate) fn coerce_to_typed_val(val: RuntimeValue, ty_str: &str) -> RuntimeVal
             "i16" => RuntimeValue::I16(n as i16),
             "i32" => RuntimeValue::I32(n as i32),
             "i64" => RuntimeValue::I64(n),
+            "f64" | "f32" | "float" => RuntimeValue::Float(n as f64),
             _ => RuntimeValue::Int(n),
         }
     } else {
@@ -844,7 +845,7 @@ pub(crate) fn try_get_index(
         RuntimeValue::Object(fields) => {
             let key = match index {
                 RuntimeValue::String(k) => k.clone(),
-                other => other.as_string(),
+                other => other.key_text(),
             };
             Ok(fields.get(&key).cloned().unwrap_or(RuntimeValue::Null))
         }
@@ -896,6 +897,18 @@ pub(crate) fn element_fits(value: &RuntimeValue, element_type: &str) -> bool {
     }
 }
 
+/// `value` as an array of `element_type` holds it: an array of floats holds no
+/// integers.
+fn float_element(value: RuntimeValue, element_type: &str) -> RuntimeValue {
+    match element_type.trim_matches(['[', ']']) {
+        "f64" | "f32" | "float" => match value {
+            RuntimeValue::BigInt(_) => value.as_float().map_or(value, RuntimeValue::Float),
+            _ => coerce_to_typed_val(value, "f64"),
+        },
+        _ => value,
+    }
+}
+
 /// Write one element in place.
 pub(crate) fn try_set_index(
     container: &mut RuntimeValue,
@@ -926,6 +939,7 @@ pub(crate) fn try_set_index(
             element_type.trim_matches(['[', ']'])
         )
     });
+    let value = float_element(value, element_type);
     match container {
         RuntimeValue::Array(items)
         | RuntimeValue::RawArray(_, items)
@@ -940,7 +954,7 @@ pub(crate) fn try_set_index(
         RuntimeValue::Object(fields) => {
             let key = match index {
                 RuntimeValue::String(k) => k.clone(),
-                other => other.as_string(),
+                other => other.key_text(),
             };
             fields.insert(key, value);
             Ok(())

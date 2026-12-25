@@ -483,8 +483,8 @@ fn value_to_string(v: &Value) -> String {
         Value::U32(n) => n.to_string(),
         Value::U64(n) => n.to_string(),
         Value::U128(n) => n.to_string(),
-        Value::F32(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F32(n) => adesh_runtime::float_text(*n),
+        Value::F64(n) => adesh_runtime::float_text(*n),
         Value::LazyRange(..) => "range".to_string(),
         _ => format!("{:?}", v), // Fallback for complex types
     }

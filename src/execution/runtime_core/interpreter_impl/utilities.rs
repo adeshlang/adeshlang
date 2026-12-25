@@ -271,8 +271,8 @@ pub fn value_to_string(value: &Value) -> String {
         Value::I32(n) => n.to_string(),
         Value::I64(n) => n.to_string(),
         Value::I128(n) => n.to_string(),
-        Value::F32(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F32(n) => adesh_runtime::float_text(*n),
+        Value::F64(n) => adesh_runtime::float_text(*n),
         Value::Array(arr) => {
             let elements: Vec<String> = arr.iter().map(value_to_string).collect();
             format!("[{}]", elements.join(", "))

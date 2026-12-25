@@ -258,9 +258,10 @@ impl DynamicArray {
                     _ => v,
                 },
                 "f32" => match v {
-                    Value::Number(n) => Value::F32(n as f32),
-                    Value::F64(n) => Value::F32(n as f32),
-                    Value::F32(x) => Value::F32(x),
+                    // The name says that the elements fit in 32 bits. They
+                    // stay 64-bit floats, so that arithmetic on them does not
+                    // lose precision.
+                    Value::Number(n) => Value::F64(n),
                     _ => v,
                 },
                 "f64" => match v {
@@ -505,8 +506,17 @@ impl DynamicArray {
 
     /// Push a value to the array
     pub fn push(&mut self, value: Value) {
-        self.data.push(value);
+        self.data.push(self.element(value));
         self.tracked_capacity = self.data.capacity();
+    }
+
+    /// `value` as this array holds it: an array of floats holds no integers.
+    pub fn element(&self, value: Value) -> Value {
+        match (self.concrete_type.trim_matches(['[', ']']), value) {
+            ("f64" | "f32" | "float", Value::Number(n)) => Value::F64(n),
+            ("f64" | "f32" | "float", Value::I64(n)) => Value::F64(n as f64),
+            (_, value) => value,
+        }
     }
 
     /// Pop a value from the array
@@ -1120,8 +1130,8 @@ impl Value {
             I64(n) => write!(f, "{}", n),
             I128(n) => write!(f, "{}", n),
             // Fixed-width float types - no suffix when printing
-            F32(n) => write!(f, "{}", n),
-            F64(n) => write!(f, "{}", n),
+            F32(n) => write!(f, "{}", adesh_runtime::ShownFloat(*n)),
+            F64(n) => write!(f, "{}", adesh_runtime::ShownFloat(*n)),
             Array(a) => {
                 write!(f, "[")?;
                 for (i, v) in a.iter().enumerate() {

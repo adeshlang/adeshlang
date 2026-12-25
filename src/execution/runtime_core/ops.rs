@@ -113,7 +113,56 @@ pub fn bin_num(a: Value, b: Value, f: fn(f64, f64) -> f64) -> Result<Value, Stri
         return Ok(Value::Number(f(*x, *y)));
     }
     // FALLBACK: One or both values need conversion
-    Ok(Value::Number(f(num(a)?, num(b)?)))
+    let float = is_float(&a) || is_float(&b);
+    let result = f(num(a)?, num(b)?);
+    Ok(if float {
+        Value::F64(result)
+    } else {
+        Value::Number(result)
+    })
+}
+
+/// Whether a value is a floating-point number even if it is whole. A `Number`
+/// is an untyped number, such as an integer literal.
+pub fn is_float(value: &Value) -> bool {
+    match value {
+        Value::F32(_) | Value::F64(_) => true,
+        Value::Ref(inner, _) => is_float(inner),
+        _ => false,
+    }
+}
+
+/// A number computed from `args`: a float if one of them is.
+pub fn like_args(args: &[Value], result: f64) -> Value {
+    if args.iter().any(is_float) {
+        Value::F64(result)
+    } else {
+        Value::Number(result)
+    }
+}
+
+/// Arithmetic on a float and another number, whose result is a float. `None`
+/// if neither is a float, for other operators, and for two floats of one type,
+/// which have their own path.
+pub fn mixed_float_op(op: TokenKind, a: &Value, b: &Value) -> Option<Value> {
+    let of_one_type = matches!(
+        (a, b),
+        (Value::F32(_), Value::F32(_)) | (Value::F64(_), Value::F64(_))
+    );
+    if !(is_float(a) || is_float(b)) || (of_one_type && op != TokenKind::StarStar) {
+        return None;
+    }
+    let (x, y) = (num(a.clone()).ok()?, num(b.clone()).ok()?);
+    Some(Value::F64(match op {
+        TokenKind::Plus => x + y,
+        TokenKind::Minus => x - y,
+        TokenKind::Star => x * y,
+        // The callers decide what a division by zero does.
+        TokenKind::Slash if y != 0.0 => x / y,
+        TokenKind::Percent if y != 0.0 => x % y,
+        TokenKind::StarStar => x.powf(y),
+        _ => return None,
+    }))
 }
 
 pub fn cmp_num(a: Value, b: Value, f: fn(f64, f64) -> bool) -> Result<Value, String> {
@@ -871,7 +920,7 @@ pub fn apply_assign_op(cur: Value, op: TokenKind, rhs: Value) -> Result<Value, S
                 let e = b.to_usize().ok_or_else(|| "bigint exponent".to_string())?;
                 Ok(Value::BigInt(a.pow(e.try_into().unwrap())))
             }
-            _ => Err("**= type error".to_string()),
+            (a, b) => bin_num(a, b, f64::powf).map_err(|_| "**= type error".to_string()),
         },
         TokenKind::NullCoalesceEqual => match cur {
             Value::Null => Ok(rhs),

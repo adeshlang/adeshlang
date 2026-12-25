@@ -45,6 +45,26 @@ pub(crate) fn runtime_pow(args: &[RuntimeValue]) -> RuntimeValue {
     RuntimeValue::Float(base.powf(exp))
 }
 
+/// `a ** b`: a float if one of them is, or if the result is not an integer.
+pub(crate) fn runtime_pow_operator(args: &[RuntimeValue]) -> RuntimeValue {
+    let is_float = |v: &RuntimeValue| {
+        matches!(
+            v,
+            RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_)
+        )
+    };
+    if let [base, exponent] = args
+        && !is_float(base)
+        && !is_float(exponent)
+        && let (Some(base), Some(exponent)) = (base.as_int(), exponent.as_int())
+        && let Ok(exponent) = u32::try_from(exponent)
+        && let Some(power) = base.checked_pow(exponent)
+    {
+        return RuntimeValue::Int(power);
+    }
+    runtime_pow(args)
+}
+
 /// Integer division
 pub(crate) fn runtime_int_div(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
@@ -57,6 +77,21 @@ pub(crate) fn runtime_int_div(args: &[RuntimeValue]) -> RuntimeValue {
     } else {
         RuntimeValue::Int(left / right)
     }
+}
+
+/// The extreme of `args`: `float`, or an integer if all of them are integers.
+fn extreme_like(args: &[RuntimeValue], float: f64, before: fn(i64, i64) -> bool) -> RuntimeValue {
+    let integers = args.iter().map(|arg| match arg {
+        RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_) => None,
+        other => other.as_int(),
+    });
+    let Some(integers) = integers.collect::<Option<Vec<i64>>>() else {
+        return RuntimeValue::Float(float);
+    };
+    let best = integers
+        .into_iter()
+        .reduce(|a, b| if before(b, a) { b } else { a });
+    best.map_or(RuntimeValue::Float(float), RuntimeValue::Int)
 }
 
 /// Minimum of one or more values
@@ -72,7 +107,7 @@ pub(crate) fn runtime_min(args: &[RuntimeValue]) -> RuntimeValue {
         let v = arg.as_float().unwrap_or(f64::MAX);
         best = best.min(v);
     }
-    RuntimeValue::Float(best)
+    extreme_like(args, best, |a, b| a < b)
 }
 
 /// Maximum of one or more values
@@ -88,7 +123,7 @@ pub(crate) fn runtime_max(args: &[RuntimeValue]) -> RuntimeValue {
         let v = arg.as_float().unwrap_or(f64::MIN);
         best = best.max(v);
     }
-    RuntimeValue::Float(best)
+    extreme_like(args, best, |a, b| a > b)
 }
 
 /// Floor function

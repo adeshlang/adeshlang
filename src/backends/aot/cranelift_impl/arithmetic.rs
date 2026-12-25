@@ -365,9 +365,19 @@ pub fn lower_arithmetic_instruction(
                 .get(src)
                 .copied()
                 .ok_or_else(|| format!("Value {} not found", src))?;
-            let v = builder.ins().ineg(vs);
+            let ty = builder.func.dfg.value_type(vs);
+            let (v, kind) = if ty.is_float() {
+                let kind = if ty == types::F32 {
+                    AotValueType::F32
+                } else {
+                    AotValueType::F64
+                };
+                (builder.ins().fneg(vs), kind)
+            } else {
+                (builder.ins().ineg(vs), AotValueType::I64)
+            };
             value_map.insert(*dst, v);
-            value_types.insert(*dst, AotValueType::I64);
+            value_types.insert(*dst, kind);
             Ok(true)
         }
 

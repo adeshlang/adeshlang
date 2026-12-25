@@ -134,6 +134,9 @@ impl Exec {
         if let Some(result) = checked_int_op(*op, &lv, &rv) {
             return result.map_err(err);
         }
+        if let Some(result) = crate::execution::runtime_core::ops::mixed_float_op(*op, &lv, &rv) {
+            return Ok(result);
+        }
 
         // ULTRA-FAST direct unboxed primitive path for high-performance numerical workloads
         match (&lv, &rv) {

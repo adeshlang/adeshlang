@@ -576,7 +576,7 @@ let low: i64 = -9223372036854775807;
 print(i(low - 1, -1), i(7, -1), i(-7, 3), i(7, -2));
 try { print(i(7, 0)); } catch (e) { print("caught"); }
 "#,
-        "1.5 -1.5 1\n2\n0 0 -1 1\ncaught",
+        "1.5 -1.5 1.0\n2.0\n0 0 -1 1\ncaught",
     );
 }
 
@@ -963,7 +963,7 @@ fn main() {
     print(px[0], px[1]);
 }
 "#,
-        "-30 26",
+        "-30.0 26.0",
     );
 }
 
@@ -1206,7 +1206,7 @@ fn main() {
 main();
 "#,
         "9007199254740994 9007199254740994 9007199254740995\n\
-         4503599627370497 18446744073709551615 9007199254740993 2\n\
+         4503599627370497.0 18446744073709551615 9007199254740993 2\n\
          576460752303423489 576460752303423490 576460752303423488\n\
          9007199254740993\n9007199254740995 18014398509481986\n9007199254740998\n\
          576460752303423489\n576460752303423490\n81129638414606699710187514626049",
@@ -1233,10 +1233,10 @@ fn main() {
 }
 main();
 "#,
-        "18446744073709551615 9007199254740994\n9007199254740994\n9007199254740994\n\
+        "18446744073709551615 9007199254740994.0\n9007199254740994\n9007199254740994\n\
          9007199254740994\n9007199254740994\n\
          -9007199254740993 -9007199254740992 3002399751580331 3\n\
-         9223372036854775809 9223372036854775808\n4503599627370497\nout of range",
+         9223372036854775809 9223372036854775808\n4503599627370497.0\nout of range",
     );
 }
 
@@ -1417,5 +1417,226 @@ fn main() {
 main();
 "#,
         "dlröw olléh\n3 11 11 13 d\néllo cd\n3.75 [1, 2] é",
+    );
+}
+
+/// A float prints as the shortest text that reads back as the same number, with
+/// `.0` if it is whole. An integer has no point.
+#[test]
+fn whole_floats_print_with_a_point_on_every_engine() {
+    assert_prints(
+        r#"
+struct P { x: f64; };
+class C {
+    w: float;
+    constructor(w: float) { this.w = w; }
+    half(): float { return this.w / 2.0; }
+}
+fn main() {
+    let a: f64 = 3.0;
+    println(a, a * 2.0, a * 2, a + 1, 6.0 / 2.0, -a, 2.0 ** 3);
+    let u: float = 2;
+    println(u);
+    let c: f32 = 2.0;
+    println(c, c * 2.0);
+    println("s " + a, `t ${a}`);
+    println([1.0, 2.5], (1.0, 2), { k: 4.0 }, P { x: 2.0 }.x);
+    println([1.0, 3], [3, 1.5]);
+    let m = [1.5, 2.5];
+    println(m[0] + m[1], m.sum(), [2.0, 4.0][0]);
+    println([1.0, 2.0].map(v => v * 2.0));
+    println(new C(5.0).w, new C(4.0).half());
+    println(a.toString(), (2.5).toString(), (5).toString());
+    let s = 0.0;
+    for (i in 0..4) { s = s + i; }
+    println(s);
+    let q = 1.0;
+    q += 2;
+    println(q);
+    println(-0.0, 1e21, 1.5e-7, 0.1 + 0.2, 1.0 / 3.0);
+    println(3, 7 / 2, 2 ** 3, [1, 2, 3].sum(), "abc".len(), a as i64, 3 as f64);
+}
+main();
+"#,
+        "3.0 6.0 6.0 4.0 3.0 -3.0 8.0\n\
+         2.0\n\
+         2.0 4.0\n\
+         s 3.0 t 3.0\n\
+         [1.0, 2.5] (1.0, 2) {k: 4.0} 2.0\n\
+         [1.0, 3.0] [3.0, 1.5]\n\
+         4.0 4.0 2.0\n\
+         [2.0, 4.0]\n\
+         5.0 2.0\n\
+         3.0 2.5 5\n\
+         6.0\n\
+         3.0\n\
+         -0.0 1000000000000000000000.0 0.00000015 0.30000000000000004 0.3333333333333333\n\
+         3 3 8 6 3 3 3.0",
+    );
+}
+
+/// The interpreter kept the elements of `[1.0, 3.0]` as 32-bit floats.
+#[test]
+fn elements_of_a_float_array_keep_their_precision() {
+    assert_prints(
+        "fn main() { let x = [1.0, 3.0]; println(x[0] / x[1]); }\nmain();\n",
+        "0.3333333333333333",
+    );
+}
+
+/// The results of `Math` had no static type: a variable that held one was used
+/// as an integer.
+#[test]
+fn math_results_are_floats_on_every_engine() {
+    assert_prints(
+        r#"
+import "Math" as Math;
+fn dist(x: f64, y: f64): f64 { return Math.sqrt(x * x + y * y); }
+fn main() {
+    println(Math.sqrt(2.0) + 1, Math.sqrt(2.0) * 2.0);
+    let r = Math.sqrt(16.0);
+    println(r, r + 1, r * r);
+    let d: f64 = Math.sqrt(16.0);
+    println(d + 1);
+    if Math.sqrt(2.0) > 1.0 { println("greater"); }
+    println(dist(3.0, 4.0));
+    println(Math.abs(-3), Math.abs(-3.0), Math.max(1, 2), Math.max(1.0, 2.0), Math.min(4, 3));
+    println(Math.floor(2.7), Math.pow(2.0, 3.0), Math.round(2.4) + 1);
+    let i: int = Math.floor(2.7);
+    println(i, [1, 2, 3][Math.floor(1.5)]);
+}
+main();
+"#,
+        "2.414213562373095 2.8284271247461903\n\
+         4.0 5.0 16.0\n\
+         5.0\n\
+         greater\n\
+         5.0\n\
+         3 3.0 2 2.0 3\n\
+         2.0 8.0 3.0\n\
+         2 2",
+    );
+}
+
+/// `--njit` passed the arguments of a method as integers, and compiled no
+/// negation of a float.
+#[test]
+fn methods_take_float_arguments_on_every_engine() {
+    assert_prints(
+        r#"
+class Q {
+    v: f64;
+    constructor(v: f64) { this.v = v; }
+    mul(k: f64): f64 { return this.v * k; }
+    mix(n: i64, k: f64, m: i64): f64 { return this.v * k + n - m; }
+}
+fn main() {
+    let q = new Q(1.5);
+    println(q.mul(2.5), q.mul(2.0), q.mix(7, 2.0, 4));
+    let x = 2.5;
+    println(-x, q.mul(-x));
+}
+main();
+"#,
+        "3.75 3.0 6.0\n-2.5 -3.75",
+    );
+}
+
+/// A whole float and the integer name the same key. The interpreter takes only
+/// strings here.
+#[test]
+fn a_whole_float_is_the_same_key_as_the_integer() {
+    assert_prints_except(
+        "--backend=interpreter",
+        r#"
+fn main() {
+    let m = {};
+    m[2] = 6;
+    m[3.0] = 7;
+    println(m[2.0], m[3]);
+}
+main();
+"#,
+        "6 7",
+    );
+}
+
+/// The three spellings select the same engine.
+#[test]
+fn every_spelling_of_the_adesh_jit_flag_works() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, "let a: f64 = 3.0;\nprintln(a, a / 2.0, 7 / 2);\n").unwrap();
+    for flag in ["--adesh-jit", "--adesh-njit", "--adesh-native-jit"] {
+        let output = adesh().args(["run", flag]).arg(&program).output().unwrap();
+        assert_eq!(text(&output.stdout), "3.0 1.5 3", "{flag}: {output:?}");
+        assert!(output.status.success(), "{flag}: {:?}", output.status);
+    }
+}
+
+/// An integer stored in a place that is declared as a float became the integer
+/// itself, so that `p.f / 4` was an integer division.
+#[test]
+fn places_declared_as_floats_hold_floats() {
+    assert_prints(
+        r#"
+class P {
+    f: f64;
+    constructor(x: f64) { this.f = x; }
+    put(n: i64) { this.f = n as f64; }
+    bump() { this.f = 9; }
+}
+class Q extends P {
+    g: float = 1;
+    any;
+    constructor() { super(3); this.any = 1.5; }
+    total(): f64 { return this.f + this.g; }
+}
+struct T { f: f64; };
+fn g(x: f64): f64 { return x; }
+fn main() {
+    let p = new P(1); println(p.f); p.f = 2; println(p.f, p.f / 4);
+    p.bump(); println(p.f, p.f / 2); p.put(4); println(p.f);
+    let q = new Q(); println(q.f, q.g, q.total()); q.g = 7; println(q.g / 2, q.total());
+    q.any = 7; println(q.any);
+    let list = [new Q()]; list[0].g = 9; println(list[0].g / 2);
+    let t = T { f: 1 }; println(t.f); t.f = 6; println(t.f, t.f / 4, g(3));
+    let z: f64 = 1; z = 5; println(z, z / 2);
+    let xs: [f64] = [1.0, 2.0]; xs[0] = 7; xs.push(8); println(xs, xs[0] / 2);
+    let ys = [1.5, 2.5]; ys[0] = 7; ys.push(8); println(ys, ys.sum());
+    let e: [f64] = []; e.push(3); println(e);
+    let mixed = [1.5, "a"]; mixed[0] = 7; println(mixed);
+    let m: [[f64]] = [[1.0]]; m[0][0] = 4; println(m);
+}
+main();
+"#,
+        "1.0\n2.0 0.5\n9.0 4.5\n4.0\n\
+         3.0 1.0 4.0\n3.5 10.0\n7\n4.5\n\
+         1.0\n6.0 1.5 3.0\n5.0 2.5\n\
+         [7.0, 2.0, 8.0] 3.5\n[7.0, 2.5, 8.0] 17.5\n[3.0]\n[7, \"a\"]\n[[4.0]]",
+    );
+}
+
+/// `--njit` applied no default values, and the other native engines none of
+/// the fields that a class inherits.
+#[test]
+fn fields_get_their_default_values() {
+    assert_prints(
+        r#"
+class A { w: int; constructor(w: int) { this.w = w; } }
+class B extends A { z: int = 5; s: string = "text"; constructor() { super(3); } }
+class C { q: int = 6; r: int = 1; constructor() { this.r = this.q + 1; } }
+class D { q: int = 7; xs: [int] = [1, 2]; }
+class E extends D { r: int = 8; }
+class F extends E { q: int = 9; }
+fn main() {
+    let b = new B(); println(b.w, b.z, b.s);
+    let c = new C(); println(c.q, c.r);
+    println(new D().q, new E().q, new E().r, new F().q, new F().r);
+    let d = new D(); d.xs.push(3); println(d.xs.len(), new D().xs.len());
+}
+main();
+"#,
+        "3 5 text\n6 7\n7 7 8 9 8\n3 2",
     );
 }

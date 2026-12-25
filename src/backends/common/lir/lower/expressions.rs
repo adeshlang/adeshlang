@@ -300,6 +300,14 @@ fn builtin_return_type(name: &str) -> LirType {
     }
 }
 
+/// Whether a function of the standard library always gives a float. The others
+/// have the type of their arguments, or no number.
+fn is_float_function(name: &str) -> bool {
+    name.starts_with("Math.")
+        && !matches!(name, "Math.abs" | "Math.sign")
+        && builtin_return_type(name) == LirType::F64
+}
+
 fn normalize_stdlib_namespace(path: &str) -> Option<String> {
     let raw = path
         .strip_prefix("std:")
@@ -351,6 +359,21 @@ fn resolve_namespace_prefix(
         }
         _ => None,
     }
+}
+
+/// The default values of the fields of `class`, those of its ancestors first.
+fn inherited_defaults(lir: &LirModule, class: &str) -> Vec<(String, HirExpr)> {
+    let mut chain = vec![class];
+    while let Some(parent) = lir.class_parents.get(chain[chain.len() - 1])
+        && !chain.contains(&parent.as_str())
+    {
+        chain.push(parent);
+    }
+    let defaults = chain
+        .iter()
+        .rev()
+        .filter_map(|name| lir.field_defaults.get(*name));
+    defaults.flatten().cloned().collect()
 }
 
 pub(super) fn lower_expr(
@@ -1135,7 +1158,11 @@ pub(super) fn lower_expr(
                 BinOp::Pow => {
                     func.push_to_block(
                         ctx.current_block,
-                        LirInst::CallBuiltin(result, "pow".to_string(), vec![left_val, right_val]),
+                        LirInst::CallBuiltin(
+                            result,
+                            "pow_operator".to_string(),
+                            vec![left_val, right_val],
+                        ),
                     );
                     ctx.value_types.insert(result, LirType::Ptr);
                     return Ok(result);
@@ -1617,6 +1644,9 @@ pub(super) fn lower_expr(
                     let arg_vals: Result<Vec<_>, _> =
                         args.iter().map(|a| lower_expr(lir, func, ctx, a)).collect();
                     let arg_vals = arg_vals?;
+                    if is_float_function(&builtin_name) {
+                        ctx.value_types.insert(result, LirType::F64);
+                    }
                     func.push_to_block(
                         ctx.current_block,
                         LirInst::CallBuiltin(result, builtin_name, arg_vals),
@@ -2270,10 +2300,14 @@ pub(super) fn lower_expr(
                 let arg_vals = arg_vals?;
 
                 let result = func.alloc_value();
+                if is_float_function(&builtin_name) {
+                    ctx.value_types.insert(result, LirType::F64);
+                }
                 func.push_to_block(
                     ctx.current_block,
                     LirInst::CallBuiltin(result, builtin_name, arg_vals),
                 );
+                insert_exception_check(lir, func, ctx)?;
                 return Ok(result);
             }
 
@@ -2590,6 +2624,21 @@ pub(super) fn lower_expr(
                     ctx.current_block,
                     LirInst::CallBuiltin(result, builtin_name, vec![class_name_val]),
                 );
+                for (field, value) in inherited_defaults(lir, class_name) {
+                    let value = lower_expr(lir, func, ctx, &value)?;
+                    let key = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::ConstString(key, field));
+                    // Changes the new instance in place.
+                    let updated = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            updated,
+                            "set_field".to_string(),
+                            vec![result, key, value],
+                        ),
+                    );
+                }
                 let ctor_candidates = [
                     format!("{class_name}___ctor__"),
                     format!("{class_name}_constructor"),

@@ -243,18 +243,16 @@ impl NativeJitCompiler {
         unsafe extern "C" {
             fn print_i64(value: i64);
             fn print_i64_nl(value: i64);
-            fn print_f64(value: f64);
-            fn print_f64_nl(value: f64);
-            fn print_f32(value: f32);
-            fn print_f32_nl(value: f32);
             fn print_str(s: *const u8);
             fn print_str_nl(s: *const u8);
             fn print_flush();
             fn file_write_str(path: *const u8, s: *const u8);
             fn file_write_i64(path: *const u8, value: i64);
-            fn file_write_f64(path: *const u8, value: f64);
         }
 
+        use super::print_floats::{
+            file_write_f64, print_f32, print_f32_nl, print_f64, print_f64_nl,
+        };
         builder.symbol("print_i64", print_i64 as *const u8);
         builder.symbol("print_i64_nl", print_i64_nl as *const u8);
         builder.symbol("print_f64", print_f64 as *const u8);
@@ -356,8 +354,34 @@ impl NativeJitCompiler {
             }
         }
 
+        let mut word_entries = Vec::new();
+        for func in &lir_module.functions {
+            if let Some(entry) = self.define_word_entry(func)? {
+                word_entries.push((func.name.clone(), entry));
+            }
+        }
+
         // Phase 3: Finalize the module
         self.module.finalize_definitions().unwrap();
+
+        for class in lir_module.class_names.iter() {
+            let mut fields = Vec::new();
+            let mut next = Some(class);
+            // A class that extends itself is an error found elsewhere.
+            for _ in 0..=lir_module.class_names.len() {
+                let Some(name) = next else { break };
+                fields.extend(
+                    lir_module
+                        .float_fields
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+                next = lir_module.class_parents.get(name);
+            }
+            super::runtime_bridge::register_jit_float_fields(class.clone(), fields);
+        }
 
         // Register compiled functions with runtime bridge
         for func in &lir_module.functions {
@@ -378,7 +402,8 @@ impl NativeJitCompiler {
                 }
             }
         }
-        for (name, func_id) in &self.functions {
+        let entries = word_entries.iter().map(|(name, id)| (name, id));
+        for (name, func_id) in self.functions.iter().chain(entries) {
             let ptr = self.module.get_finalized_function(*func_id);
             super::runtime_bridge::register_jit_function(name.clone(), ptr as usize);
         }
@@ -388,6 +413,65 @@ impl NativeJitCompiler {
 
         // eprintln!("[Native JIT] Compilation complete");
         Ok(context)
+    }
+
+    /// The runtime calls a function that it finds by name with one word for
+    /// each argument, an integer or a handle. A function with float parameters
+    /// expects those in other registers, so it gets an entry that converts them.
+    fn define_word_entry(
+        &mut self,
+        func: &LirFunction,
+    ) -> Result<Option<cranelift_module::FuncId>, String> {
+        use crate::backends::common::lir::LirType;
+        let is_float = |ty: &LirType| matches!(ty, LirType::F64 | LirType::F32);
+        if !func.params.iter().any(|(_, ty)| is_float(ty)) {
+            return Ok(None);
+        }
+        let target = self.functions[&func.name];
+        let declared = self.module.declarations().get_function_decl(target);
+        let mut sig = declared.signature.clone();
+        for param in &mut sig.params {
+            *param = AbiParam::new(types::I64);
+        }
+        let entry = self
+            .module
+            .declare_anonymous_function(&sig)
+            .map_err(|e| format!("Failed to declare the entry of {}: {e}", func.name))?;
+        self.ctx.func.clear();
+        self.ctx.func.signature = sig;
+        self.ctx.func.name = cranelift_codegen::ir::UserFuncName::user(0, entry.as_u32());
+        let mut builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.builder_ctx);
+        let block = builder.create_block();
+        builder.append_block_params_for_function_params(block);
+        builder.switch_to_block(block);
+        builder.seal_block(block);
+        let mut args = builder.block_params(block).to_vec();
+        for (arg, (_, ty)) in args.iter_mut().zip(&func.params) {
+            if !is_float(ty) {
+                continue;
+            }
+            let number = Self::call_runtime_fn_1_ret_f64(
+                &mut builder,
+                &mut self.module,
+                "jit_unwrap_f64",
+                *arg,
+            )?;
+            *arg = if *ty == LirType::F32 {
+                builder.ins().fdemote(types::F32, number)
+            } else {
+                number
+            };
+        }
+        let callee = self.module.declare_func_in_func(target, builder.func);
+        let call = builder.ins().call(callee, &args);
+        let results = builder.inst_results(call).to_vec();
+        builder.ins().return_(&results);
+        builder.finalize();
+        self.module
+            .define_function(entry, &mut self.ctx)
+            .map_err(|e| format!("Failed to define the entry of {}: {e}", func.name))?;
+        self.module.clear_context(&mut self.ctx);
+        Ok(Some(entry))
     }
 
     /// Collect all strings from the LIR module and declare them as data objects
@@ -1906,7 +1990,7 @@ impl NativeJitCompiler {
                                                 obj_handle
                                             }
                                         }
-                                        AotValueType::Handle => {
+                                        AotValueType::Handle | AotValueType::BigInt => {
                                             if let Some(&val) = value_map.get(&val_id) {
                                                 Self::call_runtime_fn_3(
                                                     builder,
@@ -2689,35 +2773,26 @@ impl NativeJitCompiler {
                             value_map.insert(*dst, zero);
                             value_types.insert(*dst, AotValueType::Handle);
                         } else {
-                            let obj = value_map
-                                .get(&args[0])
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                            let method_name = value_map
-                                .get(&args[1])
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-
-                            let a0 = args
-                                .get(2)
-                                .and_then(|id| value_map.get(id))
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                            let a1 = args
-                                .get(3)
-                                .and_then(|id| value_map.get(id))
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                            let a2 = args
-                                .get(4)
-                                .and_then(|id| value_map.get(id))
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                            let a3 = args
-                                .get(5)
-                                .and_then(|id| value_map.get(id))
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                            // A float is passed as a handle: its word would
+                            // be read as an integer.
+                            let mut words = [builder.ins().iconst(types::I64, 0); 6];
+                            for (word, id) in words.iter_mut().zip(args) {
+                                let Some(&value) = value_map.get(id) else {
+                                    continue;
+                                };
+                                let ty = builder.func.dfg.value_type(value);
+                                *word = if ty.is_float() {
+                                    let double = if ty == types::F32 {
+                                        builder.ins().fpromote(types::F64, value)
+                                    } else {
+                                        value
+                                    };
+                                    Self::call_wrap_f64(builder, module, double)?
+                                } else {
+                                    value
+                                };
+                            }
+                            let [obj, method_name, a0, a1, a2, a3] = words;
                             let argc = builder
                                 .ins()
                                 .iconst(types::I64, (args.len().saturating_sub(2)) as i64);

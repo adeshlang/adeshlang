@@ -140,7 +140,7 @@ fn with_active_env<R>(env: &mut dyn BuiltinEnv, f: impl FnOnce() -> R) -> R {
 pub fn adesh_rv_to_value(v: &adesh_runtime::RuntimeValue) -> Value {
     match v {
         adesh_runtime::RuntimeValue::Int(n) => Value::I64(*n),
-        adesh_runtime::RuntimeValue::Float(f) => Value::Number(*f),
+        adesh_runtime::RuntimeValue::Float(f) => Value::F64(*f),
         adesh_runtime::RuntimeValue::Bool(b) => Value::Bool(*b),
         adesh_runtime::RuntimeValue::Char(c) => Value::Char(*c),
         adesh_runtime::RuntimeValue::String(s) => Value::Str(s.clone()),

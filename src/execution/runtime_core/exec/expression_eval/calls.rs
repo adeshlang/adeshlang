@@ -781,7 +781,7 @@ impl Exec {
                                 da.tracked_capacity
                             )));
                         }
-                        new_data.push(av[0].clone());
+                        new_data.push(da.element(av[0].clone()));
                         Ok(Value::DynArray(Box::new(
                             crate::parsing::ast::DynamicArray {
                                 data: new_data,
@@ -802,7 +802,7 @@ impl Exec {
                                 da.tracked_capacity
                             )));
                         }
-                        new_data.push(av[0].clone());
+                        new_data.push(da.element(av[0].clone()));
                         Ok(Value::DynArray(Box::new(
                             crate::parsing::ast::DynamicArray {
                                 data: new_data,

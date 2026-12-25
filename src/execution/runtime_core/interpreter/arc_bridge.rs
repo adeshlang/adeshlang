@@ -73,7 +73,7 @@ fn arc_value_to_i64(v: Value) -> i64 {
 #[allow(dead_code)]
 fn runtime_value_to_ast_value(rv: &crate::backends::common::builtins::RuntimeValue) -> Value {
     match rv {
-        crate::backends::common::builtins::RuntimeValue::Float(n) => Value::Number(*n),
+        crate::backends::common::builtins::RuntimeValue::Float(n) => Value::F64(*n),
         crate::backends::common::builtins::RuntimeValue::F64(n) => Value::Number(*n),
         crate::backends::common::builtins::RuntimeValue::F32(n) => Value::Number(*n as f64),
         crate::backends::common::builtins::RuntimeValue::Int(n) => Value::I64(*n),

@@ -66,8 +66,8 @@ use math::{
     runtime_log, runtime_log2, runtime_log10, runtime_math_e, runtime_math_ln2, runtime_math_ln10,
     runtime_math_pi, runtime_math_random, runtime_math_random_int, runtime_math_random_range,
     runtime_math_seed, runtime_math_sqrt2, runtime_math_tau, runtime_max, runtime_min, runtime_mul,
-    runtime_pow, runtime_round, runtime_sign, runtime_sin, runtime_sqrt, runtime_sub, runtime_tan,
-    runtime_trunc,
+    runtime_pow, runtime_pow_operator, runtime_round, runtime_sign, runtime_sin, runtime_sqrt,
+    runtime_sub, runtime_tan, runtime_trunc,
 };
 
 // Import array builtin functions for registration
@@ -380,6 +380,16 @@ impl RuntimeValue {
         )
     }
 
+    /// The text that names this value as the key of an object or a map. A whole
+    /// float is the same key as the integer, so `m[3.0]` is `m[3]`.
+    pub fn key_text(&self) -> String {
+        match self {
+            RuntimeValue::Float(n) | RuntimeValue::F64(n) => n.to_string(),
+            RuntimeValue::F32(n) => n.to_string(),
+            other => other.as_string(),
+        }
+    }
+
     pub fn as_string(&self) -> String {
         self.as_string_with_depth(0)
     }
@@ -395,7 +405,7 @@ impl RuntimeValue {
                 // Fast path for integers using itoa
                 itoa::Buffer::new().format(*n).to_string()
             }
-            RuntimeValue::Float(n) => n.to_string(),
+            RuntimeValue::Float(n) => adesh_runtime::float_text(*n),
             RuntimeValue::Bool(b) => {
                 // Static strings - no allocation
                 if *b {
@@ -419,9 +429,9 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => itoa::Buffer::new().format(*n).to_string(),
             RuntimeValue::I64(n) => itoa::Buffer::new().format(*n).to_string(),
             RuntimeValue::I128(n) => itoa::Buffer::new().format(*n).to_string(),
-            // Fixed-width float types - use ryu
-            RuntimeValue::F32(n) => n.to_string(),
-            RuntimeValue::F64(n) => n.to_string(),
+            // Fixed-width float types - shared float text
+            RuntimeValue::F32(n) => adesh_runtime::float_text(*n),
+            RuntimeValue::F64(n) => adesh_runtime::float_text(*n),
             RuntimeValue::Array(arr) => {
                 let items: Vec<String> = arr
                     .iter()
@@ -674,6 +684,7 @@ impl BuiltinRegistry {
         self.register("Math.sqrt", runtime_sqrt);
         self.register("Math.pow", runtime_pow);
         self.register("pow", runtime_pow);
+        self.register("pow_operator", runtime_pow_operator);
         self.register("Math.min", runtime_min);
         self.register("Math.max", runtime_max);
         self.register("Math.sin", runtime_sin);

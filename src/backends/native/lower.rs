@@ -864,6 +864,37 @@ fn classify_stdlib_module(path: &str) -> Result<Option<NativeStdlibModule>, Stri
     Ok(None)
 }
 
+/// The functions of `Math` with a float result that every engine calls through
+/// `aot_math_f64`: name, symbol and operation. The symbols name no functions.
+const FLOAT_MATH: &[(&str, &str, i64)] = &[
+    ("sin", "math.sin", 1),
+    ("cos", "math.cos", 2),
+    ("tan", "math.tan", 3),
+    ("asin", "math.asin", 4),
+    ("acos", "math.acos", 5),
+    ("atan", "math.atan", 6),
+    ("sqrt", "math.sqrt", 7),
+    ("exp", "math.exp", 8),
+    ("ln", "math.ln", 9),
+    ("log", "math.log", 9),
+    ("log10", "math.log10", 10),
+    ("fabs", "math.fabs", FLOAT_ABS),
+    ("floor", "math.floor", 12),
+    ("ceil", "math.ceil", 13),
+    ("round", "math.round", 14),
+    ("pow", "math.pow", 16),
+    // These have the type of their arguments.
+    ("abs", "math.abs", FLOAT_ABS),
+    ("min", "math.min", FLOAT_MIN),
+    ("max", "math.max", FLOAT_MAX),
+    ("clamp", "math.clamp", FLOAT_CLAMP),
+];
+const FLOAT_ABS: i64 = 11;
+const FLOAT_MIN: i64 = 17;
+const FLOAT_MAX: i64 = 18;
+/// Two operations: raise to the lower bound, then lower to the upper one.
+const FLOAT_CLAMP: i64 = -1;
+
 fn stdlib_call_spec(
     module: NativeStdlibModule,
     method: &str,
@@ -8449,6 +8480,31 @@ impl<'a> FunctionLoweringContext<'a> {
             .first()
             .and_then(|a| self.infer_expr_type(a))
             .map(|t| matches!(t, HirType::Float | HirType::F32 | HirType::F64));
+        if module == NativeStdlibModule::Math
+            && let Some(&(_, symbol, op)) = FLOAT_MATH.iter().find(|(name, ..)| *name == method)
+        {
+            use StdlibArgKind::Float;
+            // A float among the numbers makes the result of these a float.
+            let follows_arguments = matches!(method, "abs" | "min" | "max" | "clamp");
+            let any_float = args.iter().any(|a| {
+                matches!(
+                    self.infer_expr_type(a),
+                    Some(HirType::Float | HirType::F32 | HirType::F64)
+                )
+            });
+            let floats: &[StdlibArgKind] = match op {
+                FLOAT_CLAMP => &[Float, Float, Float],
+                16 | FLOAT_MIN | FLOAT_MAX => &[Float, Float],
+                _ => &[Float],
+            };
+            if args.len() == floats.len() && (any_float || !follows_arguments) {
+                return Some(StdlibCallSpec {
+                    symbol,
+                    args: floats,
+                    ret: R::Float,
+                });
+            }
+        }
         let spec = stdlib_call_spec(module, method, arg0_is_float)?;
         if matches!(module, NativeStdlibModule::Math)
             && matches!(method, "min" | "max")
@@ -8459,7 +8515,74 @@ impl<'a> FunctionLoweringContext<'a> {
         Some(spec)
     }
 
+    /// A number for a function that takes an `f64`.
+    fn lower_float_argument(&mut self, arg: &HirExpr) -> VirtualRegister {
+        let value = self.lower_expression(arg);
+        match self.declared_word(arg, value, Some(&HirType::F64), true) {
+            Some(number) => number,
+            None => self.coerce_to_f64(value),
+        }
+    }
+
+    /// The direct call that `alias.method(args)` compiles to, if `alias` names
+    /// a module of the standard library. Otherwise a call goes through the
+    /// module object, and its result has no static type.
+    fn direct_stdlib_call(
+        &self,
+        alias: &str,
+        method: &str,
+        args: &[HirExpr],
+    ) -> Option<StdlibCallSpec> {
+        let shadowed = self.local_vars.contains_key(alias)
+            || self.captured_vars.contains_key(alias)
+            || self.param_names.contains(alias);
+        if shadowed {
+            return None;
+        }
+        let module = *self.scope.stdlib_aliases.get(alias)?;
+        let spec = self.resolve_stdlib_call_spec(module, method, args)?;
+        let is_inline = FLOAT_MATH.iter().any(|(_, s, _)| *s == spec.symbol);
+        (is_inline
+            || self.scope.enable_native_unwind
+            || self.scope.async_stdlib_aliases.contains(alias)
+            || stdlib_module_init_symbol(module).is_none())
+        .then_some(spec)
+    }
+
+    /// The static type of `alias.method(args)`.
+    fn stdlib_result_type(&self, alias: &str, method: &str, args: &[HirExpr]) -> Option<HirType> {
+        let spec = self.direct_stdlib_call(alias, method, args)?;
+        let is_number = matches!(
+            spec.ret,
+            StdlibRetKind::Float | StdlibRetKind::Int | StdlibRetKind::Bool
+        );
+        (is_number || self.scope.async_stdlib_aliases.contains(alias))
+            .then(|| stdlib_ret_to_hir_type(spec.ret))
+    }
+
     fn emit_stdlib_call(&mut self, spec: StdlibCallSpec, args: &[HirExpr]) -> VirtualRegister {
+        if let Some(&(.., op)) = FLOAT_MATH.iter().find(|(_, s, _)| *s == spec.symbol) {
+            let mut numbers = Vec::with_capacity(args.len());
+            for arg in args {
+                numbers.push(self.lower_float_argument(arg));
+            }
+            return match (op, numbers.as_slice()) {
+                (FLOAT_CLAMP, &[value, low, high]) => {
+                    let raised = self.emit_math_f64(FLOAT_MAX, value, low);
+                    self.emit_math_f64(FLOAT_MIN, raised, high)
+                }
+                (_, &[x]) => {
+                    let unused = self.func.alloc_fp_vreg();
+                    self.emit(MachineInstruction::Move {
+                        dst: MachineOperand::Register(MachineRegister::Virtual(unused)),
+                        src: MachineOperand::FloatImmediate(0.0),
+                    });
+                    self.emit_math_f64(op, x, unused)
+                }
+                (_, &[x, y]) => self.emit_math_f64(op, x, y),
+                _ => unreachable!("the specification gives the number of arguments"),
+            };
+        }
         if args.len() != spec.args.len() {
             self.unsupported(format!(
                 "standard library function `{}` expects {} argument(s), got {}",
@@ -8480,10 +8603,7 @@ impl<'a> FunctionLoweringContext<'a> {
             let reg = match kind {
                 StdlibArgKind::Handle => self.lower_to_handle(arg),
                 StdlibArgKind::Int => self.lower_expression(arg),
-                StdlibArgKind::Float => {
-                    let r = self.lower_expression(arg);
-                    self.coerce_to_f64(r)
-                }
+                StdlibArgKind::Float => self.lower_float_argument(arg),
             };
             arg_regs.push(reg);
         }
@@ -8557,15 +8677,15 @@ impl<'a> FunctionLoweringContext<'a> {
                     crate::ir::hir::ArrayKind::Dynamic,
                 ))
             }
-            HirExpr::MethodCall(target, method, args) if matches!(&**target, HirExpr::LoadVar(name) if self.scope.async_stdlib_aliases.contains(name)) =>
+            HirExpr::MethodCall(target, method, args)
+                if matches!(&**target, HirExpr::LoadVar(name)
+                    if self.scope.async_stdlib_aliases.contains(name)
+                        || self.stdlib_result_type(name, method, args).is_some()) =>
             {
-                if let HirExpr::LoadVar(alias) = &**target
-                    && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(alias)
-                    && let Some(spec) = self.resolve_stdlib_call_spec(stdlib_mod, method, args)
-                {
-                    return Some(stdlib_ret_to_hir_type(spec.ret));
-                }
-                None
+                let HirExpr::LoadVar(alias) = &**target else {
+                    return None;
+                };
+                self.stdlib_result_type(alias, method, args)
             }
             HirExpr::MethodCall(target, method, _) if matches!(&**target, HirExpr::LoadVar(name) if matches!(name.as_str(), "std" | "Std" | "STD")) => {
                 if method == "bit_test" {
@@ -8755,11 +8875,9 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Call(callee, args, _) => {
                 if let HirExpr::MemberAccess(target, method) = &**callee
                     && let HirExpr::LoadVar(alias) = &**target
-                    && self.scope.async_stdlib_aliases.contains(alias)
-                    && let Some(&stdlib_mod) = self.scope.stdlib_aliases.get(alias)
-                    && let Some(spec) = self.resolve_stdlib_call_spec(stdlib_mod, method, args)
+                    && let Some(ty) = self.stdlib_result_type(alias, method, args)
                 {
-                    return Some(stdlib_ret_to_hir_type(spec.ret));
+                    return Some(ty);
                 }
                 if let HirExpr::LoadVar(fn_name) = &**callee {
                     if let Some((stdlib_mod, method)) = self.scope.stdlib_named_fns.get(fn_name)
@@ -11234,6 +11352,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     if self.scalar_slot_size() == 8
                         && !self.is_bigint_expr(value)
                         && matches!(self.infer_expr_type(value), Some(HirType::I64))
+                        && !is_float_type(declared.as_ref())
                         && !is_narrow_int(declared.as_ref())
                     {
                         let raw = self.lower_expression(value);
@@ -13608,15 +13727,8 @@ impl<'a> FunctionLoweringContext<'a> {
                         // AOT runtime ABI (for example, `adesh_std_math_module`).
                         // Emitting it first makes supported calls fail during
                         // dependency-pruned stdlib generation.
-                        if self.scope.enable_native_unwind
-                            || self.scope.async_stdlib_aliases.contains(name)
-                            || stdlib_module_init_symbol(stdlib_mod).is_none()
-                        {
-                            if let Some(spec) =
-                                self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
-                            {
-                                return self.emit_stdlib_call(spec, args);
-                            }
+                        if let Some(spec) = self.direct_stdlib_call(name, method_name, args) {
+                            return self.emit_stdlib_call(spec, args);
                         }
                         let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
                             || stdlib_module_init_symbol(stdlib_mod).is_none();
@@ -15955,15 +16067,8 @@ impl<'a> FunctionLoweringContext<'a> {
                             // not part of the standalone `adesh-runtime` AOT ABI.  The
                             // old ordering emitted that bridge first and made otherwise
                             // supported calls fail during AOT stdlib dependency pruning.
-                            if self.scope.enable_native_unwind
-                                || self.scope.async_stdlib_aliases.contains(name)
-                                || stdlib_module_init_symbol(stdlib_mod).is_none()
-                            {
-                                if let Some(spec) =
-                                    self.resolve_stdlib_call_spec(stdlib_mod, method_name, args)
-                                {
-                                    return self.emit_stdlib_call(spec, args);
-                                }
+                            if let Some(spec) = self.direct_stdlib_call(name, method_name, args) {
+                                return self.emit_stdlib_call(spec, args);
                             }
                             let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
                                 || stdlib_module_init_symbol(stdlib_mod).is_none();
@@ -17746,7 +17851,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         let Some(init_expr) = init else {
                             continue;
                         };
-                        let val_handle = self.lower_to_handle(&init_expr);
+                        let declared = self.scope.struct_fields.get(cls_name);
+                        let declared = declared.and_then(|fields| fields.get(&fname)).cloned();
+                        let val_handle = self.lower_field_handle(&init_expr, declared.as_ref());
                         let str_idx = self.module.add_string(&fname);
                         let sym_name = format!("__str_{}", str_idx);
                         let str_reg = self.func.alloc_vreg();
@@ -20191,6 +20298,27 @@ fn extend_method_function(target: &str, m: &HirFunction) -> HirFunction {
     func
 }
 
+/// The fields of `class` that are declared as floats, inherited ones included.
+fn float_fields_of(
+    classes: &[crate::parsing::hir::HirClass],
+    class: &crate::parsing::hir::HirClass,
+) -> HashMap<String, HirType> {
+    let mut fields = HashMap::new();
+    let mut next = Some(class);
+    // A class that extends itself is an error found elsewhere.
+    for _ in 0..=classes.len() {
+        let Some(class) = next else { break };
+        for (field, ty) in &class.field_types {
+            if is_float_type(Some(ty)) {
+                fields.entry(field.clone()).or_insert_with(|| ty.clone());
+            }
+        }
+        let parent = class.extends.as_ref();
+        next = parent.and_then(|parent| classes.iter().find(|c| c.name == *parent));
+    }
+    fields
+}
+
 fn collect_class_info(
     stmts: &[HirStmt],
     parents: &mut HashMap<String, String>,
@@ -21798,6 +21926,13 @@ fn lower_hir_module_internal(
         }
         struct_fields.insert(st.name.clone(), fmap);
     }
+    // Reads and stores have to agree on the form of a float field of a class.
+    for class in &hir.classes {
+        let fields = float_fields_of(&hir.classes, class);
+        if !fields.is_empty() {
+            struct_fields.entry(class.name.clone()).or_insert(fields);
+        }
+    }
     let mut pod_layouts: HashMap<String, PodLayout> = HashMap::new();
     for st in &hir.structs {
         if !extern_struct_names.contains(st.name.as_str()) {
@@ -22052,6 +22187,25 @@ fn lower_hir_module_internal(
         &mut method_owners,
         &mut class_fields,
     );
+    // An instance gets the default values of its ancestors first.
+    let own_fields = class_fields.clone();
+    for (name, fields) in &mut class_fields {
+        let mut ancestors = Vec::new();
+        let mut next = class_parents.get(name);
+        while let Some(parent) = next
+            && parent != name
+            && !ancestors.contains(&parent)
+        {
+            ancestors.push(parent);
+            next = class_parents.get(parent);
+        }
+        for parent in ancestors {
+            let inherited = own_fields.get(parent).cloned().unwrap_or_default();
+            let hidden = |(field, _): &(String, _)| fields.iter().any(|(own, _)| own == field);
+            let inherited: Vec<_> = inherited.into_iter().filter(|f| !hidden(f)).collect();
+            fields.splice(0..0, inherited);
+        }
+    }
     let class_depth = |name: &str| {
         let mut name = name.to_string();
         let mut depth = 0;

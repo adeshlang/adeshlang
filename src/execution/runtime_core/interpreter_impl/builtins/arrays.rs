@@ -32,7 +32,7 @@
 
 use super::super::super::format::fmt;
 use super::super::super::interpreter::err;
-use super::super::super::ops::equals;
+use super::super::super::ops::{equals, like_args};
 use crate::parsing::ast::Value;
 use num_traits::ToPrimitive;
 use std::cmp::Ordering;
@@ -144,6 +144,12 @@ pub fn call_simple_array_method(
         }
     }
 
+    // An element that is added to `obj`, in the form it has there.
+    let held = |value: &Value| match obj {
+        Value::DynArray(da) => da.element(value.clone()),
+        _ => value.clone(),
+    };
+
     match method_name {
         "length" | "len" => Ok(Value::Number(arr_ref.len() as f64)),
         "isEmpty" | "is_empty" => Ok(Value::Bool(arr_ref.is_empty())),
@@ -162,7 +168,7 @@ pub fn call_simple_array_method(
                 return Err(err("push(element)".to_string()));
             }
             let mut result = arr_ref.to_vec();
-            result.push(args[0].clone());
+            result.push(held(&args[0]));
             Ok(wrap_result(result))
         }
         "pop" => {
@@ -209,7 +215,7 @@ pub fn call_simple_array_method(
                 return Err(err("unshift(element)".to_string()));
             }
             let mut result = Vec::with_capacity(arr_ref.len() + 1);
-            result.push(args[0].clone());
+            result.push(held(&args[0]));
             result.extend_from_slice(arr_ref);
             Ok(wrap_result(result))
         }
@@ -236,9 +242,9 @@ pub fn call_simple_array_method(
             };
             let index = idx.max(0) as usize;
             if index <= result.len() {
-                result.insert(index, args[1].clone());
+                result.insert(index, held(&args[1]));
             } else {
-                result.push(args[1].clone());
+                result.push(held(&args[1]));
             }
             Ok(wrap_result(result))
         }
@@ -272,7 +278,7 @@ pub fn call_simple_array_method(
             }
             let mut result = arr_ref.to_vec();
             if !args.is_empty() {
-                result.push(args[0].clone());
+                result.push(held(&args[0]));
             }
             Ok(wrap_result(result))
         }
@@ -475,7 +481,7 @@ pub fn call_simple_array_method(
                     .as_f64()
                     .ok_or_else(|| err("sum requires numeric elements"))?;
             }
-            Ok(Value::Number(total))
+            Ok(like_args(arr_ref, total))
         }
         "min" | "max" => {
             let mut values = arr_ref.iter().filter_map(Value::as_f64);
@@ -489,7 +495,7 @@ pub fn call_simple_array_method(
                     a.max(b)
                 }
             });
-            Ok(Value::Number(result))
+            Ok(like_args(arr_ref, result))
         }
         "toSet" => {
             let mut result = Vec::new();

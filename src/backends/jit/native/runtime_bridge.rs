@@ -203,6 +203,8 @@ thread_local! {
     static RUNTIME_VALUES: RefCell<HandleSlab> = RefCell::new(HandleSlab::new());
     static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
     static JIT_BOOL_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    /// The fields that each class declares as floats, inherited ones included.
+    static JIT_FLOAT_FIELDS: RefCell<FastMap<String, Vec<String>>> = RefCell::new(FastMap::default());
     static JIT_F64_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static JIT_F32_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static JIT_VOID_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
@@ -362,6 +364,44 @@ pub fn register_jit_bool_function(name: String) {
     JIT_BOOL_FUNCTIONS.with(|funcs| {
         funcs.borrow_mut().insert(name);
     });
+}
+
+pub fn register_jit_float_fields(class: String, fields: Vec<String>) {
+    JIT_FLOAT_FIELDS.with(|classes| {
+        let mut classes = classes.borrow_mut();
+        if fields.is_empty() {
+            classes.remove(&class);
+        } else {
+            classes.insert(class, fields);
+        }
+    });
+}
+
+/// `value` as `object` holds it in `field`: a field that is declared as a float
+/// holds no integer.
+fn field_value(
+    object: &FastMap<String, RuntimeValue>,
+    field: &str,
+    value: RuntimeValue,
+) -> RuntimeValue {
+    let is_declared_float = || {
+        JIT_FLOAT_FIELDS.with(|classes| {
+            let classes = classes.borrow();
+            let Some(RuntimeValue::String(class)) = object.get("__class") else {
+                return false;
+            };
+            let fields = classes.get(class);
+            fields.is_some_and(|fields| fields.iter().any(|f| f == field))
+        })
+    };
+    let is_integer = matches!(
+        value,
+        RuntimeValue::Int(_) | RuntimeValue::I64(_) | RuntimeValue::BigInt(_)
+    );
+    match value.as_float() {
+        Some(number) if is_integer && is_declared_float() => RuntimeValue::Float(number),
+        _ => value,
+    }
 }
 
 pub fn register_jit_f64_function(name: String) {
@@ -1463,7 +1503,8 @@ pub unsafe extern "C" fn jit_object_set_int(
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
-            obj.insert(field_name, RuntimeValue::Int(value));
+            let value = field_value(obj, &field_name, RuntimeValue::Int(value));
+            obj.insert(field_name, value);
             true
         } else {
             false
@@ -1557,7 +1598,8 @@ pub unsafe extern "C" fn jit_object_set_handle(
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
-            obj.insert(field_name.clone(), nested_value);
+            let value = field_value(obj, &field_name, nested_value);
+            obj.insert(field_name.clone(), value);
             true
         } else {
             false
@@ -1982,7 +2024,7 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
     fn runtime_value_to_value(v: &RuntimeValue) -> Value {
         match v {
             RuntimeValue::Int(n) => infer_int_value_type(*n),
-            RuntimeValue::Float(n) => Value::Number(*n),
+            RuntimeValue::Float(n) => Value::F64(*n),
             RuntimeValue::Bool(b) => Value::Bool(*b),
             RuntimeValue::Char(c) => Value::Char(*c),
             RuntimeValue::String(s) => Value::Str(s.clone()),
@@ -2632,9 +2674,9 @@ pub extern "C" fn jit_print_bool(value: i64, newline: i64) -> u64 {
 pub extern "C" fn jit_print_f64(value: f64, newline: i64) -> u64 {
     use std::io::Write;
     if newline != 0 {
-        println!("{}", value);
+        println!("{}", adesh_runtime::ShownFloat(value));
     } else {
-        print!("{}", value);
+        print!("{}", adesh_runtime::ShownFloat(value));
     }
     let _ = std::io::stdout().flush();
     0
@@ -2728,7 +2770,7 @@ pub extern "C" fn jit_print_value_pretty(handle: u64, mode_ptr: i64) -> u64 {
     fn runtime_value_to_value(v: &RuntimeValue) -> Value {
         match v {
             RuntimeValue::Int(n) => infer_int_value_type(*n),
-            RuntimeValue::Float(n) => Value::Number(*n),
+            RuntimeValue::Float(n) => Value::F64(*n),
             RuntimeValue::Bool(b) => Value::Bool(*b),
             RuntimeValue::Char(c) => Value::Char(*c),
             RuntimeValue::String(s) => Value::Str(s.clone()),
@@ -2867,7 +2909,8 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
 
     let updated = with_value_mut(obj_handle, |v| {
         if let RuntimeValue::Object(obj) = v {
-            obj.insert(field.clone(), val.clone());
+            let val = field_value(obj, &field, val.clone());
+            obj.insert(field.clone(), val);
             true
         } else {
             false
@@ -2899,6 +2942,7 @@ unsafe extern "C" fn jit_set_literal_int(
         let RuntimeValue::Object(fields) = v else {
             return 0;
         };
+        let val = field_value(fields, name, val);
         if let Some(slot) = fields.get_mut(name) {
             *slot = val;
         } else {
@@ -3968,12 +4012,7 @@ fn get_string_val_typed(val: u64, type_tag: i64) -> String {
     match type_tag {
         1 => {
             // Float (passed as IEEE-754 f64 bits)
-            let f = f64::from_bits(val);
-            if f.fract() == 0.0 && f.abs() < 1e15 {
-                format!("{}", f as i64)
-            } else {
-                format!("{}", f)
-            }
+            adesh_runtime::float_text(f64::from_bits(val))
         }
         2 => {
             // String/Ptr
@@ -4075,7 +4114,7 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
 
     match rv {
         RuntimeValue::Int(i) => infer_int_value_type(*i),
-        RuntimeValue::Float(f) => Value::Number(*f),
+        RuntimeValue::Float(f) => Value::F64(*f),
         RuntimeValue::String(s) => Value::Str(s.clone()),
         RuntimeValue::Bool(b) => Value::Bool(*b),
         RuntimeValue::Char(c) => Value::Char(*c),

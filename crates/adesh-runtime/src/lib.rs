@@ -482,23 +482,44 @@ impl Ord for PriorityItem {
     }
 }
 
-/// Format a float for AOT/stdlib print: whole finite values keep a trailing
-/// `.0` (`9.0`) so `Float` and typed `F64`/`F32` match interpreter-style output.
-fn format_float_string(f: f64) -> String {
-    if f.is_finite() && f.fract() == 0.0 {
-        format!("{:.1}", f)
-    } else {
-        f.to_string()
+/// A floating-point number the way the language prints it on every engine: the
+/// shortest text that reads back as the same number, and `3.0` rather than `3`,
+/// so that it does not look like an integer.
+pub struct ShownFloat<T>(pub T);
+
+impl<T: std::fmt::Display + Copy + Into<f64>> std::fmt::Display for ShownFloat<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)?;
+        let value: f64 = self.0.into();
+        if value.is_finite() && value.fract() == 0.0 {
+            f.write_str(".0")?;
+        }
+        Ok(())
     }
 }
 
+/// The text of [`ShownFloat`].
+pub fn float_text<T: std::fmt::Display + Copy + Into<f64>>(value: T) -> String {
+    ShownFloat(value).to_string()
+}
+
 impl RuntimeValue {
+    /// The text that names this value as the key of an object or a map. A whole
+    /// float is the same key as the integer, so `m[3.0]` is `m[3]`.
+    pub fn key_text(&self) -> String {
+        match self {
+            RuntimeValue::Float(n) | RuntimeValue::F64(n) => n.to_string(),
+            RuntimeValue::F32(n) => n.to_string(),
+            other => other.as_string(),
+        }
+    }
+
     pub fn as_string(&self) -> String {
         match self {
             RuntimeValue::Null => "null".to_string(),
             RuntimeValue::Bool(b) => b.to_string(),
             RuntimeValue::Int(i) => i.to_string(),
-            RuntimeValue::Float(f) => format_float_string(*f),
+            RuntimeValue::Float(f) => float_text(*f),
             RuntimeValue::Char(c) => c.to_string(),
             RuntimeValue::String(s) => s.clone(),
             RuntimeValue::U8(n) => n.to_string(),
@@ -511,8 +532,8 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => n.to_string(),
             RuntimeValue::I64(n) => n.to_string(),
             RuntimeValue::I128(n) => n.to_string(),
-            RuntimeValue::F32(n) => format_float_string(*n as f64),
-            RuntimeValue::F64(n) => format_float_string(*n),
+            RuntimeValue::F32(n) => float_text(*n),
+            RuntimeValue::F64(n) => float_text(*n),
             RuntimeValue::Array(arr) => {
                 // Built up with push_str instead of `join`: the generic
                 // `join_generic_copy` helper is not always present in the
@@ -1164,8 +1185,8 @@ pub fn aot_value_as_string(handle: u64) -> Option<String> {
             copy.push_str(text);
             copy
         }
-        RuntimeValue::Float(number) | RuntimeValue::F64(number) => format_float_string(*number),
-        RuntimeValue::F32(number) => format_float_string(*number as f64),
+        RuntimeValue::Float(number) | RuntimeValue::F64(number) => float_text(*number),
+        RuntimeValue::F32(number) => float_text(*number),
         other => other.as_string(),
     })
 }
@@ -1925,8 +1946,8 @@ fn pretty_print_inner(
         RuntimeValue::I32(n) => print_typed_num(output, n, "i32", options),
         RuntimeValue::I64(n) => print_typed_num(output, n, "i64", options),
         RuntimeValue::I128(n) => print_typed_num(output, n, "i128", options),
-        RuntimeValue::F32(n) => print_typed_num(output, n, "f32", options),
-        RuntimeValue::F64(n) => print_typed_num(output, n, "f64", options),
+        RuntimeValue::F32(n) => print_typed_num(output, &ShownFloat(*n), "f32", options),
+        RuntimeValue::F64(n) => print_typed_num(output, &ShownFloat(*n), "f64", options),
         RuntimeValue::Array(arr) => {
             if arr.is_empty() {
                 let _ = write!(
@@ -3073,7 +3094,7 @@ pub extern "C" fn aot_print_u32(value: u32, newline: i64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_f32(value: f32, newline: i64) -> u64 {
     ffi_guard(|| {
-        print_line(value, newline != 0);
+        print_line(ShownFloat(value), newline != 0);
         0
     })
 }
@@ -3081,7 +3102,7 @@ pub extern "C" fn aot_print_f32(value: f32, newline: i64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_print_f64(value: f64, newline: i64) -> u64 {
     ffi_guard(|| {
-        print_line(value, newline != 0);
+        print_line(ShownFloat(value), newline != 0);
         0
     })
 }
@@ -3662,7 +3683,7 @@ fn read_index(
                 .ok_or(ERR_INDEX_OUT_OF_BOUNDS)
         }
         RuntimeValue::Object(fields) => Ok(fields
-            .get(&index.as_string())
+            .get(&index.key_text())
             .cloned()
             .unwrap_or(RuntimeValue::Null)),
         _ => Err(ERR_NOT_INDEXABLE),
@@ -3796,7 +3817,7 @@ fn write_index(
         }
         RuntimeValue::Object(fields) => {
             let val = val.take().unwrap_or(RuntimeValue::Null);
-            Ok(fields.insert(index.as_string(), val))
+            Ok(fields.insert(index.key_text(), val))
         }
         _ => Err(ERR_NOT_INDEX_ASSIGNABLE.into()),
     }
@@ -5774,7 +5795,7 @@ fn method_in_place(
         RuntimeValue::HashSet(set) => match method {
             "insert" | "add" => {
                 let inserted = if let Some(arg0) = args.first() {
-                    set.insert(arg0.as_string())
+                    set.insert(arg0.key_text())
                 } else {
                     false
                 };
@@ -5782,7 +5803,7 @@ fn method_in_place(
             }
             "contains" | "has" => {
                 let has = if let Some(arg0) = args.first() {
-                    set.contains(&arg0.as_string())
+                    set.contains(&arg0.key_text())
                 } else {
                     false
                 };
@@ -5790,7 +5811,7 @@ fn method_in_place(
             }
             "remove" | "delete" => {
                 let removed = if let Some(arg0) = args.first() {
-                    set.remove(&arg0.as_string())
+                    set.remove(&arg0.key_text())
                 } else {
                     false
                 };
@@ -5806,13 +5827,13 @@ fn method_in_place(
         RuntimeValue::BTreeMap(map) => match method {
             "insert" | "set" => {
                 if let (Some(k), Some(v)) = (args.first(), args.get(1)) {
-                    dropped.extend(map.insert(k.as_string(), v.clone()));
+                    dropped.extend(map.insert(k.key_text(), v.clone()));
                 }
                 RuntimeValue::Null
             }
             "get" => {
                 if let Some(k) = args.first() {
-                    map.get(&k.as_string())
+                    map.get(&k.key_text())
                         .cloned()
                         .unwrap_or(RuntimeValue::Null)
                 } else {
@@ -5821,14 +5842,14 @@ fn method_in_place(
             }
             "remove" | "delete" => {
                 if let Some(k) = args.first() {
-                    map.remove(&k.as_string()).unwrap_or(RuntimeValue::Null)
+                    map.remove(&k.key_text()).unwrap_or(RuntimeValue::Null)
                 } else {
                     RuntimeValue::Null
                 }
             }
             "contains" | "containsKey" | "has" => {
                 let has = if let Some(k) = args.first() {
-                    map.contains_key(&k.as_string())
+                    map.contains_key(&k.key_text())
                 } else {
                     false
                 };
@@ -6043,17 +6064,17 @@ fn method_in_place(
         RuntimeValue::Object(fields) if !has_hidden_key(fields) => match method {
             "get" => args
                 .first()
-                .and_then(|key| fields.get(&key.as_string()).cloned())
+                .and_then(|key| fields.get(&key.key_text()).cloned())
                 .unwrap_or(RuntimeValue::Null),
             "set" => {
                 if let [key, item, ..] = args {
-                    dropped.extend(fields.insert(key.as_string(), item.clone()));
+                    dropped.extend(fields.insert(key.key_text(), item.clone()));
                 }
                 return Some(Receiver);
             }
             "has" | "hasOwnProperty" | "hasKey" | "containsKey" => RuntimeValue::Bool(
                 args.first()
-                    .is_some_and(|key| fields.contains_key(&key.as_string())),
+                    .is_some_and(|key| fields.contains_key(&key.key_text())),
             ),
             "len" | "length" => RuntimeValue::Int(fields.len() as i64),
             _ => return None,
@@ -7142,8 +7163,8 @@ mod audit_tests {
             let h = aot_make_f64(9.0);
             assert_eq!(aot_get_value(h), Some(RuntimeValue::F64(9.0)));
             assert_eq!(aot_get_value(h).unwrap().as_string(), "9.0");
-            assert_eq!(format_float_string(32.0), "32.0");
-            assert_eq!(format_float_string(3.5), "3.5");
+            assert_eq!(float_text(32.0), "32.0");
+            assert_eq!(float_text(3.5), "3.5");
             aot_free_handle(h);
         });
     }

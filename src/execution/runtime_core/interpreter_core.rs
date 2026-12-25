@@ -15,8 +15,8 @@ use super::flow::{ExecFlow, Flow, UserCall};
 use super::format::{apply_format_spec, fmt};
 use super::interpreter::CONSTRUCTOR_SLOT;
 use super::ops::{
-    apply_assign_op, bin_num, cmp_num, equals, num, promote_to_big, set_index_prop,
-    set_object_prop, strict_equals,
+    apply_assign_op, bin_num, cmp_num, equals, is_float, mixed_float_op, num, promote_to_big,
+    set_index_prop, set_object_prop, strict_equals,
 };
 use crate::backends::common::ffi::import::{
     add_search_path as ffi_add_search_path, register_extern_function,
@@ -174,8 +174,8 @@ fn cast_value(val: Value, target_ty: &str) -> Value {
             "i64" => Value::I64(v as i64),
             "i128" => Value::I128(v),
             "f32" => Value::F32(v as f32),
-            "f64" => Value::F64(v as f64),
-            "number" | "float" => Value::Number(v as f64),
+            "f64" | "float" => Value::F64(v as f64),
+            "number" => Value::Number(v as f64),
             _ => val,
         },
         NumInput::Unsigned(v) => match target {
@@ -190,8 +190,8 @@ fn cast_value(val: Value, target_ty: &str) -> Value {
             "i64" => Value::I64(v as i64),
             "i128" => Value::I128(v as i128),
             "f32" => Value::F32(v as f32),
-            "f64" => Value::F64(v as f64),
-            "number" | "float" => Value::Number(v as f64),
+            "f64" | "float" => Value::F64(v as f64),
+            "number" => Value::Number(v as f64),
             _ => val,
         },
         NumInput::Float(num_val) => match target {
@@ -206,8 +206,8 @@ fn cast_value(val: Value, target_ty: &str) -> Value {
             "i64" => Value::I64(num_val as i64),
             "i128" => Value::I128(num_val as i128),
             "f32" => Value::F32(num_val as f32),
-            "f64" => Value::F64(num_val),
-            "number" | "float" => Value::Number(num_val),
+            "f64" | "float" => Value::F64(num_val),
+            "number" => Value::Number(num_val),
             _ => val,
         },
     }
@@ -993,6 +993,7 @@ fn eval_accumulator_preserving_type(
     };
     match orig? {
         Value::F64(x) => fold(*x).map(Value::F64),
+        Value::Number(x) if step.is_some_and(is_float) => fold(*x).map(Value::F64),
         Value::Number(x) => fold(*x).map(Value::Number),
         Value::Str(s) if op == TokenKind::Plus => {
             let rhs = match step? {
@@ -3214,6 +3215,7 @@ impl Interpreter {
                         }
                     },
                     "number" | "float" => match out_str.parse::<f64>() {
+                        Ok(n) if tn == "float" => Value::F64(n),
                         Ok(n) => Value::Number(n),
                         Err(_) => {
                             return Err(err(format_input_type_error(
@@ -3862,15 +3864,15 @@ impl Interpreter {
                 return Err(err("parseFloat(value)"));
             }
             match &args[0] {
-                Value::Number(n) => Ok(Value::Number(*n)),
+                Value::Number(n) => Ok(Value::F64(*n)),
                 Value::Str(s) => {
                     if let Ok(n) = s.parse::<f64>() {
-                        Ok(Value::Number(n))
+                        Ok(Value::F64(n))
                     } else {
                         Err(err("Cannot convert string to float"))
                     }
                 }
-                Value::Bool(b) => Ok(Value::Number(if *b { 1.0 } else { 0.0 })),
+                Value::Bool(b) => Ok(Value::F64(if *b { 1.0 } else { 0.0 })),
                 v @ (Value::U8(_)
                 | Value::U16(_)
                 | Value::U32(_)
@@ -3881,10 +3883,10 @@ impl Interpreter {
                 | Value::I32(_)
                 | Value::I64(_)
                 | Value::I128(_)) => crate::execution::runtime::ops::num(v.clone())
-                    .map(Value::Number)
+                    .map(Value::F64)
                     .map_err(err),
-                Value::F32(n) => Ok(Value::Number(*n as f64)),
-                Value::F64(n) => Ok(Value::Number(*n)),
+                Value::F32(n) => Ok(Value::F64(*n as f64)),
+                Value::F64(n) => Ok(Value::F64(*n)),
                 _ => Err(err("Cannot convert to float")),
             }
         });
@@ -3894,30 +3896,30 @@ impl Interpreter {
                 return Err(err("float(value)"));
             }
             match &args[0] {
-                Value::Number(n) => Ok(Value::Number(*n)),
+                Value::Number(n) => Ok(Value::F64(*n)),
                 Value::Str(s) => {
                     if let Ok(n) = s.parse::<f64>() {
-                        Ok(Value::Number(n))
+                        Ok(Value::F64(n))
                     } else {
                         Err(err("Cannot convert string to float"))
                     }
                 }
-                Value::Bool(b) => Ok(Value::Number(if *b { 1.0 } else { 0.0 })),
-                Value::U8(n) => Ok(Value::Number(*n as f64)),
-                Value::U16(n) => Ok(Value::Number(*n as f64)),
-                Value::U32(n) => Ok(Value::Number(*n as f64)),
-                Value::U64(n) => Ok(Value::Number(*n as f64)),
-                Value::U128(n) => Ok(Value::Number(*n as f64)),
-                Value::I8(n) => Ok(Value::Number(*n as f64)),
-                Value::I16(n) => Ok(Value::Number(*n as f64)),
-                Value::I32(n) => Ok(Value::Number(*n as f64)),
-                Value::I64(n) => Ok(Value::Number(*n as f64)),
-                Value::I128(n) => Ok(Value::Number(*n as f64)),
-                Value::F32(n) => Ok(Value::Number(*n as f64)),
-                Value::F64(n) => Ok(Value::Number(*n)),
+                Value::Bool(b) => Ok(Value::F64(if *b { 1.0 } else { 0.0 })),
+                Value::U8(n) => Ok(Value::F64(*n as f64)),
+                Value::U16(n) => Ok(Value::F64(*n as f64)),
+                Value::U32(n) => Ok(Value::F64(*n as f64)),
+                Value::U64(n) => Ok(Value::F64(*n as f64)),
+                Value::U128(n) => Ok(Value::F64(*n as f64)),
+                Value::I8(n) => Ok(Value::F64(*n as f64)),
+                Value::I16(n) => Ok(Value::F64(*n as f64)),
+                Value::I32(n) => Ok(Value::F64(*n as f64)),
+                Value::I64(n) => Ok(Value::F64(*n as f64)),
+                Value::I128(n) => Ok(Value::F64(*n as f64)),
+                Value::F32(n) => Ok(Value::F64(*n as f64)),
+                Value::F64(n) => Ok(Value::F64(*n)),
                 Value::BigInt(bi) => {
                     use num_traits::ToPrimitive;
-                    Ok(Value::Number(bi.to_f64().unwrap_or(0.0)))
+                    Ok(Value::F64(bi.to_f64().unwrap_or(0.0)))
                 }
                 _ => Err(err("Cannot convert to float")),
             }
@@ -6424,14 +6426,12 @@ impl Interpreter {
                         Value::Array(Vec::new())
                     } else if lowered == "tuple" || lowered.starts_with("tuple<") {
                         Value::Tuple(Vec::new())
-                    } else if lowered == "int"
-                        || lowered == "i32"
-                        || lowered == "i64"
-                        || lowered == "float"
-                        || lowered == "f64"
-                        || lowered == "f32"
-                    {
+                    } else if lowered == "int" || lowered == "i32" || lowered == "i64" {
                         Value::Number(0.0)
+                    } else if lowered == "float" || lowered == "f64" {
+                        Value::F64(0.0)
+                    } else if lowered == "f32" {
+                        Value::F32(0.0)
                     } else if lowered == "bool" {
                         Value::Bool(false)
                     } else if lowered == "string" || lowered == "str" {
@@ -6601,7 +6601,8 @@ impl Interpreter {
                                         None
                                     }
                                 }),
-                                "number" | "float" => s.parse::<f64>().ok().map(Value::Number),
+                                "float" => s.parse::<f64>().ok().map(Value::F64),
+                                "number" => s.parse::<f64>().ok().map(Value::Number),
                                 "bool" | "boolean" => {
                                     let t = s.to_lowercase();
                                     if ["true", "yes", "y", "1"].contains(&t.as_str()) {
@@ -6633,7 +6634,8 @@ impl Interpreter {
                                                         None
                                                     }
                                                 }),
-                                                "number" | "float" => {
+                                                "float" => ns.parse::<f64>().ok().map(Value::F64),
+                                                "number" => {
                                                     ns.parse::<f64>().ok().map(Value::Number)
                                                 }
                                                 "bool" | "boolean" => {
@@ -11644,6 +11646,9 @@ impl Interpreter {
                 if let Some(result) = checked_int_op(*op, &lv, &rv) {
                     return result.map_err(err);
                 }
+                if let Some(result) = mixed_float_op(*op, &lv, &rv) {
+                    return Ok(result);
+                }
                 match (&lv, &rv) {
                     (Value::Number(ln), Value::Number(rn)) => match op {
                         TokenKind::Plus => return Ok(Value::Number(ln + rn)),
@@ -13865,7 +13870,7 @@ impl Interpreter {
                                         da.tracked_capacity
                                     )));
                                 }
-                                new_data.push(av[0].clone());
+                                new_data.push(da.element(av[0].clone()));
                                 Ok(Value::DynArray(Box::new(
                                     crate::parsing::ast::DynamicArray {
                                         data: new_data,
@@ -19497,14 +19502,12 @@ impl ExecLegacy {
                         Value::Array(Vec::new())
                     } else if lowered == "tuple" || lowered.starts_with("tuple<") {
                         Value::Tuple(Vec::new())
-                    } else if lowered == "int"
-                        || lowered == "i32"
-                        || lowered == "i64"
-                        || lowered == "float"
-                        || lowered == "f64"
-                        || lowered == "f32"
-                    {
+                    } else if lowered == "int" || lowered == "i32" || lowered == "i64" {
                         Value::Number(0.0)
+                    } else if lowered == "float" || lowered == "f64" {
+                        Value::F64(0.0)
+                    } else if lowered == "f32" {
+                        Value::F32(0.0)
                     } else if lowered == "bool" {
                         Value::Bool(false)
                     } else if lowered == "string" || lowered == "str" {

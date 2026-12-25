@@ -221,8 +221,7 @@ impl RuntimeValue {
                 itoa::Buffer::new().format(*n).to_string()
             }
             RuntimeValue::Float(n) => {
-                // Fast path for floats using ryu
-                ryu::Buffer::new().format(*n).to_string()
+                adesh_runtime::float_text(*n)
             }
             RuntimeValue::Bool(b) => {
                 // Static strings - no allocation
@@ -247,9 +246,9 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => itoa::Buffer::new().format(*n).to_string(),
             RuntimeValue::I64(n) => itoa::Buffer::new().format(*n).to_string(),
             RuntimeValue::I128(n) => itoa::Buffer::new().format(*n).to_string(),
-            // Fixed-width float types - use ryu
-            RuntimeValue::F32(n) => ryu::Buffer::new().format(*n).to_string(),
-            RuntimeValue::F64(n) => ryu::Buffer::new().format(*n).to_string(),
+            // Fixed-width float types - shared float text
+            RuntimeValue::F32(n) => adesh_runtime::float_text(*n),
+            RuntimeValue::F64(n) => adesh_runtime::float_text(*n),
             RuntimeValue::Array(arr) => {
                 let items: Vec<String> = arr.iter().map(|v| v.as_string()).collect();
                 format!("[{}]", items.join(", "))

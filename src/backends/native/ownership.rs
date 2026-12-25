@@ -356,6 +356,24 @@ impl<'a> FunctionLoweringContext<'a> {
         gives_up: bool,
     ) -> Option<VirtualRegister> {
         let number = declared.and_then(number_kind)?;
+        // The type checker does not know the types of the standard library, so
+        // a float may arrive here. It has to be whole to become an integer.
+        if self.func.vreg_class(value) == RegisterClass::Float
+            && !matches!(number, kind::F64 | kind::F32)
+        {
+            let single = self.func.vreg_width(value, 8) == 4;
+            self.emit_box_float_call("aot_make_f64", value, single);
+            let boxed = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+            });
+            let owned = self.emit_imm_vreg(1);
+            let number = self.emit_imm_vreg(number as i64);
+            let word = self.call_for_word("aot_declared_word", &[boxed, number, owned]);
+            self.emit_index_error_check_of(word);
+            return Some(word);
+        }
         // A BigInt is a handle on every engine, and never fits as it is.
         let is_bigint = self.is_bigint_expr(expr);
         if self.func.vreg_class(value) == RegisterClass::Float
@@ -400,13 +418,35 @@ impl<'a> FunctionLoweringContext<'a> {
         Some((word, number))
     }
 
+    /// Lower an integer for a field or element that is declared as a float,
+    /// whose kind is returned too. `None` for anything else.
+    fn lower_integer_as_float(
+        &mut self,
+        expr: &HirExpr,
+        declared: Option<&HirType>,
+    ) -> Option<(VirtualRegister, u64)> {
+        let number = declared.and_then(number_kind)?;
+        if !matches!(number, kind::F64 | kind::F32)
+            || self.is_bigint_expr(expr)
+            || !self.is_int_word(expr)
+        {
+            return None;
+        }
+        let value = self.lower_expression(expr);
+        Some((self.coerce_to_f64(value), kind::F64))
+    }
+
     /// [`Self::lower_to_handle`] for a field with this declared type.
     pub(super) fn lower_field_handle(
         &mut self,
         expr: &HirExpr,
         declared: Option<&HirType>,
     ) -> VirtualRegister {
-        let Some((word, number)) = self.declared_bigint(expr, declared) else {
+        let number = match self.declared_bigint(expr, declared) {
+            Some(number) => Some(number),
+            None => self.lower_integer_as_float(expr, declared),
+        };
+        let Some((word, number)) = number else {
             return self.lower_to_handle(expr);
         };
         let word = self.float_bits(word);
@@ -982,6 +1022,9 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         if let Some((word, number)) = self.declared_bigint(expr, element) {
             return (self.float_bits(word), number);
+        }
+        if let Some((number, number_kind)) = self.lower_integer_as_float(expr, element) {
+            return (self.float_bits(number), number_kind);
         }
         if !self.is_bigint_expr(expr) {
             let narrow = element.and_then(narrow_kind);

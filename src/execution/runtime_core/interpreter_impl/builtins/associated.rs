@@ -6,7 +6,7 @@
 
 use super::super::super::format::fmt;
 use super::super::super::interpreter::err;
-use super::super::super::ops::equals;
+use super::super::super::ops::{equals, like_args};
 use crate::parsing::ast::Value;
 use num_traits::ToPrimitive;
 use rustc_hash::FxHashMap as HashMap;
@@ -213,27 +213,26 @@ pub fn call_object_method(obj: &Value, name: &str, args: &[Value]) -> Result<Val
 pub fn call_number_method(obj: &Value, name: &str, args: &[Value]) -> Result<Value, String> {
     let n = number(obj).ok_or_else(|| err("numeric method requires a number"))?;
     match name {
-        "abs" => Ok(Value::Number(n.abs())),
-        "floor" => Ok(Value::Number(n.floor())),
-        "ceil" => Ok(Value::Number(n.ceil())),
-        "round" => Ok(Value::Number(n.round())),
-        "trunc" => Ok(Value::Number(n.trunc())),
-        "fract" => Ok(Value::Number(n.fract())),
-        "sqrt" => Ok(Value::Number(n.sqrt())),
-        "cbrt" => Ok(Value::Number(n.cbrt())),
-        "sign" => Ok(Value::Number(n.signum())),
+        "abs" => Ok(like_args(std::slice::from_ref(obj), n.abs())),
+        "floor" => Ok(like_args(std::slice::from_ref(obj), n.floor())),
+        "ceil" => Ok(like_args(std::slice::from_ref(obj), n.ceil())),
+        "round" => Ok(like_args(std::slice::from_ref(obj), n.round())),
+        "trunc" => Ok(like_args(std::slice::from_ref(obj), n.trunc())),
+        "fract" => Ok(Value::F64(n.fract())),
+        "sqrt" => Ok(Value::F64(n.sqrt())),
+        "cbrt" => Ok(Value::F64(n.cbrt())),
+        "sign" => Ok(like_args(std::slice::from_ref(obj), n.signum())),
         "isFinite" | "isfinite" => Ok(Value::Bool(n.is_finite())),
         "isInfinite" | "isinf" => Ok(Value::Bool(n.is_infinite())),
         "isNaN" | "isnan" => Ok(Value::Bool(n.is_nan())),
         "isInteger" | "is_integer" => Ok(Value::Bool(n.is_finite() && n.fract() == 0.0)),
         "isEven" | "is_even" => Ok(Value::Bool(n.fract() == 0.0 && (n as i128) % 2 == 0)),
         "isOdd" | "is_odd" => Ok(Value::Bool(n.fract() == 0.0 && (n as i128) % 2 != 0)),
-        "pow" => Ok(Value::Number(
-            n.powf(
-                number(args.first().ok_or_else(|| err("pow(exponent)"))?)
-                    .ok_or_else(|| err("exponent must be numeric"))?,
-            ),
-        )),
+        "pow" => {
+            let exponent = args.first().ok_or_else(|| err("pow(exponent)"))?;
+            let power = n.powf(number(exponent).ok_or_else(|| err("exponent must be numeric"))?);
+            Ok(like_args(&[obj.clone(), exponent.clone()], power))
+        }
         "clamp" => {
             let min = number(args.first().ok_or_else(|| err("clamp(min, max)"))?)
                 .ok_or_else(|| err("min must be numeric"))?;
