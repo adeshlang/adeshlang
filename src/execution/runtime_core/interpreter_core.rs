@@ -321,10 +321,10 @@ pub struct Interpreter {
     /// function in tail position, so they need this to stay within a 16MB stack.
     proper_tail_calls: bool,
     tail_callee: Option<UserFn>,
-    /// Active `try` blocks. A proper tail call inside `try` would leave the
-    /// handler before the callee runs, so a throw from that callee would miss
-    /// the `catch`.
-    try_block_depth: usize,
+    /// The `try` blocks and deferred statements that are pending in the current
+    /// function. While there are any, a returned call is not a tail call: the
+    /// handler must still be there for it, and the deferred code runs after it.
+    tail_call_blockers: usize,
     recurrences: HashMap<usize, crate::parsing::recurrence::Plan>,
 }
 
@@ -2275,7 +2275,7 @@ impl Interpreter {
             tco_args: Vec::new(),
             proper_tail_calls: false,
             tail_callee: None,
-            try_block_depth: 0,
+            tail_call_blockers: 0,
             recurrences: HashMap::default(),
         };
         i.install_builtins();
@@ -8737,7 +8737,10 @@ impl Interpreter {
                             let spread = call_args
                                 .iter()
                                 .any(|a| matches!(a.kind, ExprKind::Spread(_)));
-                            if !spread && self.tco_current_fn.as_ref() == Some(name) {
+                            if !spread
+                                && self.tail_call_blockers == 0
+                                && self.tco_current_fn.as_ref() == Some(name)
+                            {
                                 let mut av = std::mem::take(&mut self.tco_args);
                                 av.reserve(call_args.len());
                                 for a in call_args {
@@ -8745,7 +8748,7 @@ impl Interpreter {
                                 }
                                 return Ok(Flow::TailCall(av));
                             }
-                            if !spread && self.proper_tail_calls && self.try_block_depth == 0 {
+                            if !spread && self.proper_tail_calls && self.tail_call_blockers == 0 {
                                 if let Some(Value::UserFunction(uf)) = self.get_fast(env, name) {
                                     if !uf.is_async {
                                         let mut av = Vec::with_capacity(call_args.len());
@@ -10997,9 +11000,9 @@ impl Interpreter {
                 err_name,
                 catch_block,
             } => {
-                self.try_block_depth = self.try_block_depth.saturating_add(1);
+                self.tail_call_blockers = self.tail_call_blockers.saturating_add(1);
                 let try_result = self.exec_stmt(try_block, env, loader, module_id);
-                self.try_block_depth = self.try_block_depth.saturating_sub(1);
+                self.tail_call_blockers = self.tail_call_blockers.saturating_sub(1);
                 match try_result {
                     Ok(v) => Ok(v),
                     Err(e) => {
@@ -11219,6 +11222,7 @@ impl Interpreter {
             StmtKind::Defer(block) => {
                 // Register defer block in current scope's defer stack
                 self.envs[env].defers.push(block.clone());
+                self.tail_call_blockers = self.tail_call_blockers.saturating_add(1);
                 Ok(Flow::Next)
             }
         }
@@ -17818,6 +17822,7 @@ impl Interpreter {
 
         // Enable TCO for named functions (not anonymous lambdas)
         let prev_tco_fn = self.tco_current_fn.take();
+        let prev_blockers = std::mem::take(&mut self.tail_call_blockers);
         let tco_eligible = !u.name.is_empty() && u.name != "<anon>" && !u.is_async;
         if tco_eligible {
             self.tco_current_fn = Some(u.name.clone());
@@ -18051,6 +18056,7 @@ impl Interpreter {
 
         // Restore previous TCO context
         self.tco_current_fn = prev_tco_fn;
+        self.tail_call_blockers = prev_blockers;
         if let Ok(value) = &result {
             crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(
                 value,
@@ -18131,6 +18137,7 @@ impl Interpreter {
         let prev_proper = self.proper_tail_calls;
         self.proper_tail_calls = false;
         let prev_tco_fn = self.tco_current_fn.take();
+        let prev_blockers = std::mem::take(&mut self.tail_call_blockers);
         let tco_eligible = !u.name.is_empty() && u.name != "<anon>" && !u.is_async;
         if tco_eligible {
             self.tco_current_fn = Some(u.name.clone());
@@ -18362,6 +18369,7 @@ impl Interpreter {
         };
 
         self.tco_current_fn = prev_tco_fn;
+        self.tail_call_blockers = prev_blockers;
         self.proper_tail_calls = prev_proper;
         self.current_class_context = prev_class_context;
 

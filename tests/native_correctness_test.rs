@@ -939,3 +939,32 @@ fn a_cached_program_still_reports_its_error() {
         assert!(text(&output.stderr).contains("overflow"), "{run} run");
     }
 }
+
+#[test]
+fn a_returned_call_inside_try_or_before_defer_is_not_a_tail_call() {
+    assert_prints(
+        r#"
+fn f(n: int): int {
+    if n == 0 { throw "bottom"; }
+    try { return f(n - 1); } catch (e) { return n * 10; }
+}
+fn g(n: int): int {
+    print("enter " + n);
+    defer { print("leave " + n); }
+    if n == 0 { return 0; }
+    return g(n - 1);
+}
+fn h(): int { print("h"); return 1; }
+fn k(): int { defer { print("k"); } return h(); }
+fn sum(n: int, x: int): int {
+    if n == 0 { return x; }
+    return sum(n - 1, x + n);
+}
+print(f(3));
+g(1);
+k();
+print(sum(20000, 0));
+"#,
+        "10\nenter 1\nenter 0\nleave 0\nleave 1\nh\nk\n200010000",
+    );
+}
