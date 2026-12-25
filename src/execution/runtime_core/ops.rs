@@ -397,8 +397,10 @@ pub fn equals(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Bool(x), Bool(y)) => x == y,
         (Char(x), Char(y)) => x == y,
-        (Char(x), Str(y)) => y.len() == 1 && y.chars().next() == Some(*x),
-        (Str(x), Char(y)) => x.len() == 1 && x.chars().next() == Some(*y),
+        (Char(c), Str(text)) | (Str(text), Char(c)) => {
+            let mut chars = text.chars();
+            chars.next() == Some(*c) && chars.next().is_none()
+        }
         (Str(x), Str(y)) => std::ptr::eq(x.as_str(), y.as_str()) || x == y,
         (Null, Null) => true,
         (Array(x), Array(y)) => {
