@@ -134,7 +134,7 @@ fn builtin_len(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Str
         Value::DynArray(da) => Ok(Value::Number(da.len() as f64)),
         Value::Tuple(t) => Ok(Value::Number(t.len() as f64)),
         Value::Set(s) => Ok(Value::Number(s.len() as f64)),
-        Value::Str(s) => Ok(Value::Number(s.len() as f64)),
+        Value::Str(s) => Ok(Value::Number(s.chars().count() as f64)),
         Value::Object(m) => Ok(Value::Number(m.len() as f64)),
         _ => Err("len unsupported".to_string()),
     }

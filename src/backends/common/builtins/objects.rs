@@ -211,7 +211,7 @@ pub(crate) fn runtime_get_field(args: &[RuntimeValue]) -> RuntimeValue {
             _ => RuntimeValue::Null,
         },
         RuntimeValue::String(s) => match key.as_str() {
-            "len" | "length" => RuntimeValue::Int(s.len() as i64),
+            "len" | "length" => RuntimeValue::Int(s.chars().count() as i64),
             _ => RuntimeValue::Null,
         },
         RuntimeValue::U64(handle) => {
@@ -784,6 +784,14 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         // Date methods
         "toISOString" => super::runtime_date_to_iso_string(&method_args),
         "getTime" => super::runtime_date_get_time(&method_args),
+        "toString"
+            if matches!(
+                obj,
+                RuntimeValue::String(_) | RuntimeValue::Array(_) | RuntimeValue::DynArray { .. }
+            ) =>
+        {
+            RuntimeValue::String(obj.as_string())
+        }
         "toString" => super::runtime_date_to_string(&method_args),
         "getFullYear" => super::runtime_date_get_full_year(&method_args),
         "getMonth" => super::runtime_date_get_month(&method_args),
@@ -865,7 +873,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "catch" => super::runtime_promise_catch(&method_args),
         // String methods
         "split" => super::runtime_split(&method_args),
-        "substring" | "substr" => super::runtime_substr(&method_args),
+        "substring" | "substr" => super::runtime_substring(&method_args),
         "charAt" => super::runtime_char_at(&method_args),
         "startsWith" => super::runtime_starts_with(&method_args),
         "endsWith" => super::runtime_ends_with(&method_args),

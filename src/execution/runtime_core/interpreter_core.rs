@@ -3520,7 +3520,7 @@ impl Interpreter {
                 Value::RawArray(_, a) => Ok(Value::Number(a.len() as f64)),
                 Value::Tuple(t) => Ok(Value::Number(t.len() as f64)),
                 Value::Set(s) => Ok(Value::Number(s.len() as f64)),
-                Value::Str(s) => Ok(Value::Number(s.len() as f64)),
+                Value::Str(s) => Ok(Value::Number(s.chars().count() as f64)),
                 Value::Object(m) => Ok(Value::Number(m.len() as f64)),
                 _ => Err(err("len unsupported")),
             }

@@ -22,9 +22,7 @@ pub(crate) fn runtime_substr(args: &[RuntimeValue]) -> RuntimeValue {
     let len = args.get(2).and_then(|v| v.as_int()).map(|n| n as usize);
 
     let chars: Vec<char> = s.chars().collect();
-    let end = len
-        .map(|l| (start + l).min(chars.len()))
-        .unwrap_or(chars.len());
+    let end = len.map_or(chars.len(), |l| start.saturating_add(l).min(chars.len()));
 
     if start >= chars.len() {
         RuntimeValue::String(String::new())
@@ -33,12 +31,29 @@ pub(crate) fn runtime_substr(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
+/// `s.substring(start[, end])`: characters from `start` up to `end`.
+pub(crate) fn runtime_substring(args: &[RuntimeValue]) -> RuntimeValue {
+    let position = |index: usize| {
+        let number = args.get(index).and_then(|v| v.as_int());
+        number.map(|n| usize::try_from(n).unwrap_or(0))
+    };
+    let start = position(1).unwrap_or(0);
+    let end = position(2).unwrap_or(usize::MAX);
+    let text = args.first().map(|s| s.as_string()).unwrap_or_default();
+    RuntimeValue::String(
+        text.chars()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect(),
+    )
+}
+
 /// Get the length of a string
 pub(crate) fn runtime_strlen(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {
         return RuntimeValue::Int(0);
     }
-    RuntimeValue::Int(args[0].as_string().len() as i64)
+    RuntimeValue::Int(args[0].as_string().chars().count() as i64)
 }
 
 /// Split a string by a delimiter

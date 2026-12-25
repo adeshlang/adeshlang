@@ -2968,7 +2968,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
                 }
             }
             RuntimeValue::String(s) => match field.as_str() {
-                "len" | "length" => FastField::Found(RuntimeValue::Int(s.len() as i64)),
+                "len" | "length" => FastField::Found(RuntimeValue::Int(s.chars().count() as i64)),
                 _ => FastField::Fallback,
             },
             _ => FastField::Fallback,
@@ -3125,7 +3125,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
         }
         Some(RuntimeValue::String(s)) => {
             let value = match field.as_str() {
-                "len" | "length" => RuntimeValue::Int(s.len() as i64),
+                "len" | "length" => RuntimeValue::Int(s.chars().count() as i64),
                 _ => RuntimeValue::Null,
             };
             store_value(value)
@@ -5174,7 +5174,7 @@ pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
         RuntimeValue::Set(set) => Some(set.len() as i64),
         RuntimeValue::RawArray(_, arr) => Some(arr.len() as i64),
         RuntimeValue::DynArray { data, .. } => Some(data.len() as i64),
-        RuntimeValue::String(s) => Some(s.len() as i64),
+        RuntimeValue::String(s) => Some(s.chars().count() as i64),
         _ => None,
     })
     .flatten()

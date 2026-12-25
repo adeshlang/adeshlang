@@ -79,7 +79,7 @@ pub(crate) fn runtime_len(args: &[RuntimeValue]) -> RuntimeValue {
         return RuntimeValue::Int(0);
     }
     match &args[0] {
-        RuntimeValue::String(s) => RuntimeValue::Int(s.len() as i64),
+        RuntimeValue::String(s) => RuntimeValue::Int(s.chars().count() as i64),
         RuntimeValue::Array(arr) => RuntimeValue::Int(arr.len() as i64),
         RuntimeValue::RawArray(_, arr) => RuntimeValue::Int(arr.len() as i64),
         RuntimeValue::DynArray { data, .. } => RuntimeValue::Int(data.len() as i64),
@@ -1220,8 +1220,18 @@ pub(crate) fn runtime_sum(args: &[RuntimeValue]) -> RuntimeValue {
     let mut all_int = true;
     let mut sum_i64: i64 = 0;
     for item in items {
-        if let Some(n) = item.as_int() {
-            sum_i64 = sum_i64.wrapping_add(n);
+        // `as_int` drops the fraction of a float.
+        let is_float = matches!(
+            item,
+            RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_)
+        );
+        if let Some(n) = item.as_int().filter(|_| !is_float) {
+            // A total that does not fit continues as a float, as in the
+            // interpreter.
+            match sum_i64.checked_add(n) {
+                Some(total) => sum_i64 = total,
+                None => all_int = false,
+            }
             sum_f64 += n as f64;
         } else if let Some(f) = item.as_float() {
             all_int = false;

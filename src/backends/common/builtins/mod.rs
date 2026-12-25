@@ -54,8 +54,9 @@ pub use promises::{
 use strings::{
     runtime_char_at, runtime_concat, runtime_ends_with, runtime_includes, runtime_index_of,
     runtime_join, runtime_last_index_of, runtime_repeat, runtime_replace, runtime_slice,
-    runtime_split, runtime_starts_with, runtime_strlen, runtime_substr, runtime_to_lower_case,
-    runtime_to_upper_case, runtime_trim, runtime_trim_end, runtime_trim_start,
+    runtime_split, runtime_starts_with, runtime_strlen, runtime_substr, runtime_substring,
+    runtime_to_lower_case, runtime_to_upper_case, runtime_trim, runtime_trim_end,
+    runtime_trim_start,
 };
 
 // Import math builtin functions for registration
@@ -718,8 +719,8 @@ impl BuiltinRegistry {
 
         // String methods (object-oriented style)
         self.register("__method_split", runtime_split);
-        self.register("__method_substr", runtime_substr);
-        self.register("__method_substring", runtime_substr);
+        self.register("__method_substr", runtime_substring);
+        self.register("__method_substring", runtime_substring);
         self.register("__method_slice", runtime_slice);
         self.register("__method_charAt", runtime_char_at);
         self.register("__method_indexOf", runtime_index_of);

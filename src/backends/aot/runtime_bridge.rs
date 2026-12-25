@@ -355,6 +355,9 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
         adesh_runtime::RuntimeValue::Tuple(arr) => {
             RuntimeValue::Tuple(arr.iter().map(adesh_rv_to_bridge_rv).collect())
         }
+        adesh_runtime::RuntimeValue::Instance(instance) => {
+            adesh_rv_to_bridge_rv(&instance.fields())
+        }
         adesh_runtime::RuntimeValue::Object(map) => {
             let mut out = FastMap::default();
             for (k, val) in map {
@@ -613,13 +616,6 @@ fn destroy_bridge_object(handle: u64, value: &RuntimeValue) {
         let owned = with_aot_field_handles(|fields| fields.remove(&(handle, name.clone())));
         if let Some(nested) = owned {
             if nested != handle {
-                aot_free_handle(nested);
-            }
-            continue;
-        }
-        if let Some(RuntimeValue::Int(raw)) = obj.get(&name) {
-            let nested = *raw as u64;
-            if adesh_runtime::is_handle_tagged(nested) && nested != handle {
                 aot_free_handle(nested);
             }
         }
@@ -1505,7 +1501,7 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
         }
         Some(RuntimeValue::String(s)) => {
             let value = match field_name.as_str() {
-                "len" | "length" => RuntimeValue::Int(s.len() as i64),
+                "len" | "length" => RuntimeValue::Int(s.chars().count() as i64),
                 _ => RuntimeValue::Null,
             };
             aot_store_value(value)
@@ -2468,7 +2464,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         RuntimeValue::Set(v) => v.len() as i64,
         RuntimeValue::RawArray(_, v) => v.len() as i64,
         RuntimeValue::DynArray { data, .. } => data.len() as i64,
-        RuntimeValue::String(s) => s.len() as i64,
+        RuntimeValue::String(s) => s.chars().count() as i64,
         RuntimeValue::Object(obj) => obj.len() as i64,
         _ => 0,
     }) {
@@ -2490,7 +2486,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         RuntimeValue::Set(v) => v.len() as i64,
         RuntimeValue::RawArray(_, v) => v.len() as i64,
         RuntimeValue::DynArray { data, .. } => data.len() as i64,
-        RuntimeValue::String(s) => s.len() as i64,
+        RuntimeValue::String(s) => s.chars().count() as i64,
         RuntimeValue::Object(obj) => obj.len() as i64,
         _ => 0,
     }
