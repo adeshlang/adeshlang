@@ -243,6 +243,7 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
     // callable, `__decorated_original_name` is the undecorated body.
     rewrite_runtime_decorators(&mut module);
     validate_extend_stmts(stmts, &mut module);
+    super::user_functions::rename(&mut module);
 
     Ok(module)
 }
