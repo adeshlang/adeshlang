@@ -1911,7 +1911,11 @@ impl NativeJitCompiler {
                                     let is_const_string = const_strings.contains_key(&val_id);
                                     let new_handle = match val_type {
                                         _ if is_const_null => {
-                                            let null_handle = builder.ins().iconst(types::I64, 0);
+                                            let null_handle = Self::call_runtime_fn_0(
+                                                builder,
+                                                module,
+                                                "jit_wrap_null",
+                                            )?;
                                             Self::call_runtime_fn_3(
                                                 builder,
                                                 module,
