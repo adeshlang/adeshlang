@@ -736,9 +736,17 @@ impl ElfWriter {
             };
 
             let mut export_names: Vec<String> = Vec::new();
+            let visible = elf_info.and_then(|info| info.exports.as_ref());
+            let mut definitions: HashMap<&str, &Symbol> = HashMap::new();
             for sym in symbols {
                 if sym.name.is_empty() || import_set.contains(sym.name.as_str()) {
                     continue;
+                }
+                if visible.is_some_and(|names| !names.contains(&sym.name)) {
+                    continue;
+                }
+                if sym.is_defined {
+                    definitions.entry(&sym.name).or_insert(sym);
                 }
                 if sym.is_defined && (sym.is_exported || sym.binding == SymbolBinding::Global) {
                     export_names.push(sym.name.clone());
@@ -821,10 +829,7 @@ impl ElfWriter {
                             s.st_size = 8;
                         }
                         encode_sym(&s, bo, &mut dynsym_bytes);
-                    } else if let Some(sym) = symbols
-                        .iter()
-                        .find(|s| s.name.as_str() == name && s.is_defined)
-                    {
+                    } else if let Some(&sym) = definitions.get(name) {
                         let mut s =
                             build_sym(name, Some(sym), &output_section_index, &mut dynstr_buf);
                         if sym.sym_type == SymbolType::Tls {

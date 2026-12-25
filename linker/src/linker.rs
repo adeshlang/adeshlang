@@ -1285,6 +1285,7 @@ impl Linker {
                     interpreter: None,
                     needed_libs: Vec::new(),
                     soname: None,
+                    exports: None,
                 };
 
                 // Copy relocations: r_offset is the imported data object's
@@ -1371,6 +1372,13 @@ impl Linker {
                         needed.push("libm.so.6".to_string());
                     }
                     elf_info.needed_libs = needed;
+                    if !ctx.config.shared && !ctx.config.export_all {
+                        elf_info.exports = crate::elf::dynamic::executable_exports(
+                            &ctx.config.exports,
+                            &ctx.config.libraries,
+                            &elf_info.dynamic_relocs,
+                        );
+                    }
 
                     if ctx.config.shared {
                         elf_info.soname = ctx
