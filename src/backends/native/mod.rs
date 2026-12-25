@@ -4,6 +4,7 @@ mod checked_int;
 pub mod coroutine;
 pub mod lower;
 pub mod reg_loop_opt;
+mod scalar_structs;
 mod throw_analysis;
 pub mod vir_lower;
 

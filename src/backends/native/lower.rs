@@ -21593,6 +21593,15 @@ fn lower_hir_module_internal(
             }
         }
     }
+    // Fields of 64 bits need a register for each of the new variables.
+    let has_wide_registers = matches!(
+        target.architecture,
+        Architecture::X86_64 | Architecture::AArch64 | Architecture::RiscV64
+    );
+    let replaced = has_wide_registers
+        .then(|| super::scalar_structs::replace_local_structs(hir))
+        .flatten();
+    let hir = replaced.as_ref().unwrap_or(hir);
     let mut module = NativeModule::new("main_module");
 
     // Materialize top-level classes (hir.classes) as ClassDef statements so
