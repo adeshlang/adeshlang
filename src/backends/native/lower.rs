@@ -9013,7 +9013,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 let is_untyped = |t: &Option<HirType>| !is_scalar_number_type(t.as_ref());
                 if self.checks_overflow()
-                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                    && matches!(
+                        op,
+                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                    )
                     && is_untyped(&l) != is_untyped(&r)
                 {
                     // The untyped side may turn out to be a float or a string.
@@ -15902,7 +15905,7 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             // The operand is an integer or a float, which only its value tells.
             HirExpr::UnaryOp(op @ (UnaryOp::Neg | UnaryOp::BitNot), inner)
-                if self.is_untyped_value(inner) =>
+                if self.is_untyped_value(inner) || self.is_untyped_in_jit(inner) =>
             {
                 let op = if *op == UnaryOp::Neg {
                     BinOp::Mul
@@ -20209,7 +20212,10 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
                 .or_else(|| infer_hir_expr_type(expr));
         }
         if let HirExpr::BinaryOp(lhs, op, rhs) = expr
-            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+            && matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+            )
             && infer_return(lhs, locals).is_none() != infer_return(rhs, locals).is_none()
         {
             // `x * 2` is a float if the untyped `x` is one.
@@ -22493,8 +22499,8 @@ mod tests {
             })
             .collect();
         assert!(
-            calls.contains(&"adesh_std_math_sin"),
-            "bare Math.sin should lower to the AOT stdlib call spec; calls: {calls:?}"
+            calls.contains(&"aot_math_f64"),
+            "bare Math.sin should lower to the float function of the runtime; calls: {calls:?}"
         );
         assert!(
             !calls.contains(&"adesh_std_math_module"),

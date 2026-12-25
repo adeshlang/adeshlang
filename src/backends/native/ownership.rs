@@ -321,6 +321,14 @@ impl<'a> FunctionLoweringContext<'a> {
             && !self.is_bigint_expr(expr)
     }
 
+    /// [`Self::is_untyped_value`] for the Adesh JIT.
+    pub(super) fn is_untyped_in_jit(&self, expr: &HirExpr) -> bool {
+        self.uses_jit_values()
+            && matches!(self.infer_expr_type(expr), None | Some(HirType::Any))
+            && !self.is_guaranteed_raw_scalar(expr)
+            && !self.is_bigint_expr(expr)
+    }
+
     /// Bring a value without a static type to the word that `declared` has.
     /// A parameter without annotation takes integers as words, and the rest as
     /// handles. This does not release the handle.
@@ -377,7 +385,7 @@ impl<'a> FunctionLoweringContext<'a> {
         // A BigInt is a handle on every engine, and never fits as it is.
         let is_bigint = self.is_bigint_expr(expr);
         if self.func.vreg_class(value) == RegisterClass::Float
-            || !(is_bigint || self.is_untyped_value(expr))
+            || !(is_bigint || self.is_untyped_value(expr) || self.is_untyped_in_jit(expr))
         {
             return None;
         }

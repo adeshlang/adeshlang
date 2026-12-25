@@ -1641,3 +1641,31 @@ main();
         "3 5 text\n6 7\n7 7 8 9 8\n3 2",
     );
 }
+
+/// Only the value tells whether `/`, `%` and `-` give an integer or a float.
+#[test]
+fn remainders_of_untyped_values_keep_their_type_on_every_engine() {
+    assert_prints(
+        r#"
+class B { v; constructor(v) { this.v = v; } }
+let b = new B(1.5);
+print(b.v % 1);
+let q = b.v % 1;
+print(q, q + 1, q * 2);
+let c = new B(7);
+let r = c.v % 4;
+print(r, r + 1, c.v % 4 == 3);
+fn t(o) { return o.v % 1; }
+print(t(b), t(c));
+let z: f64 = b.v;
+print(z, z % 1);
+let w: i64 = c.v;
+print(w);
+let y: f64 = c.v;
+print(y);
+fn h(x) { return x / 2; }
+print(h(7), h(9) + 1, [1, 2, 4].sum() / 4);
+"#,
+        "0.5\n0.5 1.5 1.0\n3 4 true\n0.5 0\n1.5 0.5\n7\n7.0\n3 5 1",
+    );
+}

@@ -308,6 +308,36 @@ fn is_float_function(name: &str) -> bool {
         && builtin_return_type(name) == LirType::F64
 }
 
+/// The type of what a standard library function returns. `Ptr` is a value that
+/// knows its own type: an integer, a float or anything else.
+fn namespace_result_type(name: &str) -> LirType {
+    if is_float_function(name) {
+        LirType::F64
+    } else if matches!(name, "Math.abs" | "Math.sign") {
+        LirType::Ptr
+    } else {
+        builtin_return_type(name)
+    }
+}
+
+/// `/` or `%` on values whose type only shows when the program runs.
+fn emit_dynamic_division(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    operation: &str,
+    operands: [ValueId; 2],
+) -> Result<ValueId, String> {
+    let result = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CallBuiltin(result, operation.to_string(), operands.to_vec()),
+    );
+    ctx.value_types.insert(result, LirType::Ptr);
+    insert_exception_check(lir, func, ctx)?;
+    Ok(result)
+}
+
 fn normalize_stdlib_namespace(path: &str) -> Option<String> {
     let raw = path
         .strip_prefix("std:")
@@ -913,7 +943,15 @@ pub(super) fn lower_expr(
                         ctx.value_types.insert(result, LirType::I64);
                         return Ok(result);
                     }
-                    // Use polymorphic division that returns float
+                    if !is_float {
+                        return emit_dynamic_division(
+                            lir,
+                            func,
+                            ctx,
+                            "__dynamic_div",
+                            [left_val, right_val],
+                        );
+                    }
                     func.push_to_block(
                         ctx.current_block,
                         LirInst::CallBuiltin(result, "div".to_string(), vec![left_val, right_val]),
@@ -945,6 +983,17 @@ pub(super) fn lower_expr(
                     );
                     ctx.value_types.insert(result, LirType::F64);
                     return Ok(result);
+                }
+                BinOp::Mod
+                    if matches!(left_type, LirType::Ptr) || matches!(right_type, LirType::Ptr) =>
+                {
+                    return emit_dynamic_division(
+                        lir,
+                        func,
+                        ctx,
+                        "__dynamic_mod",
+                        [left_val, right_val],
+                    );
                 }
                 BinOp::Mod => {
                     if super::checked_int::is_int(ctx, right_val) {
@@ -1187,6 +1236,18 @@ pub(super) fn lower_expr(
                 return emit_checked(lir, func, ctx, CheckedOp::Sub, zero, operand_val, ty);
             }
             let result = func.alloc_value();
+            if matches!(op, UnaryOp::Neg)
+                && matches!(ctx.value_types.get(&operand_val), Some(LirType::Ptr))
+            {
+                let minus_one = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::ConstI64(minus_one, -1));
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(result, "mul".to_string(), vec![operand_val, minus_one]),
+                );
+                ctx.value_types.insert(result, LirType::Ptr);
+                return Ok(result);
+            }
             if matches!(op, UnaryOp::Neg) {
                 spread_bigint(ctx, result, &[operand_val]);
             }
@@ -1644,9 +1705,8 @@ pub(super) fn lower_expr(
                     let arg_vals: Result<Vec<_>, _> =
                         args.iter().map(|a| lower_expr(lir, func, ctx, a)).collect();
                     let arg_vals = arg_vals?;
-                    if is_float_function(&builtin_name) {
-                        ctx.value_types.insert(result, LirType::F64);
-                    }
+                    ctx.value_types
+                        .insert(result, namespace_result_type(&builtin_name));
                     func.push_to_block(
                         ctx.current_block,
                         LirInst::CallBuiltin(result, builtin_name, arg_vals),
@@ -2300,9 +2360,8 @@ pub(super) fn lower_expr(
                 let arg_vals = arg_vals?;
 
                 let result = func.alloc_value();
-                if is_float_function(&builtin_name) {
-                    ctx.value_types.insert(result, LirType::F64);
-                }
+                ctx.value_types
+                    .insert(result, namespace_result_type(&builtin_name));
                 func.push_to_block(
                     ctx.current_block,
                     LirInst::CallBuiltin(result, builtin_name, arg_vals),

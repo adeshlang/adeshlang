@@ -4189,8 +4189,8 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
         RuntimeValue::I32(n) => Value::Number(*n as f64),
         RuntimeValue::I64(n) => Value::Number(*n as f64),
         RuntimeValue::I128(n) => Value::Number(*n as f64),
-        RuntimeValue::F32(n) => Value::Number(*n as f64),
-        RuntimeValue::F64(n) => Value::Number(*n),
+        RuntimeValue::F32(n) => Value::F32(*n),
+        RuntimeValue::F64(n) => Value::F64(*n),
     }
 }
 
@@ -5111,6 +5111,42 @@ pub extern "C" fn jit_unwrap_f64(handle: u64) -> f64 {
 
 /// Best-effort integer view of a runtime value: numeric ints and booleans
 /// convert, everything else is None.
+/// `/` or `%` on two numbers. Two integers give an integer and reject a zero
+/// divisor; with a float operand IEEE rules apply.
+fn divide_dynamic(
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+    remainder: bool,
+) -> Result<RuntimeValue, String> {
+    use num_bigint::BigInt;
+    let integer = |value: &RuntimeValue| match value {
+        RuntimeValue::BigInt(n) => Some(n.clone()),
+        RuntimeValue::U64(n) => Some(BigInt::from(*n)),
+        RuntimeValue::U128(n) => Some(BigInt::from(*n)),
+        RuntimeValue::I128(n) => Some(BigInt::from(*n)),
+        RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_) => None,
+        other => runtime_value_as_i64(other).map(BigInt::from),
+    };
+    if let (Some(a), Some(b)) = (integer(left), integer(right)) {
+        if b == BigInt::from(0) {
+            return Err("Division by zero".to_string());
+        }
+        let result = if remainder { a % b } else { a / b };
+        return Ok(match i64::try_from(&result) {
+            Ok(n) => RuntimeValue::Int(n),
+            Err(_) => RuntimeValue::BigInt(result),
+        });
+    }
+    match (left.as_float(), right.as_float()) {
+        (Some(a), Some(b)) => Ok(RuntimeValue::Float(if remainder { a % b } else { a / b })),
+        _ => Err(format!(
+            "operation requires a numeric value, got {} and {}",
+            runtime_value_type_name(left),
+            runtime_value_type_name(right)
+        )),
+    }
+}
+
 fn runtime_value_as_i64(v: &RuntimeValue) -> Option<i64> {
     match v {
         RuntimeValue::Int(n) => Some(*n),
@@ -5897,6 +5933,14 @@ pub extern "C" fn jit_call_builtin(
         args.push(unpack_jit_arg(raw_args[i]));
     }
 
+    if let ("__dynamic_div" | "__dynamic_mod", [left, right]) = (name.as_str(), args.as_slice()) {
+        return store_value(
+            divide_dynamic(left, right, name == "__dynamic_mod").unwrap_or_else(|error| {
+                set_pending_exception(error);
+                RuntimeValue::Null
+            }),
+        );
+    }
     let registry = crate::backends::common::builtins::BuiltinRegistry::new();
     let res = if let Some(func) = registry.get(&name) {
         func(&args)

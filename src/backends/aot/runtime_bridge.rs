@@ -3893,11 +3893,26 @@ pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64,
 }
 
 /// What [`adesh_runtime::words::aot_declared_word`] is to executables, for the
-/// two kinds of value the Adesh JIT passes: a BigInt and a float.
+/// values of the Adesh JIT.
 pub extern "C" fn aot_declared_word(value: u64, kind: u64, _owned: u64) -> u64 {
     let word = match unpack_aot_arg(value) {
         RuntimeValue::Float(n) | RuntimeValue::F64(n) => {
             adesh_runtime::words::to_declared(&adesh_runtime::RuntimeValue::F64(n), kind)
+        }
+        RuntimeValue::F32(n) => {
+            adesh_runtime::words::to_declared(&adesh_runtime::RuntimeValue::F32(n), kind)
+        }
+        // The word of an untyped integer does not say whether it was one of
+        // the `u64` values above `i64::MAX`.
+        _ if kind == adesh_runtime::words::kind::U64 && !adesh_runtime::is_handle_tagged(value) => {
+            Ok(value)
+        }
+        other
+            if !matches!(other, RuntimeValue::BigInt(_))
+                && crate::backends::common::builtins::comparison::whole_number(&other)
+                    .is_none() =>
+        {
+            Err("expected a number".to_string())
         }
         number => bigint_word(&aot_value_to_bigint(number), kind),
     };
