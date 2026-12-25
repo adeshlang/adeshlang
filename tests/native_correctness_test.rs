@@ -2467,6 +2467,11 @@ start().join();
 thread.spawn(work).join();
 for (i in 0..20) { let t = thread.spawn(fn() { let s = "text " + i; }); t.join(); }
 thread.spawn(failing).join();
+fn count(name) { let n = 0; for (i in 0..200000) { n = n + 1; } print(name, n); }
+let threads = [thread.spawn(fn() { count("stored"); })];
+for (t in threads) { t.join(); }
+fn wait(t) { t.join(); }
+wait(thread.spawn(fn() { count("passed"); }));
 print("end");
 "#;
     let dir = tempfile::tempdir().unwrap();
@@ -2484,7 +2489,7 @@ print("end");
         assert!(output.status.success(), "{opt}: {errors}");
         assert_eq!(
             text(&output.stdout),
-            "6 b 2\nnamed 7 5\nfunction\nend",
+            "6 b 2\nnamed 7 5\nfunction\nstored 200000\npassed 200000\nend",
             "{opt}"
         );
         assert!(errors.contains("error]: bad"), "{opt}: {errors}");

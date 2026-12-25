@@ -1693,6 +1693,14 @@ pub unsafe extern "C" fn aot_call_method(
     }
 
     let mut obj = unpack_aot_arg(obj_handle);
+    // A thread is an integer.
+    if method_name == "join"
+        && raw_args.is_empty()
+        && let RuntimeValue::Int(id) | RuntimeValue::I64(id) = obj
+    {
+        let result = adesh_runtime::adesh_thread_join(id as u64);
+        return aot_store_value(unpack_aot_arg(result));
+    }
     let index = raw_args.first().map(|&arg| unpack_aot_arg(arg));
     if let Some(result) = crate::backends::common::builtins::arrays::pop_method(
         &mut obj,

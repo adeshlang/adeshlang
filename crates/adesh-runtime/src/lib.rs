@@ -6473,6 +6473,15 @@ fn call_named_method(
         None => {}
     }
 
+    // A thread is an integer.
+    if method_name == "join"
+        && args.is_empty()
+        && let RuntimeValue::Int(id) | RuntimeValue::I64(id) = target_val
+    {
+        let result = threading::adesh_thread_join(id as u64);
+        return aot_store_value(words::take_owned(result));
+    }
+
     let result = match &target_val {
         RuntimeValue::Array(items) => sequence_methods::array_method(items, method_name, &args),
         RuntimeValue::String(text) => sequence_methods::string_method(text, method_name, &args),
