@@ -1057,6 +1057,8 @@ pub struct MachineBlock {
     pub eh_landing_pad: Option<String>,
     /// True if this block is an exception landing pad entry block.
     pub is_landing_pad: bool,
+    /// The block handles something that normally does not happen.
+    pub is_cold: bool,
 }
 
 impl MachineBlock {
@@ -1069,6 +1071,7 @@ impl MachineBlock {
             successors: Vec::new(),
             eh_landing_pad: None,
             is_landing_pad: false,
+            is_cold: false,
         }
     }
 
@@ -1130,6 +1133,10 @@ pub struct MachineFunction {
     /// Set when a frame address is held in a register (`mov v, fp; add v, -k`).
     /// Such a function cannot be spliced into another frame.
     pub frame_address_taken: bool,
+    /// Stack slots that lowering handed out as single words, unrelated to any
+    /// slot next to them. The slot promotion pass turns them into registers, so
+    /// an address may only reach one if it was computed for that very slot.
+    pub scalar_slots: std::collections::BTreeSet<i32>,
 }
 
 impl MachineFunction {
@@ -1147,6 +1154,7 @@ impl MachineFunction {
             eh_landing_pads: std::collections::HashMap::new(),
             noalias_vregs: std::collections::BTreeSet::new(),
             frame_address_taken: false,
+            scalar_slots: std::collections::BTreeSet::new(),
         };
         func.blocks.push(MachineBlock::new(0, "entry"));
         func
@@ -1248,6 +1256,7 @@ impl MachineFunction {
                 };
                 let mut rest = MachineBlock::new(0, label.clone());
                 rest.instructions = block.instructions.split_off(at);
+                rest.is_cold = block.is_cold;
                 // Only calls can leave for the landing pad.
                 let is_call = |i: &MachineInstruction| {
                     matches!(

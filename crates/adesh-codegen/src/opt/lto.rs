@@ -344,6 +344,7 @@ impl LtoEngine {
             caller_stack = (caller_stack + 15) & !15;
             let mut spliced: Vec<(&MachineFunction, HashMap<_, _>)> = Vec::new();
             let mut changed = false;
+            let mut scalar_slots = Vec::new();
 
             for block in &mut caller.blocks {
                 let mut new_instructions = Vec::new();
@@ -361,6 +362,9 @@ impl LtoEngine {
                             let (body, fresh_vregs, renames) =
                                 specialize_body(callee, vreg_base, caller_stack);
                             new_instructions.extend(body);
+                            let slots = callee.scalar_slots.iter();
+                            scalar_slots
+                                .extend(slots.map(|slot| (i64::from(*slot) - caller_stack) as i32));
                             vreg_base += fresh_vregs;
                             caller_stack += (callee.stack_size as i64 + 15) & !15;
                             spliced.push((callee, renames));
@@ -374,6 +378,7 @@ impl LtoEngine {
 
             if changed {
                 caller.vreg_count = vreg_base;
+                caller.scalar_slots.extend(scalar_slots);
                 caller.stack_size = caller_stack.max(0) as u64;
                 for (callee, renames) in spliced {
                     for (old, new) in renames {

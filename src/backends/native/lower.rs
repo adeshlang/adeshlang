@@ -7224,6 +7224,7 @@ impl<'a> FunctionLoweringContext<'a> {
 
         // An element can hold the same word: only a pending exception decides.
         self.current_block_id = self.func.create_block(&suspect_lbl);
+        self.cold_blocks.insert(self.current_block_id);
         self.emit_call_with_args("aot_has_exception", &[]);
         self.emit(MachineInstruction::Compare {
             lhs: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
@@ -7238,6 +7239,7 @@ impl<'a> FunctionLoweringContext<'a> {
         });
 
         self.current_block_id = self.func.create_block(&raise_lbl);
+        self.cold_blocks.insert(self.current_block_id);
         if self.uses_native_unwind() && self.coro_frame_slot.is_none() {
             self.emit_call_with_args("adesh_rt_unwind_throw_pending", &[]);
             self.emit(MachineInstruction::Return);
@@ -7421,6 +7423,9 @@ impl<'a> FunctionLoweringContext<'a> {
             self.current_stack_offset += alignment - (self.current_stack_offset % alignment);
         }
         self.func.stack_size = self.current_stack_offset as u64;
+        if size == 8 && self.scalar_slot_size() == 8 {
+            self.func.scalar_slots.insert(-(slot + 8));
+        }
         slot
     }
 

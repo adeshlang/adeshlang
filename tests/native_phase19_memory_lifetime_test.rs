@@ -1082,3 +1082,52 @@ fn phase19_5_elf_catch_binds_unboxed_payload() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A word next to the frame, or one that belongs to another variable, could
+/// move into a register behind the back of the code that holds its address.
+#[test]
+fn frame_addresses_stay_inside_the_frame() {
+    use adesh_codegen::machine_ir::{MachineInstruction, MachineOperand, MachineRegister};
+    let module = lower_module(
+        r#"
+fn sum(numbers: [i64], weights: [f64]): i64 {
+    let total: i64 = 0;
+    for (let i: i64 = 0; i < numbers.length; i = i + 1) {
+        if (weights[i] > 0.5) { total = total + numbers[i]; }
+    }
+    return total;
+}
+print(sum([1, 2, 3], [0.25, 1.5, 2.5]));
+"#,
+    );
+    let mut seen = 0;
+    for function in &module.functions {
+        for block in &function.blocks {
+            for pair in block.instructions.windows(2) {
+                let [
+                    MachineInstruction::Move {
+                        dst,
+                        src: MachineOperand::Register(MachineRegister::Physical(base)),
+                    },
+                    MachineInstruction::Sub {
+                        dst: address,
+                        src: MachineOperand::Immediate(distance),
+                    },
+                ] = pair
+                else {
+                    continue;
+                };
+                if dst == address && base.0 == 5 {
+                    seen += 1;
+                    assert!(
+                        (8..=function.stack_size as i64).contains(distance),
+                        "{} takes the address of rbp-{distance}, its frame has {} bytes",
+                        function.name,
+                        function.stack_size
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "no frame address in the module");
+}

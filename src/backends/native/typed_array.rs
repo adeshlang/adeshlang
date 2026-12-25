@@ -110,13 +110,16 @@ impl<'a> FunctionLoweringContext<'a> {
         let index = find(self).expect("the block of the body");
         let rest = self.func.blocks[index].instructions.split_off(position);
         let previous = std::mem::replace(&mut self.current_block_id, block);
-        // Only the handle of this header is ever read.
-        let handle = -(self.alloc_stack_slot(8) + 8);
+        // Only the handle of this header is ever read. It needs a whole header
+        // of its own: a lone word could become a register.
+        let size = HANDLE + 8;
+        let base = -(self.alloc_stack_slot(size) + size);
+        let handle = base + HANDLE;
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::StackSlot(handle),
             src: MachineOperand::Immediate(NO_HANDLE),
         });
-        let header = self.frame_address(handle - HANDLE);
+        let header = self.frame_address(base);
         for slot in slots {
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::StackSlot(slot),
@@ -218,6 +221,12 @@ impl<'a> FunctionLoweringContext<'a> {
         self.cold_blocks.insert(self.current_block_id);
     }
 
+    /// The blocks from position `first` on belong to a path that is rare.
+    pub(super) fn mark_cold_from(&mut self, first: usize) {
+        self.cold_blocks
+            .extend(self.func.blocks[first..].iter().map(|b| b.id));
+    }
+
     /// Ask the runtime for the header, and keep it in the variable's slot.
     fn refresh_header(
         &mut self,
@@ -314,7 +323,9 @@ impl<'a> FunctionLoweringContext<'a> {
         let word = self.load_word(element);
         self.go_to(&done);
         self.start_cold_block(&slow);
+        let first = self.func.blocks.len();
         let other = general(self);
+        self.mark_cold_from(first);
         self.emit(MachineInstruction::Move {
             dst: reg(word),
             src: reg(other),
@@ -348,7 +359,9 @@ impl<'a> FunctionLoweringContext<'a> {
         });
         self.go_to(&done);
         self.start_cold_block(&slow);
+        let first = self.func.blocks.len();
         general(self);
+        self.mark_cold_from(first);
         self.go_to(&done);
         self.current_block_id = self.func.create_block(&done);
     }
@@ -385,7 +398,9 @@ impl<'a> FunctionLoweringContext<'a> {
         self.go_to(&done);
 
         self.start_cold_block(&slow);
+        let first = self.func.blocks.len();
         general(self);
+        self.mark_cold_from(first);
         self.go_to(&done);
         self.current_block_id = self.func.create_block(&done);
     }

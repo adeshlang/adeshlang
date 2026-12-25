@@ -26,6 +26,7 @@ pub mod pgo;
 pub mod sccp;
 pub mod scheduler;
 pub mod scheduler_v2;
+pub mod slot_promotion;
 pub mod strength_reduction;
 pub mod switch_lowering;
 pub mod tail_call;
@@ -74,6 +75,7 @@ pub use pgo::{
 pub use sccp::SCCPPass;
 pub use scheduler::BasicBlockScheduler;
 pub use scheduler_v2::{MachineSchedulerV2, SchedulerV2Config};
+pub use slot_promotion::SlotPromotionPass;
 pub use strength_reduction::StrengthReductionPass;
 pub use switch_lowering::{SwitchCase, SwitchLowering, SwitchStrategy};
 pub use tail_call::TailCallOptimizationPass;
@@ -87,7 +89,7 @@ pub use verifier::MachineIRVerifier;
 pub use switch_lowering as jump_table;
 
 use crate::error::CodegenError;
-use crate::machine_ir::{MachineFunction, NativeModule};
+use crate::machine_ir::{MachineFunction, NativeModule, PhysicalRegister};
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -113,6 +115,7 @@ pub enum OptimizationPassKind {
     DeadCodeElimination,
     MoveCoalescing,
     AutoVectorization,
+    SlotPromotion,
 }
 
 /// Policy for the shared Machine IR optimization pipeline.
@@ -124,6 +127,9 @@ pub struct OptimizationPipelineConfig {
     /// Native register width of the target. `None` when unknown: passes then
     /// apply only rewrites that are valid for every width.
     pub word_bytes: Option<u8>,
+    /// The register that addresses the frame. `None` when unknown: variables
+    /// then stay in their stack slots.
+    pub frame_pointer: Option<PhysicalRegister>,
 }
 
 impl Default for OptimizationPipelineConfig {
@@ -147,10 +153,12 @@ impl Default for OptimizationPipelineConfig {
                 OptimizationPassKind::DeadCodeElimination,
                 OptimizationPassKind::MoveCoalescing,
                 OptimizationPassKind::AutoVectorization,
+                OptimizationPassKind::SlotPromotion,
             ]),
             verify_ir: cfg!(debug_assertions),
             vector_features: CpuFeatures::detect_host(),
             word_bytes: None,
+            frame_pointer: None,
         }
     }
 }
@@ -160,6 +168,8 @@ impl OptimizationPipelineConfig {
         Self {
             vector_features: target.cpu_features(),
             word_bytes: (target.pointer_width_bits == 64).then_some(8),
+            frame_pointer: matches!(target.architecture, adesh_object::Architecture::X86_64)
+                .then_some(PhysicalRegister::gpr(5)),
             ..Self::default()
         }
     }
@@ -180,6 +190,7 @@ impl OptimizationPipelineConfig {
             OptimizationPassKind::ConditionalMove,
             OptimizationPassKind::ArrayOptimization,
             OptimizationPassKind::AutoVectorization,
+            OptimizationPassKind::SlotPromotion,
         ] {
             config.disable(pass);
         }
@@ -460,6 +471,14 @@ impl OptimizationPipeline {
 
         let mut total = 0;
         let max_passes = self.opt_level.max_pass_iterations();
+
+        // The other passes see far more in registers than in memory.
+        if self.config.is_enabled(OptimizationPassKind::SlotPromotion)
+            && bisect_allows("slot_promotion", func)
+        {
+            let mut promotion = SlotPromotionPass::new(self.config.frame_pointer);
+            total += usize::from(run_tracked_pass(&mut promotion, func, &mut self.report)?);
+        }
 
         for _ in 0..max_passes {
             let mut pass_total = 0;

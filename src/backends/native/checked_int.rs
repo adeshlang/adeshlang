@@ -874,7 +874,10 @@ impl FunctionLoweringContext<'_> {
         let (cold, mut blocks): (Vec<_>, Vec<_>) = std::mem::take(&mut self.func.blocks)
             .into_iter()
             .partition(|b| cold.contains(&b.id));
-        blocks.extend(cold);
+        blocks.extend(cold.into_iter().map(|mut block| {
+            block.is_cold = true;
+            block
+        }));
         self.func.blocks = blocks;
     }
 }
