@@ -4,14 +4,22 @@
 //! whether the callee threw. That question is only worth asking when the answer
 //! can be yes.
 
-use crate::parsing::hir::{BinOp, HirExpr, HirFunction, HirModule, HirStmt, UnaryOp};
-use std::collections::HashSet;
+use super::lower::is_number_type;
+use crate::parsing::hir::{
+    BinOp, HirExpr, HirFunction, HirLiteral, HirModule, HirStmt, HirType, UnaryOp,
+};
+use std::collections::{HashMap, HashSet};
 
 /// Names of module functions that provably never throw.
 ///
 /// Only constructs known not to raise are accepted; anything else, including
 /// any construct added to the language later, counts as throwing.
 pub fn non_throwing_functions(module: &HirModule) -> HashSet<String> {
+    let signatures: HashMap<&str, &HirFunction> = module
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
     // Start from "nobody throws" and remove functions until nothing changes, so
     // recursive functions can qualify.
     let mut quiet: HashSet<String> = module
@@ -23,7 +31,7 @@ pub fn non_throwing_functions(module: &HirModule) -> HashSet<String> {
     loop {
         let before = quiet.len();
         for function in &module.functions {
-            if quiet.contains(&function.name) && !is_quiet(function, &quiet) {
+            if quiet.contains(&function.name) && !is_quiet(function, &quiet, &signatures) {
                 quiet.remove(&function.name);
             }
         }
@@ -33,45 +41,65 @@ pub fn non_throwing_functions(module: &HirModule) -> HashSet<String> {
     }
 }
 
-fn is_quiet(function: &HirFunction, quiet: &HashSet<String>) -> bool {
+fn is_quiet(
+    function: &HirFunction,
+    quiet: &HashSet<String>,
+    signatures: &HashMap<&str, &HirFunction>,
+) -> bool {
     let mut check = Check {
         quiet,
+        signatures,
         locals: function
             .params
             .iter()
-            .map(|(name, ..)| name.clone())
+            .map(|(name, ty, _)| (name.clone(), ty.clone()))
             .collect(),
+        result: function.ret_type.as_ref(),
         called: HashSet::new(),
     };
     function.params.iter().all(|(_, _, default)| default.is_none())
         && function.body.iter().all(|stmt| check.stmt(stmt))
         // A local of the same name may hold any callable.
-        && check.called.is_disjoint(&check.locals)
+        && check.called.iter().all(|name| !check.locals.contains_key(name))
 }
 
 struct Check<'a> {
     quiet: &'a HashSet<String>,
-    locals: HashSet<String>,
+    signatures: &'a HashMap<&'a str, &'a HirFunction>,
+    /// With the declared types.
+    locals: HashMap<String, Option<HirType>>,
+    result: Option<&'a HirType>,
     called: HashSet<String>,
 }
 
 impl Check<'_> {
     fn stmt(&mut self, stmt: &HirStmt) -> bool {
         match stmt {
-            HirStmt::Let { name, init, .. } => {
-                self.locals.insert(name.clone());
-                init.as_ref().is_none_or(|e| self.expr(e))
+            HirStmt::Let { name, ty, init, .. } => {
+                let quiet = init
+                    .as_ref()
+                    .is_none_or(|e| self.expr(e) && self.fits(e, ty.as_ref()));
+                // Two variables of one name can have different types.
+                match self.locals.insert(name.clone(), ty.clone()) {
+                    Some(old) => old == *ty && quiet,
+                    None => quiet,
+                }
             }
             HirStmt::Assign {
                 target: HirExpr::LoadVar(name),
                 value,
                 ..
             } => {
-                self.locals.insert(name.clone());
-                self.expr(value)
+                let Some(ty) = self.locals.get(name).cloned() else {
+                    // A global, whose type is not known here.
+                    return false;
+                };
+                self.expr(value) && self.fits(value, ty.as_ref())
             }
             HirStmt::Expr(e) => self.expr(e),
-            HirStmt::Return(e) => e.as_ref().is_none_or(|e| self.expr(e)),
+            HirStmt::Return(e) => e
+                .as_ref()
+                .is_none_or(|e| self.expr(e) && self.fits(e, self.result)),
             HirStmt::If {
                 cond,
                 then_branch,
@@ -99,15 +127,54 @@ impl Check<'_> {
             )
             | HirExpr::UnaryOp(UnaryOp::Neg, _) => false,
             HirExpr::BinaryOp(l, _, r) => self.expr(l) && self.expr(r),
-            HirExpr::UnaryOp(_, e) | HirExpr::StoreVar(_, e) => self.expr(e),
+            HirExpr::UnaryOp(_, e) => self.expr(e),
             HirExpr::Conditional(c, a, b) => self.expr(c) && self.expr(a) && self.expr(b),
             HirExpr::Call(callee, args, _) => {
                 let HirExpr::LoadVar(name) = &**callee else {
                     return false;
                 };
                 self.called.insert(name.clone());
-                (self.quiet.contains(name) || name == "print") && args.iter().all(|a| self.expr(a))
+                if !args.iter().all(|a| self.expr(a)) {
+                    return false;
+                }
+                let Some(callee) = self.signatures.get(name.as_str()) else {
+                    return name == "print";
+                };
+                self.quiet.contains(name)
+                    && args
+                        .iter()
+                        .zip(&callee.params)
+                        .all(|(arg, (_, ty, _))| self.fits(arg, ty.as_ref()))
             }
+            _ => false,
+        }
+    }
+
+    /// Whether storing `expr` in a place declared as `ty` certainly needs no
+    /// check. Only numbers are checked.
+    fn fits(&self, expr: &HirExpr, ty: Option<&HirType>) -> bool {
+        let Some(ty) = ty.filter(|ty| is_number_type(ty)) else {
+            return true;
+        };
+        match expr {
+            HirExpr::Literal(HirLiteral::Int(n)) => {
+                matches!(ty, HirType::Int | HirType::I64) || (0..=127).contains(n)
+            }
+            HirExpr::Literal(HirLiteral::Float(_)) => {
+                matches!(ty, HirType::Float | HirType::F64 | HirType::F32)
+            }
+            HirExpr::LoadVar(name) => self
+                .locals
+                .get(name)
+                .is_some_and(|declared| declared.as_ref() == Some(ty)),
+            HirExpr::Conditional(_, a, b) => self.fits(a, Some(ty)) && self.fits(b, Some(ty)),
+            HirExpr::Call(callee, ..) => match &**callee {
+                HirExpr::LoadVar(name) => self
+                    .signatures
+                    .get(name.as_str())
+                    .is_some_and(|f| f.ret_type.as_ref() == Some(ty)),
+                _ => false,
+            },
             _ => false,
         }
     }

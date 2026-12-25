@@ -786,6 +786,10 @@ impl StandardHostSymbolResolver {
             adesh_runtime::adesh_rt_enum_check_tag as *const u8,
         );
         symbols.insert(
+            "adesh_rt_unwind_throw_pending".to_string(),
+            adesh_runtime::adesh_rt_unwind_throw_pending as *const u8,
+        );
+        symbols.insert(
             "adesh_rt_unwind_throw".to_string(),
             adesh_runtime::adesh_rt_unwind_throw as *const u8,
         );

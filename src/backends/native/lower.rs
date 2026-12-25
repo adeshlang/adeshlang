@@ -75,6 +75,31 @@ fn constant_loop_total(
     i64::try_from(doubled / 2).ok()
 }
 
+/// Whether the static type leaves no room for null. A reference can be null
+/// whatever its type says.
+fn is_never_null(ty: Option<&HirType>) -> bool {
+    ty.is_some_and(|ty| is_number_type(ty) || matches!(ty, HirType::Bool | HirType::Char))
+}
+
+pub(super) fn is_number_type(ty: &HirType) -> bool {
+    ownership::number_kind(ty).is_some()
+}
+
+fn is_narrow_int(ty: Option<&HirType>) -> bool {
+    matches!(
+        ty,
+        Some(
+            HirType::I8
+                | HirType::I16
+                | HirType::I32
+                | HirType::U8
+                | HirType::U16
+                | HirType::U32
+                | HirType::U64
+        )
+    )
+}
+
 pub fn is_float_type(ty: Option<&HirType>) -> bool {
     matches!(ty, Some(HirType::Float | HirType::F64 | HirType::F32))
 }
@@ -367,6 +392,8 @@ pub struct FunctionLoweringContext<'a> {
     pub call_conv: Box<dyn CallingConvention>,
     pub local_vars: HashMap<String, (i32, Option<HirType>)>, // (stack_offset, type)
     /// Local variables holding heap-backed arbitrary-precision `BigInt` handles.
+    /// Variables that start as null and may take a class from an assignment.
+    null_locals: HashSet<String>,
     pub bigint_vars: std::collections::HashSet<String>,
     /// Block-scope stack for shadowing: declarations are recorded in the
     /// innermost scope and the outer binding is restored when the block exits.
@@ -2583,8 +2610,14 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             {
                 return Some(HirType::String);
             }
-            if matches!(op, BinOp::NullCoalesce) && matches!(l.as_ref(), Some(HirType::Null)) {
-                return r;
+            if matches!(op, BinOp::NullCoalesce) {
+                return if l == r || !matches!(l, Some(HirType::Null)) && is_never_null(l.as_ref()) {
+                    l
+                } else if matches!(l, Some(HirType::Null)) {
+                    r
+                } else {
+                    None
+                };
             }
             if matches!(l, Some(HirType::Float | HirType::F64))
                 || matches!(r, Some(HirType::Float | HirType::F64))
@@ -2825,6 +2858,7 @@ impl<'a> FunctionLoweringContext<'a> {
             target,
             call_conv,
             local_vars: HashMap::new(),
+            null_locals: HashSet::new(),
             bigint_vars: std::collections::HashSet::new(),
             var_scopes: vec![HashMap::new()],
             var_scope_order: vec![Vec::new()],
@@ -2918,6 +2952,7 @@ impl<'a> FunctionLoweringContext<'a> {
             target,
             call_conv,
             local_vars: HashMap::new(),
+            null_locals: HashSet::new(),
             bigint_vars: std::collections::HashSet::new(),
             var_scopes: vec![HashMap::new()],
             var_scope_order: vec![Vec::new()],
@@ -4307,7 +4342,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let symbol = format!("{parent}_{method_name}");
         let mut guards = Vec::new();
         let values = self.lower_arguments(args, &mut guards);
-        arg_regs.extend(self.coerce_arguments(&symbol, args, &values));
+        arg_regs.extend(self.coerce_arguments(&symbol, args, &values, &mut guards));
         self.emit_call_with_args(&symbol, &arg_regs);
         let out = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
@@ -4359,7 +4394,7 @@ impl<'a> FunctionLoweringContext<'a> {
         if let Some(owner) = self.static_method_owner(target, owners) {
             let symbol = format!("{}_{}", owner, method_name);
             let mut arg_regs = vec![target_reg];
-            arg_regs.extend(self.coerce_arguments(&symbol, args, &values));
+            arg_regs.extend(self.coerce_arguments(&symbol, args, &values, &mut guards));
             self.emit_call_with_args(&symbol, &arg_regs);
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -4390,12 +4425,14 @@ impl<'a> FunctionLoweringContext<'a> {
             });
             let symbol = format!("{}_{}", owner, method_name);
             let mut arg_regs = vec![target_reg];
-            arg_regs.extend(self.coerce_arguments(&symbol, args, &values));
+            let mut boxed = Vec::new();
+            arg_regs.extend(self.coerce_arguments(&symbol, args, &values, &mut boxed));
             self.emit_call_with_args(&symbol, &arg_regs);
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                 src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
             });
+            self.end_guards(boxed);
             self.emit(MachineInstruction::Branch {
                 target: end_lbl.clone(),
             });
@@ -4824,7 +4861,11 @@ impl<'a> FunctionLoweringContext<'a> {
         let Some(new_type) = new_type.filter(|ty| !matches!(ty, HirType::Null)) else {
             return;
         };
-        if !was_null {
+        // Methods are found by the class. Any other value says what it is.
+        let is_class = matches!(new_type, HirType::Class(_) | HirType::Instance(_));
+        let was_untyped = self.null_locals.contains(name)
+            && matches!(self.local_vars.get(name), Some((_, Some(HirType::Any))));
+        if !was_null && !(was_untyped && is_class) {
             return;
         }
 
@@ -5576,7 +5617,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let param_tys = func
             .params
             .iter()
-            .map(|(_, ty, _)| ty.clone().unwrap_or(HirType::Int))
+            .map(|(_, ty, _)| signature_type(ty))
             .collect();
         sigs.insert(
             func.name.clone(),
@@ -7124,6 +7165,16 @@ impl<'a> FunctionLoweringContext<'a> {
         });
 
         self.current_block_id = self.func.create_block(&raise_lbl);
+        if self.uses_native_unwind() && self.coro_frame_slot.is_none() {
+            self.emit_call_with_args("adesh_rt_unwind_throw_pending", &[]);
+            self.emit(MachineInstruction::Return);
+            self.current_block_id = self.func.create_block(&ok_lbl);
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
+                src: MachineOperand::Register(MachineRegister::Virtual(result)),
+            });
+            return;
+        }
         self.emit_call_with_args("aot_get_exception", &[]);
         let error = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
@@ -7961,8 +8012,7 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::LoadVar(name) => self.is_shared_container(name),
             _ => false,
         };
-        if is_copy
-        {
+        if is_copy {
             self.write_back_nested(receiver, value);
         }
     }
@@ -7986,7 +8036,10 @@ impl<'a> FunctionLoweringContext<'a> {
         let params: Vec<_> = params
             .iter()
             .enumerate()
-            .map(|(i, ty)| (format!("__argument{i}"), Some(ty.clone())))
+            .map(|(i, ty)| {
+                let ty = Some(ty.clone()).filter(|ty| !matches!(ty, HirType::Unknown));
+                (format!("__argument{i}"), ty)
+            })
             .collect();
         let args = params
             .iter()
@@ -8027,6 +8080,7 @@ impl<'a> FunctionLoweringContext<'a> {
         callee: &str,
         args: &[HirExpr],
         values: &[VirtualRegister],
+        guards: &mut Vec<ownership::Guard>,
     ) -> Vec<VirtualRegister> {
         let params = self.fn_signatures.get(callee).map(|(p, _)| p.clone());
         args.iter()
@@ -8034,21 +8088,27 @@ impl<'a> FunctionLoweringContext<'a> {
             .enumerate()
             .map(|(i, (arg, value))| {
                 let param = params.as_ref().and_then(|p| p.get(i));
-                self.coerce_argument(arg, *value, param)
+                self.coerce_argument(arg, *value, param, guards)
             })
             .collect()
     }
 
     /// Bring an argument into the register class and format of the parameter
-    /// it is passed to. `param` is `None` or an integer type for a parameter
-    /// without annotation, which arrives in an integer register.
+    /// it is passed to. A parameter without annotation, for which `param` is
+    /// `None` or `Unknown`, arrives in an integer register. A handle made here
+    /// joins `guards`.
     fn coerce_argument(
         &mut self,
         arg: &HirExpr,
         value: VirtualRegister,
         param: Option<&HirType>,
+        guards: &mut Vec<ownership::Guard>,
     ) -> VirtualRegister {
+        let param = param.filter(|ty| !matches!(ty, HirType::Any | HirType::Unknown));
         let in_fp = self.func.vreg_class(value) == RegisterClass::Float;
+        if let Some(word) = self.declared_word(arg, value, param, false) {
+            return word;
+        }
         if is_float_type(param) {
             let single = is_f32_type(param);
             if !in_fp {
@@ -8064,8 +8124,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 to_f64: !single,
             });
             converted
-        } else if in_fp {
-            self.wrap_vreg_to_handle(arg, value)
+        } else if in_fp || param.is_none() && self.scalar_slot_size() == 8 && self.needs_handle(arg)
+        {
+            let handle = self.wrap_vreg_to_handle(arg, value);
+            self.guard_boxed(arg, handle, guards);
+            handle
         } else {
             self.untyped_to_word(arg, value, param)
         }
@@ -8733,8 +8796,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 {
                     return Some(HirType::String);
                 }
-                if matches!(op, BinOp::NullCoalesce) && matches!(l.as_ref(), Some(HirType::Null)) {
-                    return r;
+                if matches!(op, BinOp::NullCoalesce) {
+                    if matches!(l, Some(HirType::Null)) {
+                        return r;
+                    }
+                    if self.scalar_slot_size() == 8 {
+                        let is_either = l == r || is_never_null(l.as_ref());
+                        return if is_either { l } else { None };
+                    }
                 }
                 if matches!(op, BinOp::And | BinOp::Or) {
                     if matches!(l, Some(HirType::Bool)) && matches!(r, Some(HirType::Bool)) {
@@ -9058,6 +9127,104 @@ impl<'a> FunctionLoweringContext<'a> {
     /// already decide the result. Matching the interpreter's JS-style
     /// semantics, the RESULT is the deciding operand's value (not a fresh
     /// boolean): `1 || 2` yields 1, `0 && x` yields 0.
+    /// `lhs ?? rhs`. Both operands run, as in the interpreter, unless nobody
+    /// can tell.
+    fn lower_null_coalesce(
+        &mut self,
+        whole: &HirExpr,
+        lhs: &HirExpr,
+        rhs: &HirExpr,
+    ) -> VirtualRegister {
+        let lhs_type = self.infer_expr_type(lhs);
+        if matches!(lhs_type, Some(HirType::Null)) {
+            self.lower_expression(lhs);
+            return self.lower_expression(rhs);
+        }
+        let is_eager = !ownership::is_pure(rhs);
+        if is_never_null(lhs_type.as_ref()) {
+            let left = self.lower_expression(lhs);
+            if is_eager {
+                let unused = self.lower_expression(rhs);
+                self.release_temporary(rhs, unused);
+            }
+            return left;
+        }
+        let ownership = self.ownership(whole);
+        let out = self.func.alloc_vreg();
+        let left = self.lower_stored(lhs);
+        let lower_right = |ctx: &mut Self| {
+            if ctx.needs_handle(rhs) {
+                ctx.lower_to_handle(rhs)
+            } else {
+                ctx.lower_stored(rhs)
+            }
+        };
+        let early = is_eager.then(|| {
+            let mut guards = Vec::new();
+            self.guard_temporary(lhs, left, &mut guards);
+            let right = lower_right(self);
+            self.forget_guards(guards);
+            right
+        });
+        self.own_arm(ownership, lhs, left);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Virtual(left)),
+        });
+        let null = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(null)),
+            src: MachineOperand::Immediate(adesh_runtime::immediate::NULL_WORD as i64),
+        });
+        self.emit(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Virtual(left)),
+            rhs: MachineOperand::Register(MachineRegister::Virtual(null)),
+        });
+        let null_label = self.fresh_label("coalesce_null");
+        let end_label = self.fresh_label("coalesce_end");
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::Equal,
+            target: null_label.clone(),
+        });
+        if let Some(right) = early {
+            self.release_copied(rhs, right);
+        }
+        self.emit(MachineInstruction::Branch {
+            target: end_label.clone(),
+        });
+        self.current_block_id = self.func.create_block(&null_label);
+        let right = match early {
+            Some(right) => right,
+            None => lower_right(self),
+        };
+        self.own_arm(ownership, rhs, right);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Virtual(right)),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: end_label.clone(),
+        });
+        self.current_block_id = self.func.create_block(&end_label);
+        out
+    }
+
+    /// Whether a place without a static type cannot hold the word of `expr` as
+    /// it is. Of the numbers it can only hold integers.
+    pub(super) fn needs_handle(&self, expr: &HirExpr) -> bool {
+        matches!(
+            self.infer_expr_type(expr),
+            Some(
+                HirType::Float
+                    | HirType::F64
+                    | HirType::F32
+                    | HirType::Bool
+                    | HirType::Char
+                    | HirType::U64
+            )
+        )
+    }
+
     fn lower_logical_short_circuit(
         &mut self,
         lhs: &HirExpr,
@@ -10214,6 +10381,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 } else {
                     None
                 };
+                self.null_locals.remove(name);
+                if self.scalar_slot_size() == 8
+                    && ty.is_none()
+                    && matches!(inferred_ty, Some(HirType::Null))
+                {
+                    self.null_locals.insert(name.clone());
+                    inferred_ty = Some(HirType::Any);
+                }
                 if let Some(expr) = init
                     && (ty.is_none() || matches!(ty, Some(HirType::Int)))
                 {
@@ -10356,7 +10531,12 @@ impl<'a> FunctionLoweringContext<'a> {
                         vreg
                     };
                     self.current_let_non_escaping = false;
-                    let vreg = self.coerce_to_declared_float(ty.as_ref(), expr, vreg);
+                    let converted = self.declared_word(expr, vreg, ty.as_ref(), true);
+                    let is_converted = converted.is_some();
+                    let vreg = match converted {
+                        Some(word) => word,
+                        None => self.coerce_to_declared_float(ty.as_ref(), expr, vreg),
+                    };
                     if let Some(declared) = ty {
                         self.emit_int_store_check(expr, vreg, declared);
                     }
@@ -10364,7 +10544,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let mut vreg =
                         self.widen_to_32_if_needed(vreg, src_ty.as_ref(), inferred_ty.as_ref());
                     let is_boxed = self.boxed_vars.contains(name);
-                    if !is_boxed {
+                    if !is_boxed && !is_converted {
                         self.own_stored(lowered_init, vreg);
                     }
                     let initial = vreg;
@@ -10744,7 +10924,20 @@ impl<'a> FunctionLoweringContext<'a> {
                         let assigned_type = self.infer_expr_type(value);
                         self.refine_null_local_type(name, assigned_type);
                     } else {
-                        let val_vreg = self.lower_stored(value);
+                        // Only integers have a word that an untyped variable
+                        // can hold as it is.
+                        let is_untyped = matches!(
+                            self.local_vars.get(name),
+                            Some((_, None | Some(HirType::Any)))
+                        );
+                        let val_vreg = if is_untyped
+                            && self.scalar_slot_size() == 8
+                            && self.needs_handle(value)
+                        {
+                            self.lower_to_handle(value)
+                        } else {
+                            self.lower_stored(value)
+                        };
                         if !self.local_vars.contains_key(name) {
                             self.own_stored(value, val_vreg);
                         }
@@ -10753,7 +10946,14 @@ impl<'a> FunctionLoweringContext<'a> {
                                 self.emit_int_store_check(value, val_vreg, declared);
                             }
                             let val_vreg =
-                                self.coerce_to_declared_float(var_ty.as_ref(), value, val_vreg);
+                                match self.declared_word(value, val_vreg, var_ty.as_ref(), true) {
+                                    Some(word) => word,
+                                    None => self.coerce_to_declared_float(
+                                        var_ty.as_ref(),
+                                        value,
+                                        val_vreg,
+                                    ),
+                                };
                             let src_ty =
                                 self.normalize_target_int_type(value, self.infer_expr_type(value));
                             let mut val_vreg = self.widen_to_32_if_needed(
@@ -10858,13 +11058,20 @@ impl<'a> FunctionLoweringContext<'a> {
                         dst: MachineOperand::Register(MachineRegister::Virtual(str_reg)),
                         src: MachineOperand::Symbol(sym_name),
                     });
+                    let declared = self.infer_expr_type(target);
                     if self.scalar_slot_size() == 8
                         && !self.is_bigint_expr(value)
                         && matches!(self.infer_expr_type(value), Some(HirType::I64))
+                        && !is_narrow_int(declared.as_ref())
                     {
                         let raw = self.lower_expression(value);
                         self.emit_call_with_args("aot_set_field_i64", &[obj_reg, str_reg, raw]);
-                    } else if !self.try_lower_field_store(obj_reg, field_name, value) {
+                    } else if !self.try_lower_field_store(
+                        obj_reg,
+                        field_name,
+                        value,
+                        declared.as_ref(),
+                    ) {
                         let val_handle = self.lower_to_handle(value);
                         self.emit_call_with_args(
                             "aot_set_field_str",
@@ -11064,14 +11271,21 @@ impl<'a> FunctionLoweringContext<'a> {
                     return;
                 }
                 if let Some(expr) = expr_opt.as_ref()
+                    && !(self.declares_number() && self.is_untyped_value(expr))
                     && self.try_lower_tail_call(expr)
                 {
                     return;
                 }
                 // Evaluate the return expression before cleanup, then retain
                 // its value while emitting the deferred statements.
+                let mut is_converted = false;
                 let return_value = expr_opt.as_ref().map(|expr| {
                     let value = self.lower_stored(expr);
+                    let ty = self.func_ret_type.clone();
+                    if let Some(word) = self.declared_word(expr, value, ty.as_ref(), true) {
+                        is_converted = true;
+                        return word;
+                    }
                     self.own_returned(expr, value);
                     value
                 });
@@ -11150,12 +11364,18 @@ impl<'a> FunctionLoweringContext<'a> {
                         // is the hardwired zero register and would discard the value.
                         self.call_conv.return_registers()[0]
                     };
-                    let vreg = if let Some(handle) = boxed_float {
+                    let vreg = if is_converted {
+                        vreg
+                    } else if let Some(handle) = boxed_float {
                         handle
                     } else if is_fp && let Some(expr) = expr_opt.as_ref() {
-                        self.coerce_argument(expr, vreg, self.func_ret_type.clone().as_ref())
+                        let ty = self.func_ret_type.clone();
+                        self.coerce_argument(expr, vreg, ty.as_ref(), &mut Vec::new())
                     } else if !is_fp {
                         let vreg = match expr_opt.as_ref() {
+                            Some(expr) if self.returns_untyped() && self.needs_handle(expr) => {
+                                self.wrap_vreg_to_handle(expr, vreg)
+                            }
                             Some(expr) => {
                                 let ty = self.func_ret_type.clone();
                                 let word = self.untyped_to_word(expr, vreg, ty.as_ref());
@@ -11789,6 +12009,16 @@ impl<'a> FunctionLoweringContext<'a> {
     /// as a tail transfer. This path only accepts integer/pointer scalar
     /// arguments, an identical integer/pointer return type, no sret, and no
     /// pending cleanup scopes. Other forms use the ordinary call sequence.
+    /// Whether the callers of this function know nothing about its result.
+    fn returns_untyped(&self) -> bool {
+        self.scalar_slot_size() == 8
+            && matches!(self.fn_signatures.get(&self.func.name), Some((_, None)))
+    }
+
+    fn declares_number(&self) -> bool {
+        self.func_ret_type.as_ref().is_some_and(is_number_type)
+    }
+
     fn try_lower_tail_call(&mut self, expr: &HirExpr) -> bool {
         if self.target.architecture == Architecture::I8086 || self.is_avr() {
             return false;
@@ -11818,7 +12048,10 @@ impl<'a> FunctionLoweringContext<'a> {
         // Nothing may be left to release once the callee runs.
         if self.counts_owners()
             && (!self.snapshot_owned_locals(0).is_empty()
-                || param_types.iter().any(|ty| self.may_be_handle(Some(ty))))
+                || param_types.iter().zip(args).any(|(ty, arg)| {
+                    self.may_be_handle(Some(ty))
+                        && !(matches!(ty, HirType::Unknown) && self.is_int_word(arg))
+                }))
         {
             return false;
         }
@@ -12516,7 +12749,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     "__struct".to_string(),
                     HirExpr::Literal(HirLiteral::String(clean_name.to_string())),
                 ));
-                self.lower_expression(&HirExpr::ObjectLiteral(all_fields))
+                let object = self.lower_expression(&HirExpr::ObjectLiteral(all_fields));
+                self.declare_fields(name, fields, object);
+                object
             }
             HirExpr::ArrayLiteral(elements) => {
                 if let Some(array) = self.try_lower_array_literal(elements) {
@@ -13102,13 +13337,21 @@ impl<'a> FunctionLoweringContext<'a> {
                     src: MachineOperand::Symbol(sym_name),
                 });
 
+                let place = HirExpr::MemberAccess(target.clone(), field_name.clone());
+                let declared = self.infer_expr_type(&place);
                 if self.scalar_slot_size() == 8
                     && !self.is_bigint_expr(val_expr)
                     && matches!(self.infer_expr_type(val_expr), Some(HirType::I64))
+                    && !is_narrow_int(declared.as_ref())
                 {
                     let raw = self.lower_expression(val_expr);
                     self.emit_call_with_args("aot_set_field_i64", &[target_reg, str_reg, raw]);
-                } else if !self.try_lower_field_store(target_reg, field_name, val_expr) {
+                } else if !self.try_lower_field_store(
+                    target_reg,
+                    field_name,
+                    val_expr,
+                    declared.as_ref(),
+                ) {
                     let val_handle = self.lower_to_handle(val_expr);
                     self.emit_call_with_args(
                         "aot_set_field_str",
@@ -13389,10 +13632,10 @@ impl<'a> FunctionLoweringContext<'a> {
                             .unwrap_or(false);
                     if is_class_ns {
                         let symbol = format!("{name}_{method_name}");
+                        let mut guards = Vec::new();
                         let arg_regs = if self.fn_signatures.contains_key(&symbol) {
-                            let mut guards = Vec::new();
                             let values = self.lower_arguments(args, &mut guards);
-                            self.coerce_arguments(&symbol, args, &values)
+                            self.coerce_arguments(&symbol, args, &values, &mut guards)
                         } else {
                             args.iter().map(|arg| self.lower_to_handle(arg)).collect()
                         };
@@ -13409,6 +13652,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                     self.fp_return_reg(),
                                 )),
                             });
+                            self.end_guards(guards);
                             return result;
                         }
                         self.emit(MachineInstruction::Move {
@@ -13417,6 +13661,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                 self.return_reg(),
                             )),
                         });
+                        self.end_guards(guards);
                         return out_reg;
                     }
                     let qualified = format!("{}::{}", name, method_name);
@@ -14354,6 +14599,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
             }
             HirExpr::BinaryOp(lhs, op, rhs) => {
+                if matches!(op, BinOp::NullCoalesce) && self.scalar_slot_size() == 8 {
+                    return self.lower_null_coalesce(expr, lhs, rhs);
+                }
                 if matches!(op, BinOp::And | BinOp::Or) {
                     // Short-circuiting logic: the right operand (and its side
                     // effects) must only execute when the left operand has
@@ -14547,7 +14795,12 @@ impl<'a> FunctionLoweringContext<'a> {
                             [(lhs, l_is_fp, &mut l_reg), (rhs, r_is_fp, &mut r_reg)]
                         {
                             if is_float && self.is_expr_f32(operand) {
-                                *value = self.coerce_argument(operand, *value, Some(&HirType::F64));
+                                *value = self.coerce_argument(
+                                    operand,
+                                    *value,
+                                    Some(&HirType::F64),
+                                    &mut Vec::new(),
+                                );
                             }
                         }
                     }
@@ -16797,9 +17050,12 @@ impl<'a> FunctionLoweringContext<'a> {
                                     self.guard_temporary(arg, r, &mut held.guards);
                                 }
                                 let r = match callee_param_tys.as_ref() {
-                                    Some(params) => {
-                                        self.coerce_argument(arg, r, params.get(arg_idx))
-                                    }
+                                    Some(params) => self.coerce_argument(
+                                        arg,
+                                        r,
+                                        params.get(arg_idx),
+                                        &mut held.guards,
+                                    ),
                                     None => r,
                                 };
                                 let r = if matches!(
@@ -16896,9 +17152,12 @@ impl<'a> FunctionLoweringContext<'a> {
                                     self.guard_temporary(arg, r, &mut held.guards);
                                 }
                                 let r = match callee_param_tys.as_ref() {
-                                    Some(params) => {
-                                        self.coerce_argument(arg, r, params.get(arg_idx))
-                                    }
+                                    Some(params) => self.coerce_argument(
+                                        arg,
+                                        r,
+                                        params.get(arg_idx),
+                                        &mut held.guards,
+                                    ),
                                     None => r,
                                 };
                                 let r = if self.has_legalized_32bit() {
@@ -17382,7 +17641,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     .cloned();
                 if let Some(ref ctor) = found_ctor {
                     let mut arg_regs = vec![obj_handle];
-                    arg_regs.extend(self.coerce_arguments(ctor, args, &values));
+                    arg_regs.extend(self.coerce_arguments(ctor, args, &values, &mut guards));
                     self.emit_call_with_args(ctor, &arg_regs);
                     self.emit_call_with_args("aot_abort_class_if_exception", &[obj_handle]);
                 } else {
@@ -18608,7 +18867,7 @@ pub fn lower_hir_function(
     let param_tys = hir_func
         .params
         .iter()
-        .map(|(_, ty, _)| ty.clone().unwrap_or(HirType::Int))
+        .map(|(_, ty, _)| signature_type(ty))
         .collect();
     sigs.insert(
         hir_func.name.clone(),
@@ -19837,10 +20096,8 @@ fn collect_stmt_signatures(
                 ret_type,
                 ..
             } => {
-                let param_tys: Vec<HirType> = params
-                    .iter()
-                    .map(|(_, ty, _)| ty.clone().unwrap_or(HirType::Int))
-                    .collect();
+                let param_tys: Vec<HirType> =
+                    params.iter().map(|(_, ty, _)| signature_type(ty)).collect();
                 sigs.insert(name.clone(), (param_tys, sig_ret_type(ret_type, body)));
             }
             HirStmt::Extend {
@@ -19851,7 +20108,7 @@ fn collect_stmt_signatures(
                     let param_tys: Vec<HirType> = method
                         .params
                         .iter()
-                        .map(|(_, ty, _)| ty.clone().unwrap_or(HirType::Int))
+                        .map(|(_, ty, _)| signature_type(ty))
                         .collect();
                     let ret = sig_ret_type(&m.ret_type, &m.body).or_else(|| {
                         let clean = clean_type_name(target);
@@ -19871,11 +20128,8 @@ fn collect_stmt_signatures(
             }
             HirStmt::ClassDef(cls) => {
                 for m in cls.methods.iter().chain(cls.static_methods.iter()) {
-                    let param_tys: Vec<HirType> = m
-                        .params
-                        .iter()
-                        .map(|(_, ty)| ty.clone().unwrap_or(HirType::Int))
-                        .collect();
+                    let param_tys: Vec<HirType> =
+                        m.params.iter().map(|(_, ty)| signature_type(ty)).collect();
                     sigs.insert(
                         format!("{}_{}", cls.name, m.name),
                         (param_tys, sig_ret_type(&m.ret_type, &m.body)),
@@ -19886,6 +20140,12 @@ fn collect_stmt_signatures(
             _ => {}
         }
     }
+}
+
+/// What a signature says about a parameter: `Unknown` without annotation. It
+/// takes integers as words, and any other value as a handle.
+fn signature_type(annotation: &Option<HirType>) -> HirType {
+    annotation.clone().unwrap_or(HirType::Unknown)
 }
 
 /// Bake a scalar TLS initializer into 8 little-endian bytes.
@@ -21398,7 +21658,7 @@ fn lower_hir_module_internal(
         let param_tys = f
             .params
             .iter()
-            .map(|(_, ty, _)| ty.clone().unwrap_or(HirType::Int))
+            .map(|(_, ty, _)| signature_type(ty))
             .collect();
         let raw_ret = sig_ret_type(&f.ret_type, &f.body);
         let sig_ret = if f.is_async {
@@ -21487,11 +21747,8 @@ fn lower_hir_module_internal(
     // signatures up front so sibling method calls resolve float args/returns.
     for cls in &hir.classes {
         for m in cls.methods.iter().chain(cls.static_methods.iter()) {
-            let param_tys: Vec<HirType> = m
-                .params
-                .iter()
-                .map(|(_, ty)| ty.clone().unwrap_or(HirType::Int))
-                .collect();
+            let param_tys: Vec<HirType> =
+                m.params.iter().map(|(_, ty)| signature_type(ty)).collect();
             fn_signatures.insert(
                 format!("{}_{}", cls.name, m.name),
                 (param_tys, sig_ret_type(&m.ret_type, &m.body)),

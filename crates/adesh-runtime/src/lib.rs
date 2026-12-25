@@ -120,12 +120,20 @@ impl<T> RuntimeMutex<T> {
         // Pure atomics + `spin_loop` only. Do not call `std::thread::yield_now`
         // / `sleep`: freestanding Mach-O AOT images have no working Rust TLS,
         // and those std paths touch it (Phase 13 SIGABRT under dyld).
+        let mut pauses = 1;
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            std::hint::spin_loop();
+            // Wait on a shared copy of the cache line, and longer each time.
+            // The bound keeps the lock from standing free for long.
+            while self.locked.load(Ordering::Relaxed) {
+                for _ in 0..pauses {
+                    std::hint::spin_loop();
+                }
+                pauses = (pauses * 2).min(64);
+            }
         }
         RuntimeMutexGuard { mutex: self }
     }
@@ -918,7 +926,9 @@ impl Entry {
             // Other holders of the same values keep them.
             self.value = RuntimeValue::Array(Vec::new().into());
         }
-        self.typed.as_mut().filter(|typed| typed.is_float() == floats)
+        self.typed
+            .as_mut()
+            .filter(|typed| typed.is_float() == floats)
     }
 }
 

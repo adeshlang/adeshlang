@@ -489,6 +489,125 @@ pub extern "C" fn aot_word_of_kind(value: u64, kind: u64) -> u64 {
     })
 }
 
+/// The integer that `value` holds: a whole number, as in the interpreter.
+fn whole_number(value: &RuntimeValue) -> Option<i128> {
+    Some(match value {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => i128::from(*n),
+        RuntimeValue::I32(n) => i128::from(*n),
+        RuntimeValue::I16(n) => i128::from(*n),
+        RuntimeValue::I8(n) => i128::from(*n),
+        RuntimeValue::U64(n) => i128::from(*n),
+        RuntimeValue::U32(n) => i128::from(*n),
+        RuntimeValue::U16(n) => i128::from(*n),
+        RuntimeValue::U8(n) => i128::from(*n),
+        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
+            let n = value.as_f64()?;
+            // Beyond this, the cast below would saturate.
+            if n.fract() != 0.0 || n.abs() > 2f64.powi(100) {
+                return None;
+            }
+            n as i128
+        }
+        _ => return None,
+    })
+}
+
+fn is_float_kind(kind: u64) -> bool {
+    matches!(kind, kind::F64 | kind::F32)
+}
+
+fn integer_range(kind: u64) -> (&'static str, i128, i128) {
+    match kind {
+        kind::I32 => ("i32", i32::MIN.into(), i32::MAX.into()),
+        kind::I16 => ("i16", i16::MIN.into(), i16::MAX.into()),
+        kind::I8 => ("i8", i8::MIN.into(), i8::MAX.into()),
+        kind::U64 => ("u64", 0, u64::MAX.into()),
+        kind::U32 => ("u32", 0, u32::MAX.into()),
+        kind::U16 => ("u16", 0, u16::MAX.into()),
+        kind::U8 => ("u8", 0, u8::MAX.into()),
+        _ => ("i64", i64::MIN.into(), i64::MAX.into()),
+    }
+}
+
+/// The word that a place declared as `kind` holds for `value`, or a message.
+fn to_declared(value: &RuntimeValue, kind: u64) -> Result<u64, String> {
+    if is_float_kind(kind) {
+        let number = value
+            .as_f64()
+            .ok_or_else(|| format!("expected a number, got {}", value.type_name()))?;
+        return Ok(if kind == kind::F32 {
+            (number as f32).to_bits().into()
+        } else {
+            number.to_bits()
+        });
+    }
+    let (name, low, high) = integer_range(kind);
+    let Some(number) = whole_number(value) else {
+        return Err(match value.as_f64() {
+            Some(number) => format!("{name} requires an integer, got {number}"),
+            None => format!("{name} requires an integer, got {}", value.type_name()),
+        });
+    };
+    if !(low..=high).contains(&number) {
+        return Err(format!("Value {number} out of range for {name}"));
+    }
+    // Two's complement, sign-extended for the signed types.
+    Ok(number as u64)
+}
+
+/// The word of a value without a static type, for a place that the program
+/// declares to hold a number of `kind`. Raises an error, by returning
+/// [`crate::INDEX_ERROR_WORD`], if it holds anything else. A nonzero `owned`
+/// gives up the handle either way.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_declared_word(value: u64, kind: u64, owned: u64) -> u64 {
+    ffi_guard(|| {
+        let converted = if is_handle_tagged(value) {
+            let converted = with_arg(value, |held| to_declared(held, kind));
+            if owned != 0 {
+                crate::native_abi::aot_release_handle(value);
+            }
+            converted
+        } else if kind == kind::U64 {
+            // The word of an untyped integer does not say whether it was one
+            // of the `u64` values above `i64::MAX`.
+            Ok(value)
+        } else {
+            to_declared(&RuntimeValue::Int(value as i64), kind)
+        };
+        converted.unwrap_or_else(|message| fail_invalid_index(&message))
+    })
+}
+
+/// Give the field `name` of a new struct the type it is declared with. Raises
+/// an error as [`aot_declared_word`] does, and then releases the struct.
+///
+/// # Safety
+/// `name` must satisfy [`literal`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_declare_field(object: u64, name: u64, kind: u64) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let name = unsafe { literal(name) };
+        let converted = with_value(object, |held| match held {
+            RuntimeValue::Object(fields) => fields.get(name).map(|v| to_declared(v, kind)),
+            _ => None,
+        });
+        match converted.flatten() {
+            Some(Ok(word)) => {
+                // SAFETY: a word of a number.
+                crate::write_field(object, name, unsafe { take(word, kind) });
+                0
+            }
+            Some(Err(message)) => {
+                crate::native_abi::aot_release_handle(object);
+                fail_invalid_index(&message)
+            }
+            None => 0,
+        }
+    })
+}
+
 /// Release `old` unless a conversion returned it unchanged.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_release_replaced(old: u64, new: u64) {

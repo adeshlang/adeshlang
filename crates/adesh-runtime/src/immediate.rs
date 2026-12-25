@@ -53,6 +53,9 @@ enum Small {
     F32,
 }
 
+/// The word of null, which is never a reference.
+pub const NULL_WORD: u64 = DOMAIN | (Small::Null as u64) << 32;
+
 /// Whether `word` is a value rather than a reference to one.
 #[inline]
 pub const fn is_immediate(word: u64) -> bool {
@@ -187,6 +190,7 @@ mod tests {
     #[test]
     fn every_encoded_value_decodes_to_itself() {
         let limit = 1i64 << 39;
+        assert_eq!(encode(&V::Null), Some(NULL_WORD));
         let mut values = vec![V::Null, V::Bool(false), V::Bool(true), V::Char('\0')];
         values.extend(['a', '\u{D7FF}', '\u{10FFFF}'].map(V::Char));
         for n in [0, 1, -1, limit - 1, -limit, i64::from(i32::MIN), 1 << 38] {

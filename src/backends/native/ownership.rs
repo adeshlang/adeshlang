@@ -132,6 +132,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 Owned
             }
             HirExpr::Conditional(_, a, b) => self.either_ownership(&[&**a, &**b]),
+            HirExpr::BinaryOp(a, BinOp::NullCoalesce, b) => {
+                match self.either_ownership(&[&**a, &**b]) {
+                    // A new handle for the number.
+                    Borrowed if self.needs_handle(b) => Owned,
+                    either => either,
+                }
+            }
             HirExpr::Match(_, arms) => {
                 let arms: Vec<_> = arms.iter().map(|(_, arm)| arm).collect();
                 self.either_ownership(&arms)
@@ -295,6 +302,75 @@ impl<'a> FunctionLoweringContext<'a> {
         self.call_for_word("aot_word_of_kind", &[value, word_kind])
     }
 
+    /// Convert a value without a static type for a place declared as a number,
+    /// with an error if it holds anything else. `None` if the types are known
+    /// or `declared` is no number. The result needs no owner; `gives_up` tells
+    /// whether nothing else releases the handle that `expr` made.
+    pub(super) fn declared_word(
+        &mut self,
+        expr: &HirExpr,
+        value: VirtualRegister,
+        declared: Option<&HirType>,
+        gives_up: bool,
+    ) -> Option<VirtualRegister> {
+        let number = declared.and_then(number_kind)?;
+        if self.func.vreg_class(value) == RegisterClass::Float || !self.is_untyped_value(expr) {
+            return None;
+        }
+        let owned = gives_up && self.is_temporary(expr, value);
+        let owned = self.emit_imm_vreg(owned as i64);
+        let number_word = self.emit_imm_vreg(number as i64);
+        let word = self.call_for_word("aot_declared_word", &[value, number_word, owned]);
+        self.emit_index_error_check_of(word);
+        Some(match number {
+            kind::F64 => self.bitcast_gpr_bits_to_fp(word),
+            kind::F32 => {
+                let single = self.bitcast_gpr_bits_to_fp(word);
+                self.func.set_vreg_width(single, 4);
+                single
+            }
+            _ => word,
+        })
+    }
+
+    /// Check the numbers in a new struct whose static types do not show that
+    /// they fit the declared fields.
+    pub(super) fn declare_fields(
+        &mut self,
+        name: &str,
+        values: &[(String, HirExpr)],
+        object: VirtualRegister,
+    ) {
+        if !self.counts_owners() {
+            return;
+        }
+        let Some(declared) = self.scope.struct_fields.get(name).cloned() else {
+            return;
+        };
+        for (field, value) in values {
+            let Some(ty) = declared.get(field) else {
+                continue;
+            };
+            let Some(number) = number_kind(ty) else {
+                continue;
+            };
+            let is_float = matches!(number, kind::F64 | kind::F32);
+            let fits = !self.is_untyped_value(value)
+                && match self.infer_expr_type(value) {
+                    Some(HirType::F64 | HirType::Float) => number == kind::F64,
+                    Some(HirType::F32) => number == kind::F32,
+                    _ => !is_float && !self.int_store_needs_check(value, ty),
+                };
+            if fits {
+                continue;
+            }
+            let field_name = self.literal_address(field);
+            let number = self.emit_imm_vreg(number as i64);
+            let result = self.call_for_word("aot_declare_field", &[object, field_name, number]);
+            self.emit_index_error_check_of(result);
+        }
+    }
+
     /// Release a value made by `expr` that nothing holds.
     pub(super) fn release_temporary(&mut self, expr: &HirExpr, value: VirtualRegister) {
         if self.is_temporary(expr, value) {
@@ -321,9 +397,12 @@ impl<'a> FunctionLoweringContext<'a> {
         value: VirtualRegister,
         guards: &mut Vec<Guard>,
     ) {
-        if !self.is_temporary(expr, value) {
-            return;
+        if self.is_temporary(expr, value) {
+            self.push_guard(value, guards);
         }
+    }
+
+    fn push_guard(&mut self, value: VirtualRegister, guards: &mut Vec<Guard>) {
         let off = -(self.alloc_stack_slot(8) + 8);
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::StackSlot(off),
@@ -332,6 +411,18 @@ impl<'a> FunctionLoweringContext<'a> {
         let name = format!("__temporary{off}");
         self.declare_local(&name, off, Some(HirType::Any));
         guards.push(Guard(name));
+    }
+
+    /// Hold a handle that was made from the number `expr` like a temporary.
+    pub(super) fn guard_boxed(
+        &mut self,
+        expr: &HirExpr,
+        handle: VirtualRegister,
+        guards: &mut Vec<Guard>,
+    ) {
+        if self.is_boxed_scalar(expr) {
+            self.push_guard(handle, guards);
+        }
     }
 
     /// Lower an operand that the runtime copies into a container or reads
@@ -459,11 +550,12 @@ impl<'a> FunctionLoweringContext<'a> {
         object: VirtualRegister,
         field: &str,
         value: &HirExpr,
+        declared: Option<&HirType>,
     ) -> bool {
         if !self.counts_owners() {
             return false;
         }
-        let (word, word_kind) = self.lower_operand(value, None);
+        let (word, word_kind) = self.lower_operand(value, declared);
         let word_kind = self.emit_imm_vreg(word_kind as i64);
         let name = self.literal_address(field);
         self.emit_call_with_args("aot_field_store", &[object, name, word, word_kind]);
@@ -803,6 +895,16 @@ impl<'a> FunctionLoweringContext<'a> {
                 let word = self.lower_expression(expr);
                 self.emit_int_store_check(expr, word, element);
                 return (word, narrow);
+            }
+            if let Some(number) = element.and_then(number_kind)
+                && self.is_untyped_value(expr)
+            {
+                let value = self.lower_expression(expr);
+                if let Some(word) = self.declared_word(expr, value, element, true) {
+                    return (self.float_bits(word), number);
+                }
+                let handle = self.wrap_vreg_to_handle(expr, value);
+                return (handle, kind::OWNED);
             }
             let ty = self.infer_expr_type(expr);
             if let Some(word_kind) = ty.as_ref().and_then(word_kind) {
@@ -1325,8 +1427,18 @@ fn word_kind(ty: &HirType) -> Option<u64> {
     })
 }
 
+/// How the word of a number of this type is read.
+pub(super) fn number_kind(ty: &HirType) -> Option<u64> {
+    match ty {
+        HirType::F64 | HirType::Float => Some(kind::F64),
+        HirType::F32 => Some(kind::F32),
+        HirType::Bool | HirType::Char => None,
+        _ => word_kind(ty),
+    }
+}
+
 /// Whether evaluating `expr` twice, or later than written, cannot be observed.
-fn is_pure(expr: &HirExpr) -> bool {
+pub(super) fn is_pure(expr: &HirExpr) -> bool {
     match expr {
         HirExpr::Literal(_) | HirExpr::LoadVar(_) | HirExpr::This => true,
         HirExpr::BinaryOp(a, _, b) | HirExpr::Index(a, b) => is_pure(a) && is_pure(b),
