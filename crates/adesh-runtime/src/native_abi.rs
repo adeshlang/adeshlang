@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     RuntimeMutex, RuntimeValue, aot_store_value, aot_value_as_string, get_string_val,
-    is_handle_tagged, unpack_aot_arg,
+    immediate::Number, is_handle_tagged, unpack_aot_arg,
 };
 
 static RAW_AOT_ALLOCATIONS: RuntimeMutex<BTreeMap<usize, usize>> =
@@ -190,6 +190,10 @@ pub extern "C" fn aot_string_concat(a_handle: u64, b_handle: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
     crate::ffi_guard(|| {
+        let sum = plain_binop(left_handle, right_handle, i128::checked_add, |a, b| a + b);
+        if let Some(sum) = sum {
+            return sum;
+        }
         // Raw 0 is unboxed integer 0 (e.g. `fib(0)`), whereas `aot_get_value(0)`
         // returns `Some(Null)` for null-pointer safety. Boxed `null` always
         // carries `HANDLE_TAG`.
@@ -249,6 +253,44 @@ fn runtime_as_f64(value: &RuntimeValue) -> Option<f64> {
     }
 }
 
+/// The number that an untyped word is, without looking anywhere else. `None`
+/// leaves it to the general code.
+#[inline]
+fn plain_number(word: u64) -> Option<Number> {
+    if is_handle_tagged(word) {
+        crate::immediate::number(word)
+    } else if word == 0
+        // Larger ones can be the address of a function.
+        || word.wrapping_add(0x10_0000) < 0x20_0000 && crate::words_are_values()
+    {
+        Some(Number::Int(word as i64))
+    } else {
+        None
+    }
+}
+
+/// Arithmetic on two words that are plain numbers.
+#[inline]
+fn plain_binop(
+    left: u64,
+    right: u64,
+    int_op: impl Fn(i128, i128) -> Option<i128>,
+    float_op: impl Fn(f64, f64) -> f64,
+) -> Option<u64> {
+    let float = |number| match number {
+        Number::Int(n) => n as f64,
+        Number::Float(n) => n,
+    };
+    let result = match (plain_number(left)?, plain_number(right)?) {
+        (Number::Int(a), Number::Int(b)) => {
+            // The general code knows what to do with any other result.
+            RuntimeValue::Int(i64::try_from(int_op(a.into(), b.into())?).ok()?)
+        }
+        (a, b) => RuntimeValue::F64(float_op(float(a), float(b))),
+    };
+    Some(aot_store_value(result))
+}
+
 /// Arithmetic on two dynamic numbers. Integers are computed exactly; a result
 /// beyond 64 bits raises an error, because a word cannot hold it.
 fn numeric_binop(
@@ -266,7 +308,7 @@ fn numeric_binop(
             _ => return crate::fail_invalid_index("integer overflow"),
         },
         _ => match (runtime_as_f64(left), runtime_as_f64(right)) {
-            (Some(a), Some(b)) => RuntimeValue::Float(float_op(a, b)),
+            (Some(a), Some(b)) => RuntimeValue::F64(float_op(a, b)),
             _ => RuntimeValue::Null,
         },
     };
@@ -279,6 +321,9 @@ fn aot_value_numeric_binop(
     int_op: fn(i128, i128) -> Option<i128>,
     float_op: fn(f64, f64) -> f64,
 ) -> u64 {
+    if let Some(result) = plain_binop(left_handle, right_handle, int_op, float_op) {
+        return result;
+    }
     let left = unpack_numeric_operand(left_handle);
     let right = unpack_numeric_operand(right_handle);
     numeric_binop(&left, &right, int_op, float_op)
@@ -289,6 +334,11 @@ fn aot_value_numeric_binop(
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_compare(left_handle: u64, right_handle: u64) -> i64 {
     crate::ffi_guard(|| {
+        if let (Some(Number::Int(a)), Some(Number::Int(b))) =
+            (plain_number(left_handle), plain_number(right_handle))
+        {
+            return a.cmp(&b) as i64;
+        }
         let left = unpack_numeric_operand(left_handle);
         let right = unpack_numeric_operand(right_handle);
         for (value, handle) in [(&left, left_handle), (&right, right_handle)] {
@@ -332,6 +382,10 @@ fn divide_dynamic(
     int_op: fn(i128, i128) -> Option<i128>,
     float_op: fn(f64, f64) -> f64,
 ) -> u64 {
+    // `int_op` gives nothing for a zero divisor.
+    if let Some(result) = plain_binop(left_handle, right_handle, int_op, float_op) {
+        return result;
+    }
     let left = unpack_numeric_operand(left_handle);
     let right = unpack_numeric_operand(right_handle);
     if whole_number(&left).is_some() && whole_number(&right) == Some(0) {

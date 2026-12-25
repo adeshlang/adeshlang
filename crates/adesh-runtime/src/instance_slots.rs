@@ -18,9 +18,14 @@
 //! equal. So the functions that are about the identity of an instance do not
 //! know structs, and the general code does those things in the table.
 //!
+//! An enum value is a value too. Its shape is its variant, which has no names,
+//! and its payload is the first field. So whatever asks for a field by name
+//! leaves it to the general code.
+//!
 //! Locks: a shard may be locked before the slots, never after them. No value
 //! is dropped while the slots are locked, because that can release others.
 
+use crate::enum_value::{EnumValue, Name as EnumName};
 use crate::fields::{FieldMap, Name};
 use crate::instance::InstanceRef;
 use crate::object_lifetime::ObjectRecord;
@@ -82,10 +87,20 @@ impl Drop for Dropped {
     }
 }
 
+/// What the contents of a slot are.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Class,
+    Struct,
+    /// A value of an enum: the names of the enum and of the variant.
+    Variant(EnumName, EnumName),
+}
+
 /// The class of an instance and the positions of its fields.
 struct Shape {
+    /// The class, struct or variant.
     class: &'static str,
-    is_struct: bool,
+    kind: Kind,
     fields: Vec<&'static str>,
 }
 
@@ -146,23 +161,51 @@ impl Slots {
     fn instance(&self, handle: u64) -> Option<usize> {
         let index = self.index(handle)?;
         let shape = self.slots[index].shape as usize;
-        (!self.shapes[shape].is_struct).then_some(index)
+        (self.shapes[shape].kind == Kind::Class).then_some(index)
     }
 
-    fn shape(&mut self, class: &'static str, is_struct: bool) -> Option<u32> {
+    fn shape(&mut self, class: &'static str, kind: Kind) -> Option<u32> {
         let known = self
             .shapes
             .iter()
-            .position(|shape| shape.is_struct == is_struct && same(shape.class, class));
+            .position(|shape| shape.kind == kind && same(shape.class, class));
         let shape = known.unwrap_or_else(|| {
             self.shapes.push(Shape {
                 class,
-                is_struct,
+                kind,
                 fields: Vec::new(),
             });
             self.shapes.len() - 1
         });
         u32::try_from(shape).ok()
+    }
+
+    /// The handle of a slot with one owner and without fields.
+    fn allocate(&mut self, shape: u32, parent_complete: bool) -> Option<(u64, &mut Slot)> {
+        let index = match self.unused.pop() {
+            Some(index) => index,
+            None => {
+                let index = u32::try_from(self.slots.len()).ok()?;
+                self.slots.push(Slot {
+                    generation: 0,
+                    owners: 0,
+                    shape: 0,
+                    written: 0,
+                    construction_complete: false,
+                    parent_complete: false,
+                    fields: Default::default(),
+                });
+                index
+            }
+        };
+        let slot = &mut self.slots[index as usize];
+        slot.owners = 1;
+        slot.shape = shape;
+        slot.written = 0;
+        slot.construction_complete = false;
+        slot.parent_complete = parent_complete;
+        let handle = IN_SLOT | u64::from(slot.generation) << 32 | u64::from(index);
+        Some((handle, slot))
     }
 
     /// Move the fields out and free the slot. The handle dies.
@@ -202,62 +245,115 @@ impl Slots {
 /// A new instance of the class whose name is the literal at `class`, without
 /// fields, or `None` if it has to be in the table.
 pub(crate) fn create(class: *const std::ffi::c_char) -> Option<u64> {
-    create_as(class, false)
+    create_as(class, Kind::Class)
 }
 
 /// [`create`] for a struct.
 pub(crate) fn create_struct(name: *const std::ffi::c_char) -> Option<u64> {
-    create_as(name, true)
+    create_as(name, Kind::Struct)
 }
 
 #[inline]
-fn create_as(class: *const std::ffi::c_char, is_struct: bool) -> Option<u64> {
-    // Destructors, and resources bound to objects, are run by the general code.
-    if !crate::typed_array::is_single_threaded()
-        || crate::object_lifetime::program_has_destructors()
-        || crate::sys_io::any_object_owners()
-    {
+fn create_as(class: *const std::ffi::c_char, kind: Kind) -> Option<u64> {
+    if !may_use_slots() {
         return None;
     }
     let mut slots = SLOTS.lock();
     // A literal of the program has one address, so no text is compared.
-    let known = slots.shapes.iter().position(|shape| {
-        shape.is_struct == is_struct && std::ptr::eq(shape.class.as_ptr(), class.cast())
-    });
+    let known = slots
+        .shapes
+        .iter()
+        .position(|shape| shape.kind == kind && std::ptr::eq(shape.class.as_ptr(), class.cast()));
     let shape = match known {
         Some(shape) => u32::try_from(shape).ok()?,
-        None => slots.shape(crate::field_name(class)?, is_struct)?,
+        None => slots.shape(crate::field_name(class)?, kind)?,
     };
     let class = slots.shapes[shape as usize].class;
     // The table of parents has a lock of its own, and takes no other.
-    let parent_complete = is_struct || crate::native_abi::class_parent_of(class).is_none();
-    let index = match slots.unused.pop() {
-        Some(index) => index,
-        None => {
-            let index = u32::try_from(slots.slots.len()).ok()?;
-            slots.slots.push(Slot {
-                generation: 0,
-                owners: 0,
-                shape: 0,
-                written: 0,
-                construction_complete: false,
-                parent_complete: false,
-                fields: Default::default(),
-            });
-            index
-        }
-    };
-    let slot = &mut slots.slots[index as usize];
-    slot.owners = 1;
-    slot.shape = shape;
-    slot.written = 0;
-    slot.construction_complete = false;
-    slot.parent_complete = parent_complete;
-    Some(IN_SLOT | u64::from(slot.generation) << 32 | u64::from(index))
+    let parent_complete =
+        kind == Kind::Struct || crate::native_abi::class_parent_of(class).is_none();
+    Some(slots.allocate(shape, parent_complete)?.0)
 }
 
-/// What the table needs to continue with an instance.
-pub(crate) struct Moved {
+/// Destructors, and resources bound to objects, are run by the general code.
+#[inline]
+fn may_use_slots() -> bool {
+    crate::typed_array::is_single_threaded()
+        && !crate::object_lifetime::program_has_destructors()
+        && !crate::sys_io::any_object_owners()
+}
+
+/// A new enum value, or its payload back if it has to be in the table.
+pub(crate) fn create_variant(
+    enum_name: EnumName,
+    variant: EnumName,
+    payload: Option<RuntimeValue>,
+) -> Result<u64, Option<RuntimeValue>> {
+    if !may_use_slots() {
+        return Err(payload);
+    }
+    let kind = Kind::Variant(enum_name, variant);
+    let mut slots = SLOTS.lock();
+    let known = slots.shapes.iter().position(|shape| {
+        matches!(shape.kind, Kind::Variant(of, name)
+            if name.address() == variant.address() && of.address() == enum_name.address())
+    });
+    let shape = match known {
+        Some(shape) => u32::try_from(shape).ok(),
+        None => slots.shape(variant.text(), kind),
+    };
+    let Some((handle, slot)) = shape.and_then(|shape| slots.allocate(shape, true)) else {
+        return Err(payload);
+    };
+    if let Some(payload) = payload {
+        slot.fields[0] = Field::new(payload);
+        slot.written = 1;
+    }
+    Ok(handle)
+}
+
+/// Whether the enum value is of this variant, and has a payload if one is
+/// `needed`. `None` if `handle` is no enum value in a slot.
+pub(crate) fn is_variant(handle: u64, variant: EnumName, needed: bool) -> Option<bool> {
+    if !may_be_in_slot(handle) {
+        return None;
+    }
+    let slots = SLOTS.lock();
+    let slot = &slots.slots[slots.index(handle)?];
+    match slots.shapes[slot.shape as usize].kind {
+        Kind::Variant(_, name) => Some(name == variant && (!needed || slot.written != 0)),
+        _ => None,
+    }
+}
+
+/// The payload of an enum value. `None` if `handle` is not one in a slot.
+pub(crate) fn payload(handle: u64) -> Option<RuntimeValue> {
+    if !may_be_in_slot(handle) {
+        return None;
+    }
+    let slots = SLOTS.lock();
+    let slot = &slots.slots[slots.index(handle)?];
+    if !matches!(slots.shapes[slot.shape as usize].kind, Kind::Variant(..)) {
+        return None;
+    }
+    Some(match &slot.fields[0] {
+        Field::Absent | Field::Null => RuntimeValue::Null,
+        Field::Bool(value) => RuntimeValue::Bool(*value),
+        Field::Int(value) => RuntimeValue::Int(*value),
+        Field::I64(value) => RuntimeValue::I64(*value),
+        Field::F64(value) => RuntimeValue::F64(*value),
+        Field::Other(value) => RuntimeValue::clone(value),
+        Field::Instance(..) => return None,
+    })
+}
+
+/// What the table needs to continue with the contents of a slot.
+pub(crate) enum Moved {
+    Object(MovedObject),
+    Variant { value: EnumValue, owners: u32 },
+}
+
+pub(crate) struct MovedObject {
     pub(crate) fields: FieldMap,
     /// `None` for a struct.
     pub(crate) record: Option<ObjectRecord>,
@@ -275,8 +371,15 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     let complete = (slot.construction_complete, slot.parent_complete);
     let mut taken = slots.take(index);
     let class = slots.shapes[shape].class;
+    let kind = slots.shapes[shape].kind;
+    if let Kind::Variant(enum_name, variant) = kind {
+        let payload =
+            (taken.written != 0).then(|| slots.value(std::mem::take(&mut taken.fields[0])));
+        let value = EnumValue::new(enum_name, variant, payload);
+        return Some(Moved::Variant { value, owners });
+    }
     let mut fields = FieldMap::new();
-    let is_struct = slots.shapes[shape].is_struct;
+    let is_struct = kind == Kind::Struct;
     let tag = if is_struct {
         STRUCT_TAG_KEY
     } else {
@@ -286,33 +389,27 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     let mut record = (!is_struct).then(|| ObjectRecord::new(class, complete.0, complete.1));
     for at in 0..taken.written {
         let name = slots.shapes[shape].fields[at];
-        let value = match std::mem::take(&mut taken.fields[at]) {
-            Field::Absent | Field::Null => RuntimeValue::Null,
-            Field::Bool(value) => RuntimeValue::Bool(value),
-            Field::Int(value) => RuntimeValue::Int(value),
-            Field::I64(value) => RuntimeValue::I64(value),
-            Field::F64(value) => RuntimeValue::F64(value),
-            Field::Other(value) => *value,
-            Field::Instance(handle, shape) => {
-                let class = slots.shapes[shape as usize].class;
-                RuntimeValue::Instance(InstanceRef::from_owned(handle, class.into()))
-            }
-        };
+        let value = slots.value(std::mem::take(&mut taken.fields[at]));
         if let Some(record) = &mut record {
             record.note_field(&Name::Static(name));
         }
         fields.insert(name, value);
     }
-    Some(Moved {
+    Some(Moved::Object(MovedObject {
         fields,
         record,
         owners,
-    })
+    }))
 }
 
 /// Whether `handle` is a class instance in a slot.
 pub(crate) fn contains(handle: u64) -> bool {
     may_be_in_slot(handle) && SLOTS.lock().instance(handle).is_some()
+}
+
+/// Whether anything is in the slot of `handle`.
+pub(crate) fn exists(handle: u64) -> bool {
+    may_be_in_slot(handle) && SLOTS.lock().index(handle).is_some()
 }
 
 pub(crate) fn count() -> u64 {
@@ -463,11 +560,31 @@ pub(crate) fn load(handle: u64, name: &str) -> Option<Loaded> {
 }
 
 impl Slots {
+    /// What `field` is outside of a slot.
+    fn value(&self, field: Field) -> RuntimeValue {
+        match field {
+            Field::Absent | Field::Null => RuntimeValue::Null,
+            Field::Bool(value) => RuntimeValue::Bool(value),
+            Field::Int(value) => RuntimeValue::Int(value),
+            Field::I64(value) => RuntimeValue::I64(value),
+            Field::F64(value) => RuntimeValue::F64(value),
+            Field::Other(value) => *value,
+            Field::Instance(handle, shape) => {
+                let class = self.shapes[shape as usize].class;
+                RuntimeValue::Instance(InstanceRef::from_owned(handle, class.into()))
+            }
+        }
+    }
+
     /// The position to write `name` at, or `None` if it does not fit.
     fn position(&mut self, index: usize, name: &'static str) -> Option<usize> {
         let slot = &mut self.slots[index];
         let written = usize::from(slot.written);
-        let names = &mut self.shapes[slot.shape as usize].fields;
+        let shape = &mut self.shapes[slot.shape as usize];
+        if matches!(shape.kind, Kind::Variant(..)) {
+            return None;
+        }
+        let names = &mut shape.fields;
         if let Some(at) = names.iter().position(|field| same(field, name)) {
             if at > written {
                 return None;
@@ -730,6 +847,45 @@ mod tests {
         crate::release_value(object);
         crate::release_value(other);
         assert!(crate::aot_get_value(object).is_none());
+    }
+
+    #[test]
+    fn enum_values_are_values() {
+        // SAFETY: literals are static.
+        let name = |text: &'static std::ffi::CStr| unsafe { EnumName::new(text.as_ptr() as u64) };
+        let (tree, leaf, node) = (name(c"SlotsTree"), name(c"Leaf"), name(c"Node"));
+        let Ok(one) = create_variant(tree, node, Some(RuntimeValue::Int(4))) else {
+            return;
+        };
+        let two = create_variant(tree, leaf, None).unwrap();
+        assert_eq!(is_variant(one, node, true), Some(true));
+        assert_eq!(is_variant(one, leaf, false), Some(false));
+        assert_eq!(is_variant(two, leaf, false), Some(true));
+        assert_eq!(is_variant(two, leaf, true), Some(false));
+        assert_eq!(payload(one), Some(RuntimeValue::Int(4)));
+        // It is no instance, and has no fields that slots know.
+        assert!(!contains(one) && share(one).is_none() && load(one, "value").is_none());
+        assert!(store(one, "value", RuntimeValue::Null).is_err());
+        assert!(!store_word(one, node.address(), 1, crate::words::kind::INT));
+        assert!(retain(one));
+        assert_eq!(
+            crate::aot_get_value(one).unwrap().as_string(),
+            r#"{tag: "Node", value: 4, __enum: "SlotsTree"}"#
+        );
+        // It moved with both of its owners.
+        assert_eq!(is_variant(one, node, true), None);
+        crate::release_value(one);
+        assert!(crate::aot_get_value(one).is_some());
+        crate::release_value(one);
+        assert!(crate::aot_get_value(one).is_none());
+
+        let object = instance("SlotsNode").unwrap();
+        let value = crate::stored_value(object);
+        let holder = create_variant(tree, node, Some(value)).unwrap();
+        assert!(release(object) && contains(object));
+        assert!(matches!(payload(holder), Some(RuntimeValue::Instance(_))));
+        assert!(release(holder) && !contains(object));
+        assert!(release(two) && !release(two));
     }
 
     #[test]

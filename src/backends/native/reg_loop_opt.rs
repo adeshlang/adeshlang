@@ -451,6 +451,8 @@ fn stmt_mutates_var_or_has_flow(stmt: &HirStmt, name: &str) -> bool {
                     .is_some_and(|e| stmt_mutates_var_or_has_flow(e, name))
         }
         HirStmt::Break | HirStmt::Continue | HirStmt::While { .. } | HirStmt::ForIn { .. } => true,
+        // Its arms can be blocks.
+        HirStmt::Expr(HirExpr::Match(..)) => true,
         _ => false,
     }
 }

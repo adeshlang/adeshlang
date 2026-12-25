@@ -1930,3 +1930,78 @@ print(pick(true), pick(false), pick(1 > 2));
         "[5] [0] [\"x\"] [1.5] [true] [null] [-3]\n5 0 x 1.5 null\n5 0 null\n0 300 3 b\nyes no no",
     );
 }
+
+/// Such an arm runs in place: it changes the variables of the function, also of
+/// the module, and its own end with it.
+#[test]
+fn arms_of_a_match_can_be_blocks() {
+    assert_prints(
+        r#"
+enum Tree { Leaf, Node(i64), Pair(string) }
+enum Wrap { One(Tree), None2 }
+class Box { v; constructor(v) { this.v = v; } }
+fn half(n: i64) { if (n % 2 == 0) { return Some(n / 2); } return None; }
+fn sums(n: i64) {
+    let t = 0; let f = 0.5; let s = "";
+    for (let i = 0; i < n; i++) {
+        match half(i) {
+            Some(v) => { t = t + v; let t2 = v * 2; f = f + 1.0; if (t2 > 4) { s = s + "x"; } },
+            None => { for (let j = 0; j < 2; j++) { if (j == 1) { break; } t += 1; } s = s + "-"; }
+        }
+    }
+    print(t, f, s);
+}
+sums(9);
+fn count(n: i64): i64 { let k = 0; let i = 0; while (i < n) { match i % 3 { 0 => { k = k + 1; i = i + 2; }, _ => { i = i + 1; } } } return k * 100 + i; }
+print(count(10), count(50));
+fn shadow(x) { let y = "out"; match x { 1 => { let y = "in"; print(y); y = "changed"; }, _ => { y = "other"; } } return y; }
+print(shadow(1), shadow(2));
+fn closures() { let n = 0; let fs = fn() { n = n + 1; return n; }; match Some(5) { Some(v) => { let g = fn() { n = n + v; return n; }; g(); fs(); }, None => { n = 7; } } return n; }
+print(closures());
+fn thrown(x) { let r = "none"; try { match x { Some(v) => { r = "before"; throw "bad " + v; }, None => { r = "empty"; } } r = "after"; } catch (e) { r = r + " " + e; } return r; }
+print(thrown(Some(3)), thrown(None));
+let a = Tree.Node(4); let b = Wrap.One(a); let c = Wrap.One(Tree.Pair("text")); let d = Some(new Box([1, 2]));
+fn show(w: Wrap) { return match w { Wrap.One(Tree.Node(n)) => "node " + n, Wrap.One(Tree.Pair(s)) => "pair " + s, Wrap.One(Tree.Leaf) => "leaf", Wrap.None2 => "none" }; }
+print(show(b), show(c), show(Wrap.One(Tree.Leaf)), show(Wrap.None2));
+match d { Some(box) => { print(box.v.length, d.value.v); }, None => { print("no"); } }
+print(a == Tree.Node(4), a == Tree.Node(5), a, [a, Tree.Leaf], a.tag, a.value);
+let list = [Some(1), None, Some("two"), Some(2.5), Some(true), Some(null)]; let seen = [];
+for (x in list) { match x { Some(v) => { seen.push(v); }, None => { seen.push("nothing"); } } }
+print(seen);
+let total = 0; match Some(3) { Some(v) => { total = total + v; }, None => {} } print(total);
+"#,
+        r#"14 5.5 ---x-x
+411 1750
+in
+out other
+6
+before bad 3 after
+node 4 pair text leaf none
+2 [1, 2]
+true false {tag: "Node", value: 4, __enum: "Tree"} [{tag: "Node", value: 4, __enum: "Tree"}, {tag: "Leaf", __enum: "Tree"}] Node 4
+[1, "nothing", "two", 2.5, true, null]
+3"#,
+    );
+    assert_prints(
+        r#"
+let total = 0; match 3 { 3 => { total = total + 1; }, _ => {} } print(total);
+let t2 = 0; let f = fn() { t2 = t2 + 5; }; f(); print(t2);
+fn g() { t2 = t2 + 1; } g(); print(t2);
+"#,
+        "1\n5\n6",
+    );
+}
+
+#[test]
+fn a_variant_without_payload_is_a_value() {
+    assert_prints(
+        r#"
+enum T { A, B(i64) }
+let x = T.A;
+print(x, [x], None, x.tag, x.__enum);
+print(x == T.A, x == T.B(1), T.B(1) == T.B(1), None == None, Some(1) == None);
+"#,
+        r#"{tag: "A", __enum: "T"} [{tag: "A", __enum: "T"}] {tag: "None", __enum: "Option"} A T
+true false true true false"#,
+    );
+}

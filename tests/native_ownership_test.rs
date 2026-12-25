@@ -656,3 +656,17 @@ fn big_integers_are_released() {
         ],
     );
 }
+
+#[test]
+fn payloads_of_enum_values_are_released() {
+    assert_flat_with(
+        "class Box { v; constructor(v) { this.v = v; } }",
+        &[
+            "let o = Some([i, 2]); let t = 0; match o { Some(v) => { t = v.length; let w = [v]; }, None => { t = 1; } } return t;",
+            "let t = \"a\"; match Some(\"text \" + i) { Some(v) => { t = t + v; }, None => {} } return t.length;",
+            "match Some(Some(\"abcdefgh\" + i)) { Some(Some(v)) => { let q = v + \"x\"; }, _ => {} } return 1;",
+            "let b = new Box([i]); let o = Some(b); match o { Some(v) => { v.v.push(1); }, None => {} } return b.v.length;",
+            "let r = 0; try { match Some(\"abcdefg\" + i) { Some(v) => { let z = [v, v]; throw \"bad\" + v; }, None => {} } } catch (e) { r = 1; } return r;",
+        ],
+    );
+}

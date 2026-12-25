@@ -3746,6 +3746,13 @@ fn collect_lambda_captures(
             &mut captured_set,
         );
     }
+    // Variables of statements that the scan does not know, like `throw`.
+    let mut rest: Vec<_> = free_vars_for_boxing(params, body)
+        .into_iter()
+        .filter(|name| enclosing_scope.contains(name) && !captured_set.contains(name))
+        .collect();
+    rest.sort();
+    captured.extend(rest);
     captured
 }
 
@@ -16141,6 +16148,21 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 out_reg
             }
+            HirExpr::Call(..) if block_expression(expr).is_some() => {
+                if let Some(body) = block_expression(expr) {
+                    self.lower_statement(&HirStmt::Block(body.to_vec()));
+                }
+                // Without `return`, the block has no value.
+                if self.uses_jit_values() {
+                    return self.call_for_word("aot_make_null", &[]);
+                }
+                let null = if self.counts_owners() {
+                    adesh_runtime::immediate::NULL_WORD as i64
+                } else {
+                    0
+                };
+                self.emit_imm_vreg(null)
+            }
             HirExpr::Call(callee, args, _) => {
                 let out_reg = self.func.alloc_vreg();
 
@@ -20654,6 +20676,51 @@ fn collect_fn_var_refs_stmt(stmt: &HirStmt, in_fn: bool, out: &mut HashSet<Strin
 
 /// Locals that must be heap-cell boxed: captured by a nested lambda/IIFE and
 /// mutated either in the enclosing function or inside that lambda.
+/// The statements of a block that is an expression, as the arm of a `match`
+/// can be. The parser makes it a function without parameters that is called
+/// at once. It can run in place if nothing in it is about that function.
+pub(super) fn block_expression(expr: &HirExpr) -> Option<&std::sync::Arc<Vec<HirStmt>>> {
+    fn runs_in_place(stmt: &HirStmt) -> bool {
+        match stmt {
+            HirStmt::Let { .. }
+            | HirStmt::LetTuple { .. }
+            | HirStmt::Assign { .. }
+            | HirStmt::Expr(_)
+            | HirStmt::Throw(_) => !crate::backends::native::coroutine::stmt_contains_await(stmt),
+            HirStmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                !crate::backends::native::coroutine::expr_contains_await(cond)
+                    && runs_in_place(then_branch)
+                    && else_branch.as_deref().is_none_or(runs_in_place)
+            }
+            HirStmt::While { cond, body } => {
+                !crate::backends::native::coroutine::expr_contains_await(cond)
+                    && runs_in_place(body)
+            }
+            HirStmt::ForIn { iter, body, .. } => {
+                !crate::backends::native::coroutine::expr_contains_await(iter)
+                    && runs_in_place(body)
+            }
+            HirStmt::Block(stmts) => stmts.iter().all(runs_in_place),
+            // `return` gives the value of the block, and `break` cannot leave
+            // it. The rest is rare.
+            _ => false,
+        }
+    }
+    let HirExpr::Call(callee, args, _) = expr else {
+        return None;
+    };
+    match &**callee {
+        HirExpr::Lambda(params, body, false) if params.is_empty() && args.is_empty() => {
+            body.iter().all(runs_in_place).then_some(body)
+        }
+        _ => None,
+    }
+}
+
 fn compute_boxed_vars(body: &[HirStmt]) -> HashSet<String> {
     let assigned = collect_assigned_names(body);
     let mut lambdas: Vec<(Vec<(String, Option<HirType>)>, std::sync::Arc<Vec<HirStmt>>)> =
@@ -20901,6 +20968,11 @@ fn collect_lambdas_for_boxing_expr(
     out: &mut Vec<(Vec<(String, Option<HirType>)>, std::sync::Arc<Vec<HirStmt>>)>,
 ) {
     match expr {
+        _ if block_expression(expr).is_some() => {
+            for s in block_expression(expr).into_iter().flat_map(|b| b.iter()) {
+                collect_lambdas_for_boxing(s, out);
+            }
+        }
         HirExpr::Lambda(params, body, _) => {
             out.push((params.clone(), body.clone()));
             for s in body.iter() {

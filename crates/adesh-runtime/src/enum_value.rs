@@ -5,22 +5,26 @@
 //! For the program a value is the object `{tag, value, __enum}`.
 
 use crate::words::{literal, take};
-use crate::{RuntimeValue, aot_store_value, ffi_guard, field_word, with_arg};
+use crate::{RuntimeValue, aot_store_value, ffi_guard, field_word, instance_slots, with_arg};
 use std::ffi::{CStr, c_char};
 use std::sync::Arc;
 
 /// The address of a literal of the program, which is never freed.
 #[derive(Debug, Clone, Copy)]
-struct Name(u64);
+pub(crate) struct Name(u64);
 
 impl Name {
     /// # Safety
     /// `address` must satisfy [`literal`].
-    unsafe fn new(address: u64) -> Self {
+    pub(crate) unsafe fn new(address: u64) -> Self {
         Self(address)
     }
 
-    fn text(self) -> &'static str {
+    pub(crate) fn address(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn text(self) -> &'static str {
         // SAFETY: guaranteed by the caller of `new`.
         unsafe { literal(self.0) }
     }
@@ -51,6 +55,14 @@ pub struct EnumValue {
 }
 
 impl EnumValue {
+    pub(crate) fn new(enum_name: Name, variant: Name, payload: Option<RuntimeValue>) -> Self {
+        Self {
+            enum_name,
+            variant,
+            payload,
+        }
+    }
+
     pub fn enum_name(&self) -> &str {
         self.enum_name.text()
     }
@@ -133,17 +145,17 @@ pub unsafe extern "C" fn aot_make_enum(
 ) -> u64 {
     ffi_guard(|| {
         // SAFETY: guaranteed by the caller.
-        let value = unsafe {
-            EnumValue {
-                enum_name: Name::new(enum_name),
-                variant: Name::new(variant),
-                payload: match payload_kind {
-                    NO_PAYLOAD => None,
-                    kind => Some(take(word, kind)),
-                },
-            }
+        let (enum_name, variant, payload) = unsafe {
+            let payload = match payload_kind {
+                NO_PAYLOAD => None,
+                kind => Some(take(word, kind)),
+            };
+            (Name::new(enum_name), Name::new(variant), payload)
         };
-        aot_store_value(RuntimeValue::Enum(Arc::new(value)))
+        instance_slots::create_variant(enum_name, variant, payload).unwrap_or_else(|payload| {
+            let value = EnumValue::new(enum_name, variant, payload);
+            aot_store_value(RuntimeValue::Enum(Arc::new(value)))
+        })
     })
 }
 
@@ -167,6 +179,9 @@ pub unsafe extern "C" fn aot_enum_is(value: u64, variant: u64, needs_payload: u6
     // SAFETY: guaranteed by the caller.
     let variant = unsafe { Name::new(variant) };
     let needed = needs_payload != 0;
+    if let Some(is) = instance_slots::is_variant(value, variant, needed) {
+        return u64::from(is);
+    }
     let check = |value: &RuntimeValue| match value {
         RuntimeValue::Enum(value) => value.is_variant(variant, needed),
         RuntimeValue::Object(fields) => {
@@ -182,6 +197,9 @@ pub unsafe extern "C" fn aot_enum_is(value: u64, variant: u64, needs_payload: u6
 /// that the caller owns.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_enum_load(value: u64) -> u64 {
+    if let Some(payload) = instance_slots::payload(value) {
+        return ffi_guard(|| field_word(payload));
+    }
     ffi_guard(|| {
         field_word(with_arg(value, |value| match value {
             RuntimeValue::Enum(value) => value.field("value"),

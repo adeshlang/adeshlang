@@ -1018,10 +1018,20 @@ impl HandleTable {
     /// Take over an instance that is still in a slot.
     fn adopt_instance(&mut self, handle: u64) {
         if let Some(moved) = instance_slots::move_out(handle) {
+            let (value, owners, object) = match moved {
+                instance_slots::Moved::Object(moved) => (
+                    RuntimeValue::Object(moved.fields.into()),
+                    moved.owners,
+                    moved.record.map(Box::new),
+                ),
+                instance_slots::Moved::Variant { value, owners } => {
+                    (RuntimeValue::Enum(value.into()), owners, None)
+                }
+            };
             let entry = Entry {
-                value: RuntimeValue::Object(moved.fields.into()),
-                owners: moved.owners,
-                object: moved.record.map(Box::new),
+                value,
+                owners,
+                object,
                 requests: 0,
                 typed: None,
             };
@@ -1249,7 +1259,7 @@ pub fn aot_get_value(handle: u64) -> Option<RuntimeValue> {
 }
 
 pub fn aot_value_exists(handle: u64) -> bool {
-    instance_slots::contains(handle) || with_value(handle, |_| ()).is_some()
+    instance_slots::exists(handle) || with_value(handle, |_| ()).is_some()
 }
 
 /// Format a stored runtime value without cloning the `RuntimeValue` itself.
@@ -3067,7 +3077,7 @@ pub(crate) fn runtime_string_to_handle(s: String) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
     ffi_guard(|| {
-        if aot_value_exists(value) || is_handle_tagged(value) {
+        if is_handle_tagged(value) {
             return value;
         }
         // Small immediates (including 0) and small negative i64 words are

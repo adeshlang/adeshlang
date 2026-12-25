@@ -124,6 +124,28 @@ pub fn encode(value: &RuntimeValue) -> Option<u64> {
     })
 }
 
+/// A number whose word says what it is.
+#[derive(Clone, Copy)]
+pub(crate) enum Number {
+    Int(i64),
+    Float(f64),
+}
+
+/// The number in an immediate, if it is one of the common kinds.
+#[inline]
+pub(crate) fn number(word: u64) -> Option<Number> {
+    if !is_immediate(word) {
+        return None;
+    }
+    let payload = word & PAYLOAD;
+    let unused = 64 - PAYLOAD_BITS;
+    match word >> KIND_SHIFT & 15 {
+        KIND_INT | KIND_I64 => Some(Number::Int((payload as i64) << unused >> unused)),
+        KIND_F64 => Some(Number::Float(f64::from_bits(payload << F64_ZEROS))),
+        _ => None,
+    }
+}
+
 /// The value of an immediate. `None` for any other word, including a word of
 /// this domain that [`encode`] never produces.
 #[inline]

@@ -576,7 +576,8 @@ pub unsafe extern "C" fn aot_word_to_string(word: u64, kind: u64) -> u64 {
 /// character. Any other value stays as it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_word_of_kind(value: u64, kind: u64) -> u64 {
-    if !is_handle_tagged(value) {
+    // What is in a slot is no number.
+    if !is_handle_tagged(value) || crate::instance_slots::exists(value) {
         return value;
     }
     ffi_guard(|| {
