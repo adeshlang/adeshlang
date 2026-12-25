@@ -4743,6 +4743,7 @@ impl Interpreter {
     #[allow(dead_code)]
     pub(crate) fn auto_initialize_instance_layout(&mut self, inst: &mut UserInstance) {
         use crate::types::field_layout::FieldLayout;
+        use crate::typesystem::layouts::field_layout::LayoutComputer;
 
         // Get current fields from HashMap
         let field_map = match inst.fields.read() {
@@ -4761,6 +4762,16 @@ impl Interpreter {
         // Build field layout
         let mut layout = FieldLayout::new();
         for (name, value) in &field_map {
+            // The slot of a field has one type. A field declared without one
+            // can hold anything later on, so it stays in the map.
+            let has_fixed_type = inst
+                .class
+                .field_types
+                .get(name)
+                .is_some_and(|ty| LayoutComputer::compute_primitive(ty).is_some());
+            if !has_fixed_type {
+                continue;
+            }
             // Get visibility from class metadata (default to public)
             // Convert from ast::Visibility to types::visibility::Visibility
             let vis = inst
