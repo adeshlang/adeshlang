@@ -83,6 +83,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         module.functions.push(func);
 
@@ -134,6 +135,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         });
 
         let lir = hir_to_lir(&module).expect("hir_to_lir");
@@ -190,6 +192,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         });
 
         let lir = hir_to_lir(&module).expect("hir_to_lir");

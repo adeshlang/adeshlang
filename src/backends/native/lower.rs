@@ -2477,6 +2477,7 @@ pub struct ModuleScope {
     pub async_functions: HashSet<String>,
     /// Functions proven never to throw; see `throw_analysis`.
     pub non_throwing_functions: HashSet<String>,
+    pub generics: generics::Generics,
 }
 
 pub fn default_variant_tags() -> HashMap<String, (i64, bool)> {
@@ -8918,7 +8919,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 let first = rets.next().flatten()?;
                 rets.all(|r| r.as_ref() == Some(&first)).then_some(first)
             }
-            HirExpr::Call(callee, args, _) => {
+            HirExpr::Call(callee, args, type_args) => {
+                if let Some(instance) = self.generic_instance(callee, args, type_args) {
+                    return instance.ret;
+                }
                 if let HirExpr::MemberAccess(target, method) = &**callee
                     && let HirExpr::LoadVar(alias) = &**target
                     && let Some(ty) = self.stdlib_result_type(alias, method, args)
@@ -11814,6 +11818,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         test_expect_fail: false,
                         test_timeout: None,
                         is_unsafe: m.is_unsafe,
+                        generic: None,
                     };
                     self.lower_nested_function(&func);
                 }
@@ -11836,6 +11841,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         test_expect_fail: false,
                         test_timeout: None,
                         is_unsafe: m.is_unsafe,
+                        generic: None,
                     };
                     self.lower_nested_function(&func);
                 }
@@ -12340,6 +12346,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     test_expect_fail: false,
                     test_timeout: None,
                     is_unsafe: *is_unsafe,
+                    generic: None,
                 };
                 self.lower_nested_function(&func);
             }
@@ -12380,9 +12387,12 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.target.architecture == Architecture::I8086 || self.is_avr() {
             return false;
         }
-        let HirExpr::Call(callee, args, _) = expr else {
+        let HirExpr::Call(callee, args, type_args) = expr else {
             return false;
         };
+        if self.generic_instance(callee, args, type_args).is_some() {
+            return false;
+        }
         let HirExpr::LoadVar(target) = &**callee else {
             return false;
         };
@@ -15128,6 +15138,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 if let Some(equal) = self.try_lower_equality(lhs, op, rhs) {
                     return equal;
                 }
+                if let Some(ordered) = self.try_lower_order(lhs, *op, rhs) {
+                    return ordered;
+                }
                 let mut l_reg = self.lower_expression(lhs);
                 let mut r_reg = self.lower_expression(rhs);
                 let l_is_fp = self.is_expr_float(lhs, l_reg);
@@ -16163,7 +16176,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 };
                 self.emit_imm_vreg(null)
             }
-            HirExpr::Call(callee, args, _) => {
+            HirExpr::Call(callee, args, type_args) => {
+                if let Some(instance) = self.generic_instance(callee, args, type_args) {
+                    let signature = (instance.params, instance.ret);
+                    self.fn_signatures.insert(instance.name.clone(), signature);
+                    let callee = Box::new(HirExpr::LoadVar(instance.name));
+                    return self.lower_expression(&HirExpr::Call(callee, args.clone(), Vec::new()));
+                }
                 let out_reg = self.func.alloc_vreg();
 
                 // Constructor chaining: `super(args)` inside a subclass ctor.
@@ -22429,6 +22448,7 @@ fn lower_hir_module_internal(
         struct_fields,
         async_functions,
         non_throwing_functions: super::throw_analysis::non_throwing_functions(hir),
+        generics: generics::Generics::new(&hir.functions),
     });
 
     // Top-level statements run as prologue of `fn main`. Skip a bare
@@ -22550,6 +22570,25 @@ fn lower_hir_module_internal(
         module.add_function(main_func);
     }
 
+    while let Some(instance) = scope.generics.next() {
+        lower_hir_function_inner(
+            &instance,
+            &mut module,
+            target,
+            &fn_signatures,
+            &variant_tags,
+            &module_aliases,
+            &diagnostics,
+            HashSet::new(),
+            &rest_functions,
+            &foreign_param_types,
+            &foreign_variadic,
+            &pod_layouts,
+            &scope,
+            &[],
+        );
+    }
+
     // Filter out locally defined functions from imports
     module
         .imports
@@ -22577,6 +22616,9 @@ fn lower_hir_module_internal(
     typed_array::omit_unused_declaration(&mut module);
     Ok(module)
 }
+
+#[path = "generics.rs"]
+mod generics;
 
 #[path = "enums.rs"]
 mod enums;

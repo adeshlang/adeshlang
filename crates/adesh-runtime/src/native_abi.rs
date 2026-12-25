@@ -299,9 +299,12 @@ fn numeric_binop(
     int_op: fn(i128, i128) -> Option<i128>,
     float_op: fn(f64, f64) -> f64,
 ) -> u64 {
-    let is_number = |v| runtime_as_f64(v).is_some();
+    for value in [left, right] {
+        if runtime_as_f64(value).is_none() {
+            return expected_number(value);
+        }
+    }
     let result = match (whole_number(left), whole_number(right)) {
-        _ if !is_number(left) || !is_number(right) => RuntimeValue::Null,
         (Some(a), Some(b)) => match int_op(a, b) {
             Some(n) if i64::try_from(n).is_ok() => RuntimeValue::Int(n as i64),
             Some(n) if u64::try_from(n).is_ok() => RuntimeValue::U64(n as u64),
@@ -329,8 +332,17 @@ fn aot_value_numeric_binop(
     numeric_binop(&left, &right, int_op, float_op)
 }
 
-/// Order two dynamic numbers: -1, 0 or 1, or 2 if they are unordered (NaN).
-/// Anything but a number is an error, as in the interpreter.
+/// Raise the error for `value`, which is not a number.
+fn expected_number(value: &RuntimeValue) -> u64 {
+    let shown = match value {
+        RuntimeValue::String(s) => format!("{s:?}"),
+        _ => value.as_string(),
+    };
+    crate::fail_invalid_index(&format!("Expected number, got: {shown}"))
+}
+
+/// Order two dynamic numbers or two strings: -1, 0 or 1, or 2 if they are
+/// unordered (NaN). Anything else is an error, as in the interpreter.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_compare(left_handle: u64, right_handle: u64) -> i64 {
     crate::ffi_guard(|| {
@@ -341,21 +353,25 @@ pub extern "C" fn aot_value_compare(left_handle: u64, right_handle: u64) -> i64 
         }
         let left = unpack_numeric_operand(left_handle);
         let right = unpack_numeric_operand(right_handle);
-        for (value, handle) in [(&left, left_handle), (&right, right_handle)] {
-            if number(value).is_none() {
-                let shown = match value {
-                    RuntimeValue::String(s) => format!("{s:?}"),
-                    _ => value_as_string(handle),
-                };
-                return crate::fail_invalid_index(&format!("Expected number, got: {shown}")) as i64;
-            }
-        }
-        let order = match (whole_number(&left), whole_number(&right)) {
-            (Some(a), Some(b)) => Some(a.cmp(&b)),
-            _ => number(&left).partial_cmp(&number(&right)),
-        };
-        order.map_or(2, |o| o as i64)
+        order_values(&left, &right)
     })
+}
+
+/// [`aot_value_compare`] for the values themselves.
+pub(crate) fn order_values(left: &RuntimeValue, right: &RuntimeValue) -> i64 {
+    if let (RuntimeValue::String(a), RuntimeValue::String(b)) = (left, right) {
+        return a.cmp(b) as i64;
+    }
+    for value in [left, right] {
+        if number(value).is_none() {
+            return expected_number(value) as i64;
+        }
+    }
+    let order = match (whole_number(left), whole_number(right)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        _ => number(left).partial_cmp(&number(right)),
+    };
+    order.map_or(2, |o| o as i64)
 }
 
 /// Dynamic `-` for untyped AOT values.

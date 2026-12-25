@@ -670,3 +670,47 @@ fn payloads_of_enum_values_are_released() {
         ],
     );
 }
+
+#[test]
+fn generic_functions_release_what_they_hold() {
+    assert_flat_with(
+        r#"
+fn same<T>(x: T): T { return x; }
+fn wrap<T>(x: T): [T] { return [x]; }
+fn again<T>(x: T, n: i64): T { if (n == 0) { return x; } return again(x, n - 1); }
+fn largest<T>(a: [T]): T {
+    let m: T = a[0];
+    for (let i = 1; i < a.length; i++) { if (a[i] > m) { m = a[i]; } }
+    return m;
+}
+fn second<A, B>(a: A, b: B): B { return b; }
+"#,
+        &[
+            r#"let s = same("some longer text " + str(i));"#,
+            r#"let a = wrap("some longer text " + str(i)); let n = a[0].len();"#,
+            r#"let s = again("some longer text " + str(i), 3);"#,
+            r#"let s = largest(["a longer text", "b longer text", "a third text"]);"#,
+            r#"let s = second("a longer text " + str(i), [i, 2]);"#,
+            r#"same(new P("some longer name"));"#,
+            r#"try { same([1])[4]; } catch (e) { let m = e; }"#,
+        ],
+    );
+}
+
+#[test]
+fn ordering_values_releases_them() {
+    assert_flat_with(
+        r#"
+fn first(a: [string]) { return a[0] < a[1]; }
+fn untyped(a) { return a[0] < a[1]; }
+fn id(x) { return x; }
+"#,
+        &[
+            r#"first(["a longer text", "b longer text"]);"#,
+            r#"untyped(["a longer text", "b longer text"]); untyped([1, 2]);"#,
+            r#"let b = "a longer text " + str(i) >= "b longer text " + str(i);"#,
+            r#"let a = ["a longer text", 1.5]; id(a[0]) <= id("some other text");"#,
+            r#"try { untyped(["some longer text", 1]); } catch (e) { let m = e; }"#,
+        ],
+    );
+}

@@ -678,23 +678,12 @@ impl FunctionLoweringContext<'_> {
         let r = self.wrap_vreg_to_handle(rhs.0, rhs.1);
         self.emit_call_with_args("aot_value_compare", &[l, r]);
         self.emit_index_error_check();
-        // -1, 0 or 1; 2 if the numbers are unordered.
-        let (cc, bound) = match op {
-            BinOp::Lt => (ConditionCode::LessThan, 0),
-            BinOp::Le => (ConditionCode::LessOrEqual, 0),
-            BinOp::Gt => (ConditionCode::Equal, 1),
-            _ => (ConditionCode::BelowOrEqual, 1),
-        };
         let order = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: reg(order),
             src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
         });
-        self.emit(MachineInstruction::Compare {
-            lhs: reg(order),
-            rhs: MachineOperand::Immediate(bound),
-        });
-        self.emit(MachineInstruction::SetCc { dst: reg(out), cc });
+        self.emit_order_test(op, order, out);
         self.emit(MachineInstruction::Branch {
             target: done_lbl.clone(),
         });
@@ -703,6 +692,27 @@ impl FunctionLoweringContext<'_> {
                 .extend(self.func.blocks[first..].iter().map(|b| b.id));
         }
         self.current_block_id = self.func.create_block(&done_lbl);
+    }
+
+    /// `out` says whether `order`, a result of the runtime, satisfies `op`.
+    pub(super) fn emit_order_test(
+        &mut self,
+        op: BinOp,
+        order: VirtualRegister,
+        out: VirtualRegister,
+    ) {
+        // -1, 0 or 1; 2 if the numbers are unordered.
+        let (cc, bound) = match op {
+            BinOp::Lt => (ConditionCode::LessThan, 0),
+            BinOp::Le => (ConditionCode::LessOrEqual, 0),
+            BinOp::Gt => (ConditionCode::Equal, 1),
+            _ => (ConditionCode::BelowOrEqual, 1),
+        };
+        self.emit(MachineInstruction::Compare {
+            lhs: reg(order),
+            rhs: MachineOperand::Immediate(bound),
+        });
+        self.emit(MachineInstruction::SetCc { dst: reg(out), cc });
     }
 
     /// `++` and `--`.

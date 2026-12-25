@@ -805,6 +805,39 @@ pub unsafe extern "C" fn aot_words_equal(
     })
 }
 
+/// The order of two numbers or two strings, as [`aot_value_compare`] gives it.
+/// Operands of kind [`kind::OWNED`] are released.
+///
+/// [`aot_value_compare`]: crate::native_abi::aot_value_compare
+///
+/// # Safety
+/// Literals must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_words_compare(
+    left: u64,
+    left_kind: u64,
+    right: u64,
+    right_kind: u64,
+) -> i64 {
+    ffi_guard(|| {
+        // An immediate has no owners.
+        let plain = |word, kind| match kind {
+            kind::BORROWED | kind::OWNED => match immediate::number(word)? {
+                immediate::Number::Int(n) => Some(n),
+                immediate::Number::Float(_) => None,
+            },
+            kind::INT => Some(word as i64),
+            _ => None,
+        };
+        if let (Some(a), Some(b)) = (plain(left, left_kind), plain(right, right_kind)) {
+            return a.cmp(&b) as i64;
+        }
+        // SAFETY: guaranteed by the caller.
+        let (left, right) = unsafe { (take(left, left_kind), take(right, right_kind)) };
+        crate::native_abi::order_values(&left, &right)
+    })
+}
+
 /// Append `number` in decimal.
 fn push_digits(out: &mut String, mut number: u64) {
     // The largest number has 20 digits.

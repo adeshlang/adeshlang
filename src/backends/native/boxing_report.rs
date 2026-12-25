@@ -28,7 +28,9 @@ fn reason(function: &str) -> Option<&'static str> {
         "aot_release_handle" | "aot_retain_handle" | "aot_release_replaced" => {
             "counting the owners of a value"
         }
-        "aot_words_equal" | "aot_type_eq" | "aot_instanceof" => "comparing values",
+        "aot_words_equal" | "aot_words_compare" | "aot_type_eq" | "aot_instanceof" => {
+            "comparing values"
+        }
         "aot_call_indirect" | "aot_closure_of" | "aot_call_method" => {
             "a call of an unknown function"
         }

@@ -4063,9 +4063,12 @@ fn numeric_binop(
     float_op: fn(f64, f64) -> f64,
 ) -> u64 {
     use crate::backends::common::builtins::comparison::whole_number;
-    let is_number = |v| element_as_f64(v).is_some();
+    for value in [left, right] {
+        if element_as_f64(value).is_none() {
+            return expected_number(value);
+        }
+    }
     let result = match (whole_number(left), whole_number(right)) {
-        _ if !is_number(left) || !is_number(right) => RuntimeValue::Null,
         (Some(a), Some(b)) => match int_op(a, b) {
             Some(n) if i64::try_from(n).is_ok() => RuntimeValue::Int(n as i64),
             Some(n) if u64::try_from(n).is_ok() => RuntimeValue::U64(n as u64),
@@ -4090,16 +4093,24 @@ fn aot_value_numeric_binop(
     numeric_binop(&left, &right, int_op, float_op)
 }
 
-/// Order two dynamic numbers: -1, 0 or 1, or 2 if they are unordered (NaN).
-/// Anything but a number is an error, as in the interpreter.
+/// Raise the error for `value`, which is not a number.
+fn expected_number(value: &RuntimeValue) -> u64 {
+    let shown = runtime_value_to_ast_value(value);
+    raise_index_error(&format!("Expected number, got: {shown:?}"))
+}
+
+/// Order two dynamic numbers or two strings: -1, 0 or 1, or 2 if they are
+/// unordered (NaN). Anything else is an error, as in the interpreter.
 pub extern "C" fn aot_value_compare(left_handle: u64, right_handle: u64) -> i64 {
     use crate::backends::common::builtins::comparison::{numeric_f64, whole_number};
     let left = unpack_aot_arg(left_handle);
     let right = unpack_aot_arg(right_handle);
+    if let (RuntimeValue::String(a), RuntimeValue::String(b)) = (&left, &right) {
+        return a.cmp(b) as i64;
+    }
     for value in [&left, &right] {
         if numeric_f64(value).is_none() {
-            let shown = runtime_value_to_ast_value(value);
-            return raise_index_error(&format!("Expected number, got: {shown:?}")) as i64;
+            return expected_number(value) as i64;
         }
     }
     let order = match (whole_number(&left), whole_number(&right)) {

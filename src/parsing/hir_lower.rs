@@ -1399,6 +1399,17 @@ fn lower_function_with_export(func: &Function, is_exported: bool) -> Result<HirF
         test_expect_fail: func.test_expect_fail,
         test_timeout: func.test_timeout,
         is_unsafe: func.is_unsafe,
+        generic: (!func.type_params.is_empty()).then(|| {
+            Arc::new(crate::parsing::hir::HirGeneric {
+                type_params: func.type_params.clone(),
+                params: func
+                    .params
+                    .iter()
+                    .map(|(_, _, ty)| ty.as_deref().map(type_from_annotation))
+                    .collect(),
+                ret: func.ret_type.as_deref().map(type_from_annotation),
+            })
+        }),
     })
 }
 

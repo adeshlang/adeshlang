@@ -9879,6 +9879,9 @@ impl Interpreter {
             ),
             TokenKind::Greater => match (lv, rv) {
                 (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::Bool(a > b)),
+                (a @ (Value::Str(_) | Value::Char(_)), b @ (Value::Str(_) | Value::Char(_))) => Ok(
+                    Value::Bool(crate::runtime::abi::ops::text_order(&a, &b).is_gt()),
+                ),
                 (Value::Number(a), Value::Number(b)) => {
                     cmp_num(Value::Number(a), Value::Number(b), |x, y| x > y)
                 }
@@ -9894,6 +9897,9 @@ impl Interpreter {
             },
             TokenKind::GreaterEqual => match (lv, rv) {
                 (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::Bool(a >= b)),
+                (a @ (Value::Str(_) | Value::Char(_)), b @ (Value::Str(_) | Value::Char(_))) => Ok(
+                    Value::Bool(crate::runtime::abi::ops::text_order(&a, &b).is_ge()),
+                ),
                 (Value::Number(a), Value::Number(b)) => {
                     cmp_num(Value::Number(a), Value::Number(b), |x, y| x >= y)
                 }
@@ -9909,6 +9915,9 @@ impl Interpreter {
             },
             TokenKind::Less => match (lv, rv) {
                 (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::Bool(a < b)),
+                (a @ (Value::Str(_) | Value::Char(_)), b @ (Value::Str(_) | Value::Char(_))) => Ok(
+                    Value::Bool(crate::runtime::abi::ops::text_order(&a, &b).is_lt()),
+                ),
                 (Value::Number(a), Value::Number(b)) => {
                     cmp_num(Value::Number(a), Value::Number(b), |x, y| x < y)
                 }
@@ -9924,6 +9933,9 @@ impl Interpreter {
             },
             TokenKind::LessEqual => match (lv, rv) {
                 (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::Bool(a <= b)),
+                (a @ (Value::Str(_) | Value::Char(_)), b @ (Value::Str(_) | Value::Char(_))) => Ok(
+                    Value::Bool(crate::runtime::abi::ops::text_order(&a, &b).is_le()),
+                ),
                 (Value::Number(a), Value::Number(b)) => {
                     cmp_num(Value::Number(a), Value::Number(b), |x, y| x <= y)
                 }
@@ -21110,6 +21122,12 @@ impl ExecLegacy {
                     }
                     TokenKind::Greater => match (lv, rv) {
                         (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::Bool(a > b)),
+                        (
+                            a @ (Value::Str(_) | Value::Char(_)),
+                            b @ (Value::Str(_) | Value::Char(_)),
+                        ) => Ok(Value::Bool(
+                            crate::runtime::abi::ops::text_order(&a, &b).is_gt(),
+                        )),
                         (Value::Number(a), Value::Number(b)) => {
                             cmp_num(Value::Number(a), Value::Number(b), |x, y| x > y)
                         }
@@ -21125,6 +21143,12 @@ impl ExecLegacy {
                     },
                     TokenKind::GreaterEqual => match (lv, rv) {
                         (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::Bool(a >= b)),
+                        (
+                            a @ (Value::Str(_) | Value::Char(_)),
+                            b @ (Value::Str(_) | Value::Char(_)),
+                        ) => Ok(Value::Bool(
+                            crate::runtime::abi::ops::text_order(&a, &b).is_ge(),
+                        )),
                         (Value::Number(a), Value::Number(b)) => {
                             cmp_num(Value::Number(a), Value::Number(b), |x, y| x >= y)
                         }
@@ -21140,6 +21164,12 @@ impl ExecLegacy {
                     },
                     TokenKind::Less => match (lv, rv) {
                         (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::Bool(a < b)),
+                        (
+                            a @ (Value::Str(_) | Value::Char(_)),
+                            b @ (Value::Str(_) | Value::Char(_)),
+                        ) => Ok(Value::Bool(
+                            crate::runtime::abi::ops::text_order(&a, &b).is_lt(),
+                        )),
                         (Value::Number(a), Value::Number(b)) => {
                             cmp_num(Value::Number(a), Value::Number(b), |x, y| x < y)
                         }
@@ -21155,6 +21185,12 @@ impl ExecLegacy {
                     },
                     TokenKind::LessEqual => match (lv, rv) {
                         (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::Bool(a <= b)),
+                        (
+                            a @ (Value::Str(_) | Value::Char(_)),
+                            b @ (Value::Str(_) | Value::Char(_)),
+                        ) => Ok(Value::Bool(
+                            crate::runtime::abi::ops::text_order(&a, &b).is_le(),
+                        )),
                         (Value::Number(a), Value::Number(b)) => {
                             cmp_num(Value::Number(a), Value::Number(b), |x, y| x <= y)
                         }

@@ -2005,3 +2005,104 @@ print(x == T.A, x == T.B(1), T.B(1) == T.B(1), None == None, Some(1) == None);
 true false true true false"#,
     );
 }
+
+/// `--njit` is left out: a value it knows no type for cannot be a float there.
+#[test]
+fn generic_functions_work_for_every_type() {
+    let source = r#"
+fn id2<T>(x: T): T { return x; }
+fn pick<T>(a: [T], i: i64): T { return a[i]; }
+fn swap<T>(a: [T], i: i64, j: i64): [T] { let t: T = a[i]; a[i] = a[j]; a[j] = t; return a; }
+fn largest<T>(a: [T]): T { let m: T = a[0]; for (let i = 1; i < a.length; i++) { if (a[i] > m) { m = a[i]; } } return m; }
+fn eq<T>(a: T, b: T): bool { return a == b; }
+fn cat<T>(a: T): string { return "" + a; }
+fn two<A, B>(a: A, b: B): B { return b; }
+fn apply<T>(x: T, n: i64): T { if (n == 0) { return x; } return apply(x, n - 1); }
+fn deep<T>(x: T, n: i64): i64 { if (n == 0) { return 0; } return 1 + deep([x], n - 1); }
+fn wrap<T>(x: T): [T] { return [x]; }
+fn some<T>(x: T) { return Some(x); }
+fn late<T>(x: T) { let f = fn() { return x; }; return f(); }
+fn typed(): f64 { return id2(2.5); }
+fn count(): i64 { return id2(7); }
+fn hide(id2) { return id2(1); }
+class P { v; constructor(v) { this.v = v; } }
+print(id2(3), id2("x"), id2(2.5), id2(true), id2([1, 2]), id2(new P(4)).v);
+print(pick([1.5, 2.5], 1), pick(["a"], 0), pick([[1], [2]], 1), pick([true], 0));
+print(swap([3, 1, 2], 0, 2), largest([3, 1, 2]), largest([1.5, 9.25]), largest([0, -1]));
+print(swap(["bb", "a"], 0, 1), swap([1.5, 2.0], 0, 1));
+print(eq(1, 1), eq("a", "b"), eq(1.5, 1.5), eq([1], [1]));
+print(largest(["b longer text", "c longer text", "a"]), largest(["z", "é"]));
+print(cat(3), cat(2.0), cat("s"), cat([1]), cat(true));
+print(two(1, "z"), two<i64, f64>(1, 2.5), two("q", 9), id2<i64>(42), id2<string>("hi"), id2<any>(5));
+print(apply(4, 3), apply("text", 5), apply(0.5, 2), deep(1, 20), wrap(1), wrap("a"), wrap(2.0));
+print(some(1), some("s"), late(5), late("l"), typed(), count(), hide(fn(x) { return x + 1; }));
+let u = id2(9007199254740993); let big: i64 = 5; big = id2(u) + 1; print(u, big, id2(big) * 2, id2(1.5) + 1);
+try { print(pick([1], 4)); } catch (e) { print("bounds"); }
+"#;
+    let expected = r#"3 x 2.5 true [1, 2] 4
+2.5 a [2] true
+[2, 1, 3] 3 9.25 0
+["a", "bb"] [2.0, 1.5]
+true false true true
+c longer text é
+3 2.0 s [1] true
+z 2.5 9 42 hi 5
+4 text 0.5 20 [1] ["a"] [2.0]
+{tag: "Some", value: 1, __enum: "Option"} {tag: "Some", value: "s", __enum: "Option"} 5 l 2.5 7 2
+9007199254740993 9007199254740994 18014398509481988 2.5
+bounds"#;
+    for (engine, output) in on_every_engine(source) {
+        if engine != "--njit" {
+            assert_eq!(text(&output.stdout), expected, "{engine}: {output:?}");
+        }
+    }
+}
+
+/// The reference orders strings in its example of a generic `max`.
+#[test]
+fn strings_have_an_order() {
+    assert_prints(
+        r#"
+print("a" < "b", "ab" <= "ab", "b" > "é", "" >= "a", "abc" < "abcd", "Z" < "a");
+let s = "héllo";
+print(s[0] < s[1], s[4] > s[0], s < "i", s >= "héllo", s[1] < "z", s[0] <= s[0]);
+let w = ["pear", "fig", "apple", "kiwi"];
+for (let i = 0; i < w.length; i++) {
+    for (let j = 0; j + 1 < w.length - i; j++) {
+        if (w[j] > w[j + 1]) { let t = w[j]; w[j] = w[j + 1]; w[j + 1] = t; }
+    }
+}
+print(w);
+"#,
+        r#"true true false false true true
+true true true true false true
+["apple", "fig", "kiwi", "pear"]"#,
+    );
+}
+
+/// Arithmetic on anything but numbers is an error, not `null`, and stops the
+/// caller too. `--njit` knows no types for these values.
+#[test]
+fn untyped_arithmetic_takes_numbers_only() {
+    for (body, shown) in [
+        (r#"a * b; } print(f("x", 2));"#, r#""x""#),
+        (r#"a - b; } print(f(null, 1));"#, "null"),
+        (r#"a / b; } print(f(3, {x: 1}));"#, "{x: 1}"),
+        (r#"a % b; } print(f("x", 2));"#, r#""x""#),
+        (r#"a < b; } print(f("a", 1));"#, r#""a""#),
+        (r#"a >= b; } print(f(1, null));"#, "null"),
+    ] {
+        let source = format!("fn f(a, b) {{ return {body} print(\"UNREACHABLE\");");
+        for (engine, output) in on_every_engine(&source) {
+            let all = format!("{}\n{}", text(&output.stdout), text(&output.stderr));
+            if engine != "--njit" {
+                assert!(!output.status.success(), "{engine}: {body}\n{all}");
+                assert_eq!(text(&output.stdout).trim(), "", "{engine}: {body}");
+                assert!(
+                    all.contains(&format!("Expected number, got: {shown}")),
+                    "{engine}: {body}\n{all}"
+                );
+            }
+        }
+    }
+}

@@ -333,6 +333,21 @@ pub fn abi_negate(value: &Value) -> Result<Value, RuntimeError> {
 // COMPARISON OPERATIONS
 // ============================================================================
 
+/// Order two texts by their characters. A value that is no text is empty.
+pub fn text_order(left: &Value, right: &Value) -> std::cmp::Ordering {
+    let mut buffers = [[0; 4]; 2];
+    let [first, second] = &mut buffers;
+    text_of(left, first).cmp(text_of(right, second))
+}
+
+fn text_of<'a>(value: &'a Value, buffer: &'a mut [u8; 4]) -> &'a str {
+    match value {
+        Value::Str(text) => text,
+        Value::Char(c) => c.encode_utf8(buffer),
+        _ => "",
+    }
+}
+
 /// Unified less-than comparison
 ///
 /// # Performance
@@ -341,6 +356,9 @@ pub fn abi_negate(value: &Value) -> Result<Value, RuntimeError> {
 #[inline(always)]
 pub fn abi_cmp_lt(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
     match (left, right) {
+        (Value::Str(_) | Value::Char(_), Value::Str(_) | Value::Char(_)) => {
+            Ok(Value::Bool(text_order(left, right).is_lt()))
+        }
         (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
             let l = as_bigint(left)?;
             let r = as_bigint(right)?;
@@ -362,6 +380,9 @@ pub fn abi_cmp_lt(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
 #[inline(always)]
 pub fn abi_cmp_le(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
     match (left, right) {
+        (Value::Str(_) | Value::Char(_), Value::Str(_) | Value::Char(_)) => {
+            Ok(Value::Bool(text_order(left, right).is_le()))
+        }
         (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
             let l = as_bigint(left)?;
             let r = as_bigint(right)?;
@@ -383,6 +404,9 @@ pub fn abi_cmp_le(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
 #[inline(always)]
 pub fn abi_cmp_gt(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
     match (left, right) {
+        (Value::Str(_) | Value::Char(_), Value::Str(_) | Value::Char(_)) => {
+            Ok(Value::Bool(text_order(left, right).is_gt()))
+        }
         (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
             let l = as_bigint(left)?;
             let r = as_bigint(right)?;
@@ -404,6 +428,9 @@ pub fn abi_cmp_gt(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
 #[inline(always)]
 pub fn abi_cmp_ge(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
     match (left, right) {
+        (Value::Str(_) | Value::Char(_), Value::Str(_) | Value::Char(_)) => {
+            Ok(Value::Bool(text_order(left, right).is_ge()))
+        }
         (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
             let l = as_bigint(left)?;
             let r = as_bigint(right)?;

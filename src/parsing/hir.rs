@@ -386,6 +386,18 @@ pub struct HirFunction {
     pub test_expect_fail: bool,
     pub test_timeout: Option<u64>,
     pub is_unsafe: bool,
+    /// The declared signature of a generic function. The other fields say
+    /// `any` where it names a type parameter.
+    pub generic: Option<Arc<HirGeneric>>,
+}
+
+/// The signature of a generic function as it is declared. A type parameter is
+/// the class of its name.
+#[derive(Debug, Clone)]
+pub struct HirGeneric {
+    pub type_params: Vec<String>,
+    pub params: Vec<Option<HirType>>,
+    pub ret: Option<HirType>,
 }
 
 /// HIR Enum definition

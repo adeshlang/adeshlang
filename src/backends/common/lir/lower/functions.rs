@@ -1132,6 +1132,7 @@ pub(super) fn lower_class_def(
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: method.is_unsafe,
+            generic: None,
         };
 
         // Lower the function

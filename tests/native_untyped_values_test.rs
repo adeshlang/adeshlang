@@ -395,10 +395,15 @@ fn update(n: i64): i64 {
     for (i in 0..n) { p.x = p.x + i; p.y = p.y ^ p.x; }
     return p.y;
 }
+fn largest<T>(a: [T]): T {
+    let m: T = a[0];
+    for (let i = 1; i < a.length; i++) { if (a[i] > m) { m = a[i]; } }
+    return m;
+}
 fn main() {
     let a = fill(10);
     let f: [f64] = [1.0, 2.0];
-    println(sum(a, 10), scale(f, 2), update(5));
+    println(sum(a, 10), scale(f, 2), update(5), largest(a), largest(f));
 }
 main();
 "#;
@@ -413,7 +418,9 @@ main();
         .unwrap();
     assert!(build.status.success(), "{}", text(&build.stderr));
     let assembly = std::fs::read_to_string(&output).unwrap();
-    for function in ["fill", "sum", "scale", "update"] {
+    let functions = ["fill", "sum", "scale", "update"];
+    let instances = ["largest__of_i64", "largest__of_f64"];
+    for function in functions.into_iter().chain(instances) {
         let round = loop_round(&assembly, function);
         assert!(
             !round.iter().any(|line| line.starts_with("call")),

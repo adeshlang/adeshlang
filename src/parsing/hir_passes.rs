@@ -829,6 +829,7 @@ pub fn plan_function_drops(module: &HirModule) -> HashMap<String, DropPlan> {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
     let top_plan = planner.plan(&top_level_func);
     out.insert("__top_level_wrapper".to_string(), top_plan);
@@ -2260,6 +2261,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
 
         let escapes = analyze_escapes(&func);
@@ -2308,6 +2310,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
 
         let escapes = analyze_escapes(&func);
@@ -2358,6 +2361,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let mut m = HirModule::new();
         m.functions.push(f);

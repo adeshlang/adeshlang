@@ -1367,6 +1367,37 @@ impl<'a> FunctionLoweringContext<'a> {
         Some(equal)
     }
 
+    /// `lhs < rhs` and the like where a side is a string, or a value without
+    /// static type that has to be released afterwards.
+    pub(super) fn try_lower_order(
+        &mut self,
+        lhs: &HirExpr,
+        op: BinOp,
+        rhs: &HirExpr,
+    ) -> Option<VirtualRegister> {
+        let is_order = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        if !self.counts_owners()
+            || !is_order
+            || self.is_bigint_expr(lhs)
+            || self.is_bigint_expr(rhs)
+        {
+            return None;
+        }
+        let needs_words = |expr| match self.infer_expr_type(expr) {
+            Some(HirType::String) => true,
+            None | Some(HirType::Any) => self.ownership(expr) == Ownership::Owned,
+            _ => false,
+        };
+        if !needs_words(lhs) && !needs_words(rhs) {
+            return None;
+        }
+        let order = self.call_binary_words("aot_words_compare", lhs, rhs);
+        self.emit_index_error_check_of(order);
+        let ordered = self.func.alloc_vreg();
+        self.emit_order_test(op, order, ordered);
+        Some(ordered)
+    }
+
     fn is_borrow(&self, expr: &HirExpr) -> bool {
         matches!(
             self.infer_expr_type(expr),

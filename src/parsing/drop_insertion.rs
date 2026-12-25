@@ -811,6 +811,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let planner = DropPlanner::new();
         let plan = planner.plan(&f);
@@ -846,6 +847,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let planner = DropPlanner::new();
         let plan = planner.plan(&f);
@@ -890,6 +892,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let planner = DropPlanner::new();
         let plan = planner.plan(&f);
@@ -960,6 +963,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         let break_drops: Vec<_> = plan
@@ -1005,6 +1009,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert!(
@@ -1047,6 +1052,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert!(
@@ -1103,6 +1109,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         let throw_vars: Vec<_> = plan
@@ -1151,6 +1158,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert!(
@@ -1213,6 +1221,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert!(
@@ -1270,6 +1279,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert_eq!(
@@ -1312,6 +1322,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         let ret_vars: Vec<_> = plan

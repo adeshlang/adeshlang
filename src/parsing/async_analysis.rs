@@ -159,6 +159,7 @@ fn reject_borrows_across_await(
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
     let analysis = analyze_async_function(&normalized);
     for live in &analysis.live_locals {
@@ -858,6 +859,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         }
     }
 

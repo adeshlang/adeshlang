@@ -126,6 +126,10 @@ impl Check<'_> {
                 _,
             )
             | HirExpr::UnaryOp(UnaryOp::Neg, _) => false,
+            // Only numbers and strings have an order.
+            HirExpr::BinaryOp(l, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, r) => {
+                self.is_number(l) && self.is_number(r) && self.expr(l) && self.expr(r)
+            }
             HirExpr::BinaryOp(l, _, r) => self.expr(l) && self.expr(r),
             HirExpr::UnaryOp(_, e) => self.expr(e),
             HirExpr::Conditional(c, a, b) => self.expr(c) && self.expr(a) && self.expr(b),
@@ -148,6 +152,24 @@ impl Check<'_> {
             }
             _ => false,
         }
+    }
+
+    fn is_number(&self, expr: &HirExpr) -> bool {
+        let ty = match expr {
+            HirExpr::Literal(literal) => {
+                return matches!(literal, HirLiteral::Int(_) | HirLiteral::Float(_));
+            }
+            HirExpr::LoadVar(name) => self.locals.get(name).and_then(Option::as_ref),
+            HirExpr::Call(callee, ..) => match &**callee {
+                HirExpr::LoadVar(name) => self
+                    .signatures
+                    .get(name.as_str())
+                    .and_then(|function| function.ret_type.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        ty.is_some_and(is_number_type)
     }
 
     /// Whether storing `expr` in a place declared as `ty` certainly needs no
