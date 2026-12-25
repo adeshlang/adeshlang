@@ -421,3 +421,43 @@ main();
         );
     }
 }
+
+#[test]
+fn the_boxing_report_names_what_leaves_registers() {
+    let source = r#"
+fn sum(n: i64): i64 { let s: i64 = 0; for (i in 0..n) { s = s + i; } return s; }
+fn join(n: i64): string { let t = ""; for (i in 0..n) { t = t + "x"; } return t; }
+enum E { A(v), B }
+fn once(e) { return match e { E.A(v) => v, _ => 0 }; }
+print(sum(4), join(3), once(E.A(1)));
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    let build = adesh()
+        .args(["build", "-O2", "--emit-boxing-report", "-o"])
+        .args([&dir.path().join("program"), &program])
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build.stderr));
+    let report = text(&build.stdout).to_string();
+    // The lines about a function, up to the next one.
+    let about = |function: &str| -> Vec<String> {
+        report
+            .lines()
+            .skip_while(|line| *line != format!("{function}:"))
+            .skip(1)
+            .take_while(|line| line.starts_with(' '))
+            .map(str::to_string)
+            .collect()
+    };
+    assert!(about("sum").is_empty(), "{report}");
+    let in_loop = |line: &String| line.contains("in a loop: a string");
+    assert!(about("join").iter().any(in_loop), "{report}");
+    let once = about("once");
+    assert!(once.iter().any(|line| line.contains("an enum value")));
+    assert!(
+        !once.iter().any(|line| line.contains("in a loop")),
+        "{report}"
+    );
+}
