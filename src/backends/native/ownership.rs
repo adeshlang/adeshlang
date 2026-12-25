@@ -336,10 +336,18 @@ impl<'a> FunctionLoweringContext<'a> {
         gives_up: bool,
     ) -> Option<VirtualRegister> {
         let number = declared.and_then(number_kind)?;
-        if self.func.vreg_class(value) == RegisterClass::Float || !self.is_untyped_value(expr) {
+        // A BigInt is a handle on every engine, and never fits as it is.
+        let is_bigint = self.is_bigint_expr(expr);
+        if self.func.vreg_class(value) == RegisterClass::Float
+            || !(is_bigint || self.is_untyped_value(expr))
+        {
             return None;
         }
-        let owned = gives_up && self.is_temporary(expr, value);
+        let owned = if is_bigint {
+            self.counts_owners() && !matches!(expr, HirExpr::LoadVar(_))
+        } else {
+            gives_up && self.is_temporary(expr, value)
+        };
         let owned = self.emit_imm_vreg(owned as i64);
         let number_word = self.emit_imm_vreg(number as i64);
         let word = self.call_for_word("aot_declared_word", &[value, number_word, owned]);
@@ -353,6 +361,49 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             _ => word,
         })
+    }
+
+    /// Lower a BigInt for a field or element with a declared number type, whose
+    /// kind is returned too.
+    fn declared_bigint(
+        &mut self,
+        expr: &HirExpr,
+        declared: Option<&HirType>,
+    ) -> Option<(VirtualRegister, u64)> {
+        let declared = declared?;
+        let number = number_kind(declared)?;
+        if !self.is_bigint_expr(expr) {
+            return None;
+        }
+        let value = self.lower_expression(expr);
+        let word = self.declared_word(expr, value, Some(declared), true)?;
+        Some((word, number))
+    }
+
+    /// [`Self::lower_to_handle`] for a field with this declared type.
+    pub(super) fn lower_field_handle(
+        &mut self,
+        expr: &HirExpr,
+        declared: Option<&HirType>,
+    ) -> VirtualRegister {
+        let Some((word, number)) = self.declared_bigint(expr, declared) else {
+            return self.lower_to_handle(expr);
+        };
+        let word = self.float_bits(word);
+        match number {
+            kind::F64 | kind::F32 => {
+                let number = self.bitcast_gpr_bits_to_fp(word);
+                self.emit_box_float_call("aot_make_f64", number, false);
+                let boxed = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                    src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+                });
+                boxed
+            }
+            kind::U64 => self.call_for_word("aot_make_u64", &[word]),
+            _ => self.call_for_word("aot_make_i64", &[word]),
+        }
     }
 
     /// Check the numbers in a new struct whose static types do not show that
@@ -908,6 +959,9 @@ impl<'a> FunctionLoweringContext<'a> {
     ) -> (VirtualRegister, u64) {
         if let HirExpr::Literal(HirLiteral::String(text)) = expr {
             return (self.literal_address(text), kind::LITERAL);
+        }
+        if let Some((word, number)) = self.declared_bigint(expr, element) {
+            return (self.float_bits(word), number);
         }
         if !self.is_bigint_expr(expr) {
             let narrow = element.and_then(narrow_kind);

@@ -4,7 +4,7 @@
 //! including literals, operators, function calls, and complex expressions.
 
 use super::super::{CheckedOp, LirFunction, LirInst, LirModule, LirType, ValueId};
-use super::checked_int::{check_store, emit_checked, emit_int_binary};
+use super::checked_int::{check_store, emit_checked, emit_int_binary, spread_bigint};
 use super::core::{LowerCtx, has_return, is_builtin, is_namespace, next_lambda_name};
 use super::functions::{collect_free_vars, insert_exception_check};
 use super::statements::lower_stmt;
@@ -502,6 +502,7 @@ pub(super) fn lower_expr(
                 HirLiteral::BigInt(bi) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstBigInt(val, bi.clone()));
                     ctx.value_types.insert(val, LirType::I64);
+                    ctx.big_values.insert(val);
                 }
                 HirLiteral::Null => {
                     func.push_to_block(ctx.current_block, LirInst::ConstNull(val));
@@ -635,6 +636,9 @@ pub(super) fn lower_expr(
             };
             if let Some(declared) = ctx.int_vars.get(name) {
                 ctx.int_values.insert(val, *declared);
+            }
+            if ctx.big_vars.contains(name) {
+                ctx.big_values.insert(val);
             }
             // Track the type of this loaded value if we know the variable's type
             if let Some(var_type) = ctx.var_types.get(name) {
@@ -882,6 +886,7 @@ pub(super) fn lower_expr(
                             ctx.current_block,
                             LirInst::DivI64(result, left_val, right_val),
                         );
+                        spread_bigint(ctx, result, &[left_val, right_val]);
                         ctx.value_types.insert(result, LirType::I64);
                         return Ok(result);
                     }
@@ -940,6 +945,7 @@ pub(super) fn lower_expr(
                     }
                     let inst = LirInst::ModI64(result, left_val, right_val);
                     func.push_to_block(ctx.current_block, inst);
+                    spread_bigint(ctx, result, &[left_val, right_val]);
                     ctx.value_types.insert(result, LirType::I64);
                     return Ok(result);
                 }
@@ -1154,6 +1160,9 @@ pub(super) fn lower_expr(
                 return emit_checked(lir, func, ctx, CheckedOp::Sub, zero, operand_val, ty);
             }
             let result = func.alloc_value();
+            if matches!(op, UnaryOp::Neg) {
+                spread_bigint(ctx, result, &[operand_val]);
+            }
 
             let inst = match op {
                 UnaryOp::Neg => LirInst::NegI64(result, operand_val),
@@ -1351,6 +1360,8 @@ pub(super) fn lower_expr(
                                 .cloned()
                                 .collect(),
                             int_vars: std::collections::HashMap::new(),
+                            big_values: std::collections::HashSet::new(),
+                            big_vars: std::collections::HashSet::new(),
                             int_values: std::collections::HashMap::new(),
                         };
 
@@ -2153,6 +2164,8 @@ pub(super) fn lower_expr(
                     .cloned()
                     .collect(),
                 int_vars: std::collections::HashMap::new(),
+                big_values: std::collections::HashSet::new(),
+                big_vars: std::collections::HashSet::new(),
                 int_values: std::collections::HashMap::new(),
             };
             for (name, value, ty) in capture_types {

@@ -895,6 +895,8 @@ pub(super) fn lower_hir_function(
         suppress_exception_checks: false,
         boxed_vars: HashSet::new(),
         int_vars: std::collections::HashMap::new(),
+        big_values: std::collections::HashSet::new(),
+        big_vars: std::collections::HashSet::new(),
         int_values: std::collections::HashMap::new(),
     };
     ctx.boxed_vars = compute_boxed_vars(&hir_func.body);

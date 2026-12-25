@@ -174,6 +174,7 @@ pub(super) fn emit_checked(
     );
     ctx.value_types.insert(overflow, LirType::Bool);
     ctx.int_values.insert(dst, ty);
+    spread_bigint(ctx, dst, &[a, b]);
     raise_if(lir, func, ctx, overflow, "integer overflow".to_string())?;
     Ok(dst)
 }
@@ -306,6 +307,21 @@ pub(super) fn emit_int_binary(
     emit_checked(lir, func, ctx, op, left.1, right.1, ty)
 }
 
+/// Arithmetic with a BigInt makes a BigInt.
+pub(super) fn spread_bigint(ctx: &mut LowerCtx, result: ValueId, operands: &[ValueId]) {
+    if operands.iter().any(|v| ctx.big_values.contains(v)) {
+        ctx.big_values.insert(result);
+    }
+}
+
+/// Note what the untyped variable `name` holds after a store of `value`.
+pub(super) fn note_bigint_store(ctx: &mut LowerCtx, name: &str, value: ValueId) {
+    // Other paths may have stored something else, so it is never taken back.
+    if ctx.big_values.contains(&value) {
+        ctx.big_vars.insert(name.to_string());
+    }
+}
+
 /// Check that `value` fits the declared type of variable `name`.
 pub(super) fn check_store(
     lir: &mut LirModule,
@@ -316,7 +332,10 @@ pub(super) fn check_store(
 ) -> Result<(), String> {
     match ctx.int_vars.get(name).copied() {
         Some(ty) => check_fits(lir, func, ctx, value, ty),
-        None => Ok(()),
+        None => {
+            note_bigint_store(ctx, name, value);
+            Ok(())
+        }
     }
 }
 
@@ -333,7 +352,9 @@ pub(super) fn check_fits(
     let Some((lo, hi)) = int_range(ty) else {
         return Ok(());
     };
-    if !known || contains(ty, value_type(ctx, value)) {
+    // A BigInt is not a word yet: the check turns it into one.
+    let is_big = ctx.big_values.remove(&value);
+    if !known || !is_big && contains(ty, value_type(ctx, value)) {
         return Ok(());
     }
     let failed = func.alloc_value();

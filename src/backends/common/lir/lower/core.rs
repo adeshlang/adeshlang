@@ -80,6 +80,9 @@ pub(super) struct LowerCtx {
     /// Integer type of values that came from a declared variable or from
     /// checked arithmetic. Other values count as `i64`.
     pub(super) int_values: std::collections::HashMap<ValueId, LirType>,
+    /// Values and variables that can hold a BigInt instead of a word.
+    pub(super) big_values: HashSet<ValueId>,
+    pub(super) big_vars: HashSet<String>,
 }
 
 pub(super) fn default_enum_variants() -> std::collections::HashMap<String, (String, String)> {
@@ -466,6 +469,8 @@ fn lower_main(
         suppress_exception_checks: false,
         boxed_vars: HashSet::new(),
         int_vars: std::collections::HashMap::new(),
+        big_values: std::collections::HashSet::new(),
+        big_vars: std::collections::HashSet::new(),
         int_values: std::collections::HashMap::new(),
     };
 

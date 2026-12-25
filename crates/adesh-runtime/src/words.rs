@@ -500,6 +500,7 @@ fn whole_number(value: &RuntimeValue) -> Option<i128> {
         RuntimeValue::U32(n) => i128::from(*n),
         RuntimeValue::U16(n) => i128::from(*n),
         RuntimeValue::U8(n) => i128::from(*n),
+        RuntimeValue::I128(n) => *n,
         RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
             let n = value.as_f64()?;
             // Beyond this, the cast below would saturate.
@@ -530,10 +531,11 @@ fn integer_range(kind: u64) -> (&'static str, i128, i128) {
 }
 
 /// The word that a place declared as `kind` holds for `value`, or a message.
-fn to_declared(value: &RuntimeValue, kind: u64) -> Result<u64, String> {
+pub fn to_declared(value: &RuntimeValue, kind: u64) -> Result<u64, String> {
     if is_float_kind(kind) {
         let number = value
             .as_f64()
+            .or_else(|| whole_number(value).map(|n| n as f64))
             .ok_or_else(|| format!("expected a number, got {}", value.type_name()))?;
         return Ok(if kind == kind::F32 {
             (number as f32).to_bits().into()

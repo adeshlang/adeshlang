@@ -4,7 +4,7 @@
 //! including control flow, variable binding, and exception handling.
 
 use super::super::{CheckedOp, LirFunction, LirInst, LirModule, LirType, ValueId};
-use super::checked_int::{check_fits, check_store, declared_int, emit_checked};
+use super::checked_int::{check_fits, check_store, declared_int, emit_checked, note_bigint_store};
 use super::core::{
     DropLoweringKind, LowerCtx, has_return, is_block_terminated, pop_defer_scope, push_defer_scope,
 };
@@ -117,12 +117,14 @@ pub(super) fn lower_stmt(
                     lower_expr(lir, func, ctx, init_expr)?
                 };
 
+                ctx.big_vars.remove(name);
                 match declared {
                     Some(int) => {
                         check_fits(lir, func, ctx, val, int)?;
                         ctx.int_vars.insert(name.clone(), int);
                     }
                     None => {
+                        note_bigint_store(ctx, name, val);
                         ctx.int_vars.remove(name);
                     }
                 }
@@ -1295,6 +1297,8 @@ pub(super) fn lower_stmt(
                 suppress_exception_checks: false,
                 boxed_vars: HashSet::new(),
                 int_vars: std::collections::HashMap::new(),
+                big_values: std::collections::HashSet::new(),
+                big_vars: std::collections::HashSet::new(),
                 int_values: std::collections::HashMap::new(),
             };
 

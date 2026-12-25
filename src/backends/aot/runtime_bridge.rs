@@ -3929,6 +3929,33 @@ fn aot_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
     }
 }
 
+/// The word of a BigInt for a place declared as a number of `kind`, one of
+/// [`adesh_runtime::words::kind`], or a message.
+pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64, String> {
+    use num_traits::ToPrimitive;
+    match number.to_i128() {
+        Some(n) => adesh_runtime::words::to_declared(&adesh_runtime::RuntimeValue::I128(n), kind),
+        None => Err(format!("Value {number} is out of range")),
+    }
+}
+
+/// What [`adesh_runtime::words::aot_declared_word`] is to executables, for the
+/// one kind of value the Adesh JIT passes: a BigInt.
+pub extern "C" fn aot_declared_word(value: u64, kind: u64, _owned: u64) -> u64 {
+    let number = aot_value_to_bigint(unpack_aot_arg(value));
+    bigint_word(&number, kind).unwrap_or_else(|message| raise_index_error(&message))
+}
+
+/// Fields and elements without a static type are read as 64-bit integers, so
+/// only a number beyond them stays a BigInt.
+fn store_bigint(number: num_bigint::BigInt) -> u64 {
+    use num_traits::ToPrimitive;
+    aot_store_value(match number.to_i64() {
+        Some(small) => RuntimeValue::Int(small),
+        None => RuntimeValue::BigInt(number),
+    })
+}
+
 /// Construct an arbitrary-precision `RuntimeValue::BigInt` handle from a
 /// NUL-terminated decimal string pointer.
 pub extern "C" fn aot_bigint_from_str(ptr: *const c_char) -> u64 {
@@ -3941,25 +3968,25 @@ pub extern "C" fn aot_bigint_from_str(ptr: *const c_char) -> u64 {
             .and_then(|s| s.trim().parse::<num_bigint::BigInt>().ok())
             .unwrap_or_else(|| num_bigint::BigInt::from(0i64))
     };
-    aot_store_value(RuntimeValue::BigInt(bi))
+    store_bigint(bi)
 }
 
 pub extern "C" fn aot_bigint_add(lhs: u64, rhs: u64) -> u64 {
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
     let b = aot_value_to_bigint(unpack_aot_arg(rhs));
-    aot_store_value(RuntimeValue::BigInt(a + b))
+    store_bigint(a + b)
 }
 
 pub extern "C" fn aot_bigint_sub(lhs: u64, rhs: u64) -> u64 {
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
     let b = aot_value_to_bigint(unpack_aot_arg(rhs));
-    aot_store_value(RuntimeValue::BigInt(a - b))
+    store_bigint(a - b)
 }
 
 pub extern "C" fn aot_bigint_mul(lhs: u64, rhs: u64) -> u64 {
     let a = aot_value_to_bigint(unpack_aot_arg(lhs));
     let b = aot_value_to_bigint(unpack_aot_arg(rhs));
-    aot_store_value(RuntimeValue::BigInt(a * b))
+    store_bigint(a * b)
 }
 
 pub extern "C" fn aot_bigint_div(lhs: u64, rhs: u64) -> u64 {
@@ -3970,7 +3997,7 @@ pub extern "C" fn aot_bigint_div(lhs: u64, rhs: u64) -> u64 {
         eprintln!("Runtime error: BigInt division by zero");
         std::process::exit(1);
     }
-    aot_store_value(RuntimeValue::BigInt(a / b))
+    store_bigint(a / b)
 }
 
 pub extern "C" fn aot_bigint_mod(lhs: u64, rhs: u64) -> u64 {
@@ -3981,12 +4008,12 @@ pub extern "C" fn aot_bigint_mod(lhs: u64, rhs: u64) -> u64 {
         eprintln!("Runtime error: BigInt modulo by zero");
         std::process::exit(1);
     }
-    aot_store_value(RuntimeValue::BigInt(a % b))
+    store_bigint(a % b)
 }
 
 pub extern "C" fn aot_bigint_neg(val: u64) -> u64 {
     let a = aot_value_to_bigint(unpack_aot_arg(val));
-    aot_store_value(RuntimeValue::BigInt(-a))
+    store_bigint(-a)
 }
 
 pub extern "C" fn aot_bigint_cmp(lhs: u64, rhs: u64) -> i64 {

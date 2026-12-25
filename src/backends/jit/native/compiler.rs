@@ -1268,7 +1268,17 @@ impl NativeJitCompiler {
                     .get(value_id)
                     .copied()
                     .ok_or_else(|| format!("Return value {} not found", value_id))?;
-                if let Some(ret_abi) = builder.func.signature.returns.get(0) {
+                if !builder.func.signature.returns.is_empty()
+                    && let Some(word) = Self::declared_bigint(
+                        builder,
+                        module,
+                        ret_val,
+                        value_types.get(value_id),
+                        Some(func.ret_type),
+                    )?
+                {
+                    builder.ins().return_(&[word]);
+                } else if let Some(ret_abi) = builder.func.signature.returns.get(0) {
                     let expected_ty = ret_abi.value_type;
                     let actual_ty = builder.func.dfg.value_type(ret_val);
                     let is_scalar = MixedValues::kind(value_types.get(value_id), false)
@@ -1481,6 +1491,16 @@ impl NativeJitCompiler {
                             continue;
                         };
                         let expected = expected_params.get(idx).copied().unwrap_or(types::I64);
+                        let declared = function_param_types
+                            .get(func_name)
+                            .and_then(|types| types.get(idx))
+                            .copied();
+                        if let Some(word) =
+                            Self::declared_bigint(builder, module, v, value_types.get(a), declared)?
+                        {
+                            arg_vals.push(word);
+                            continue;
+                        }
                         let param_is_untyped = function_param_types
                             .get(func_name)
                             .and_then(|types| types.get(idx))
@@ -1605,6 +1625,7 @@ impl NativeJitCompiler {
                             crate::backends::common::lir::LirType::Bool => AotValueType::Bool,
                             crate::backends::common::lir::LirType::Ptr => AotValueType::Handle,
                             crate::backends::common::lir::LirType::Void => AotValueType::Int,
+                            crate::backends::common::lir::LirType::U64 => AotValueType::U64,
                             _ => AotValueType::Int,
                         };
                         value_types.insert(*dst, value_type);
@@ -6058,11 +6079,24 @@ impl NativeJitCompiler {
                 )
             }
             LirInst::IntOutOfRange {
-                overflow, value, ..
+                overflow,
+                value,
+                ty,
             } if is_bigint(value) => {
-                let no = builder.ins().iconst(types::I8, 0);
-                value_map.insert(*overflow, no);
+                let big = as_handle(builder, module, value_map, value_types, value)?;
+                let Some(kind) = Self::number_kind(*ty) else {
+                    return Ok(false);
+                };
+                let kind = builder.ins().iconst(types::I64, kind as i64);
+                let failed =
+                    Self::call_runtime_fn_2(builder, module, "jit_bigint_misfits", big, kind)?;
+                let failed = builder.ins().ireduce(types::I8, failed);
+                value_map.insert(*overflow, failed);
                 value_types.insert(*overflow, AotValueType::Bool);
+                // The destination, which comes after the check, holds a word.
+                let word = Self::call_runtime_fn_2(builder, module, "jit_bigint_word", big, kind)?;
+                value_map.insert(*value, word);
+                value_types.insert(*value, AotValueType::Int);
                 Ok(true)
             }
             LirInst::AddI64(dst, a, b)
@@ -6085,6 +6119,17 @@ impl NativeJitCompiler {
                 let res = Self::call_runtime_fn_2(builder, module, op_fn, lhs, rhs)?;
                 value_map.insert(*dst, res);
                 value_types.insert(*dst, AotValueType::BigInt);
+                Ok(true)
+            }
+            LirInst::I64ToF64(dst, a) if is_bigint(a) => {
+                let big = as_handle(builder, module, value_map, value_types, a)?;
+                let kind = builder
+                    .ins()
+                    .iconst(types::I64, adesh_runtime::words::kind::F64 as i64);
+                let bits = Self::call_runtime_fn_2(builder, module, "jit_bigint_word", big, kind)?;
+                let number = builder.ins().bitcast(types::F64, MemFlags::new(), bits);
+                value_map.insert(*dst, number);
+                value_types.insert(*dst, AotValueType::F64);
                 Ok(true)
             }
             LirInst::NegI64(dst, a) if is_bigint(a) => {
@@ -6859,6 +6904,52 @@ impl NativeJitCompiler {
         builder.switch_to_block(done);
         builder.seal_block(done);
         Ok(builder.block_params(done)[0])
+    }
+
+    /// How the bridge names a number type. `f32` travels as `f64`.
+    fn number_kind(ty: crate::backends::common::lir::LirType) -> Option<u64> {
+        use crate::backends::common::lir::LirType;
+        use adesh_runtime::words::kind;
+        Some(match ty {
+            LirType::I64 => kind::I64,
+            LirType::I32 => kind::I32,
+            LirType::I16 => kind::I16,
+            LirType::I8 => kind::I8,
+            LirType::U64 => kind::U64,
+            LirType::U32 => kind::U32,
+            LirType::U16 => kind::U16,
+            LirType::U8 => kind::U8,
+            LirType::F64 | LirType::F32 => kind::F64,
+            _ => return None,
+        })
+    }
+
+    /// The word of a BigInt for a parameter or result declared as a number, in
+    /// the register class of that type. `None` for anything else.
+    fn declared_bigint(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        value: Value,
+        ty: Option<&AotValueType>,
+        declared: Option<crate::backends::common::lir::LirType>,
+    ) -> Result<Option<Value>, String> {
+        use crate::backends::common::lir::LirType;
+        if !matches!(ty, Some(AotValueType::BigInt)) {
+            return Ok(None);
+        }
+        let Some(kind) = declared.and_then(Self::number_kind) else {
+            return Ok(None);
+        };
+        let kind = builder.ins().iconst(types::I64, kind as i64);
+        let word = Self::call_runtime_fn_2(builder, module, "jit_bigint_word", value, kind)?;
+        Ok(Some(match declared {
+            Some(LirType::F64) => builder.ins().bitcast(types::F64, MemFlags::new(), word),
+            Some(LirType::F32) => {
+                let wide = builder.ins().bitcast(types::F64, MemFlags::new(), word);
+                builder.ins().fdemote(types::F32, wide)
+            }
+            _ => word,
+        }))
     }
 
     /// Box one of several differently represented values, see [`MixedValues`].

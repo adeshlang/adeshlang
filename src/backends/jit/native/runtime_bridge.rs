@@ -831,6 +831,36 @@ pub extern "C" fn jit_wrap_str(ptr: i64) -> u64 {
     }
 }
 
+/// The word of a BigInt for a place declared as a number of `kind`.
+pub extern "C" fn jit_bigint_word(handle: u64, kind: u64) -> u64 {
+    let number = runtime_value_to_bigint(get_value(handle).unwrap_or(RuntimeValue::Null));
+    crate::backends::aot::runtime_bridge::bigint_word(&number, kind).unwrap_or_else(|message| {
+        set_bridge_error(message);
+        0
+    })
+}
+
+/// An argument of a method that is found at run time: a BigInt in the range of
+/// `i64` as the word that every parameter takes for an integer.
+fn bigint_argument(word: u64) -> u64 {
+    use num_traits::ToPrimitive;
+    if !adesh_runtime::is_handle_tagged(word) {
+        return word;
+    }
+    match get_value(word) {
+        Some(RuntimeValue::BigInt(number)) => number.to_i64().map_or(word, |n| n as u64),
+        _ => word,
+    }
+}
+
+/// Whether a BigInt has no word of `kind`.
+pub extern "C" fn jit_bigint_misfits(handle: u64, kind: u64) -> u64 {
+    let number = runtime_value_to_bigint(get_value(handle).unwrap_or(RuntimeValue::Null));
+    crate::backends::aot::runtime_bridge::bigint_word(&number, kind)
+        .is_err()
+        .into()
+}
+
 fn runtime_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
     use num_bigint::BigInt;
     match val {
@@ -5331,6 +5361,7 @@ pub extern "C" fn jit_call_method(
         if let Some(mangled) = find_method_name(&obj, &method_name) {
             let func_ptr = JIT_FUNCTIONS.with(|funcs| *funcs.borrow().get(&mangled).unwrap_or(&0));
             if func_ptr != 0 {
+                let [a0, a1, a2, a3] = [a0, a1, a2, a3].map(bigint_argument);
                 let is_void = JIT_VOID_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
                 if is_void {
                     let f_void: extern "C" fn(u64, u64, u64, u64, u64) =
@@ -6186,6 +6217,8 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_ptr_set_index", jit_ptr_set_index as *const u8),
         ("jit_unwrap_i64", jit_unwrap_i64 as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
+        ("jit_bigint_word", jit_bigint_word as *const u8),
+        ("jit_bigint_misfits", jit_bigint_misfits as *const u8),
         (
             "aot_explicit_int_op",
             adesh_runtime::explicit_int::aot_explicit_int_op as *const u8,

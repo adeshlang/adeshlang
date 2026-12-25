@@ -10400,7 +10400,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 is_atomic,
                 ..
             } => {
-                if init.as_ref().is_some_and(|e| self.is_bigint_expr(e)) {
+                let holds_bigint = matches!(ty, None | Some(HirType::Any))
+                    && init.as_ref().is_some_and(|e| self.is_bigint_expr(e));
+                if holds_bigint {
                     self.bigint_vars.insert(name.clone());
                 } else {
                     self.bigint_vars.remove(name);
@@ -10571,7 +10573,8 @@ impl<'a> FunctionLoweringContext<'a> {
                         vreg
                     };
                     self.current_let_non_escaping = false;
-                    let converted = self.declared_word(expr, vreg, ty.as_ref(), true);
+                    let declared = ty.as_ref().filter(|_| !self.bigint_vars.contains(name));
+                    let converted = self.declared_word(expr, vreg, declared, true);
                     let is_converted = converted.is_some();
                     let vreg = match converted {
                         Some(word) => word,
@@ -10985,15 +10988,15 @@ impl<'a> FunctionLoweringContext<'a> {
                             if let Some(declared) = &var_ty {
                                 self.emit_int_store_check(value, val_vreg, declared);
                             }
-                            let val_vreg =
-                                match self.declared_word(value, val_vreg, var_ty.as_ref(), true) {
-                                    Some(word) => word,
-                                    None => self.coerce_to_declared_float(
-                                        var_ty.as_ref(),
-                                        value,
-                                        val_vreg,
-                                    ),
-                                };
+                            let declared =
+                                var_ty.as_ref().filter(|_| !self.bigint_vars.contains(name));
+                            let val_vreg = match self.declared_word(value, val_vreg, declared, true)
+                            {
+                                Some(word) => word,
+                                None => {
+                                    self.coerce_to_declared_float(var_ty.as_ref(), value, val_vreg)
+                                }
+                            };
                             let src_ty =
                                 self.normalize_target_int_type(value, self.infer_expr_type(value));
                             let mut val_vreg = self.widen_to_32_if_needed(
@@ -11112,7 +11115,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         value,
                         declared.as_ref(),
                     ) {
-                        let val_handle = self.lower_to_handle(value);
+                        let val_handle = self.lower_field_handle(value, declared.as_ref());
                         self.emit_call_with_args(
                             "aot_set_field_str",
                             &[obj_reg, str_reg, val_handle],
@@ -11311,7 +11314,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     return;
                 }
                 if let Some(expr) = expr_opt.as_ref()
-                    && !(self.declares_number() && self.is_untyped_value(expr))
+                    && !(self.declares_number()
+                        && (self.is_untyped_value(expr) || self.is_bigint_expr(expr)))
                     && self.try_lower_tail_call(expr)
                 {
                     return;
@@ -13386,7 +13390,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     val_expr,
                     declared.as_ref(),
                 ) {
-                    let val_handle = self.lower_to_handle(val_expr);
+                    let val_handle = self.lower_field_handle(val_expr, declared.as_ref());
                     self.emit_call_with_args(
                         "aot_set_field_str",
                         &[target_reg, str_reg, val_handle],

@@ -1033,3 +1033,68 @@ main();
         "tree 429",
     );
 }
+
+/// Integer literals above 2^53 are BigInts. Every native engine passed the
+/// handle of one where an `i64` was declared, and computed with that.
+#[test]
+fn large_literals_become_words_where_a_type_is_declared() {
+    assert_prints(
+        r#"
+class C {
+    v: i64;
+    constructor(v: i64) { this.v = v; }
+    put(n: i64) { this.v = n; }
+    twice(n: i64): i64 { return n + n; }
+}
+fn next(n: i64): i64 { return n + 1; }
+fn half(x: f64): f64 { return x / 2.0; }
+fn wide(n: u64): u64 { return n; }
+fn big(): i64 { return 9007199254740993; }
+fn same(n: i64): i64 { let m: i64 = 576460752303423488; m = 9007199254740995; return m - n; }
+fn main() {
+    let b = 9007199254740993; let i = 1;
+    println(next(b), next(9007199254740993), next(b + i));
+    println(half(9007199254740994), wide(18446744073709551615), big(), same(b));
+    let typed: i64 = 576460752303423488 + i;
+    println(typed, next(typed), typed - 1);
+    let c = new C(b); println(c.v); c.put(b + 2); println(c.v, c.twice(b));
+    c.v = 9007199254740997; println(c.v + 1);
+    for k in 0..2 { println(next(576460752303423488 + k)); }
+    println(b * b);
+}
+main();
+"#,
+        "9007199254740994 9007199254740994 9007199254740995\n\
+         4503599627370497 18446744073709551615 9007199254740993 2\n\
+         576460752303423489 576460752303423490 576460752303423488\n\
+         9007199254740993\n9007199254740995 18014398509481986\n9007199254740998\n\
+         576460752303423489\n576460752303423490\n81129638414606699710187514626049",
+    );
+}
+
+/// The same for elements, fields without a static type, and variables.
+#[test]
+fn large_literals_keep_their_value_where_they_are_stored() {
+    assert_prints(
+        r#"
+class P { a: u64; f: f64; any; constructor() { this.a = 1; this.f = 0.5; this.any = 0; } }
+fn step(n: i64): i64 { let x: i64 = n; x = 9007199254740993; x += 1; return x; }
+fn small(n: i32): i32 { return n; }
+fn main() {
+    let p = new P(); p.a = 18446744073709551615; p.f = 9007199254740994; println(p.a, p.f);
+    p.any = 9007199254740993; println(p.any + 1);
+    let xs: [i64] = [1, 2]; xs[0] = 9007199254740993; println(xs[0] + 1);
+    xs.push(9007199254740995); println(xs[2] - 1);
+    println(step(2)); let q = 9007199254740993; let r = -q; println(r, r + 1, q / 3, q % 10);
+    let y: u64 = 9223372036854775809; println(y, y - 1);
+    let z: f64 = 9007199254740994; println(z / 2.0);
+    try { println(small(q + 1)); } catch (e) { println("out of range"); }
+}
+main();
+"#,
+        "18446744073709551615 9007199254740994\n9007199254740994\n9007199254740994\n\
+         9007199254740994\n9007199254740994\n\
+         -9007199254740993 -9007199254740992 3002399751580331 3\n\
+         9223372036854775809 9223372036854775808\n4503599627370497\nout of range",
+    );
+}

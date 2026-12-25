@@ -590,6 +590,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_iter_items as *const u8,
         );
         symbols.insert(
+            "aot_declared_word".to_string(),
+            crate::backends::aot::runtime_bridge::aot_declared_word as *const u8,
+        );
+        symbols.insert(
             "aot_bigint_from_str".to_string(),
             crate::backends::aot::runtime_bridge::aot_bigint_from_str as *const u8,
         );

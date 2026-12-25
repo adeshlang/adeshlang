@@ -3924,9 +3924,12 @@ fn wide_int(handle: u64) -> i128 {
 }
 
 fn wide_int_result(value: Option<i128>) -> u64 {
-    aot_store_value(RuntimeValue::I128(
-        value.unwrap_or_else(|| wide_int_limit()),
-    ))
+    let value = value.unwrap_or_else(|| wide_int_limit());
+    // Fields and elements without a static type are read as 64-bit integers.
+    aot_store_value(match i64::try_from(value) {
+        Ok(small) => RuntimeValue::Int(small),
+        Err(_) => RuntimeValue::I128(value),
+    })
 }
 
 /// # Safety
