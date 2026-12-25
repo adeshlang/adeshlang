@@ -185,7 +185,22 @@ impl Generator {
                 self.block(out, indent + 1, depth - 1);
                 writeln!(out, "{pad}}}").unwrap();
             }
-            10 | 11 => {
+            10 => {
+                // The handler and the code after it need values from before.
+                self.loops += 1;
+                let name = format!("i{}", self.loops);
+                let (count, callee) = (2 + self.below(9), self.below(self.function));
+                let step = self.pick(&["1", "1", "2"]);
+                writeln!(
+                    out,
+                    "{pad}let {name}: i64 = 0;\n{pad}while {name} < {count} {{\n\
+                     {pad}    try {{ acc = acc + h{callee}({name}, b, acc); }} \
+                     catch (e) {{ acc = acc ^ ({name} + {count}); }}\n\
+                     {pad}    {name} = {name} + {step};\n{pad}}}"
+                )
+                .unwrap();
+            }
+            11 => {
                 writeln!(out, "{pad}if {} {{", self.condition(1)).unwrap();
                 self.block(out, indent + 1, depth - 1);
                 writeln!(out, "{pad}}} else {{").unwrap();
@@ -221,10 +236,12 @@ impl Generator {
         };
         let mut out = String::new();
         for k in 0..20 {
-            // A small function without errors of its own but overflow.
+            // A small function that throws for some arguments.
             writeln!(
                 out,
-                "fn h{k}(p: i64, q: i64, r: i64) -> i64 {{ return (p {} q) {} (r & {}); }}",
+                "fn h{k}(p: i64, q: i64, r: i64) -> i64 {{\n    if (p & 7) == {} {{ throw \"h\"; }}\n    \
+                 return (p {} q) {} (r & {});\n}}",
+                g.below(8),
                 g.pick(&["+", "-", "^", "|"]),
                 g.pick(&["+", "-", "&"]),
                 g.below(100)

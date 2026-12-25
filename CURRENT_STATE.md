@@ -10,7 +10,7 @@ Source programs were verified in debug builds on Linux x86-64; the table lists t
 | Windows x64 | Two exception programs under Wine at `-O0`; see the CI job for native execution |
 | macOS | CI only |
 
-Machine IR may use the flags of arithmetic on x86 only. AArch64 and RISC-V reject that, and AArch64 rejects overflow and parity conditions, with a code generation error. Known gaps: `--njit` copies a container that is changed through `&mut`, the interpreter rejects some programs that index or measure a borrowed array, and release builds of this work have not been certified.
+Machine IR may use the flags of arithmetic on x86 only. AArch64 and RISC-V reject that, and AArch64 rejects overflow and parity conditions, with a code generation error. Known gaps: a caught number is an error value in the interpreter and a number in compiled code, `--njit` copies a container that is changed through `&mut`, the interpreter rejects some programs that index or measure a borrowed array, and release builds of this work have not been certified.
 
 # Phase 29 — Ownership and memory safety (in progress)
 
