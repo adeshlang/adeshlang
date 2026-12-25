@@ -212,6 +212,8 @@ fn containers_do_not_accumulate() {
 fn objects_and_closures_do_not_accumulate() {
     assert_flat(&[
         "let p = new P(build(i)); p.add(i); let l = p.label();",
+        r#"let p = new P(build(i)); let n = 0; if p.name == null { n = 1; } if null != p.name { n = 2; }"#,
+        r#"let p = new P(new P(build(i))); if p.name == null { return; } let q = p.name.name; p.name = null;"#,
         "let k = [1, 2, 3]; let f = (a: int) => a + k[0]; let r = 0; r = r + f(1);",
     ]);
 }

@@ -287,6 +287,10 @@ pub const HANDLE_TAG: u64 = adesh_runtime::HANDLE_TAG;
 
 #[inline]
 pub fn aot_store_value(value: RuntimeValue) -> u64 {
+    // Compiled code compares with the word of null.
+    if matches!(value, RuntimeValue::Null) {
+        return adesh_runtime::immediate::NULL_WORD;
+    }
     with_aot_runtime_values(|values| values.insert(value))
 }
 

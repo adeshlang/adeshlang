@@ -5816,13 +5816,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     src: MachineOperand::Register(MachineRegister::Virtual(reg)),
                 });
             }
-            HirLiteral::Null => {
-                self.emit_call_with_args("aot_make_null", &[]);
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-                });
-            }
+            HirLiteral::Null => self.emit_null(out_reg),
             HirLiteral::U128(n) => {
                 // u128/i128 exceed the 64-bit machine word; truncate loudly
                 // rather than silently emitting 0.
@@ -9122,11 +9116,60 @@ impl<'a> FunctionLoweringContext<'a> {
         self.current_block_id = ok_id;
     }
 
-    /// Short-circuiting `&&` / `||`: the right operand is only lowered (and
-    /// its side effects only executed) when the left operand does not
-    /// already decide the result. Matching the interpreter's JS-style
-    /// semantics, the RESULT is the deciding operand's value (not a fresh
-    /// boolean): `1 || 2` yields 1, `0 && x` yields 0.
+    /// Put null in `out`.
+    fn emit_null(&mut self, out: VirtualRegister) {
+        let dst = MachineOperand::Register(MachineRegister::Virtual(out));
+        let src = if self.scalar_slot_size() == 8 {
+            MachineOperand::Immediate(adesh_runtime::immediate::NULL_WORD as i64)
+        } else {
+            self.emit_call_with_args("aot_make_null", &[]);
+            MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0)))
+        };
+        self.emit(MachineInstruction::Move { dst, src });
+    }
+
+    /// `x == null` or `x != null`: null has only one word.
+    fn lower_null_test(
+        &mut self,
+        lhs: &HirExpr,
+        op: &BinOp,
+        rhs: &HirExpr,
+    ) -> Option<VirtualRegister> {
+        let is_null = |e: &HirExpr| matches!(e, HirExpr::Literal(HirLiteral::Null));
+        let cc = match op {
+            BinOp::Eq | BinOp::StrictEq => ConditionCode::Equal,
+            BinOp::Ne | BinOp::StrictNe => ConditionCode::NotEqual,
+            _ => return None,
+        };
+        let value = match (is_null(lhs), is_null(rhs)) {
+            (false, true) => lhs,
+            (true, false) => rhs,
+            _ => return None,
+        };
+        let capabilities = self.target.arch_descriptor().runtime_capabilities;
+        // The word of such a type can look like null.
+        if self.scalar_slot_size() != 8
+            || !capabilities.allocation
+            || is_never_null(self.infer_expr_type(value).as_ref())
+        {
+            return None;
+        }
+        let word = self.lower_stored(value);
+        let null = self.func.alloc_vreg();
+        self.emit_null(null);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Virtual(word)),
+            rhs: MachineOperand::Register(MachineRegister::Virtual(null)),
+        });
+        self.emit(MachineInstruction::SetCc {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            cc,
+        });
+        self.release_temporary(value, word);
+        Some(out)
+    }
+
     /// `lhs ?? rhs`. Both operands run, as in the interpreter, unless nobody
     /// can tell.
     fn lower_null_coalesce(
@@ -9225,6 +9268,11 @@ impl<'a> FunctionLoweringContext<'a> {
         )
     }
 
+    /// Short-circuiting `&&` / `||`: the right operand is only lowered (and
+    /// its side effects only executed) when the left operand does not
+    /// already decide the result. Matching the interpreter's JS-style
+    /// semantics, the RESULT is the deciding operand's value (not a fresh
+    /// boolean): `1 || 2` yields 1, `0 && x` yields 0.
     fn lower_logical_short_circuit(
         &mut self,
         lhs: &HirExpr,
@@ -10101,15 +10149,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Register(MachineRegister::Virtual(reg)),
                         });
                     }
-                    HirLiteral::Null => {
-                        self.emit_call_with_args("aot_make_null", &[]);
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(out_handle)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
-                        });
-                    }
+                    HirLiteral::Null => self.emit_null(out_handle),
                     _ => {
                         self.emit_call_with_args("aot_make_null", &[]);
                         self.emit(MachineInstruction::Move {
@@ -12330,13 +12370,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         // Must be a tagged Null handle (`aot_make_null`), not
                         // raw 0 — otherwise `cur == null` fails when `cur` is a
                         // real Null from HashMap.get and `null` wraps to Int(0).
-                        self.emit_call_with_args("aot_make_null", &[]);
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
-                        });
+                        self.emit_null(out_reg);
                     }
                     other => {
                         self.unsupported(format!(
@@ -14601,6 +14635,9 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::BinaryOp(lhs, op, rhs) => {
                 if matches!(op, BinOp::NullCoalesce) && self.scalar_slot_size() == 8 {
                     return self.lower_null_coalesce(expr, lhs, rhs);
+                }
+                if let Some(result) = self.lower_null_test(lhs, op, rhs) {
+                    return result;
                 }
                 if matches!(op, BinOp::And | BinOp::Or) {
                     // Short-circuiting logic: the right operand (and its side

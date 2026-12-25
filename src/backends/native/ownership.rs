@@ -126,8 +126,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     _ => Unknown,
                 }
             }
-            HirExpr::MemberAccess(target, _)
-                if self.is_instance(target) || self.is_object(target) =>
+            HirExpr::MemberAccess(target, field)
+                if self.is_instance(target)
+                    || self.is_object(target)
+                    || self.reads_field(target, field) =>
             {
                 Owned
             }
@@ -212,6 +214,26 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Whether `expr` is an instance of a class or struct of the program.
+    /// Whether `target.field` is read by the runtime by name, which makes a new
+    /// handle whatever `target` turns out to be.
+    fn reads_field(&self, target: &HirExpr, field: &str) -> bool {
+        let is_value = match target {
+            // Not an enum, module or class.
+            HirExpr::LoadVar(name) => {
+                (self.local_vars.contains_key(name) || self.captured_vars.contains_key(name))
+                    && !matches!(
+                        self.var_type(name),
+                        Some(HirType::Class(kind)) if self.pod_layouts.contains_key(&kind)
+                    )
+            }
+            HirExpr::MemberAccess(owner, inner) => self.reads_field(owner, inner),
+            _ => false,
+        };
+        is_value
+            && field.parse::<usize>().is_err()
+            && !matches!(field, "len" | "length" | "capacity" | "metadata_size")
+    }
+
     fn is_instance(&self, expr: &HirExpr) -> bool {
         match expr {
             HirExpr::This => true,

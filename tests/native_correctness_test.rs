@@ -999,3 +999,37 @@ main();
         "5 1.5 9\n5\n6\n7\n8\n4 3",
     );
 }
+
+/// Null must be one word: the Adesh JIT made a new handle for each null, and a
+/// comparison with the word of null did not find it.
+#[test]
+fn a_null_from_any_place_is_null() {
+    assert_prints(
+        r#"
+class T { l; v: i64; constructor(v: i64) { this.v = v; this.l = null; }
+ t(): i64 { if (this.l == null) { return 1; } return 0; }
+ n(): i64 { if (this.l != null) { return 1; } return 0; }
+ e(): i64 { if (null == this.l) { return 1; } return 0; } 
+ q(): i64 { let x = this.l; if (x == null) { return 1; } return 0; }
+ c() { return this.l ?? 7; } }
+fn main() { let t = new T(5); println(t.t(), t.n(), t.e(), t.q(), t.c()); println(t.l == null, t.l != null); let z = null; println(z == null, z != null); t.l = 0; println(t.t(), t.n()); t.l = new T(1); println(t.t(), t.n()); 
+ let a = [null, 1]; println(a[0] == null, a[1] == null); }
+main();
+"#,
+        "1 0 1 1 7\ntrue false\ntrue false\n0 1\n0 1\ntrue false",
+    );
+}
+
+#[test]
+fn a_tree_grows_where_its_links_are_null() {
+    assert_prints(
+        r#"
+class T { l; r; v: i64; constructor(v: i64) { this.v = v; this.l = null; this.r = null; } 
+ insert(v: i64) { if (v < this.v) { if (this.l == null) { this.l = new T(v); } else { this.l.insert(v); } } else { if (this.r == null) { this.r = new T(v); } else { this.r.insert(v); } } }
+ sum(): i64 { let s = this.v; if (this.l != null) { s = s * 3 + this.l.sum(); } if (this.r != null) { s = s * 5 + this.r.sum(); } return s; } }
+fn main() { let t = new T(5); for (v in [2, 8, 1, 9, 3, 7]) { t.insert(v); } println("tree", t.sum()); }
+main();
+"#,
+        "tree 429",
+    );
+}
