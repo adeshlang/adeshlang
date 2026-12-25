@@ -22,7 +22,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -235,6 +235,9 @@ impl Drop for ObjectResourceOwner {
     }
 }
 
+/// Set before the first entry of [`object_owners`]: most programs have none.
+static ANY_OBJECT_OWNERS: AtomicBool = AtomicBool::new(false);
+
 fn object_owners() -> &'static Mutex<BTreeMap<u64, ObjectResourceOwner>> {
     static OWNERS: std::sync::OnceLock<Mutex<BTreeMap<u64, ObjectResourceOwner>>> =
         std::sync::OnceLock::new();
@@ -247,6 +250,7 @@ pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceO
         owner.release_now();
         return;
     }
+    ANY_OBJECT_OWNERS.store(true, Ordering::Release);
     let mut table = lock_mutex(object_owners());
     if let Some(prev) = table.insert(object_handle, owner) {
         prev.release_now();
@@ -255,7 +259,7 @@ pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceO
 
 /// Invoked when an AOT handle is removed; releases any bound resource owner.
 pub fn release_object_resource_owner(object_handle: u64) {
-    if object_handle == 0 {
+    if object_handle == 0 || !ANY_OBJECT_OWNERS.load(Ordering::Acquire) {
         return;
     }
     if let Some(owner) = lock_mutex(object_owners()).remove(&object_handle) {

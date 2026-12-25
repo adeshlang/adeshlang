@@ -9,6 +9,7 @@ use crate::instance::InstanceRef;
 use crate::{CLASS_TAG_KEY, RuntimeValue, is_handle_tagged, with_object_record};
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Kept in the handle table next to the value of an object.
 #[derive(Debug, Default)]
@@ -21,12 +22,56 @@ pub(crate) struct ObjectRecord {
 struct ObjectLifetime {
     class_name: Name,
     /// The fields written so far, in the order of the first write.
-    initialized: Vec<Name>,
+    initialized: NameList,
     construction_complete: bool,
     parent_complete: bool,
     destroyed: bool,
 }
 
+/// How many names a [`NameList`] holds without an allocation.
+const FEW_NAMES: usize = 4;
+
+/// Field names in the order they were added.
+#[derive(Debug)]
+pub(crate) struct NameList {
+    few: [Name; FEW_NAMES],
+    /// How many of `few` are used.
+    used: usize,
+    /// The names after those in `few`.
+    more: Vec<Name>,
+}
+
+impl Default for NameList {
+    fn default() -> Self {
+        Self {
+            few: [const { Name::Static("") }; FEW_NAMES],
+            used: 0,
+            more: Vec::new(),
+        }
+    }
+}
+
+impl NameList {
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &Name> {
+        self.few[..self.used].iter().chain(&self.more)
+    }
+
+    fn push(&mut self, name: Name) {
+        if self.used < FEW_NAMES {
+            self.few[self.used] = name;
+            self.used += 1;
+        } else {
+            self.more.push(name);
+        }
+    }
+
+    fn contains(&self, name: &Name) -> bool {
+        self.iter().any(|known| known == name)
+    }
+}
+
+/// Set before the first entry of [`DROPS`]: many programs have no destructor.
+static ANY_DROPS: AtomicBool = AtomicBool::new(false);
 static DROPS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
 /// A new owner of the class instance `handle`, or `None` for anything else.
@@ -55,8 +100,15 @@ pub fn register_class_drop(class_name: String, drop_fn: usize) {
     if drop_fn == 0 {
         map.remove(&class_name);
     } else {
+        ANY_DROPS.store(true, Ordering::Release);
         map.insert(class_name, drop_fn);
     }
+}
+
+/// Whether any class of the program has a destructor. While this is false,
+/// destroying an instance runs no code of the program.
+pub(crate) fn program_has_destructors() -> bool {
+    ANY_DROPS.load(Ordering::Acquire)
 }
 
 fn drop_fn_of(class_name: &str) -> Option<DropFn> {
@@ -90,24 +142,41 @@ fn with_lifetime<R>(handle: u64, f: impl FnOnce(&mut ObjectLifetime) -> R) -> Op
 
 /// Record a newly tagged class instance. Fields start uninitialized.
 pub fn begin_class_object(handle: u64, class_name: impl Into<Name>) {
-    let class_name = class_name.into();
-    let parent_complete = crate::native_abi::class_parent_of(&class_name).is_none();
+    let lifetime = ObjectLifetime::new(class_name.into());
     let previous = with_object_record(handle, |record| {
-        record
-            .get_or_insert_default()
-            .lifetime
-            .replace(ObjectLifetime {
-                class_name,
-                initialized: Vec::new(),
-                construction_complete: false,
-                parent_complete,
-                destroyed: false,
-            })
+        record.get_or_insert_default().lifetime.replace(lifetime)
     });
     drop(previous);
 }
 
+/// Make the object `handle` a new instance of `class_name`.
+pub(crate) fn begin_instance(handle: u64, class_name: &'static str) {
+    let lifetime = Some(ObjectLifetime::new(class_name.into()));
+    crate::tag_instance(handle, class_name, Box::new(ObjectRecord { lifetime }));
+}
+
+impl ObjectLifetime {
+    fn new(class_name: Name) -> Self {
+        let parent_complete = crate::native_abi::class_parent_of(&class_name).is_none();
+        Self {
+            class_name,
+            initialized: NameList::default(),
+            construction_complete: false,
+            parent_complete,
+            destroyed: false,
+        }
+    }
+}
+
 impl ObjectRecord {
+    /// Mark a class instance as destroyed. The fields to destroy, last one
+    /// first, or `None` if this is no instance or it is being destroyed.
+    pub(crate) fn begin_teardown(&mut self) -> Option<NameList> {
+        let life = self.lifetime.as_mut().filter(|life| !life.destroyed)?;
+        life.destroyed = true;
+        Some(std::mem::take(&mut life.initialized))
+    }
+
     /// Mark a field initialized by a store.
     pub(crate) fn note_field(&mut self, field: &Name) {
         if let Some(life) = &mut self.lifetime
@@ -146,7 +215,7 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
         class_name: Name,
         construction_complete: bool,
         parent_complete: bool,
-        initialized: Vec<Name>,
+        initialized: NameList,
     }
     let life = with_lifetime(handle, |life| {
         if life.destroyed {
@@ -188,7 +257,7 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
         .and_then(|record| record.lifetime)
         .map(|life| life.initialized)
         .unwrap_or_default();
-    for name in life.initialized.iter().chain(&written).rev() {
+    for name in life.initialized.iter().chain(written.iter()).rev() {
         // Releases the instance that the field refers to.
         drop(map.remove(name));
     }

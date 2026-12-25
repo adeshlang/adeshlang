@@ -1288,6 +1288,34 @@ pub(crate) fn with_object_record<R>(
         .map(|entry| f(&mut entry.object))
 }
 
+/// Make the object `handle` an instance of the class `name`. False if it is no
+/// object.
+pub(crate) fn tag_instance(
+    handle: u64,
+    name: &str,
+    record: Box<object_lifetime::ObjectRecord>,
+) -> bool {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return false;
+    }
+    let tag = RuntimeValue::String(name.to_string());
+    let mut shard = lock_shard(handle);
+    let Some(entry) = shard.values.get_mut(&handle) else {
+        return false;
+    };
+    let RuntimeValue::Object(fields) = &mut entry.value else {
+        return false;
+    };
+    let previous = (
+        fields.insert(CLASS_TAG_KEY, tag),
+        entry.object.replace(record),
+    );
+    drop(shard);
+    // Dropped after the lock.
+    drop(previous);
+    true
+}
+
 /// Add an owner to an object if `f` finds what it needs in its record.
 pub(crate) fn share_instance<R>(
     handle: u64,
@@ -1311,6 +1339,26 @@ pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     // Anything but an object leaves the table under this one lock.
     let fields = {
         let mut shard = lock_shard(handle);
+        if !object_lifetime::program_has_destructors()
+            && let Some(entry) = shard.values.get_mut(&handle)
+            && let Some(names) = entry
+                .object
+                .as_deref_mut()
+                .and_then(object_lifetime::ObjectRecord::begin_teardown)
+        {
+            // Nothing can ask for the instance while it goes away, so it can
+            // leave the table first.
+            let dead = shard.values.remove(&handle);
+            drop(shard);
+            let mut residual = dead.map_or(RuntimeValue::Null, |entry| entry.value);
+            if let RuntimeValue::Object(fields) = &mut residual {
+                for name in names.iter().rev() {
+                    drop(fields.remove(name));
+                }
+            }
+            sys_io::release_object_resource_owner(handle);
+            return Some(residual);
+        }
         match shard.get(&handle)? {
             RuntimeValue::Object(fields) => fields.clone(),
             _ => {
@@ -2267,7 +2315,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
     // never let that unwind across the C ABI.
     ffi_guard(move || {
         if arg_count == 0 {
-            return aot_store_value(RuntimeValue::Object(BTreeMap::new().into()));
+            return aot_store_value(RuntimeValue::Object(FieldMap::new().into()));
         }
         if args_ptr.is_null() || !arg_count.is_multiple_of(2) || !valid_aot_arg_count(arg_count) {
             return 0;
@@ -2325,7 +2373,35 @@ fn field_name(name: *const c_char) -> Option<&'static str> {
     }
     // SAFETY: generated code passes only addresses of its own string data,
     // which is NUL-terminated and lives as long as the program.
-    unsafe { CStr::from_ptr(name) }.to_str().ok()
+    unsafe { static_text(name) }
+}
+
+/// The text of a string in the data of the program, if it is UTF-8. Names are
+/// short and almost always ASCII, which one pass over the bytes shows.
+///
+/// # Safety
+/// `text` must be the address of a NUL-terminated string that lives as long as
+/// the program.
+pub(crate) unsafe fn static_text(text: *const c_char) -> Option<&'static str> {
+    let start = text.cast::<u8>();
+    let mut len = 0;
+    let mut seen = 0;
+    loop {
+        // SAFETY: the bytes up to the NUL can be read, and the loop ends there.
+        let byte = unsafe { *start.add(len) };
+        if byte == 0 {
+            break;
+        }
+        seen |= byte;
+        len += 1;
+    }
+    // SAFETY: these are the bytes just read, and they live as long as the program.
+    let bytes = unsafe { std::slice::from_raw_parts(start, len) };
+    if seen.is_ascii() {
+        // SAFETY: ASCII is UTF-8.
+        return Some(unsafe { std::str::from_utf8_unchecked(bytes) });
+    }
+    std::str::from_utf8(bytes).ok()
 }
 
 #[unsafe(no_mangle)]

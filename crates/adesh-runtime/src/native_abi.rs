@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::os::raw::c_char;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     RuntimeMutex, RuntimeValue, aot_store_value, aot_value_as_string, get_string_val,
@@ -729,6 +730,9 @@ unsafe fn call_native_closure(closure: u64, a: [u64; 4]) -> u64 {
 static CLASS_PARENTS: crate::RuntimeMutex<std::collections::BTreeMap<String, String>> =
     crate::RuntimeMutex::new(std::collections::BTreeMap::new());
 
+/// Set before the first entry of [`CLASS_PARENTS`]: most programs have none.
+static ANY_CLASS_PARENTS: AtomicBool = AtomicBool::new(false);
+
 fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -740,6 +744,7 @@ fn cstr_to_string(ptr: *const c_char) -> Option<String> {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_register_class(name: *const c_char, parent: *const c_char) -> i64 {
     if let (Some(name), Some(parent)) = (cstr_to_string(name), cstr_to_string(parent)) {
+        ANY_CLASS_PARENTS.store(true, Ordering::Release);
         CLASS_PARENTS.lock().insert(name, parent);
     }
     0
@@ -747,22 +752,16 @@ pub extern "C" fn aot_register_class(name: *const c_char, parent: *const c_char)
 
 /// Look up the registered parent of `class_name` (for bridge-side instanceof).
 pub fn class_parent_of(class_name: &str) -> Option<String> {
+    if !ANY_CLASS_PARENTS.load(Ordering::Acquire) {
+        return None;
+    }
     CLASS_PARENTS.lock().get(class_name).cloned()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
-    if let Some(name) = crate::field_name(name)
-        && let Some(Some(previous)) = {
-            let tag = RuntimeValue::String(name.to_string());
-            crate::with_value_mut(obj, |value| match value {
-                RuntimeValue::Object(map) => Some(map.insert(crate::CLASS_TAG_KEY, tag)),
-                _ => None,
-            })
-        }
-    {
-        drop(previous);
-        crate::object_lifetime::begin_class_object(obj, name);
+    if let Some(name) = crate::field_name(name) {
+        crate::object_lifetime::begin_instance(obj, name);
     }
     obj
 }

@@ -11,7 +11,7 @@ use crate::{
     aot_store_value, fail_invalid_index, ffi_guard, immediate, is_handle_tagged, method_in_place,
     read_position, stored_value, unpack_aot_arg, with_arg, with_value, with_value_mut, write_index,
 };
-use std::ffi::{CStr, c_char};
+use std::ffi::c_char;
 
 /// What the word of an operand holds.
 pub mod kind {
@@ -57,8 +57,7 @@ pub(crate) unsafe fn literal(address: u64) -> &'static str {
         return "";
     }
     // SAFETY: guaranteed by the caller.
-    let text = unsafe { CStr::from_ptr(address as *const c_char) };
-    text.to_str().unwrap_or_default()
+    unsafe { crate::static_text(address as *const c_char) }.unwrap_or_default()
 }
 
 /// # Safety
@@ -858,6 +857,7 @@ mod tests {
     use super::*;
     use crate::native_abi::{aot_release_handle, aot_retain_handle};
     use crate::{aot_get_value, aot_len, aot_value_as_string};
+    use std::ffi::CStr;
 
     fn array(items: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Array(items.to_vec().into())
