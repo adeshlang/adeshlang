@@ -307,6 +307,7 @@ impl StandardHostSymbolResolver {
             aot_array_query,
             aot_promise_from_executor,
             aot_call_indirect,
+            aot_closure_of,
             aot_register_closure,
             aot_contains,
             aot_has_exception,
@@ -426,8 +427,8 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_object_spread as *const u8,
         );
         symbols.insert(
-            "aot_make_enum".to_string(),
-            crate::backends::aot::runtime_bridge::aot_make_enum as *const u8,
+            "aot_make_enum_object".to_string(),
+            crate::backends::aot::runtime_bridge::aot_make_enum_object as *const u8,
         );
         symbols.insert(
             "aot_enum_tag_eq".to_string(),

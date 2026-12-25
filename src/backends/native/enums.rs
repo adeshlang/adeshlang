@@ -1,8 +1,8 @@
 //! Enum values and `match` in executables.
 //!
 //! An enum value is a counted handle like a string or an object, see
-//! `adesh_runtime::enum_value`. Targets without the runtime, and the JITs, keep
-//! the cells of `emit_construct_enum`.
+//! `adesh_runtime::enum_value`. The JIT makes an object in its own table, and
+//! targets without the runtime keep the cells of `emit_construct_enum`.
 
 use super::*;
 use adesh_runtime::enum_value::NO_PAYLOAD;
@@ -39,6 +39,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// `Enum.Variant(args)`.
     pub(super) fn construct_variant(&mut self, key: &str, args: &[HirExpr]) -> VirtualRegister {
         if !self.counts_owners() {
+            if self.uses_jit_values() {
+                return self.construct_object_variant(key, args);
+            }
             let non_escaping = std::mem::take(&mut self.current_let_non_escaping);
             let payload = self.emit_enum_payload_handle(args);
             self.current_let_non_escaping = non_escaping;
@@ -66,6 +69,24 @@ impl<'a> FunctionLoweringContext<'a> {
         self.call_for_word(
             "aot_make_enum",
             &[enum_name, variant, payload, payload_kind],
+        )
+    }
+
+    /// An enum value in the table of the JIT.
+    fn construct_object_variant(&mut self, key: &str, args: &[HirExpr]) -> VirtualRegister {
+        self.current_let_non_escaping = false;
+        let payload = match args {
+            [arg] => Some(self.lower_to_handle(arg)),
+            args => self.emit_enum_payload_handle(args),
+        };
+        let has_payload = self.emit_imm_vreg(i64::from(payload.is_some()));
+        let payload = payload.unwrap_or_else(|| self.emit_imm_vreg(0));
+        let (enum_name, variant) = Self::split_variant_key(key);
+        let enum_name = self.literal_address(&enum_name);
+        let variant = self.literal_address(&variant);
+        self.call_for_word(
+            "aot_make_enum_object",
+            &[enum_name, variant, payload, has_payload],
         )
     }
 

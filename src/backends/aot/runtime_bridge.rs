@@ -1932,136 +1932,28 @@ pub extern "C" fn jit_file_open(path: u64, flags: i64, mode: i64) -> u64 {
     aot_store_value(RuntimeValue::Object(fields))
 }
 
-#[inline(always)]
-unsafe fn invoke_closure_0(cb_ptr: u64) -> u64 {
+/// Call a closure cell of JIT code. A function ignores the arguments it does
+/// not take.
+///
+/// # Safety
+/// `cb_ptr` must be zero or a live cell that starts with the address of a
+/// function of integer arguments in the platform C ABI.
+unsafe fn invoke_closure(cb_ptr: u64, [arg0, arg1, arg2]: [u64; 3]) -> u64 {
     if cb_ptr == 0 {
         return 0;
     }
+    // SAFETY: guaranteed by the caller.
     let code_ptr = unsafe { *(cb_ptr as *const usize) };
     if code_ptr == 0 {
         return 0;
     }
-    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
-    {
-        let ret: u64;
-        unsafe {
-            std::arch::asm!(
-                "push r15",
-                "mov r15, rsp",
-                "and rsp, -16",
-                "call rax",
-                "mov rsp, r15",
-                "pop r15",
-                in("rax") code_ptr,
-                in("r10") cb_ptr,
-                lateout("rax") ret,
-                clobber_abi("C"),
-            );
-        }
-        ret
-    }
+    // The closure is in r10. RSP must be a multiple of 16 at the `call`: the
+    // callee uses `movaps` on its frame.
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     {
         // Win64 callees may use the 32-byte shadow space above the return address.
         let ret: u64;
-        unsafe {
-            std::arch::asm!(
-                "push r15",
-                "mov r15, rsp",
-                "and rsp, -16",
-                "sub rsp, 32",
-                "call rax",
-                "mov rsp, r15",
-                "pop r15",
-                in("rax") code_ptr,
-                in("r10") cb_ptr,
-                lateout("rax") ret,
-                clobber_abi("C"),
-            );
-        }
-        ret
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let func: extern "C" fn() -> u64 = unsafe { std::mem::transmute(code_ptr) };
-        func()
-    }
-}
-
-#[inline(always)]
-unsafe fn invoke_closure_1(cb_ptr: u64, arg: u64) -> u64 {
-    if cb_ptr == 0 {
-        return 0;
-    }
-    let code_ptr = unsafe { *(cb_ptr as *const usize) };
-    if code_ptr == 0 {
-        return 0;
-    }
-    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-    {
-        let ret: u64;
-        unsafe {
-            std::arch::asm!(
-                "push r15",
-                "mov r15, rsp",
-                "and rsp, -16",
-                "sub rsp, 32",
-                "call rax",
-                "mov rsp, r15",
-                "pop r15",
-                in("rax") code_ptr,
-                in("rcx") arg,
-                in("r10") cb_ptr,
-                lateout("rax") ret,
-                clobber_abi("C"),
-            );
-        }
-        ret
-    }
-    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
-    {
-        // System V AMD64: arg0=rdi, static chain/closure env=r10.
-        // Before `call`, RSP must be 16-byte aligned (≡0 mod 16). The call
-        // pushes the return address so the callee sees RSP ≡8. Do NOT
-        // `sub rsp, 8` — that leaves the callee with RSP ≡0 and breaks SSE
-        // `movaps` in host print helpers (SEGV).
-        let ret: u64;
-        unsafe {
-            std::arch::asm!(
-                "push r15",
-                "mov r15, rsp",
-                "and rsp, -16",
-                "call rax",
-                "mov rsp, r15",
-                "pop r15",
-                in("rax") code_ptr,
-                in("rdi") arg,
-                in("r10") cb_ptr,
-                lateout("rax") ret,
-                clobber_abi("C"),
-            );
-        }
-        ret
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let func: extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(code_ptr) };
-        func(arg)
-    }
-}
-
-#[inline(always)]
-unsafe fn invoke_closure_2(cb_ptr: u64, arg0: u64, arg1: u64) -> u64 {
-    if cb_ptr == 0 {
-        return 0;
-    }
-    let code_ptr = unsafe { *(cb_ptr as *const usize) };
-    if code_ptr == 0 {
-        return 0;
-    }
-    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-    {
-        let ret: u64;
+        // SAFETY: guaranteed by the caller; r15 and the stack are restored.
         unsafe {
             std::arch::asm!(
                 "push r15",
@@ -2074,6 +1966,7 @@ unsafe fn invoke_closure_2(cb_ptr: u64, arg0: u64, arg1: u64) -> u64 {
                 in("rax") code_ptr,
                 in("rcx") arg0,
                 in("rdx") arg1,
+                in("r8") arg2,
                 in("r10") cb_ptr,
                 lateout("rax") ret,
                 clobber_abi("C"),
@@ -2083,9 +1976,8 @@ unsafe fn invoke_closure_2(cb_ptr: u64, arg0: u64, arg1: u64) -> u64 {
     }
     #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
     {
-        // System V AMD64: arg0=rdi, arg1=rsi, closure env=r10.
-        // Same alignment rule as `invoke_closure_1`.
         let ret: u64;
+        // SAFETY: guaranteed by the caller; r15 and the stack are restored.
         unsafe {
             std::arch::asm!(
                 "push r15",
@@ -2097,6 +1989,7 @@ unsafe fn invoke_closure_2(cb_ptr: u64, arg0: u64, arg1: u64) -> u64 {
                 in("rax") code_ptr,
                 in("rdi") arg0,
                 in("rsi") arg1,
+                in("rdx") arg2,
                 in("r10") cb_ptr,
                 lateout("rax") ret,
                 clobber_abi("C"),
@@ -2106,9 +1999,47 @@ unsafe fn invoke_closure_2(cb_ptr: u64, arg0: u64, arg1: u64) -> u64 {
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        let func: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(code_ptr) };
-        func(arg0, arg1)
+        // SAFETY: guaranteed by the caller.
+        let func: extern "C" fn(u64, u64, u64) -> u64 = unsafe { std::mem::transmute(code_ptr) };
+        func(arg0, arg1, arg2)
     }
+}
+
+unsafe fn invoke_closure_0(cb_ptr: u64) -> u64 {
+    // SAFETY: the contract is the same.
+    unsafe { invoke_closure(cb_ptr, [0; 3]) }
+}
+
+unsafe fn invoke_closure_1(cb_ptr: u64, arg: u64) -> u64 {
+    // SAFETY: the contract is the same.
+    unsafe { invoke_closure(cb_ptr, [arg, 0, 0]) }
+}
+
+unsafe fn invoke_closure_2(cb_ptr: u64, arg0: u64, arg1: u64) -> u64 {
+    // SAFETY: the contract is the same.
+    unsafe { invoke_closure(cb_ptr, [arg0, arg1, 0]) }
+}
+
+/// The closure cell that `callee` is: its address, or the handle of a closure
+/// that was stored in a container.
+fn closure_cell(callee: u64) -> Option<u64> {
+    if !adesh_runtime::is_handle_tagged(callee) {
+        // Nothing is mapped at the lowest addresses.
+        return (callee >= 0x10000).then_some(callee);
+    }
+    match aot_get_value(callee)? {
+        RuntimeValue::Object(fields) => match fields.get("__native_closure") {
+            Some(RuntimeValue::Int(cell)) => Some(*cell as u64),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The closure that `callee` is, for compiled code that calls it directly. An
+/// exception is pending if it is none.
+pub extern "C" fn aot_closure_of(callee: u64) -> u64 {
+    closure_cell(callee).unwrap_or_else(|| raise_index_error("type 'value' is not callable"))
 }
 
 fn array_elements_raw(val: RuntimeValue) -> Vec<(u64, RuntimeValue)> {
@@ -2708,6 +2639,9 @@ pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
         return aot_store_value(RuntimeValue::Int(as_i));
     }
 
+    if adesh_runtime::is_native_closure(value) {
+        return adesh_runtime::aot_make_function(value as usize);
+    }
     if let Some(enum_obj) = try_unpack_packed_enum(value) {
         return aot_store_value(enum_obj);
     }
@@ -4502,65 +4436,61 @@ pub extern "C" fn aot_make_error(msg_handle: u64) -> u64 {
     aot_store_value(RuntimeValue::Object(map))
 }
 
-/// Construct an enum variant object `{ __enum, tag, value? }` matching the
-/// interpreter's representation so `.tag` / `.typeof` / match work on NJIT.
-pub extern "C" fn aot_make_enum(
-    enum_name_handle: u64,
-    variant_name_handle: u64,
-    payload_handle: u64,
+/// Make the enum value `{ __enum, tag, value? }`, as the interpreter has it.
+/// The names are string data of the program; `payload` is a boxed value and
+/// only read if there is one.
+pub extern "C" fn aot_make_enum_object(
+    enum_name: u64,
+    variant: u64,
+    payload: u64,
+    has_payload: u64,
 ) -> u64 {
-    let enum_name = get_string_val(enum_name_handle).unwrap_or_else(|| "Enum".to_string());
-    let variant_name = get_string_val(variant_name_handle).unwrap_or_else(|| "Unknown".to_string());
+    let (Some(enum_name), Some(variant)) = (get_string_val(enum_name), get_string_val(variant))
+    else {
+        return aot_store_value(RuntimeValue::Null);
+    };
     let mut map = rustc_hash::FxHashMap::default();
     map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
-    map.insert("tag".to_string(), RuntimeValue::String(variant_name));
-    if payload_handle != 0 {
-        map.insert("value".to_string(), unpack_aot_arg(payload_handle));
+    map.insert("tag".to_string(), RuntimeValue::String(variant));
+    if has_payload != 0 {
+        map.insert("value".to_string(), unpack_aot_arg(payload));
     }
     aot_store_value(RuntimeValue::Object(map))
 }
 
-/// Compare an enum object's `tag` field to a variant name string.
-/// Returns 1 on match, 0 otherwise. Also accepts the legacy packed-tag
-/// pointer layout used by older native enum cells.
-pub extern "C" fn aot_enum_tag_eq(val_handle: u64, variant_name_handle: u64) -> i64 {
-    let want = match get_string_val(variant_name_handle) {
-        Some(s) => s,
-        None => return 0,
+/// Ask `check` about the fields of the enum value `word`; false for anything
+/// that is none.
+fn with_enum_fields<T: Default>(
+    word: u64,
+    ask: impl Fn(&crate::utils::collections::FastMap<String, RuntimeValue>) -> T,
+) -> T {
+    let ask = |value: &RuntimeValue| match value {
+        RuntimeValue::Object(fields) => ask(fields),
+        _ => T::default(),
     };
-    let val = unpack_aot_arg(val_handle);
-    match val {
-        RuntimeValue::Object(map) => {
-            if let Some(RuntimeValue::String(tag)) = map.get("tag").or_else(|| map.get("__tag")) {
-                if tag == &want { 1 } else { 0 }
-            } else {
-                0
-            }
-        }
-        RuntimeValue::String(s) => {
-            if s == want {
-                1
-            } else {
-                0
-            }
-        }
-        _ => 0,
+    if !adesh_runtime::is_handle_tagged(word) {
+        return ask(&unpack_aot_arg(word));
     }
+    aot_with_value_ref(word, &ask)
+        .unwrap_or_else(|| aot_get_value(word).as_ref().map(&ask).unwrap_or_default())
 }
 
-/// Fetch the `value` payload from an enum variant object (or 0 if absent).
-pub extern "C" fn aot_enum_payload(val_handle: u64) -> u64 {
-    let val = unpack_aot_arg(val_handle);
-    match val {
-        RuntimeValue::Object(map) => {
-            if let Some(payload) = map.get("value") {
-                aot_store_value(payload.clone())
-            } else {
-                0
-            }
-        }
-        _ => 0,
-    }
+/// Whether the variant of an enum value has this name, as 0 or 1.
+pub extern "C" fn aot_enum_tag_eq(value: u64, variant: u64) -> i64 {
+    let Some(variant) = get_string_val(variant) else {
+        return 0;
+    };
+    i64::from(with_enum_fields(value, |fields| {
+        matches!(fields.get("tag").or_else(|| fields.get("__tag")),
+            Some(RuntimeValue::String(tag)) if *tag == variant)
+    }))
+}
+
+/// What the enum value carries, as the word of a value without static type.
+/// Null if there is nothing.
+pub extern "C" fn aot_enum_payload(value: u64) -> u64 {
+    let payload = with_enum_fields(value, |fields| fields.get("value").cloned());
+    runtime_value_to_raw_or_handle(payload.unwrap_or(RuntimeValue::Null))
 }
 
 /// Evaluate `std.<intrinsic>(...)` bit-manipulation helpers without requiring
@@ -4801,11 +4731,10 @@ pub unsafe extern "C" fn aot_call_indirect(
             .unwrap_or(RuntimeValue::Null);
         return aot_store_value(res);
     }
-    match count {
-        0 => unsafe { invoke_closure_0(callee) },
-        1 => unsafe { invoke_closure_1(callee, a0) },
-        2 => unsafe { invoke_closure_2(callee, a0, a1) },
-        _ => unsafe { invoke_closure_2(callee, a0, a1) },
+    match closure_cell(callee) {
+        // SAFETY: the cell is registered, or compiled code calls one of its own.
+        Some(cell) => unsafe { invoke_closure(cell, [a0, a1, a2]) },
+        None => raise_index_error("type 'value' is not callable"),
     }
 }
 

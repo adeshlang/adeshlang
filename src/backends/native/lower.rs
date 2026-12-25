@@ -6110,7 +6110,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.variant_tags.get(&qualified).copied()
                     })
                     .or_else(|| self.variant_tags.get(name).copied());
-                if let Some((tag, _)) = resolved_tag {
+                if let Some((tag, _)) = resolved_tag.filter(|_| !self.uses_jit_values()) {
                     let tag_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Load {
                         dst: MachineOperand::Register(MachineRegister::Virtual(tag_reg)),
@@ -6237,6 +6237,11 @@ impl<'a> FunctionLoweringContext<'a> {
                         ))
                     }) || self.variant_tags.contains_key(name)
                     {
+                        if self.uses_jit_values() {
+                            let payload = self.call_for_word("aot_enum_payload", &[val_reg]);
+                            self.bind_pattern_variables(&sub_pats[0], payload);
+                            return;
+                        }
                         // Packed-tag cell: payload word at offset 8.
                         let r = self.func.alloc_vreg();
                         self.emit(MachineInstruction::Load {
@@ -9657,7 +9662,7 @@ impl<'a> FunctionLoweringContext<'a> {
             });
         }
         if words.len() > 3 {
-            if !self.counts_owners() {
+            if !self.counts_owners() && !self.uses_jit_values() {
                 self.unsupported("a call of a function value with more than 3 arguments");
             }
             let closure = self.call_for_word("aot_closure_of", &[callee]);
@@ -17613,9 +17618,16 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.match_scrutinee_handle = prev_match_handle;
                 self.match_scrutinee_enum = prev_match_enum;
 
+                // Without a static type there may be no arm for the value.
+                let nothing = if self.uses_jit_values() && self.infer_expr_type(expr).is_none() {
+                    let null = self.lower_literal(&HirLiteral::Null);
+                    MachineOperand::Register(MachineRegister::Virtual(null))
+                } else {
+                    MachineOperand::Immediate(0)
+                };
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                    src: MachineOperand::Immediate(0),
+                    src: nothing,
                 });
 
                 let end_id = self.func.create_block(&match_end_lbl);

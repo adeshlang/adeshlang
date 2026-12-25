@@ -593,16 +593,17 @@ pub(super) fn lower_stmt(
                 // Check if bounds are compile-time constants
                 if let (Some(start_i), Some(end_i)) = (extract_hir_int(start), extract_hir_int(end))
                 {
-                    let count = if *inclusive {
-                        end_i - start_i + 1
-                    } else {
-                        end_i - start_i
-                    };
+                    let count = end_i
+                        .saturating_sub(start_i)
+                        .saturating_add(i64::from(*inclusive));
                     if count <= 0 {
                         // Zero iterations, dead loop elimination
                         return Ok(());
                     }
-                    if count > 0 && count <= 8 {
+                    // Copies of the body have no loop to `continue` or `break`.
+                    if count <= 8
+                        && !crate::backends::native::scalar_structs::leaves_iteration(body)
+                    {
                         let start_val = lower_expr(lir, func, ctx, start)?;
                         let is_float = matches!(
                             ctx.value_types.get(&start_val),

@@ -3049,21 +3049,27 @@ fn lower_match_expr(
     let mut phi_sources: Vec<(super::super::BlockId, ValueId)> = Vec::with_capacity(arms.len() + 1);
     let mut arm_types: Vec<Option<LirType>> = Vec::with_capacity(arms.len());
 
-    for (idx, (pattern, arm_expr)) in arms.iter().enumerate() {
+    for (idx, arm) in arms.iter().enumerate() {
+        let (mut pattern, mut arm_expr) = arm.clone();
         let arm_body_block = func.create_block(format!("match_arm_{}", idx));
+        crate::backends::native::scalar_structs::rename_arm(
+            &mut pattern,
+            &mut arm_expr,
+            arm_body_block as usize,
+        );
         let next_check_block = func.create_block(format!("match_next_{}", idx));
 
         lower_pattern_match(
             func,
             ctx,
             scrut_val,
-            pattern,
+            &pattern,
             arm_body_block,
             next_check_block,
         )?;
 
         ctx.current_block = arm_body_block;
-        let arm_val = lower_expr(lir, func, ctx, arm_expr)?;
+        let arm_val = lower_expr(lir, func, ctx, &arm_expr)?;
         let arm_end_block = ctx.current_block;
         func.push_to_block(ctx.current_block, LirInst::Jump(merge_block));
         phi_sources.push((arm_end_block, arm_val));
@@ -3073,8 +3079,22 @@ fn lower_match_expr(
     }
 
     // Fallback when no arm matched at runtime
-    let default_val = func.alloc_value();
-    func.push_to_block(ctx.current_block, LirInst::ConstNull(default_val));
+    let nothing = func.alloc_value();
+    func.push_to_block(ctx.current_block, LirInst::ConstNull(nothing));
+    let default_val = if is_exhaustive(ctx, arms) {
+        nothing
+    } else {
+        // The null is a value like those of the arms, not a constant that
+        // leaves the type of the result to them.
+        let null = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::CallBuiltin(null, "optional_get".to_string(), vec![nothing, nothing]),
+        );
+        ctx.value_types.insert(null, LirType::Ptr);
+        arm_types.push(Some(LirType::Ptr));
+        null
+    };
     let default_end_block = ctx.current_block;
     func.push_to_block(ctx.current_block, LirInst::Jump(merge_block));
     phi_sources.push((default_end_block, default_val));
@@ -3102,6 +3122,36 @@ fn lower_match_expr(
         ctx.value_types.insert(result, ty);
     }
     Ok(result)
+}
+
+/// Whether some arm is taken for every value of the type that `arms` match.
+fn is_exhaustive(ctx: &LowerCtx, arms: &[(HirPattern, HirExpr)]) -> bool {
+    let accepts_all =
+        |pattern: &HirPattern| matches!(pattern, HirPattern::Wildcard | HirPattern::Variable(_));
+    let mut covered = HashSet::new();
+    let mut enum_name = None;
+    for (pattern, _) in arms {
+        match pattern {
+            HirPattern::Wildcard | HirPattern::Variable(_) => return true,
+            HirPattern::EnumVariant(name, parts) if parts.iter().all(accepts_all) => {
+                let variant = name.rsplit([':', '.']).next().unwrap_or(name);
+                let owner = name[..name.len() - variant.len()].trim_end_matches([':', '.']);
+                if *enum_name.get_or_insert(owner) != owner {
+                    return false;
+                }
+                covered.insert(variant);
+            }
+            _ => {}
+        }
+    }
+    let Some(owner) = enum_name else { return false };
+    let all: HashSet<_> = ctx
+        .enum_variants
+        .values()
+        .filter(|(name, _)| name == owner)
+        .map(|(_, variant)| variant.as_str())
+        .collect();
+    !all.is_empty() && all.is_subset(&covered)
 }
 
 /// Emit semantic value equality for pattern matching.
@@ -3144,6 +3194,10 @@ fn lower_pattern_match(
                 LirInst::StoreVar(name.clone(), scrut_val),
             );
             func.set_var(name.clone(), scrut_val);
+            match ctx.value_types.get(&scrut_val) {
+                Some(&ty) => ctx.var_types.insert(name.clone(), ty),
+                None => ctx.var_types.remove(name),
+            };
             func.push_to_block(ctx.current_block, LirInst::Jump(on_match));
             Ok(())
         }
@@ -3300,6 +3354,8 @@ fn lower_pattern_match(
                     vec![scrut_val, val_key],
                 ),
             );
+            // It can be a value of any type.
+            ctx.value_types.insert(payload_val, LirType::Ptr);
 
             if sub_pats.len() == 1 {
                 lower_pattern_match(func, ctx, payload_val, &sub_pats[0], on_match, on_fail)
@@ -3316,6 +3372,7 @@ fn lower_pattern_match(
                             vec![payload_val, idx_val],
                         ),
                     );
+                    ctx.value_types.insert(elem_val, LirType::Ptr);
                     let next_elem_block = if i + 1 == sub_pats.len() {
                         on_match
                     } else {

@@ -425,6 +425,89 @@ fn each_part(stmt: &mut HirStmt, visit: &mut dyn FnMut(Part)) {
     }
 }
 
+/// Whether `stmt` may end an iteration of a loop around it early. A `break` of
+/// a loop inside of it counts too.
+pub(crate) fn leaves_iteration(stmt: &HirStmt) -> bool {
+    fn search(stmt: &mut HirStmt) -> bool {
+        let mut found = matches!(stmt, HirStmt::Break | HirStmt::Continue | HirStmt::Jump(_));
+        each_part(stmt, &mut |part| {
+            if let Part::Stmt(stmt) = part {
+                found = found || search(stmt);
+            }
+        });
+        found
+    }
+    search(&mut stmt.clone())
+}
+
+/// Give the names that `pattern` binds names of their own, in the pattern and
+/// in its arm, so that binding them does not touch the variables around the
+/// `match`. An arm with a lambda is left as it is: the caller must cope.
+pub(crate) fn rename_arm(pattern: &mut HirPattern, arm: &mut HirExpr, id: usize) {
+    let mut names = Vec::new();
+    pattern_names(pattern, &mut names);
+    if names.is_empty() || has_lambda(arm) {
+        return;
+    }
+    rename_pattern(pattern, id);
+    rename_uses(arm, &names, id);
+}
+
+fn renamed(name: &str, id: usize) -> String {
+    format!("{name}.{id}")
+}
+
+fn has_lambda(expr: &mut HirExpr) -> bool {
+    let mut found = matches!(expr, HirExpr::Lambda(..));
+    each_operand(expr, &mut |operand| found |= has_lambda(operand));
+    found
+}
+
+fn rename_pattern(pattern: &mut HirPattern, id: usize) {
+    match pattern {
+        HirPattern::Literal(_) | HirPattern::Wildcard => {}
+        HirPattern::Variable(name) => *name = renamed(name, id),
+        HirPattern::Or(a, b) => {
+            rename_pattern(a, id);
+            rename_pattern(b, id);
+        }
+        HirPattern::EnumVariant(_, parts) => parts.iter_mut().for_each(|p| rename_pattern(p, id)),
+    }
+}
+
+fn rename_uses(expr: &mut HirExpr, names: &[String], id: usize) {
+    let rename = |name: &mut String| {
+        if names.contains(name) {
+            *name = renamed(name, id);
+        }
+    };
+    match expr {
+        HirExpr::LoadVar(name) | HirExpr::StoreVar(name, _) => rename(name),
+        HirExpr::AssignTuple(targets, _) => targets.iter_mut().for_each(rename),
+        HirExpr::AssignObject(targets, _) => {
+            for (field, target) in targets {
+                rename(target.get_or_insert_with(|| field.clone()));
+            }
+        }
+        HirExpr::Match(scrutinee, arms) => {
+            rename_uses(scrutinee, names, id);
+            for (pattern, arm) in arms {
+                let mut hidden = Vec::new();
+                pattern_names(pattern, &mut hidden);
+                let visible: Vec<_> = names
+                    .iter()
+                    .filter(|name| !hidden.contains(name))
+                    .cloned()
+                    .collect();
+                rename_uses(arm, &visible, id);
+            }
+            return;
+        }
+        _ => {}
+    }
+    each_operand(expr, &mut |operand| rename_uses(operand, names, id));
+}
+
 /// The direct operands of an expression. The body of a lambda is not one.
 fn each_operand(expr: &mut HirExpr, visit: &mut dyn FnMut(&mut HirExpr)) {
     match expr {

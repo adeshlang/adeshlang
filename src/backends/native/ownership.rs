@@ -61,6 +61,17 @@ impl<'a> FunctionLoweringContext<'a> {
                 .allocation
     }
 
+    /// Whether values are in the table of the JIT, which counts no owners.
+    pub(super) fn uses_jit_values(&self) -> bool {
+        !self.scope.enable_native_unwind
+            && self.scalar_slot_size() == 8
+            && self
+                .target
+                .arch_descriptor()
+                .runtime_capabilities
+                .allocation
+    }
+
     /// Whether a value of this static type can be a counted handle.
     pub(super) fn may_be_handle(&self, ty: Option<&HirType>) -> bool {
         match ty {

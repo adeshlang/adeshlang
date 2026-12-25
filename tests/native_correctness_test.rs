@@ -368,8 +368,8 @@ fn wrapping_and_saturating_arithmetic_is_explicit() {
 /// The Cranelift JIT still truncates floats passed to untyped parameters, and
 /// has a few differences named where they matter.
 const WITHOUT_CRANELIFT_JIT: &str = "--njit";
-/// The JITs keep the payload of an enum value and the result of a closure as
-/// words without a type.
+/// The JITs return 0 from functions without a result, and copy instances that
+/// they read from a container.
 const WITHOUT_JITS: &str = "--njit --adesh-njit";
 
 #[track_caller]
@@ -712,9 +712,7 @@ if a.some(fn(x) { return x == 2; }) { print("yes"); }
 
 #[test]
 fn enum_payloads_keep_their_type() {
-    // The Cranelift JIT takes untyped values for integers, and raises here.
-    assert_prints_except(
-        WITHOUT_CRANELIFT_JIT,
+    assert_prints(
         r#"
 enum Shape { Circle(f64), Dot, Named(string), Flag(bool), Side(i64) }
 fn show(s) {
@@ -733,28 +731,40 @@ show(Shape.Circle(1.5)); show(Shape.Dot); show(Shape.Named("q")); show(Shape.Fla
 }
 
 #[test]
-fn enum_values_are_values_in_executables() {
-    // The JITs keep the untyped payload of an enum value as a word.
+fn enum_values_are_values() {
+    assert_prints(
+        r#"
+enum E { A(v), B(v), C }
+let a = E.A(2.5); let b = E.B("text"); let m = E.A(1, "q");
+print(a, b, m); print([a, b]); print(a.tag, a.value + 1.0, b.value, m.value[1], a.__enum);
+print(E.A(1) == E.A(1), E.A(1) == E.A(2), E.A(1) == E.B(1), b == E.B("text"), typeof(a));
+print(E.A(0), E.A(true).value, match E.A(0) { E.A(r) => r, _ => 9 });
+"#,
+        "{tag: \"A\", value: 2.5, __enum: \"E\"} {tag: \"B\", value: \"text\", __enum: \"E\"} {tag: \"A\", value: [1, \"q\"], __enum: \"E\"}\n\
+         [{tag: \"A\", value: 2.5, __enum: \"E\"}, {tag: \"B\", value: \"text\", __enum: \"E\"}]\n\
+         A 3.5 text q E\ntrue false false true object\n{tag: \"A\", value: 0, __enum: \"E\"} true 0",
+    );
+}
+
+#[test]
+fn enum_values_share_the_instance_they_carry() {
     assert_prints_except(
         WITHOUT_JITS,
         r#"
 enum E { A(v), B(v), C }
 class P { let v = 0; constructor(v) { this.v = v; } }
-let a = E.A(2.5); let b = E.B("text"); let m = E.A(1, "q");
-print(a, b, m); print([a, b]); print(a.tag, a.value + 1.0, b.value, m.value[1], a.__enum);
-print(E.A(1) == E.A(1), E.A(1) == E.A(2), E.A(1) == E.B(1), b == E.B("text"), typeof(a));
+let a = E.A(2.5);
 let shared = E.B(new P(1)); shared.value.v = 2; print(shared.value.v, "s=" + a);
 "#,
-        "{tag: \"A\", value: 2.5, __enum: \"E\"} {tag: \"B\", value: \"text\", __enum: \"E\"} {tag: \"A\", value: [1, \"q\"], __enum: \"E\"}\n\
-         [{tag: \"A\", value: 2.5, __enum: \"E\"}, {tag: \"B\", value: \"text\", __enum: \"E\"}]\n\
-         A 3.5 text q E\ntrue false false true object\n2 s={tag: \"A\", value: 2.5, __enum: \"E\"}",
+        "2 s={tag: \"A\", value: 2.5, __enum: \"E\"}",
     );
 }
 
 #[test]
 fn match_arms_bind_names_of_their_own() {
+    // The Cranelift JIT cannot call a function from an array.
     assert_prints_except(
-        WITHOUT_JITS,
+        WITHOUT_CRANELIFT_JIT,
         r#"
 let r = 7; let fs = [];
 match Some(3) { Some(r) => print(r), None => print("none") }
@@ -766,6 +776,43 @@ match Some("cap") { Some(c) => fs.push(() => c), None => 0 }
 print(fs[0](), match 2.5 { 2.5 => "f", _ => "g" }, match "b" { "a" => 1, "b" => 2, _ => 3 });
 "#,
         "3\n7\ntwo\nin7\n2.5 null\ncap f 2",
+    );
+}
+
+/// The payload has the type that the value has, not that of an integer.
+#[test]
+fn a_match_computes_with_what_a_variant_carries() {
+    assert_prints(
+        r#"
+enum E { A(v), B(v), C }
+fn calc(e) { return match e { E.A(r) => r * 2, E.B(r) => r + "!", _ => "none" }; }
+for e in [E.A(1.25), E.A(4), E.B("z"), E.C()] { print(calc(e)); }
+let r = 7;
+print(match E.A(2) { E.A(r) => r * 10, _ => 0 }, r);
+print(match E.A(5) { E.A(r) => match E.B(6) { E.B(r) => r, _ => 0 } + r, _ => 0 });
+print(match E.C() { E.A(q) => 1, E.B(q) => 2, E.C => 3 }, match E.C() { E.A(q) => 1 }, match 5 { 1 => 10, 2 => 20 });
+print(match E.A(E.B(3)) { E.A(E.B(q)) => q + 1, _ => 0 }, match E.A(2.5) { E.A(2.5) => "f", _ => "x" });
+fn tot(e, n: i64): i64 { let s: i64 = 0; for (i in 0..n) { s = s + match e { E.A(v) => v, _ => 1 }; } return s; }
+print(tot(E.A(3), 4), tot(E.C(), 4));
+"#,
+        "2.5\n8\nz!\nnone\n20 7\n11\n3 null null\n4 f\n12 4",
+    );
+}
+
+/// The Cranelift JIT copied the body of a short loop, which left `continue` and
+/// `break` without a target.
+#[test]
+fn short_loops_can_be_left_early() {
+    assert_prints(
+        r#"
+for i in 0..3 { if i == 1 { continue; } print("a", i); }
+for i in 0..3 { if i == 1 { break; } print("b", i); }
+for i in 0..3 { for j in 0..3 { if j == 1 { continue; } if i == 1 { break; } print(i, j); } }
+fn f() { for i in 0..3 { try { if i == 1 { continue; } print("d", i); } catch (e) { print(e); } } }
+f();
+let n = 0; for i in 0...4 { while true { n = n + 1; if n % 3 == 0 { break; } } } print(n);
+"#,
+        "a 0\na 2\nb 0\n0 0\n0 2\n2 0\n2 2\nd 0\nd 2\n15",
     );
 }
 
@@ -797,7 +844,7 @@ print(f(0), g(0)); h(0);
 #[test]
 fn stored_closures_take_all_their_arguments() {
     assert_prints_except(
-        WITHOUT_JITS,
+        WITHOUT_CRANELIFT_JIT,
         r#"
 let four = (a, b, c, d) => a + b * 10 + c * 100 + d * 1000; print(four(1, 2, 3, 4));
 let h = [(x) => x + 1, (x) => x * 2.5]; for g in h { print(g(3)); } print(h[1](3));
