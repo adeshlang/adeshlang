@@ -232,6 +232,19 @@ fn shared_instances_do_not_accumulate() {
 }
 
 #[test]
+fn enum_values_release_what_they_carry() {
+    assert_flat(&[
+        r#"let s = Some(build(i)); let t = s.value; let u = s.tag; s = None(); let e = Some(build(1)) == s;"#,
+        r#"let n = match Some(build(i)) { Some(t) => t.len(), None => 0 };"#,
+        r#"let t = match Some(Ok(build(i))) { Some(Ok("a")) => "x", Some(Ok(t)) => t, Some(Err(t)) => t + "!", _ => "" };"#,
+        r#"let xs = [Some([build(i)]), None()]; for x in xs { let y = match x { Some(v) => v[0], None => build(2) }; }"#,
+        r#"let o = { k: Err(new P(build(i))) }; let p = o.k; let q = p.value.name; p.value = build(3);"#,
+        r#"try { let r = match Some(build(i)) { Some(t) => risky(i) + t, None => "" }; } catch (e) { }"#,
+        r#"let s = build(i); let t = match s { "a" => 1, x => x.len() }; let u = match i % 9 { 1 => s, 2 => "b", 3 => build(3), 4 => "d", _ => s };"#,
+    ]);
+}
+
+#[test]
 fn leaving_early_releases_what_was_made() {
     assert_flat(&[
         "for j in 0..5 { let s = build(j); if j == 1 { continue; } let t = build(j); \

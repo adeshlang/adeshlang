@@ -503,6 +503,8 @@ pub struct FunctionLoweringContext<'a> {
     pub current_let_non_escaping: bool,
     /// Slots that own their value although their static type is not known.
     pub owned_slots: HashSet<i32>,
+    /// Names that patterns bind in an arm that is looked at from outside.
+    arm_names: RefCell<Vec<String>>,
     /// While lowering a `match`: (raw scrutinee vreg, boxed handle vreg) used
     /// by literal patterns so typed scalar scrutinees (raw words) compare by
     /// value instead of being misread as handle ids.
@@ -2918,6 +2920,7 @@ impl<'a> FunctionLoweringContext<'a> {
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             owned_slots: HashSet::new(),
+            arm_names: RefCell::default(),
             match_scrutinee_handle: None,
             match_scrutinee_enum: None,
             coro_frame_slot: None,
@@ -3012,6 +3015,7 @@ impl<'a> FunctionLoweringContext<'a> {
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             owned_slots: HashSet::new(),
+            arm_names: RefCell::default(),
             match_scrutinee_handle: None,
             match_scrutinee_enum: None,
             coro_frame_slot: None,
@@ -4231,8 +4235,22 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    fn is_arm_name(&self, name: &str) -> bool {
+        self.arm_names.borrow().iter().any(|n| n == name)
+    }
+
+    /// Whether `name` is a variable of this function or a captured one.
+    fn is_value_name(&self, name: &str) -> bool {
+        self.local_vars.contains_key(name)
+            || self.captured_vars.contains_key(name)
+            || self.is_arm_name(name)
+    }
+
     /// Static type of a variable: a local binding wins over a module global.
     fn var_type(&self, name: &str) -> Option<HirType> {
+        if self.is_arm_name(name) {
+            return None;
+        }
         if let Some((_, ty)) = self.local_vars.get(name) {
             return ty.clone();
         }
@@ -5128,6 +5146,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_array_grow"
                 | "aot_len"
                 | "aot_length"
+                | "aot_make_enum"
+                | "aot_enum_is"
+                | "aot_enum_load"
                 | "aot_finish_class_object"
                 | "aot_abort_class_if_exception"
                 | "aot_mark_parent_complete"
@@ -8766,6 +8787,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 other => other,
             },
             HirExpr::Spawn(inner) => self.infer_expr_type(inner),
+            HirExpr::Match(_, arms) if self.counts_owners() => self.match_type(arms),
             HirExpr::Conditional(_, then_b, else_b) => {
                 let then_ty = self.infer_expr_type(then_b);
                 let else_ty = self.infer_expr_type(else_b);
@@ -9612,6 +9634,76 @@ impl<'a> FunctionLoweringContext<'a> {
             dst: MachineOperand::StackSlot(catch_err_slot),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
+    }
+
+    /// Call a value of the program: a closure, or a handle of a function that
+    /// was stored in a container.
+    fn call_value(
+        &mut self,
+        callee: VirtualRegister,
+        args: &[HirExpr],
+        arg_regs: &[VirtualRegister],
+    ) {
+        // Closures take every argument as an integer word, so a float is a
+        // handle.
+        let mut words = Vec::with_capacity(5);
+        for (arg, &reg) in args.iter().zip(arg_regs) {
+            let is_float = self.func.vreg_class(reg) == RegisterClass::Float
+                || is_float_type(self.infer_expr_type(arg).as_ref());
+            words.push(if is_float {
+                self.wrap_vreg_to_handle(arg, reg)
+            } else {
+                reg
+            });
+        }
+        if words.len() > 3 {
+            if !self.counts_owners() {
+                self.unsupported("a call of a function value with more than 3 arguments");
+            }
+            let closure = self.call_for_word("aot_closure_of", &[callee]);
+            self.emit_index_error_check();
+            self.emit_indirect_call_with_args(closure, &words);
+            return;
+        }
+        while words.len() < 3 {
+            words.push(self.emit_imm_vreg(0));
+        }
+        words.insert(0, callee);
+        words.push(self.emit_imm_vreg(args.len() as i64));
+        self.emit_call_with_args("aot_call_indirect", &words);
+        self.emit_index_error_check();
+    }
+
+    /// What an async function that returns nothing completes with.
+    fn null_word(&self) -> i64 {
+        if self.counts_owners() && self.func_ret_type.is_none() {
+            adesh_runtime::immediate::NULL_WORD as i64
+        } else {
+            0
+        }
+    }
+
+    /// The result of a function that returns nothing.
+    fn emit_null_result(&mut self) {
+        let has_values = self
+            .target
+            .arch_descriptor()
+            .runtime_capabilities
+            .allocation;
+        let is_untyped = self.is_lambda_body || self.func_ret_type.is_none();
+        if self.func.name == "main" || !is_untyped || !has_values {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+                src: MachineOperand::Immediate(0),
+            });
+        } else if self.counts_owners() {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
+                src: MachineOperand::Immediate(adesh_runtime::immediate::NULL_WORD as i64),
+            });
+        } else {
+            self.emit_call_with_args("aot_make_null", &[]);
+        }
     }
 
     /// Emit an indirect call sequence through a register or memory location.
@@ -11295,12 +11387,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.own_returned(expr, value);
                         value
                     } else {
-                        let z = self.func.alloc_vreg();
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(z)),
-                            src: MachineOperand::Immediate(0),
-                        });
-                        z
+                        self.emit_imm_vreg(self.null_word())
                     };
                     self.emit_defers_since(0);
                     let ret_var_name = if let Some(HirExpr::LoadVar(name)) = expr_opt.as_ref() {
@@ -11477,6 +11564,8 @@ impl<'a> FunctionLoweringContext<'a> {
                         dst: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
                         src: MachineOperand::Register(MachineRegister::Virtual(vreg)),
                     });
+                } else {
+                    self.emit_null_result();
                 }
                 self.emit(MachineInstruction::Return);
             }
@@ -12489,7 +12578,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         size: word_bytes,
                     });
                 } else if self.variant_tags.contains_key(name) {
-                    return self.emit_construct_enum(name, None);
+                    return self.construct_variant(name, &[]);
                 } else if self.check_capture(name) {
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -13068,7 +13157,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 if let HirExpr::LoadVar(name) = &**target {
                     let qualified = format!("{}::{}", name, field_name);
                     if self.variant_tags.contains_key(&qualified) {
-                        return self.emit_construct_enum(&qualified, None);
+                        return self.construct_variant(&qualified, &[]);
                     }
                     if !self.local_vars.contains_key(name)
                         && !self.captured_vars.contains_key(name)
@@ -13736,10 +13825,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                     let qualified = format!("{}::{}", name, method_name);
                     if self.variant_tags.contains_key(&qualified) {
-                        let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                        let payload_reg = self.emit_enum_payload_handle(args);
-                        self.current_let_non_escaping = saved_non_esc;
-                        return self.emit_construct_enum(&qualified, payload_reg);
+                        return self.construct_variant(&qualified, args);
                     }
                     if name == "input" && (method_name == "mock" || method_name == "play") {
                         let handle = if !args.is_empty() {
@@ -14381,6 +14467,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     lambda_ctx.run_defers();
                     lambda_ctx.cleanup_all_local_handles(None);
                     lambda_ctx.exit_all_tracked_scopes();
+                    lambda_ctx.emit_null_result();
                     lambda_ctx.emit(MachineInstruction::Return);
                     lambda_ctx.strip_unneeded_tracked_scopes();
                     lambda_ctx.set_up_typed_arrays();
@@ -15931,10 +16018,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         }
                         let qualified = format!("{}::{}", name, method_name);
                         if self.variant_tags.contains_key(&qualified) {
-                            let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                            let payload_reg = self.emit_enum_payload_handle(args);
-                            self.current_let_non_escaping = saved_non_esc;
-                            return self.emit_construct_enum(&qualified, payload_reg);
+                            return self.construct_variant(&qualified, args);
                         }
                     }
                 }
@@ -16026,10 +16110,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         return self.emit_runtime_method_call(target, "__new_date", &handles);
                     }
                     if self.variant_tags.contains_key(fn_name) {
-                        let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                        let payload_reg = self.emit_enum_payload_handle(args);
-                        self.current_let_non_escaping = saved_non_esc;
-                        return self.emit_construct_enum(fn_name, payload_reg);
+                        return self.construct_variant(fn_name, args);
                     }
                     // The parser desugars the `alloc`/`free` unary builtins
                     // into calls to `__alloc`/`__free`. Phase 19 routes them
@@ -17299,55 +17380,19 @@ impl<'a> FunctionLoweringContext<'a> {
                         || self.param_names.contains(target_sym)
                         || matches!(self.var_type(target_sym), Some(HirType::Function(..)));
                     if is_value_callee {
-                        // First-class callables may be Promise resolve/reject
-                        // Function handles or native closure fat pointers.
-                        // `aot_call_indirect` takes integer words. Float
-                        // arguments live in FP registers, so pass the boxed
-                        // handle the native closure callbacks already use;
-                        // a raw FP vreg would otherwise land in XMM and the
-                        // callee would read an unset integer register.
                         let callee_reg = self.lower_expression(callee);
-                        let mut call_args = Vec::with_capacity(arg_regs.len());
-                        for (arg, reg) in args.iter().zip(arg_regs.iter()) {
-                            let word = if self.func.vreg_class(*reg) == RegisterClass::Float
-                                || is_float_type(self.infer_expr_type(arg).as_ref())
-                            {
-                                self.wrap_vreg_to_handle(arg, *reg)
-                            } else {
-                                *reg
-                            };
-                            call_args.push(word);
-                        }
-                        while call_args.len() < 3 {
-                            let z = self.func.alloc_vreg();
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(z)),
-                                src: MachineOperand::Immediate(0),
-                            });
-                            call_args.push(z);
-                        }
-                        let argc_reg = self.func.alloc_vreg();
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(argc_reg)),
-                            src: MachineOperand::Immediate(args.len().min(3) as i64),
-                        });
-                        self.emit_call_with_args(
-                            "aot_call_indirect",
-                            &[
-                                callee_reg,
-                                call_args[0],
-                                call_args[1],
-                                call_args[2],
-                                argc_reg,
-                            ],
-                        );
-                        self.emit_index_error_check();
+                        self.call_value(callee_reg, args, &arg_regs);
                     } else {
                         self.emit_call_with_args_and_pops(target_sym, &arg_regs, callee_pops);
                     }
                 } else {
                     let callee_reg = self.lower_expression(callee);
-                    self.emit_indirect_call_with_args(callee_reg, &arg_regs);
+                    if matches!(&**callee, HirExpr::Lambda(..)) {
+                        self.emit_indirect_call_with_args(callee_reg, &arg_regs);
+                    } else {
+                        self.call_value(callee_reg, args, &arg_regs);
+                        self.release_temporary(callee, callee_reg);
+                    }
                 }
 
                 let is_ret_fp = if is_sret {
@@ -17437,6 +17482,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::Match(target, arms) => {
+                if let Some(value) = self.try_lower_match(expr, target, arms) {
+                    return value;
+                }
                 let target_reg = self.lower_expression(target);
                 let match_end_lbl = self.fresh_label("match_end");
                 let out_reg = self.func.alloc_vreg();
@@ -17539,13 +17587,18 @@ impl<'a> FunctionLoweringContext<'a> {
 
                     let body_id = self.func.create_block(&arm_body_lbl);
                     self.current_block_id = body_id;
+                    self.push_var_scope();
                     self.bind_pattern_variables(pattern, target_reg);
-                    let arm_res = self.lower_stored(arm_expr);
-                    self.own_arm(self.ownership(expr), arm_expr, arm_res);
+                    let arm_res = if self.infer_expr_type(expr).is_none() {
+                        self.lower_conditional_arm(arm_expr, None)
+                    } else {
+                        self.lower_stored(arm_expr)
+                    };
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                         src: MachineOperand::Register(MachineRegister::Virtual(arm_res)),
                     });
+                    self.pop_var_scope();
                     self.emit(MachineInstruction::Branch {
                         target: match_end_lbl.clone(),
                     });
@@ -17613,10 +17666,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     None
                 };
                 if let Some(key) = enum_key {
-                    let saved_non_esc = std::mem::take(&mut self.current_let_non_escaping);
-                    let payload = self.emit_enum_payload_handle(args);
-                    self.current_let_non_escaping = saved_non_esc;
-                    return self.emit_construct_enum(&key, payload);
+                    return self.construct_variant(&key, args);
                 }
                 let has_user_class = self.scope.class_parents.contains_key(cls_name)
                     || self.scope.class_fields.contains_key(cls_name)
@@ -19390,11 +19440,7 @@ fn lower_async_hir_function(
                     dst: MachineOperand::Register(MachineRegister::Virtual(end_fptr)),
                     src: MachineOperand::StackSlot(frame_slot),
                 });
-                let zero_r = ctx.func.alloc_vreg();
-                ctx.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(zero_r)),
-                    src: MachineOperand::Immediate(0),
-                });
+                let zero_r = ctx.emit_imm_vreg(ctx.null_word());
                 ctx.emit(MachineInstruction::Store {
                     dst: MachineOperand::Memory {
                         base: MachineRegister::Virtual(end_fptr),
@@ -19986,17 +20032,8 @@ fn lower_hir_function_inner(
                     dst: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
                     src: MachineOperand::Register(MachineRegister::Virtual(sret_ptr)),
                 });
-            } else if ctx.func.name != "main"
-                && ctx.func_ret_type.is_none()
-                && ctx.target.arch_descriptor().runtime_capabilities.allocation
-            {
-                ctx.emit_call_with_args("aot_make_null", &[]);
             } else {
-                let ret_reg = ctx.return_reg();
-                ctx.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Physical(ret_reg)),
-                    src: MachineOperand::Immediate(0),
-                });
+                ctx.emit_null_result();
             }
             ctx.emit(MachineInstruction::Return);
         }
@@ -20006,6 +20043,26 @@ fn lower_hir_function_inner(
     }
 
     module.add_function(func);
+}
+
+/// Whether no statement after `stmt` in the same block is reached.
+fn never_continues(stmt: &HirStmt) -> bool {
+    match stmt {
+        HirStmt::Return(_) | HirStmt::Throw(_) => true,
+        HirStmt::Block(stmts) => stmts.iter().any(never_continues),
+        HirStmt::Unsafe(body) => never_continues(body),
+        HirStmt::If {
+            then_branch,
+            else_branch: Some(else_branch),
+            ..
+        } => never_continues(then_branch) && never_continues(else_branch),
+        HirStmt::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => never_continues(try_block) && never_continues(catch_block),
+        _ => false,
+    }
 }
 
 /// Collect signatures of functions declared as *statements* (fn statements,
@@ -20080,6 +20137,10 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
                 _ => {}
             }
         }
+    }
+    if !body.iter().any(never_continues) {
+        // The result can also be null.
+        return None;
     }
     let mut rets = Vec::new();
     let mut locals = HashMap::new();
@@ -22155,6 +22216,9 @@ fn lower_hir_module_internal(
     into_result(diagnostics, target)?;
     Ok(module)
 }
+
+#[path = "enums.rs"]
+mod enums;
 
 #[path = "ownership.rs"]
 mod ownership;

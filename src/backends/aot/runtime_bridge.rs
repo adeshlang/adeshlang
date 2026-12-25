@@ -358,6 +358,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
         adesh_runtime::RuntimeValue::Instance(instance) => {
             adesh_rv_to_bridge_rv(&instance.fields())
         }
+        adesh_runtime::RuntimeValue::Enum(value) => adesh_rv_to_bridge_rv(&value.to_object()),
         adesh_runtime::RuntimeValue::Object(map) => {
             let mut out = FastMap::default();
             for (k, val) in map {

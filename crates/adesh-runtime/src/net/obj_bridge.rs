@@ -422,6 +422,7 @@ fn runtime_value_to_json_string(v: &RuntimeValue) -> String {
             format!("[{}]", items.join(","))
         }
         RuntimeValue::Instance(instance) => runtime_value_to_json_string(&instance.fields()),
+        RuntimeValue::Enum(value) => runtime_value_to_json_string(&value.to_object()),
         RuntimeValue::Object(map) | RuntimeValue::BTreeMap(map) => {
             let entries: Vec<String> = map
                 .iter()

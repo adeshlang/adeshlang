@@ -63,7 +63,7 @@ pub(crate) unsafe fn literal(address: u64) -> &'static str {
 
 /// # Safety
 /// A word of kind [`kind::LITERAL`] must satisfy [`literal`].
-unsafe fn take(word: u64, kind: u64) -> RuntimeValue {
+pub(crate) unsafe fn take(word: u64, kind: u64) -> RuntimeValue {
     match kind {
         // SAFETY: guaranteed by the caller.
         kind::LITERAL => RuntimeValue::String(unsafe { literal(word) }.to_owned()),
@@ -81,12 +81,17 @@ unsafe fn take(word: u64, kind: u64) -> RuntimeValue {
         kind::F32 => RuntimeValue::F32(f32::from_bits(word as u32)),
         kind::BOOL => RuntimeValue::Bool(word != 0),
         kind::CHAR => RuntimeValue::Char(char::from_u32(word as u32).unwrap_or('\0')),
+        // Null has a word of its own, so this is a number without static type.
+        _ if word == 0 => RuntimeValue::Int(0),
         _ => stored_value(word),
     }
 }
 
 /// The value of a handle whose owner gives it up. The last owner moves it out.
 pub(crate) fn take_owned(handle: u64) -> RuntimeValue {
+    if handle == 0 {
+        return RuntimeValue::Int(0);
+    }
     if let Some(value) = crate::take_if_last_owner(handle) {
         return value;
     }
@@ -771,7 +776,9 @@ unsafe fn push_text(out: &mut String, word: u64, kind: u64) {
                 }
                 _ => false,
             });
-            if is_string != Some(true) {
+            if word == 0 {
+                out.push('0');
+            } else if is_string != Some(true) {
                 out.push_str(&crate::native_abi::value_as_string(word));
             }
             if kind == kind::OWNED {

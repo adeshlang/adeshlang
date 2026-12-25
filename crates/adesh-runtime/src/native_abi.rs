@@ -769,6 +769,7 @@ pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {
             Some(RuntimeValue::String(tag)) => Some(tag.clone()),
             _ => None,
         },
+        Some(RuntimeValue::Enum(value)) => return i64::from(value.enum_name() == target),
         _ => None,
     };
     let parents = CLASS_PARENTS.lock();
@@ -897,6 +898,7 @@ pub(crate) fn values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
                 && x.iter()
                     .all(|(k, v)| y.get(k).is_some_and(|w| values_equal(v, w)))
         }
+        (V::Enum(x), V::Enum(y)) => x.equals(y, values_equal),
         _ => match (whole_number(a), whole_number(b)) {
             // Not through f64, which merges neighbours above 2^53.
             (Some(x), Some(y)) => x == y,

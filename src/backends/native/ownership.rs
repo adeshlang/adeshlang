@@ -38,7 +38,7 @@ enum PlaceStep<'e> {
 }
 
 /// An owned value in a stack slot for the duration of a call.
-pub(super) struct Guard(String);
+pub(super) struct Guard(pub(super) String);
 
 /// Operands of a runtime call that nothing holds afterwards.
 #[derive(Default)]
@@ -88,7 +88,11 @@ impl<'a> FunctionLoweringContext<'a> {
 
     pub(super) fn ownership(&self, expr: &HirExpr) -> Ownership {
         use Ownership::*;
+        if self.constructed_variant(expr).is_some() {
+            return Owned;
+        }
         match expr {
+            HirExpr::LoadVar(name) if self.is_arm_name(name) => Owned,
             HirExpr::This => Borrowed,
             HirExpr::LoadVar(name) => {
                 let is_local = self.local_vars.contains_key(name);
@@ -120,9 +124,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 Owned
             }
             // Reading a part copies it.
-            HirExpr::Index(target, _) if !self.is_raw_pointer_expr(target) => {
+            HirExpr::Index(target, index) if !self.is_raw_pointer_expr(target) => {
                 match self.infer_expr_type(target) {
                     Some(HirType::Array(..) | HirType::String | HirType::Tuple(_)) => Owned,
+                    None | Some(HirType::Any) if self.is_int_word(index) => Owned,
                     _ => Unknown,
                 }
             }
@@ -141,10 +146,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     either => either,
                 }
             }
-            HirExpr::Match(_, arms) => {
-                let arms: Vec<_> = arms.iter().map(|(_, arm)| arm).collect();
-                self.either_ownership(&arms)
-            }
+            HirExpr::Match(_, arms) => self
+                .common_ownership(arms.iter().map(|(pattern, arm)| {
+                    self.with_arm_names(pattern, |this| this.ownership(arm))
+                })),
             HirExpr::Call(callee, ..) => match &**callee {
                 HirExpr::LoadVar(name)
                     if !self.local_vars.contains_key(name)
@@ -220,7 +225,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let is_value = match target {
             // Not an enum, module or class.
             HirExpr::LoadVar(name) => {
-                (self.local_vars.contains_key(name) || self.captured_vars.contains_key(name))
+                self.is_value_name(name)
                     && !matches!(
                         self.var_type(name),
                         Some(HirType::Class(kind)) if self.pod_layouts.contains_key(&kind)
@@ -249,7 +254,11 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Ownership of a value that comes from one of several arms. If they do not
     /// agree, [`Self::lower_arm`] makes an owner for the borrowed ones.
     pub(super) fn either_ownership(&self, arms: &[&HirExpr]) -> Ownership {
-        let owners: Vec<_> = arms.iter().map(|arm| self.ownership(arm)).collect();
+        self.common_ownership(arms.iter().map(|arm| self.ownership(arm)))
+    }
+
+    fn common_ownership(&self, owners: impl Iterator<Item = Ownership>) -> Ownership {
+        let owners: Vec<_> = owners.collect();
         if owners.iter().all(|o| *o == Ownership::Borrowed) {
             Ownership::Borrowed
         } else if owners.contains(&Ownership::Unknown) {
@@ -804,7 +813,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Write handles to the stack; returns their address and number.
-    fn store_words(&mut self, words: &[VirtualRegister]) -> [VirtualRegister; 2] {
+    pub(super) fn store_words(&mut self, words: &[VirtualRegister]) -> [VirtualRegister; 2] {
         let size = (words.len() as i32 * 8).max(8);
         let base = -(self.alloc_stack_slot(size) + size);
         for (i, word) in words.iter().enumerate() {
@@ -1006,7 +1015,7 @@ impl<'a> FunctionLoweringContext<'a> {
         (handle, if owned { kind::OWNED } else { kind::BORROWED })
     }
 
-    fn float_bits(&mut self, value: VirtualRegister) -> VirtualRegister {
+    pub(super) fn float_bits(&mut self, value: VirtualRegister) -> VirtualRegister {
         if self.func.vreg_class(value) != RegisterClass::Float {
             return value;
         }
@@ -1492,7 +1501,7 @@ fn narrow_kind(ty: &HirType) -> Option<u64> {
 
 /// How the word of an expression of this type is read. The kinds match what
 /// the boxing functions make of the same types.
-fn word_kind(ty: &HirType) -> Option<u64> {
+pub(super) fn word_kind(ty: &HirType) -> Option<u64> {
     Some(match ty {
         // `aot_make_i64` makes an `Int`.
         HirType::Int | HirType::I64 => kind::INT,

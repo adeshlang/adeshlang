@@ -38,6 +38,7 @@ pub mod allocator_v2;
 pub mod async_rt;
 pub mod backtrace;
 pub mod concurrency_v2;
+pub mod enum_value;
 pub mod explicit_int;
 pub mod free_functions;
 pub mod immediate;
@@ -212,6 +213,7 @@ pub enum RuntimeValue {
     Object(SharedMap),
     /// A class instance that is a field, an element or part of another value.
     Instance(instance::InstanceRef),
+    Enum(std::sync::Arc<enum_value::EnumValue>),
     Ref(Box<RuntimeValue>),
     Function(usize),
     VecDeque(std::collections::VecDeque<RuntimeValue>),
@@ -326,6 +328,7 @@ impl PartialEq for RuntimeValue {
             (RuntimeValue::Set(a), RuntimeValue::Set(b)) => a == b,
             (RuntimeValue::Object(a), RuntimeValue::Object(b)) => a == b,
             (RuntimeValue::Instance(a), RuntimeValue::Instance(b)) => a == b,
+            (RuntimeValue::Enum(a), RuntimeValue::Enum(b)) => a.equals(b, |a, b| a == b),
             (RuntimeValue::Function(a), RuntimeValue::Function(b)) => a == b,
             (RuntimeValue::VecDeque(a), RuntimeValue::VecDeque(b)) => a == b,
             (RuntimeValue::HashSet(a), RuntimeValue::HashSet(b)) => a == b,
@@ -422,6 +425,7 @@ fn variant_index(v: &RuntimeValue) -> u8 {
         RuntimeValue::RingBuffer { .. } => 29,
         RuntimeValue::Ref(_) => 30,
         RuntimeValue::Instance(_) => 31,
+        RuntimeValue::Enum(_) => 32,
     }
 }
 
@@ -556,6 +560,7 @@ impl RuntimeValue {
                 out
             }
             RuntimeValue::Instance(instance) => format!("<{} instance>", instance.class_name()),
+            RuntimeValue::Enum(value) => value.to_string(),
             RuntimeValue::Object(obj) => {
                 if let Some(RuntimeValue::String(class_name)) = obj.get(CLASS_TAG_KEY)
                     && class_name != "Error"
@@ -669,7 +674,7 @@ impl RuntimeValue {
             RuntimeValue::Array(_) => "array",
             RuntimeValue::Tuple(_) => "tuple",
             RuntimeValue::Set(_) => "set",
-            RuntimeValue::Object(_) | RuntimeValue::Instance(_) => "object",
+            RuntimeValue::Object(_) | RuntimeValue::Instance(_) | RuntimeValue::Enum(_) => "object",
             RuntimeValue::Ref(inner) => inner.type_name(),
             RuntimeValue::Function(_) => "function",
             RuntimeValue::VecDeque(_) => "VecDeque",
@@ -730,6 +735,7 @@ impl RuntimeValue {
             }
             RuntimeValue::Ref(inner) => 8 + inner.size_of_value(),
             RuntimeValue::Instance(_) => 8,
+            RuntimeValue::Enum(value) => value.payload_size(),
             RuntimeValue::VecDeque(d) => 24 + d.iter().map(|v| v.size_of_value()).sum::<usize>(),
             RuntimeValue::HashSet(s) => 32 + s.iter().map(|k| k.len()).sum::<usize>(),
             RuntimeValue::BTreeMap(m) => {
@@ -2035,6 +2041,9 @@ fn pretty_print_inner(
         RuntimeValue::Ref(inner) => {
             pretty_print_inner(inner, options, output, depth, current_indent);
         }
+        RuntimeValue::Enum(value) => {
+            pretty_print_inner(&value.to_object(), options, output, depth, current_indent);
+        }
         // Instances that refer to each other end at the depth limit.
         RuntimeValue::Instance(instance) => {
             pretty_print_inner(
@@ -2368,8 +2377,19 @@ fn write_field(handle: u64, field: &str, value: RuntimeValue) -> u64 {
         return 0;
     }
     let mut shard = lock_shard(handle);
-    let Some(RuntimeValue::Object(obj)) = shard.get_mut(&handle) else {
-        return 0;
+    let obj = match shard.get_mut(&handle) {
+        Some(RuntimeValue::Object(obj)) => obj,
+        Some(RuntimeValue::Enum(target)) if field == "value" => {
+            let old = enum_value::EnumValue::set_payload(target, value);
+            drop(shard);
+            drop(old);
+            return handle;
+        }
+        Some(RuntimeValue::Enum(_)) => {
+            drop(shard);
+            return fail_invalid_index("only the value of an enum value can be assigned");
+        }
+        _ => return 0,
     };
     let old = match obj.get_mut(field) {
         Some(slot) => Some(core::mem::replace(slot, value)),
@@ -2393,6 +2413,7 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
         // Project while borrowed. Release the lock before allocating a result handle.
         let project = |v: &RuntimeValue| match v {
             RuntimeValue::Object(obj) => obj.get(field_name).cloned().unwrap_or(RuntimeValue::Null),
+            RuntimeValue::Enum(value) => value.field(field_name),
             RuntimeValue::Array(a) => match field_name {
                 "len" | "length" => RuntimeValue::Int(a.len() as i64),
                 "capacity" => RuntimeValue::Int(a.capacity() as i64),
@@ -2494,6 +2515,7 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
                 let val = obj.get(&field_name).cloned().unwrap_or(RuntimeValue::Null);
                 field_word(val)
             }
+            RuntimeValue::Enum(value) => field_word(value.field(&field_name)),
             RuntimeValue::Array(arr) => {
                 let val = match field_name.as_str() {
                     "len" | "length" => RuntimeValue::Int(arr.len() as i64),
@@ -5472,8 +5494,8 @@ pub unsafe extern "C" fn aot_call_indirect(
     argc: u64,
 ) -> u64 {
     ffi_guard(|| {
-        if callee == 0 {
-            return 0;
+        if !may_be_callable(callee) {
+            return fail_not_callable(callee);
         }
         let count = (argc as usize).min(3);
         let raw = [a0, a1, a2];
@@ -5486,6 +5508,40 @@ pub unsafe extern "C" fn aot_call_indirect(
         }
         // Native closure fat pointer or raw function address.
         native_abi::call_callable(callee as usize, &args)
+    })
+}
+
+/// Whether `callee` is a function value, or the address of a function.
+fn may_be_callable(callee: u64) -> bool {
+    match with_value(callee, |value| matches!(value, RuntimeValue::Function(_))) {
+        Some(is_function) => is_function,
+        // Nothing is mapped at the lowest addresses.
+        None => callee >= 0x10000 && !is_handle_tagged(callee),
+    }
+}
+
+fn fail_not_callable(callee: u64) -> u64 {
+    let ty = with_arg(callee, |value| match value {
+        RuntimeValue::String(_) => "string",
+        _ => "value",
+    });
+    fail_invalid_index(&format!("type '{ty}' is not callable"))
+}
+
+/// The closure that `callee` is, for compiled code that calls it directly. An
+/// exception is pending if it is none.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_closure_of(callee: u64) -> u64 {
+    ffi_guard(|| {
+        let closure = match with_value(callee, RuntimeValue::clone) {
+            Some(RuntimeValue::Function(closure)) => closure as u64,
+            _ => callee,
+        };
+        if native_abi::is_native_closure(closure) {
+            closure
+        } else {
+            fail_not_callable(callee)
+        }
     })
 }
 
@@ -6115,6 +6171,9 @@ fn call_named_method(
     }
 
     let mut target_val = unpack_aot_arg(target_handle);
+    if let RuntimeValue::Enum(value) = &target_val {
+        target_val = value.to_object();
+    }
     // A container that is not in the handle table is a copy already.
     match method_in_place(&mut target_val, method_name, &args, &mut dropped) {
         Some(MethodResult::Value(value)) => return aot_store_value(value),

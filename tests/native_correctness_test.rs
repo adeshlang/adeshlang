@@ -368,11 +368,14 @@ fn wrapping_and_saturating_arithmetic_is_explicit() {
 /// The Cranelift JIT still truncates floats passed to untyped parameters, and
 /// has a few differences named where they matter.
 const WITHOUT_CRANELIFT_JIT: &str = "--njit";
+/// The JITs keep the payload of an enum value and the result of a closure as
+/// words without a type.
+const WITHOUT_JITS: &str = "--njit --adesh-njit";
 
 #[track_caller]
 fn assert_prints_except(skipped: &str, source: &str, expected: &str) {
     for (engine, output) in on_every_engine(source) {
-        if engine != skipped {
+        if !skipped.split(' ').any(|skipped| skipped == engine) {
             assert_eq!(
                 text(&output.stdout),
                 expected,
@@ -726,6 +729,97 @@ fn show(s) {
 show(Shape.Circle(1.5)); show(Shape.Dot); show(Shape.Named("q")); show(Shape.Flag(true)); show(Shape.Side(4));
 "#,
         "circle 1.5 4.5\ndot\nnamed q\nflag true\nside 5",
+    );
+}
+
+#[test]
+fn enum_values_are_values_in_executables() {
+    // The JITs keep the untyped payload of an enum value as a word.
+    assert_prints_except(
+        WITHOUT_JITS,
+        r#"
+enum E { A(v), B(v), C }
+class P { let v = 0; constructor(v) { this.v = v; } }
+let a = E.A(2.5); let b = E.B("text"); let m = E.A(1, "q");
+print(a, b, m); print([a, b]); print(a.tag, a.value + 1.0, b.value, m.value[1], a.__enum);
+print(E.A(1) == E.A(1), E.A(1) == E.A(2), E.A(1) == E.B(1), b == E.B("text"), typeof(a));
+let shared = E.B(new P(1)); shared.value.v = 2; print(shared.value.v, "s=" + a);
+"#,
+        "{tag: \"A\", value: 2.5, __enum: \"E\"} {tag: \"B\", value: \"text\", __enum: \"E\"} {tag: \"A\", value: [1, \"q\"], __enum: \"E\"}\n\
+         [{tag: \"A\", value: 2.5, __enum: \"E\"}, {tag: \"B\", value: \"text\", __enum: \"E\"}]\n\
+         A 3.5 text q E\ntrue false false true object\n2 s={tag: \"A\", value: 2.5, __enum: \"E\"}",
+    );
+}
+
+#[test]
+fn match_arms_bind_names_of_their_own() {
+    assert_prints_except(
+        WITHOUT_JITS,
+        r#"
+let r = 7; let fs = [];
+match Some(3) { Some(r) => print(r), None => print("none") }
+print(r);
+print(match Some(2) { Some(2) => "two", Some(n) => "other", None => "none" });
+print(match Some(Ok("in")) { Some(Ok(t)) => t + r, Some(Err(t)) => "err", None => "none" });
+print((match Some(1) { Some(n) => 1.5, None => 2.5 }) + 1.0, match 5 { 1 => "a" });
+match Some("cap") { Some(c) => fs.push(() => c), None => 0 }
+print(fs[0](), match 2.5 { 2.5 => "f", _ => "g" }, match "b" { "a" => 1, "b" => 2, _ => 3 });
+"#,
+        "3\n7\ntwo\nin7\n2.5 null\ncap f 2",
+    );
+}
+
+#[test]
+fn a_function_without_result_returns_null() {
+    assert_prints_except(
+        WITHOUT_JITS,
+        r#"
+fn end() { let x = 1; } fn some(n) { if n > 5 { return 1; } } fn bare() { return; }
+print(end(), some(0), some(6), bare()); print([end(), some(0), bare()]);
+print(end() == null, "s" + end()); let c = () => { let y = 2; }; print(c(), [c()]);
+"#,
+        "null null 1 null\n[null, null, null]\ntrue snull\nnull [null]",
+    );
+}
+
+#[test]
+fn an_untyped_zero_is_a_number() {
+    assert_prints(
+        r#"
+fn f(n) { return "s" + n; } fn g(n) { let k = n; return `v${n}` + k; }
+fn h(n) { print(n, [n], n == null); }
+print(f(0), g(0)); h(0);
+"#,
+        "s0 v00\n0 [0] false",
+    );
+}
+
+#[test]
+fn stored_closures_take_all_their_arguments() {
+    assert_prints_except(
+        WITHOUT_JITS,
+        r#"
+let four = (a, b, c, d) => a + b * 10 + c * 100 + d * 1000; print(four(1, 2, 3, 4));
+let h = [(x) => x + 1, (x) => x * 2.5]; for g in h { print(g(3)); } print(h[1](3));
+fn mk(k) { return (a, b, c, d) => a + b + c + d + k; }
+let m = [mk(1)]; print(mk(10)(1, 2, 3, 4), mk(10)(1.5, 2, 3, 4), m[0](1, 1, 1, 1));
+let xs = [1]; try { print(xs[0](2)); } catch (e) { print("not callable"); }
+"#,
+        "4321\n4\n7.5\n7.5\n20 20.5 5\nnot callable",
+    );
+}
+
+/// The scheduler moved the store of a constant between the moves of the
+/// arguments of a call, whose scratch register the store used.
+#[test]
+fn a_constant_store_does_not_disturb_the_arguments_of_a_call() {
+    assert_prints(
+        r#"
+enum E { A(v), B(v), C }
+let t: E = E.B(2.5);
+print(t.tag, t.__enum);
+"#,
+        "B E",
     );
 }
 
