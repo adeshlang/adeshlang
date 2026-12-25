@@ -41,6 +41,7 @@ pub mod concurrency_v2;
 pub mod enum_value;
 pub mod explicit_int;
 pub mod free_functions;
+mod handle_map;
 pub mod immediate;
 pub mod instance;
 pub mod interp_callbacks;
@@ -887,30 +888,6 @@ pub const fn is_adesh_runtime_handle(raw: u64) -> bool {
 /// Hidden object key naming an instance's class. It travels with the value
 /// (into arrays, fields, copies) and is skipped by printing and key iteration.
 pub const CLASS_TAG_KEY: &str = "__class__";
-/// Hash of a handle: without its low `SKIP` bits, times an odd constant. That
-/// spreads consecutive handles over both ends of the word without collisions.
-/// Programs cannot choose handles, so no input can make them collide either.
-#[derive(Default, Clone, Copy)]
-pub(crate) struct HandleHasher<const SKIP: u32>(u64);
-
-impl<const SKIP: u32> std::hash::Hasher for HandleHasher<SKIP> {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.write_u64(u64::from(*byte) << SKIP);
-        }
-    }
-    fn write_u64(&mut self, handle: u64) {
-        self.0 = (self.0 ^ (handle >> SKIP)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
-}
-
-/// Handles in one shard are `16 * n + shard`.
-type HandleMap =
-    std::collections::HashMap<u64, Entry, std::hash::BuildHasherDefault<HandleHasher<4>>>;
-
 /// A stored value and who keeps it alive.
 struct Entry {
     value: RuntimeValue,
@@ -957,7 +934,7 @@ impl Entry {
 
 /// One shard of the handle store.
 pub(crate) struct HandleTable {
-    values: HandleMap,
+    values: handle_map::HandleMap<Entry>,
     /// The string indexed last, and how many of its leading bytes are known to
     /// be ASCII. In that prefix the character position is the byte position.
     ascii: (u64, usize),
@@ -966,7 +943,7 @@ pub(crate) struct HandleTable {
 impl HandleTable {
     const fn new() -> Self {
         Self {
-            values: HandleMap::with_hasher(std::hash::BuildHasherDefault::new()),
+            values: handle_map::HandleMap::new(),
             ascii: (0, 0),
         }
     }
@@ -3418,8 +3395,7 @@ pub unsafe extern "C" fn aot_free_range(start: u64, end: u64) -> u64 {
             let mut map = shard.lock();
             let doomed: Vec<u64> = map
                 .values
-                .keys()
-                .copied()
+                .handles()
                 .filter(|handle| (start..end).contains(handle))
                 .collect();
             let values: Vec<_> = doomed.iter().map(|handle| map.remove(handle)).collect();
