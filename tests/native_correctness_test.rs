@@ -1803,11 +1803,11 @@ let bad = 0;
 for (let n = 4194304; n < 9000000; n = n + 4099) { bad = bad + wrong(n); }
 print(bad);
 fn show(x) { return "<" + x + ">"; }
-fn typed(s: string) { return show(s) + show(id(s)); }
-print(typed("text"), show("text"), id("text") + 1, id("text").length);
+fn typed(s: string) { return "" + show(s) + show(id(s)); }
+print(typed("text"), show("text"), "" + id("text") + 1, id("text").length);
 let list = [id("in a list"), id(5000000)]; print(list);
 "#,
-        "0\n<text><text> <text> text1 4\n[in a list, 5000000]",
+        "0\n<text><text> <text> text1 4\n[\"in a list\", 5000000]",
     );
 }
 
@@ -1872,6 +1872,7 @@ fn string(n: i64) { return "<" + n + ">"; }
 fn apply(f, x: i64): i64 { return f(x); }
 class Box { v: i64; constructor(v: i64) { this.v = int(v); } sum(): i64 { return min(this.v, 1); } }
 print(min(1, 2), len([1]), list(4), int(1), range(4), string(5), apply(int, 1), new Box(2).sum());
+export fn sqrt(n: i64): i64 { return n + 1; }
 fn local(max: i64): i64 { let sum = max + 1; return sum; }
 fn closures(): i64 {
     let max = fn(a: i64, b: i64) { return a * 10 + b; };
@@ -1879,8 +1880,53 @@ fn closures(): i64 {
     return max(3, 4) + len([1]);
 }
 fn called(floor) { return floor(3); }
-print(local(3), closures(), called(fn(x) { return x + 70; }));
+print(local(3), closures(), called(fn(x) { return x + 70; }), sqrt(9));
 "#,
-        "12 101 [4, 4] 8 10 <5> 8 91\n4 39 73",
+        "12 101 [4, 4] 8 10 <5> 8 91\n4 39 73 10",
+    );
+}
+
+#[test]
+fn names_and_messages_of_the_program_are_text() {
+    // Literals reach the runtime as addresses.
+    assert_prints(
+        r#"
+import "std:channel" as ch;
+class Item { ping() { return "ping"; } }
+async fn main() {
+    let c = ch.bounded(3);
+    let word = "a literal in a variable";
+    await ch.send(c, "a literal");
+    await ch.send(c, word);
+    await ch.send(c, new Item());
+    print(await ch.recv(c));
+    print(await ch.recv(c));
+    let item = await ch.recv(c);
+    print(item.ping());
+    try { throw "message"; } catch (e) { print(e); }
+}
+"#,
+        "a literal\na literal in a variable\nping\nmessage",
+    );
+}
+
+#[test]
+fn arguments_of_closures_keep_their_type_in_containers() {
+    assert_prints(
+        r#"
+class C { v; constructor(v) { this.v = v; } }
+let list = fn(k) { return [k]; };
+let dict = fn(k) { return {"v": k}; };
+let object = fn(k) { return new C(k); };
+print(list(5), list(0), list("x"), list(1.5), list(true), list(null), list(-3));
+print(dict(5)["v"], dict(0)["v"], dict("x")["v"], dict(1.5)["v"], dict(null)["v"]);
+print(object(5).v, object(0).v, object(null).v);
+fn stored(i: i64) { let n = 1; let s = fn(x) { n = x; return 0; }; s(i); return n; }
+fn text(x) { let v = "a"; let s = fn(y) { v = y; return 0; }; s(x); return "" + v; }
+print(stored(0), stored(300), text(3), text("b"));
+let pick = fn(b: bool) { if (b) { return "yes"; } return "no"; };
+print(pick(true), pick(false), pick(1 > 2));
+"#,
+        "[5] [0] [\"x\"] [1.5] [true] [null] [-3]\n5 0 x 1.5 null\n5 0 null\n0 300 3 b\nyes no no",
     );
 }

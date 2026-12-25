@@ -102,6 +102,9 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.constructed_variant(expr).is_some() {
             return Owned;
         }
+        if self.is_bigint_expr(expr) && !matches!(expr, HirExpr::LoadVar(_)) {
+            return Owned;
+        }
         match expr {
             HirExpr::LoadVar(name) if self.is_arm_name(name) => Owned,
             HirExpr::This => Borrowed,
@@ -421,7 +424,10 @@ impl<'a> FunctionLoweringContext<'a> {
     pub(super) fn load_shared(&mut self, name: &str) -> VirtualRegister {
         let cell = self.emit_load_boxed_cell(name);
         let zero = self.emit_index_zero_handle();
-        if self.counts_owners() && matches!(self.var_type(name), Some(HirType::String)) {
+        if (self.counts_owners() || self.uses_jit_values())
+            && matches!(self.var_type(name), Some(HirType::String))
+        {
+            // Not only text: a closure may have stored any value.
             return self.call_for_word("aot_get_index", &[cell, zero]);
         }
         let Some(number) = self.shared_number(name) else {
@@ -477,14 +483,26 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    /// Raise an error if `payload`, the handle of `value`, is no number although
-    /// the shared variable `name` holds one. The variable is read as a number.
-    pub(super) fn check_shared_store(
+    /// Assign the handle of `value`, or its word if it has no static type, to a
+    /// variable that closures share.
+    pub(super) fn store_shared(
         &mut self,
         name: &str,
+        cell: VirtualRegister,
         value: &HirExpr,
         payload: VirtualRegister,
     ) {
+        self.check_shared_store(name, value, payload);
+        if self.is_untyped_value(value) {
+            self.emit_call_with_args("aot_cell_store", &[cell, payload]);
+        } else {
+            self.emit_store_cell_payload(cell, payload);
+        }
+    }
+
+    /// Raise an error if `payload`, the handle of `value`, is no number although
+    /// the shared variable `name` holds one. The variable is read as a number.
+    fn check_shared_store(&mut self, name: &str, value: &HirExpr, payload: VirtualRegister) {
         let Some(number) = self.shared_number(name) else {
             return;
         };
@@ -652,9 +670,9 @@ impl<'a> FunctionLoweringContext<'a> {
             // A coroutine can stop between making and using the value.
             && self.coro_frame_slot.is_none()
             && self.func.vreg_class(value) != RegisterClass::Float
-            && !matches!(expr, HirExpr::Literal(lit) if !matches!(lit, HirLiteral::String(_)))
+            && !matches!(expr, HirExpr::Literal(lit)
+                if !matches!(lit, HirLiteral::String(_) | HirLiteral::BigInt(_)))
             && self.may_be_handle(self.infer_expr_type(expr).as_ref())
-            && !self.is_bigint_expr(expr)
             && self.ownership(expr) == Ownership::Owned
     }
 

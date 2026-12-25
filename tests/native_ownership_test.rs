@@ -619,6 +619,8 @@ fn shared_parameters_and_texts_are_released() {
         "let g = fn(s: string) { let h = fn() { s = s + \"longer text\"; return 0; }; h(); h(); return s.length; }; return g(\"some text \" + i);",
         "let v = \"a literal that is long\"; let s = fn(x) { v = x; return 0; }; s(\"another long text \" + i); return v.length;",
         "let n = i; let s = fn(x) { n = x; return 0; }; s(9223372036854775807); return n;",
+        "let n = i; let s = fn(x) { n = x; return 0; }; s(i); return n;",
+        "let g = fn(s: string) { let h = fn() { s = s + \"longer text\"; return 0; }; h(); return s; }; return g(\"some text \" + i).length;",
     ]);
 }
 
@@ -640,4 +642,17 @@ try { print(put(4)); print(put("text")); } catch (e) { print("caught"); }
         let run = build_and_run(source, opt, dir.path());
         assert_eq!(text(&run.stdout), "5\ncaught", "{opt}");
     }
+}
+
+#[test]
+fn big_integers_are_released() {
+    assert_flat_with(
+        "fn same(x) { return x; }",
+        &[
+            "let s = fn(x) { return 0; }; s(9223372036854775807); return 1;",
+            "return same(9223372036854775807) == 1;",
+            "let b = 9223372036854775807; let c = b + 1; b = c * 2; return 1;",
+            "let b = 9223372036854775807; let a = [b + 1, -b]; return (\"\" + (b + 1 + 2)).length;",
+        ],
+    );
 }

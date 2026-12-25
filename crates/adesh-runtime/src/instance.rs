@@ -83,6 +83,8 @@ impl std::fmt::Debug for InstanceRef {
 pub fn stored_value(raw: u64) -> RuntimeValue {
     match crate::object_lifetime::share(raw) {
         Some(instance) => RuntimeValue::Instance(instance),
+        // Null has a handle in programs whose words are values.
+        None if raw == 0 && crate::words_are_values() => RuntimeValue::Int(0),
         None => crate::unpack_aot_arg(raw),
     }
 }

@@ -793,7 +793,7 @@ pub extern "C" fn aot_new_struct(name: *const c_char) -> u64 {
 /// `obj instanceof class`: `class` is a class-name C string or string handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {
-    let RuntimeValue::String(target) = get_runtime_value_or_cstr(class) else {
+    let Some(target) = crate::text_argument(class) else {
         return 0;
     };
     let in_slot = crate::instance_slots::class_of(obj).map(str::to_string);

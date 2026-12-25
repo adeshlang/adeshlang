@@ -801,7 +801,7 @@ fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
     let durable_handle = if crate::retain_value(val_handle) {
         val_handle
     } else {
-        aot_store_value(unpack_aot_arg(val_handle))
+        aot_store_value(crate::thrown_value(val_handle))
     };
     raise_owned(durable_handle, rethrown)
 }

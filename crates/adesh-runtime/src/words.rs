@@ -696,6 +696,26 @@ pub extern "C" fn aot_declared_word(value: u64, kind: u64, owned: u64) -> u64 {
     })
 }
 
+/// Store a value without a static type in the cell of a shared variable. The
+/// word 0 is the number: null has a handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_cell_store(cell: u64, value: u64) {
+    ffi_guard(|| {
+        let mut value = Some(match value {
+            0 => RuntimeValue::Int(0),
+            _ => crate::stored_value(value),
+        });
+        let store = |held: &mut RuntimeValue| match (held, value.take()) {
+            (RuntimeValue::Array(items), Some(value)) if !items.is_empty() => {
+                Some(std::mem::replace(&mut items[0], value))
+            }
+            (_, value) => value,
+        };
+        // The previous value is dropped here, after the lock.
+        drop(with_value_mut(cell, store));
+    })
+}
+
 /// Give the field `name` of a new struct the type it is declared with. Raises
 /// an error as [`aot_declared_word`] does, and then releases the struct.
 ///

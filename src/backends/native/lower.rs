@@ -5500,6 +5500,15 @@ impl<'a> FunctionLoweringContext<'a> {
         self.record_scope_call_range(start);
     }
 
+    /// The variable whose value `return` hands to the caller. A shared variable
+    /// has a cell, which stays with this function.
+    fn transferred_name<'e>(&self, returned: Option<&'e HirExpr>) -> Option<&'e str> {
+        match returned {
+            Some(HirExpr::LoadVar(name)) if !self.boxed_vars.contains(name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// Emit cleanup (local handle release + `adesh_rt_scope_exit`) for scopes
     /// above `mark` without mutating `var_scopes`, `local_vars`, or
     /// `tracked_scope_stack`. Control-flow exits (`break`/`continue`/`throw`/`return`)
@@ -7662,7 +7671,11 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Write `payload_handle` into a heap cell at index 0 (in place).
-    fn emit_store_cell_payload(&mut self, cell: VirtualRegister, payload_handle: VirtualRegister) {
+    pub(super) fn emit_store_cell_payload(
+        &mut self,
+        cell: VirtualRegister,
+        payload_handle: VirtualRegister,
+    ) {
         let zero = self.emit_index_zero_handle();
         self.emit_call_with_args("aot_set_index", &[cell, zero, payload_handle]);
     }
@@ -8611,6 +8624,13 @@ impl<'a> FunctionLoweringContext<'a> {
         for (arg, kind) in args.iter().zip(spec.args.iter()) {
             let reg = match kind {
                 StdlibArgKind::Handle => self.lower_to_handle(arg),
+                // A channel takes any value in place of a number.
+                StdlibArgKind::Int
+                    if self.counts_owners()
+                        && matches!(self.infer_expr_type(arg), Some(HirType::String)) =>
+                {
+                    self.lower_to_handle(arg)
+                }
                 StdlibArgKind::Int => self.lower_expression(arg),
                 StdlibArgKind::Float => self.lower_float_argument(arg),
             };
@@ -9788,6 +9808,11 @@ impl<'a> FunctionLoweringContext<'a> {
         });
     }
 
+    /// Whether closures get booleans and characters as handles.
+    fn closures_take_values(&self) -> bool {
+        self.counts_owners() || self.uses_jit_values()
+    }
+
     /// Call a value of the program: a closure, or a handle of a function that
     /// was stored in a container.
     fn call_value(
@@ -9796,13 +9821,18 @@ impl<'a> FunctionLoweringContext<'a> {
         args: &[HirExpr],
         arg_regs: &[VirtualRegister],
     ) {
-        // Closures take every argument as an integer word, so a float is a
-        // handle.
+        // Closures take integers as words, and anything else as a handle.
         let mut words = Vec::with_capacity(5);
         for (arg, &reg) in args.iter().zip(arg_regs) {
             let is_float = self.func.vreg_class(reg) == RegisterClass::Float
                 || is_float_type(self.infer_expr_type(arg).as_ref());
-            words.push(if is_float {
+            let is_word = !is_float
+                && !(self.closures_take_values()
+                    && matches!(
+                        self.infer_expr_type(arg),
+                        Some(HirType::Bool | HirType::Char)
+                    ));
+            words.push(if !is_word {
                 self.wrap_vreg_to_handle(arg, reg)
             } else {
                 reg
@@ -11244,8 +11274,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     {
                         let cell = self.emit_load_boxed_cell(name);
                         let payload = self.lower_to_handle(value);
-                        self.check_shared_store(name, value, payload);
-                        self.emit_store_cell_payload(cell, payload);
+                        self.store_shared(name, cell, value, payload);
                         self.release_copied(value, payload);
                         let assigned_type = self.infer_expr_type(value);
                         self.refine_null_local_type(name, assigned_type);
@@ -11554,11 +11583,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit_imm_vreg(self.null_word())
                     };
                     self.emit_defers_since(0);
-                    let ret_var_name = if let Some(HirExpr::LoadVar(name)) = expr_opt.as_ref() {
-                        Some(name.as_str())
-                    } else {
-                        None
-                    };
+                    let ret_var_name = self.transferred_name(expr_opt.as_ref());
                     self.emit_coro_complete_cleanup(ret_var_name);
                     let frame_ptr = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
@@ -11620,11 +11645,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_try_exception_check();
                 }
                 self.emit_defers_since(0);
-                let ret_var_name = if let Some(HirExpr::LoadVar(name)) = expr_opt.as_ref() {
-                    Some(name.as_str())
-                } else {
-                    None
-                };
+                let ret_var_name = self.transferred_name(expr_opt.as_ref());
                 self.emit_exit_scopes_down_to_non_destructive(0, ret_var_name);
                 if self.func.name == "main" {
                     self.emit_uncaught_exception_exit();
@@ -12878,8 +12899,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let cell = self.emit_load_boxed_cell(name);
                     let val_reg = self.lower_expression(expr);
                     let payload = self.wrap_vreg_to_handle(expr, val_reg);
-                    self.check_shared_store(name, expr, payload);
-                    self.emit_store_cell_payload(cell, payload);
+                    self.store_shared(name, cell, expr, payload);
                     return val_reg;
                 }
                 let val_reg = self.lower_stored(expr);
@@ -14596,6 +14616,29 @@ impl<'a> FunctionLoweringContext<'a> {
                         lambda_ctx.param_names.insert(p_name.clone());
                     }
                     for (p_name, p_ty) in params.iter() {
+                        let Some(ty @ (HirType::Bool | HirType::Char)) = p_ty else {
+                            continue;
+                        };
+                        if !lambda_ctx.closures_take_values() {
+                            continue;
+                        }
+                        let Some(&(slot, _)) = lambda_ctx.local_vars.get(p_name) else {
+                            continue;
+                        };
+                        let kind = ownership::word_kind(ty).unwrap_or_default();
+                        let passed = lambda_ctx.func.alloc_vreg();
+                        lambda_ctx.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(passed)),
+                            src: MachineOperand::StackSlot(slot),
+                        });
+                        let kind = lambda_ctx.emit_imm_vreg(kind as i64);
+                        let word = lambda_ctx.call_for_word("aot_word_of_kind", &[passed, kind]);
+                        lambda_ctx.emit(MachineInstruction::Move {
+                            dst: MachineOperand::StackSlot(slot),
+                            src: MachineOperand::Register(MachineRegister::Virtual(word)),
+                        });
+                    }
+                    for (p_name, p_ty) in params.iter() {
                         if !float_parameters_are_words || !is_float_type(p_ty.as_ref()) {
                             continue;
                         }
@@ -15017,8 +15060,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 ) && (self.is_bigint_expr(lhs) || self.is_bigint_expr(rhs))
                     && !self.is_text_join(lhs, op, rhs)
                 {
-                    let l_handle = self.lower_to_handle(lhs);
-                    let r_handle = self.lower_to_handle(rhs);
+                    let mut held = ownership::Held::default();
+                    let l_handle = self.lower_copied(lhs, &mut held);
+                    let r_handle = self.lower_copied(rhs, &mut held);
                     let out_reg = self.func.alloc_vreg();
                     if let Some(helper) = match op {
                         BinOp::Add => Some("aot_bigint_add"),
@@ -15066,6 +15110,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Immediate(1),
                         });
                     }
+                    self.end_held(held);
                     return out_reg;
                 }
                 if matches!(op, BinOp::Add)
@@ -15951,6 +15996,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(ret)),
                 });
+                self.release_temporary(inner, value);
                 out_reg
             }
             // The operand is an integer or a float, which only its value tells.
@@ -22456,6 +22502,7 @@ fn lower_hir_module_internal(
         .retain(|imp| !imp.starts_with("adesh_rt_scope_") || called.contains(imp));
 
     into_result(diagnostics, target)?;
+    typed_array::omit_unused_declaration(&mut module);
     Ok(module)
 }
 

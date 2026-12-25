@@ -3892,6 +3892,19 @@ pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64,
     }
 }
 
+/// What [`adesh_runtime::words::aot_word_of_kind`] is to executables, for
+/// booleans and characters.
+pub extern "C" fn aot_word_of_kind(value: u64, _kind: u64) -> u64 {
+    if !adesh_runtime::is_handle_tagged(value) {
+        return value;
+    }
+    match aot_get_value(value) {
+        Some(RuntimeValue::Bool(b)) => u64::from(b),
+        Some(RuntimeValue::Char(c)) => u64::from(c),
+        _ => value,
+    }
+}
+
 /// What [`adesh_runtime::words::aot_declared_word`] is to executables, for the
 /// values of the Adesh JIT.
 pub extern "C" fn aot_declared_word(value: u64, kind: u64, _owned: u64) -> u64 {

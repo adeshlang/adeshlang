@@ -48,6 +48,25 @@ fn field(header: VirtualRegister, offset: i32) -> MachineOperand {
     }
 }
 
+const DECLARE_WORDS: &str = "aot_words_are_values";
+
+/// A program without any other use of the runtime does not need to tell it
+/// anything, and is linked without it.
+pub(super) fn omit_unused_declaration(module: &mut NativeModule) {
+    let is_runtime = |name: &String| name.starts_with("aot_") || name.starts_with("adesh_");
+    let mut used = module.imports.iter().filter(|name| is_runtime(name));
+    if used.next().is_none_or(|name| name != DECLARE_WORDS) || used.next().is_some() {
+        return;
+    }
+    module.imports.retain(|name| name != DECLARE_WORDS);
+    for block in module.functions.iter_mut().flat_map(|f| &mut f.blocks) {
+        block.instructions.retain(|inst| {
+            !matches!(inst, MachineInstruction::Call { target: MachineOperand::Symbol(name), .. }
+                if name == DECLARE_WORDS)
+        });
+    }
+}
+
 impl TypedVariable {
     /// The kind of operand that can be stored as it is.
     pub(super) fn word_kind(self) -> u64 {
@@ -56,15 +75,15 @@ impl TypedVariable {
 }
 
 impl<'a> FunctionLoweringContext<'a> {
-    /// The parameters are in their slots and the body follows.
     /// Tell the runtime, before any other code, that this program never passes
     /// the address of a text where a value without static type is expected.
     pub(super) fn declare_words(&mut self) {
         if self.counts_owners() {
-            self.emit_call_with_args("aot_words_are_values", &[]);
+            self.emit_call_with_args(DECLARE_WORDS, &[]);
         }
     }
 
+    /// The parameters are in their slots and the body follows.
     pub(super) fn mark_body_start(&mut self) {
         if self.func.name == "main" {
             self.declare_words();

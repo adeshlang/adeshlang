@@ -1715,13 +1715,38 @@ pub extern "C" fn aot_words_are_values() {
     WORDS_ARE_VALUES.store(true, Ordering::Relaxed);
 }
 
+pub(crate) fn words_are_values() -> bool {
+    WORDS_ARE_VALUES.load(Ordering::Relaxed)
+}
+
 /// [`try_cstr_abi_string`] for a word of which the program did not say that it
 /// is text.
 pub(crate) fn guess_string(raw: u64) -> Option<String> {
-    if WORDS_ARE_VALUES.load(Ordering::Relaxed) {
+    if words_are_values() {
         return None;
     }
     try_cstr_abi_string(raw)
+}
+
+/// The text of a parameter that is always a text: a handle, or the address of
+/// a literal.
+pub(crate) fn text_argument(raw: u64) -> Option<String> {
+    if is_handle_tagged(raw) {
+        return match unpack_aot_arg(raw) {
+            RuntimeValue::String(text) => Some(text),
+            _ => None,
+        };
+    }
+    try_cstr_abi_string(raw)
+}
+
+/// The value that a program throws. The messages of checks are literals, and
+/// anything else is a handle.
+pub(crate) fn thrown_value(raw: u64) -> RuntimeValue {
+    let message = (!is_handle_tagged(raw))
+        .then(|| try_cstr_abi_string(raw))
+        .flatten();
+    message.map_or_else(|| unpack_aot_arg(raw), RuntimeValue::String)
 }
 
 /// Apply the same ABI checks as string conversion without allocating a copy.
@@ -2454,12 +2479,8 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: u64) -> u64 {
     ffi_guard(|| {
-        let field_name = match get_string_val(field_handle) {
-            Some(s) => s,
-            None => match unpack_aot_arg(field_handle) {
-                RuntimeValue::String(s) => s,
-                _ => return 0,
-            },
+        let Some(field_name) = text_argument(field_handle) else {
+            return 0;
         };
         write_field(obj_handle, field_name, stored_value(val_handle))
     })
@@ -2735,12 +2756,8 @@ fn scalar_word(value: &RuntimeValue) -> Option<u64> {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
     ffi_guard(|| {
-        let field_name = match get_string_val(field_handle) {
-            Some(s) => s,
-            None => match unpack_aot_arg(field_handle) {
-                RuntimeValue::String(s) => s,
-                _ => return aot_store_value(RuntimeValue::Null),
-            },
+        let Some(field_name) = text_argument(field_handle) else {
+            return aot_store_value(RuntimeValue::Null);
         };
 
         let resolved = aot_get_value(obj_handle)
@@ -4148,7 +4165,7 @@ pub extern "C" fn aot_unbox_f32_bits(handle: u64) -> u64 {
 /// `type_name` must be null, a runtime handle or a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_array_to_dynamic(array: u64, type_name: u64) -> u64 {
-    let element_type = unpack_aot_arg(type_name).as_string();
+    let element_type = text_argument(type_name).unwrap_or_default();
     if if_typed(array, |typed| typed.retype(&element_type)) == Some(true) {
         return array;
     }
@@ -5448,7 +5465,7 @@ pub extern "C" fn aot_clear_exception() -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_throw_exception(val_handle: u64) -> i64 {
-    let val = unpack_aot_arg(val_handle);
+    let val = thrown_value(val_handle);
     with_current_exception(|exc| {
         *exc = Some(val);
     });
@@ -6405,12 +6422,7 @@ fn aot_call_method_impl(
     args_ptr: *const u64,
     args_count: usize,
 ) -> u64 {
-    let method_name = get_string_val(method_name_handle)
-        .or_else(|| match unpack_aot_arg(method_name_handle) {
-            RuntimeValue::String(s) => Some(s),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let method_name = text_argument(method_name_handle).unwrap_or_default();
     if !valid_aot_arg_count(args_count) {
         return 0;
     }

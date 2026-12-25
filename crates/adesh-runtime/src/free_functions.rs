@@ -217,7 +217,7 @@ pub extern "C" fn aot_value_strict_eq(a: u64, b: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_enum_tag_eq(value: u64, name: u64) -> i64 {
     ffi_guard(|| {
-        let RuntimeValue::String(name) = unpack_aot_arg(name) else {
+        let Some(name) = crate::text_argument(name) else {
             return 0;
         };
         i64::from(match unpack_aot_arg(value) {
