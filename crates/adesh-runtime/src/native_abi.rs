@@ -139,7 +139,7 @@ pub(crate) fn value_as_string(handle: u64) -> String {
     if is_handle_tagged(handle) {
         return "null".to_string();
     }
-    if let Some(text) = crate::try_cstr_abi_string(handle) {
+    if let Some(text) = crate::guess_string(handle) {
         return text;
     }
     if handle == 0 {

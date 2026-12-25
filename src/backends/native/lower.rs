@@ -7584,12 +7584,18 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Build a 1-element heap cell holding `payload_handle`.
-    fn emit_make_cell(&mut self, payload_handle: VirtualRegister) -> VirtualRegister {
+    pub(super) fn emit_make_cell(&mut self, payload_handle: VirtualRegister) -> VirtualRegister {
+        if self.uses_jit_values() {
+            // The JIT gives other arrays the narrowest type that holds their
+            // elements, but a variable can take any value later.
+            let words = self.store_words(&[payload_handle]);
+            return self.call_for_word("aot_make_plain_array", &words);
+        }
         self.pack_handles_into_array(&[payload_handle], &[false])
     }
 
     /// Boxed i64 handle for index 0 (used with `aot_get_index` / `aot_set_index`).
-    fn emit_index_zero_handle(&mut self) -> VirtualRegister {
+    pub(super) fn emit_index_zero_handle(&mut self) -> VirtualRegister {
         let zero = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
@@ -7605,7 +7611,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Load the cell handle for a boxed local or captured var.
-    fn emit_load_boxed_cell(&mut self, name: &str) -> VirtualRegister {
+    pub(super) fn emit_load_boxed_cell(&mut self, name: &str) -> VirtualRegister {
         let cell = self.func.alloc_vreg();
         if let Some((slot, _)) = self.local_vars.get(name).cloned() {
             self.emit(MachineInstruction::Move {
@@ -7639,7 +7645,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Read payload from a heap cell and unbox scalars to raw words.
-    fn emit_unbox_cell_payload(&mut self, cell: VirtualRegister) -> VirtualRegister {
+    pub(super) fn emit_unbox_cell_payload(&mut self, cell: VirtualRegister) -> VirtualRegister {
         let zero = self.emit_index_zero_handle();
         let elem = self.func.alloc_vreg();
         self.emit_call_with_args("aot_get_index", &[cell, zero]);
@@ -8697,6 +8703,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     Some(HirType::Int)
                 }
             }
+            // Read as a word, never as a handle.
+            HirExpr::MemberAccess(target, field)
+                if matches!(field.as_str(), "len" | "length")
+                    && matches!(
+                        self.infer_expr_type(target),
+                        Some(HirType::String | HirType::Array(..))
+                    ) =>
+            {
+                Some(HirType::Int)
+            }
             HirExpr::MemberAccess(_, field)
                 if matches!(field.as_str(), "tag" | "__enum" | "__tag") =>
             {
@@ -9156,6 +9172,12 @@ impl<'a> FunctionLoweringContext<'a> {
         out_reg
     }
 
+    /// Whether `lhs op rhs` joins text, whatever the type of the other operand.
+    fn is_text_join(&self, lhs: &HirExpr, op: &BinOp, rhs: &HirExpr) -> bool {
+        let is_text = |expr| matches!(self.infer_expr_type(expr), Some(HirType::String));
+        matches!(op, BinOp::Add) && (is_text(lhs) || is_text(rhs))
+    }
+
     pub(super) fn is_bigint_expr(&self, expr: &HirExpr) -> bool {
         if self.has_legalized_32bit() {
             return false;
@@ -9168,6 +9190,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     op,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
                 ) && (self.is_bigint_expr(lhs) || self.is_bigint_expr(rhs))
+                    && !self.is_text_join(lhs, op, rhs)
             }
             HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.is_bigint_expr(inner),
             _ => false,
@@ -11010,7 +11033,13 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                     let store_reg = if self.boxed_vars.contains(name) {
                         // Heap-cell box so nested lambdas/IIFEs share mutation.
-                        let payload = self.wrap_vreg_to_handle(expr, vreg);
+                        let is_handle = self.counts_owners()
+                            && matches!(self.infer_expr_type(expr), Some(HirType::String));
+                        let payload = if is_handle {
+                            vreg
+                        } else {
+                            self.wrap_vreg_to_handle(expr, vreg)
+                        };
                         let cell = self.emit_make_cell(payload);
                         self.release_copied(expr, payload);
                         cell
@@ -11215,6 +11244,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     {
                         let cell = self.emit_load_boxed_cell(name);
                         let payload = self.lower_to_handle(value);
+                        self.check_shared_store(name, value, payload);
                         self.emit_store_cell_payload(cell, payload);
                         self.release_copied(value, payload);
                         let assigned_type = self.infer_expr_type(value);
@@ -11226,9 +11256,13 @@ impl<'a> FunctionLoweringContext<'a> {
                             self.local_vars.get(name),
                             Some((_, None | Some(HirType::Any)))
                         );
-                        let val_vreg = if is_untyped
-                            && self.scalar_slot_size() == 8
-                            && self.needs_handle(value)
+                        // A number in a variable for text stays one.
+                        let is_untyped_text = self.is_untyped_value(value)
+                            && matches!(self.var_type(name), Some(HirType::String));
+                        let val_vreg = if is_untyped_text
+                            || is_untyped
+                                && self.scalar_slot_size() == 8
+                                && self.needs_handle(value)
                         {
                             self.lower_to_handle(value)
                         } else {
@@ -12659,8 +12693,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 if self.boxed_vars.contains(name)
                     && (self.local_vars.contains_key(name) || self.captured_vars.contains_key(name))
                 {
-                    let cell = self.emit_load_boxed_cell(name);
-                    return self.emit_unbox_cell_payload(cell);
+                    return self.load_shared(name);
                 }
                 let is_fp = if let Some(&(_, Some(ref ty))) = self.local_vars.get(name) {
                     is_float_type(Some(ty))
@@ -12845,6 +12878,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let cell = self.emit_load_boxed_cell(name);
                     let val_reg = self.lower_expression(expr);
                     let payload = self.wrap_vreg_to_handle(expr, val_reg);
+                    self.check_shared_store(name, expr, payload);
                     self.emit_store_cell_payload(cell, payload);
                     return val_reg;
                 }
@@ -13277,7 +13311,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     {
                         return len;
                     }
-                    let target_handle = self.lower_receiver(target);
+                    let target_handle = self.lower_measured(target, field_name);
                     let helper = match field_name.as_str() {
                         "capacity" => "aot_capacity",
                         "metadata_size" => "aot_metadata_size",
@@ -14193,7 +14227,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     {
                         return len;
                     }
-                    let target_handle = self.lower_receiver(target);
+                    let target_handle = self.lower_measured(target, method_name);
                     let helper = match method_name.as_str() {
                         "capacity" => "aot_capacity",
                         "metadata_size" => "aot_metadata_size",
@@ -14453,8 +14487,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 let captured = collect_lambda_captures(body, params, &enclosing);
                 let capture_types: HashMap<String, HirType> = captured
                     .iter()
-                    .filter(|name| !self.boxed_vars.contains(*name))
-                    .filter_map(|name| self.var_type(name).map(|ty| (name.clone(), ty)))
+                    .filter_map(|name| {
+                        let ty = self.var_type(name)?;
+                        let has_type =
+                            !self.boxed_vars.contains(name) || self.shared_number(name).is_some();
+                        has_type.then(|| (name.clone(), ty))
+                    })
                     .collect();
 
                 {
@@ -14591,6 +14629,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         }
                     }
                     lambda_ctx.boxed_vars = lambda_boxed;
+                    lambda_ctx.share_parameters();
                     lambda_ctx.own_assigned_parameters(body);
                     lambda_ctx.mark_body_start();
                     lambda_ctx.enter_tracked_scope();
@@ -14772,7 +14811,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             || self.captured_vars.contains_key(name))
                     {
                         let cell = self.emit_load_boxed_cell(name);
-                        let val_reg = self.emit_unbox_cell_payload(cell);
+                        let val_reg = self.load_shared(name);
                         let new_reg = self.func.alloc_vreg();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(new_reg)),
@@ -14976,6 +15015,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         | BinOp::Gt
                         | BinOp::Ge
                 ) && (self.is_bigint_expr(lhs) || self.is_bigint_expr(rhs))
+                    && !self.is_text_join(lhs, op, rhs)
                 {
                     let l_handle = self.lower_to_handle(lhs);
                     let r_handle = self.lower_to_handle(rhs);
@@ -19855,6 +19895,7 @@ fn lower_async_hir_function(
             ctx.pod_layouts = pod_layouts.clone();
             ctx.scope = scope.clone();
 
+            ctx.declare_words();
             for stmt in top_level_init_stmts {
                 match stmt {
                     HirStmt::Let { name, ty, init, .. } if ctx.global_for(name).is_some() => {
@@ -20132,6 +20173,7 @@ fn lower_hir_function_inner(
         // on return / fallthrough even if RAII free insertion missed a path.
         ctx.escaping_vars = compute_escaping_vars(&hir_func.body);
         ctx.boxed_vars = compute_boxed_vars(&hir_func.body);
+        ctx.share_parameters();
         ctx.own_assigned_parameters(&hir_func.body);
         ctx.mark_body_start();
         ctx.enter_tracked_scope();

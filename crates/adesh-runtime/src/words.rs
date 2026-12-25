@@ -327,8 +327,12 @@ pub unsafe extern "C" fn aot_place_load(root: u64, path: *const Step, len: u64, 
 /// `root[index]` of any container; [`aot_place_load`] with one step.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
-    if let Some(word) = crate::index_text(root, index) {
-        return word;
+    match crate::quick_element(root, index) {
+        Some(crate::QuickElement::Word(word)) if matches!(form, form::WORD | form::HANDLE) => {
+            return word;
+        }
+        Some(crate::QuickElement::Value(element)) => return loaded(element, form),
+        _ => {}
     }
     // Reads that count from the end or are out of range come here too.
     let typed = crate::if_typed(root, |array| {
@@ -780,6 +784,24 @@ pub unsafe extern "C" fn aot_words_equal(
     })
 }
 
+/// Append `number` in decimal.
+fn push_digits(out: &mut String, mut number: u64) {
+    // The largest number has 20 digits.
+    let mut digits = [0u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 {
+            break;
+        }
+    }
+    for &digit in &digits[start..] {
+        out.push(char::from(digit));
+    }
+}
+
 /// Append the text of an operand to `out`. Releases an owned operand.
 ///
 /// # Safety
@@ -805,10 +827,16 @@ unsafe fn push_text(out: &mut String, word: u64, kind: u64) {
                 crate::native_abi::aot_release_handle(word);
             }
         }
-        // SAFETY: not a literal.
-        _ => out.push_str(&crate::native_abi::value_as_string(aot_store_value(
-            unsafe { take(word, kind) },
-        ))),
+        kind::INT | kind::I64 => {
+            let number = word as i64;
+            if number < 0 {
+                out.push('-');
+            }
+            push_digits(out, number.unsigned_abs());
+        }
+        kind::U64 => push_digits(out, word),
+        // SAFETY: not a literal, and a number needs no table entry.
+        _ => out.push_str(&unsafe { take(word, kind) }.as_string()),
     }
 }
 
@@ -824,7 +852,8 @@ pub unsafe extern "C" fn aot_words_concat(
     right_kind: u64,
 ) -> u64 {
     ffi_guard(|| {
-        let mut text = String::new();
+        // Most results are short, and growing from nothing costs more.
+        let mut text = String::with_capacity(24);
         // SAFETY: guaranteed by the caller.
         unsafe {
             if left_kind == kind::OWNED {
@@ -882,6 +911,41 @@ mod tests {
 
     fn array(items: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Array(items.to_vec().into())
+    }
+
+    #[test]
+    fn joined_numbers_read_like_printed_ones() {
+        for number in [0, 1, -1, 9, 10, -10, 12345, i64::MAX, i64::MIN] {
+            let mut text = String::from("n");
+            // SAFETY: the operand is a number.
+            unsafe { push_text(&mut text, number as u64, kind::INT) };
+            assert_eq!(text, format!("n{number}"));
+        }
+        let mut text = String::new();
+        // SAFETY: as above.
+        unsafe { push_text(&mut text, u64::MAX, kind::U64) };
+        assert_eq!(text, u64::MAX.to_string());
+    }
+
+    #[test]
+    fn quick_reads_agree_with_general_ones() {
+        let items = [
+            RuntimeValue::Int(1),
+            RuntimeValue::String("short".into()),
+            RuntimeValue::String("longer than a word".into()),
+            RuntimeValue::F64(0.1),
+            RuntimeValue::Null,
+            array(&[RuntimeValue::Int(4)]),
+        ];
+        let list = aot_store_value(array(&items));
+        for (at, item) in items.iter().enumerate() {
+            for index in [at as i64, at as i64 - items.len() as i64] {
+                let read = aot_index_load(list, index, form::HANDLE);
+                assert_eq!(aot_get_value(read).as_ref(), Some(item), "{index}");
+                aot_release_handle(read);
+            }
+        }
+        aot_release_handle(list);
     }
 
     #[test]

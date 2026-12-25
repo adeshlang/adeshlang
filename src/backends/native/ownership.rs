@@ -409,6 +409,94 @@ impl<'a> FunctionLoweringContext<'a> {
         })
     }
 
+    /// The kind of number that the shared variable `name` always holds.
+    pub(super) fn shared_number(&self, name: &str) -> Option<u64> {
+        if !(self.counts_owners() || self.uses_jit_values()) {
+            return None;
+        }
+        self.var_type(name).as_ref().and_then(number_kind)
+    }
+
+    /// The value of the variable `name`, which closures share.
+    pub(super) fn load_shared(&mut self, name: &str) -> VirtualRegister {
+        let cell = self.emit_load_boxed_cell(name);
+        let zero = self.emit_index_zero_handle();
+        if self.counts_owners() && matches!(self.var_type(name), Some(HirType::String)) {
+            return self.call_for_word("aot_get_index", &[cell, zero]);
+        }
+        let Some(number) = self.shared_number(name) else {
+            return self.emit_unbox_cell_payload(cell);
+        };
+        let element = self.call_for_word("aot_get_index", &[cell, zero]);
+        let owned = self.emit_imm_vreg(i64::from(self.counts_owners()));
+        let kind_word = self.emit_imm_vreg(number as i64);
+        let word = self.call_for_word("aot_declared_word", &[element, kind_word, owned]);
+        self.emit_index_error_check_of(word);
+        match number {
+            kind::F64 => self.bitcast_gpr_bits_to_fp(word),
+            kind::F32 => {
+                let single = self.bitcast_gpr_bits_to_fp(word);
+                self.func.set_vreg_width(single, 4);
+                single
+            }
+            _ => word,
+        }
+    }
+
+    /// Put the parameters that closures share in cells.
+    pub(super) fn share_parameters(&mut self) {
+        if !(self.counts_owners() || self.uses_jit_values()) || self.coro_frame_slot.is_some() {
+            return;
+        }
+        let mut names: Vec<_> = self
+            .param_names
+            .intersection(&self.boxed_vars)
+            .cloned()
+            .collect();
+        names.sort();
+        for name in names {
+            let Some((slot, ty)) = self.local_vars.get(&name).cloned() else {
+                continue;
+            };
+            let parameter = HirExpr::LoadVar(name.clone());
+            // Until the cell exists, the parameter is an ordinary variable.
+            self.boxed_vars.remove(&name);
+            let value = self.lower_to_handle(&parameter);
+            let cell = self.emit_make_cell(value);
+            self.release_copied(&parameter, value);
+            self.boxed_vars.insert(name.clone());
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(slot),
+                src: MachineOperand::Register(MachineRegister::Virtual(cell)),
+            });
+            if self.counts_owners() {
+                self.owned_slots.insert(slot);
+            }
+            self.param_names.remove(&name);
+            self.declare_local(&name, slot, ty);
+        }
+    }
+
+    /// Raise an error if `payload`, the handle of `value`, is no number although
+    /// the shared variable `name` holds one. The variable is read as a number.
+    pub(super) fn check_shared_store(
+        &mut self,
+        name: &str,
+        value: &HirExpr,
+        payload: VirtualRegister,
+    ) {
+        let Some(number) = self.shared_number(name) else {
+            return;
+        };
+        if !(self.is_untyped_value(value) || self.is_untyped_in_jit(value)) {
+            return;
+        }
+        let borrowed = self.emit_imm_vreg(0);
+        let number = self.emit_imm_vreg(number as i64);
+        let word = self.call_for_word("aot_declared_word", &[payload, number, borrowed]);
+        self.emit_index_error_check_of(word);
+    }
+
     /// Lower a BigInt for a field or element with a declared number type, whose
     /// kind is returned too.
     fn declared_bigint(
@@ -1113,7 +1201,12 @@ impl<'a> FunctionLoweringContext<'a> {
             }
         }
         let handle = self.lower_to_handle(expr);
-        let owned = self.is_temporary(expr, handle);
+        let owned = if self.is_bigint_expr(expr) {
+            // Anything but a variable makes a new one.
+            self.counts_owners() && !matches!(expr, HirExpr::LoadVar(_))
+        } else {
+            self.is_temporary(expr, handle)
+        };
         (handle, if owned { kind::OWNED } else { kind::BORROWED })
     }
 
@@ -1178,8 +1271,6 @@ impl<'a> FunctionLoweringContext<'a> {
     ) -> Option<VirtualRegister> {
         let is_string = |ty| matches!(ty, Some(HirType::String));
         if !self.counts_owners()
-            || self.is_bigint_expr(lhs)
-            || self.is_bigint_expr(rhs)
             || !(is_string(self.infer_expr_type(lhs)) || is_string(self.infer_expr_type(rhs)))
         {
             return None;
@@ -1272,6 +1363,20 @@ impl<'a> FunctionLoweringContext<'a> {
                 Some(*inner)
             }
             ty => Some(ty),
+        }
+    }
+
+    /// [`Self::lower_receiver`] for a query like `length`, which also takes the
+    /// address that a parameter may have for a literal.
+    pub(super) fn lower_measured(&mut self, expr: &HirExpr, query: &str) -> VirtualRegister {
+        if self.counts_owners()
+            && matches!(query, "len" | "length")
+            && matches!(expr, HirExpr::LoadVar(_))
+            && matches!(self.infer_expr_type(expr), Some(HirType::String))
+        {
+            self.lower_expression(expr)
+        } else {
+            self.lower_receiver(expr)
         }
     }
 

@@ -1746,3 +1746,141 @@ try { print(t[1]); print(t[2]); } catch (e) { print("outside"); }
         "9000600 9000600 9000900\né\noutside",
     );
 }
+
+#[test]
+fn text_joins_and_comparisons_agree() {
+    assert_prints(
+        r#"
+fn sizes(n: i64): i64 {
+    let c = 0;
+    for (let i = 0 - n; i < n; i++) { let t = "n" + i; c = c + t.length; }
+    return c;
+}
+fn hits(words: [string], wanted: string): i64 {
+    let c = 0;
+    for (let i = 0; i < words.length; i++) {
+        if (words[i] == wanted) { c = c + 1; }
+        if (words[i] == "beta") { c = c + 10; }
+        if (words[i] != "a word that is longer") { c = c + 100; }
+    }
+    return c;
+}
+fn measure(s: string): i64 { return s.length + 1; }
+print(sizes(120));
+let words = ["alpha", "beta", "a word that is longer", "é", ""];
+print(hits(words, "é"), hits(words, "a word that is longer"), hits(words, ""));
+print(measure("literal"), measure("a" + "é"), measure(""));
+print("x" + 0 + -7 + 9223372036854775807 + 1.0 + true + null);
+let t = "abc"; print(t.length * 2, "abc".length + t.length, words.length / 2);
+"#,
+        "862\n411 411 411\n8 3 1\nx0-792233720368547758071.0truenull\n6 6 2",
+    );
+}
+
+#[test]
+fn a_number_that_is_an_address_stays_a_number() {
+    // An executable is loaded at 0x400000, so these are addresses of its code
+    // and texts.
+    assert_prints(
+        r#"
+fn id(x) { return x; }
+fn next(x) { return x + 1; }
+fn some(n: i64) { return Some(n); }
+class Box { value; constructor(v) { this.value = v; } }
+fn wrong(n: i64): i64 {
+    let bad = 0;
+    if (next(n) != n + 1) { bad = bad + 1; }
+    if (id(n) + id(1) != n + 1) { bad = bad + 1; }
+    let sum = 0;
+    match some(n) { Some(v) => { sum = sum + v; }, None => { sum = 0; } }
+    if (sum != n) { bad = bad + 1; }
+    let b = new Box(n);
+    if (b.value + 1 != n + 1) { bad = bad + 1; }
+    if (("" + id(n)).length != 7) { bad = bad + 1; }
+    return bad;
+}
+let bad = 0;
+for (let n = 4194304; n < 9000000; n = n + 4099) { bad = bad + wrong(n); }
+print(bad);
+fn show(x) { return "<" + x + ">"; }
+fn typed(s: string) { return show(s) + show(id(s)); }
+print(typed("text"), show("text"), id("text") + 1, id("text").length);
+let list = [id("in a list"), id(5000000)]; print(list);
+"#,
+        "0\n<text><text> <text> text1 4\n[in a list, 5000000]",
+    );
+}
+
+#[test]
+fn a_shared_number_can_grow() {
+    assert_prints(
+        r#"
+fn grow(n: i64): i64 {
+    let s = 0;
+    match Some(n) { Some(v) => { s = s + v; }, None => { s = 0; } }
+    return s;
+}
+fn count(): i64 {
+    let c = 0;
+    let add = fn(n: i64) { c = c + n; return c; };
+    add(200); add(200); add(5000000000);
+    return c;
+}
+print(grow(300), grow(5000000000), count());
+"#,
+        "300 5000000000 5000000400",
+    );
+}
+
+#[test]
+fn closures_share_variables_and_parameters() {
+    assert_prints(
+        r#"
+class P { x: i64; constructor(x: i64) { this.x = x; } }
+fn int(p: i64): i64 { let s = fn(x) { p = p + x; return p; }; s(3); s(4); return p; }
+fn float(p: f64): f64 { let s = fn() { p = p * 2.0; return p; }; s(); s(); return p + 0.5; }
+fn flag(p: bool) { let g = fn() { p = !p; return p; }; g(); return p; }
+fn text(s: string) { let g = fn() { s = s + "!"; return 0; }; g(); g(); return s; }
+fn list(a: [i64]): i64 { let g = fn() { a = [7, 8]; return 0; }; g(); return a.length + a[1]; }
+fn object(p: P) { let g = fn() { p = new P(9); return 0; }; g(); return p.x; }
+fn untyped(p) { let s = fn(x) { p = x; return 0; }; s("t"); let first = "" + p; s(3); return first + p; }
+fn seen(p: i64): i64 { let g = fn() { return p; }; p = 300; p++; return g(); }
+fn nested(n: i64): i64 {
+    let t = 0;
+    let a = fn(k: i64) { let b = fn() { k = k + 1; t = t + k; return 0; }; b(); b(); return k; };
+    let r = a(n);
+    return t * 100 + r;
+}
+fn word() { let v = "a"; let s = fn(x) { v = x; return 0; }; s("t"); let w = "" + v; s(3); return w + v; }
+print(int(1), float(1.25), flag(true), text("a"), list([1]), object(new P(1)));
+print(untyped(1), seen(1), nested(5), word());
+"#,
+        "8 5.5 false a!! 10 9\nt3 301 1307 t3",
+    );
+}
+
+#[test]
+fn a_function_hides_a_built_in_one() {
+    assert_prints(
+        r#"
+fn min(a: i64, b: i64): i64 { return a * 10 + b; }
+fn len(a: [i64]): i64 { return a.length + 100; }
+fn list(n: i64): [i64] { return [n, n]; }
+fn int(p: i64): i64 { return p + 7; }
+fn range(n: i64): i64 { if (n == 0) { return 0; } return n + range(n - 1); }
+fn string(n: i64) { return "<" + n + ">"; }
+fn apply(f, x: i64): i64 { return f(x); }
+class Box { v: i64; constructor(v: i64) { this.v = int(v); } sum(): i64 { return min(this.v, 1); } }
+print(min(1, 2), len([1]), list(4), int(1), range(4), string(5), apply(int, 1), new Box(2).sum());
+fn local(max: i64): i64 { let sum = max + 1; return sum; }
+fn closures(): i64 {
+    let max = fn(a: i64, b: i64) { return a * 10 + b; };
+    let len = fn(a) { return 5; };
+    return max(3, 4) + len([1]);
+}
+fn called(floor) { return floor(3); }
+print(local(3), closures(), called(fn(x) { return x + 70; }));
+"#,
+        "12 101 [4, 4] 8 10 <5> 8 91\n4 39 73",
+    );
+}

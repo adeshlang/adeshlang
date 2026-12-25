@@ -602,3 +602,42 @@ fn part(i: i64): L { return L { s: \"text number \" + i, a: odd(i) }; }
     ];
     assert_flat_with(source, &bodies);
 }
+
+#[test]
+fn joined_and_compared_text_is_released() {
+    assert_flat(&[
+        "let t = \"n\" + i + 9223372036854775807; return t.length;",
+        "let t = 9223372036854775807 + \" and more text \" + 0.1 + i; return t.length;",
+        "let w = [\"a word that is longer\", \"b\" + i]; \
+         if (w[0] == \"a word that is longer\" && w[1] != w[0]) { return w[1].length; }",
+    ]);
+}
+
+#[test]
+fn shared_parameters_and_texts_are_released() {
+    assert_flat(&[
+        "let g = fn(s: string) { let h = fn() { s = s + \"longer text\"; return 0; }; h(); h(); return s.length; }; return g(\"some text \" + i);",
+        "let v = \"a literal that is long\"; let s = fn(x) { v = x; return 0; }; s(\"another long text \" + i); return v.length;",
+        "let n = i; let s = fn(x) { n = x; return 0; }; s(9223372036854775807); return n;",
+    ]);
+}
+
+#[test]
+fn a_shared_number_takes_no_text() {
+    // The type checker reads the variable as a number everywhere. The
+    // interpreter does not need that and lets it change.
+    let source = r#"
+fn put(value): i64 {
+    let v = 0;
+    let set = fn(x) { v = x; return 0; };
+    set(value);
+    return v + 1;
+}
+try { print(put(4)); print(put("text")); } catch (e) { print("caught"); }
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    for opt in ["-O0", "-O2"] {
+        let run = build_and_run(source, opt, dir.path());
+        assert_eq!(text(&run.stdout), "5\ncaught", "{opt}");
+    }
+}

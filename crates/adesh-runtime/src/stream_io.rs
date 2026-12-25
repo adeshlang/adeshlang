@@ -29,7 +29,7 @@ pub fn arg_to_string(raw: u64) -> String {
     if crate::is_handle_tagged(raw) {
         return String::new();
     }
-    if let Some(s) = crate::try_cstr_abi_string(raw) {
+    if let Some(s) = crate::guess_string(raw) {
         return s;
     }
     (raw as i64).to_string()

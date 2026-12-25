@@ -57,7 +57,18 @@ impl TypedVariable {
 
 impl<'a> FunctionLoweringContext<'a> {
     /// The parameters are in their slots and the body follows.
+    /// Tell the runtime, before any other code, that this program never passes
+    /// the address of a text where a value without static type is expected.
+    pub(super) fn declare_words(&mut self) {
+        if self.counts_owners() {
+            self.emit_call_with_args("aot_words_are_values", &[]);
+        }
+    }
+
     pub(super) fn mark_body_start(&mut self) {
+        if self.func.name == "main" {
+            self.declare_words();
+        }
         if self.counts_owners() && self.coro_frame_slot.is_none() {
             self.typed_arrays.start = Some((self.current_block_id, self.current_block_len()));
         }

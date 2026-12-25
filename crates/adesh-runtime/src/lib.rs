@@ -1704,6 +1704,26 @@ pub fn try_cstr_abi_string(raw: u64) -> Option<String> {
     with_checked_string(raw, str::to_owned)
 }
 
+/// Set by programs that never pass the address of a text where a value without
+/// static type is expected.
+static WORDS_ARE_VALUES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on a word without static type is a handle or a number. Without
+/// this, a number that is also a readable address may be taken for text.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_words_are_values() {
+    WORDS_ARE_VALUES.store(true, Ordering::Relaxed);
+}
+
+/// [`try_cstr_abi_string`] for a word of which the program did not say that it
+/// is text.
+pub(crate) fn guess_string(raw: u64) -> Option<String> {
+    if WORDS_ARE_VALUES.load(Ordering::Relaxed) {
+        return None;
+    }
+    try_cstr_abi_string(raw)
+}
+
 /// Apply the same ABI checks as string conversion without allocating a copy.
 pub fn try_cstr_abi_len(raw: u64) -> Option<usize> {
     with_checked_string(raw, str::len)
@@ -1764,7 +1784,7 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     if let Some(v) = arc_get_runtime_value(raw) {
         return v;
     }
-    if let Some(s) = try_cstr_abi_string(raw) {
+    if let Some(s) = guess_string(raw) {
         return RuntimeValue::String(s);
     }
     RuntimeValue::Int(raw as i64)
@@ -3047,7 +3067,7 @@ pub extern "C" fn aot_wrap_ptr(value: u64) -> u64 {
         }
         // Ambiguous ABI word: only box as a string when the CStr heuristic
         // accepts the pointer; otherwise keep it as an integer (no AV).
-        if let Some(s) = try_cstr_abi_string(value) {
+        if let Some(s) = guess_string(value) {
             return aot_store_value(RuntimeValue::String(s));
         }
         aot_store_value(RuntimeValue::Int(as_i))
@@ -3899,6 +3919,52 @@ fn index_text(container: u64, index: i64) -> Option<u64> {
         Ok(byte @ 1..=127) => immediate::ascii_string(byte),
         _ => aot_store_value(RuntimeValue::String(found.to_string())),
     })
+}
+
+/// An element that was read without the general code.
+pub(crate) enum QuickElement {
+    /// Text that fits in its handle word.
+    Word(u64),
+    Value(RuntimeValue),
+}
+
+/// `container[index]` for the containers and elements that are read most, with
+/// the table locked once. `None` leaves the case to [`read_index`].
+pub(crate) fn quick_element(container: u64, index: i64) -> Option<QuickElement> {
+    if !is_handle_tagged(container) || immediate::is_immediate(container) {
+        return None;
+    }
+    // Negative positions count from the end.
+    let index = usize::try_from(index).ok()?;
+    let mut shard = lock_shard(container);
+    let entry = shard.values.get_mut(&container)?;
+    if let Some(typed) = &mut entry.typed {
+        return typed.get(index).map(QuickElement::Value);
+    }
+    let element = match &entry.value {
+        RuntimeValue::Array(items) => items.get(index)?,
+        RuntimeValue::String(_) => {
+            let found = shard.char_at(container, index)?;
+            return Some(match u8::try_from(found) {
+                Ok(byte @ 1..=127) => QuickElement::Word(immediate::ascii_string(byte)),
+                _ => QuickElement::Value(RuntimeValue::String(found.to_string())),
+            });
+        }
+        _ => return None,
+    };
+    match element {
+        RuntimeValue::String(text) => Some(match immediate::encode_str(text) {
+            Some(word) => QuickElement::Word(word),
+            None => QuickElement::Value(RuntimeValue::String(text.clone())),
+        }),
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Char(_)
+        | RuntimeValue::Int(_)
+        | RuntimeValue::I64(_)
+        | RuntimeValue::F64(_) => Some(QuickElement::Value(element.clone())),
+        _ => None,
+    }
 }
 
 fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
