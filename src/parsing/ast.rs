@@ -1837,6 +1837,13 @@ impl UserInstance {
                         self.lifetime.initialize_field(name);
                         return Ok(());
                     }
+                    // Reads would still find the old value in the buffer.
+                    if Self::read_packed(&buf, fi).is_some() {
+                        return Err(format!(
+                            "field '{name}' expected {}, found another type",
+                            fi.type_name
+                        ));
+                    }
                 }
             }
         }

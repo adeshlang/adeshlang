@@ -34,7 +34,9 @@ impl Exec {
             for (fname, init_expr) in field_inits {
                 match self.eval_expr(&init_expr) {
                     Ok(val) => {
-                        inst.set_field(&fname, val)?;
+                        crate::execution::runtime_core::interpreter::store_field(
+                            &inst, &fname, val,
+                        )?;
                     }
                     Err(error) => {
                         crate::execution::runtime_core::interpreter::object_lifecycle::destroy_payload_only(

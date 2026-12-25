@@ -968,3 +968,34 @@ print(sum(20000, 0));
         "10\nenter 1\nenter 0\nleave 0\nleave 1\nh\nk\n200010000",
     );
 }
+
+/// The interpreter keeps numbers of a declared type in a packed buffer. An
+/// assignment that did not go there was lost.
+#[test]
+fn typed_fields_can_be_assigned_from_outside() {
+    assert_prints(
+        r#"
+class N {
+    x: i64; f: f64; b: u8 = 7;
+    constructor(x: i64) { this.x = x; this.f = 0.5; }
+    setx(v: i64) { this.x = v; }
+}
+class H {
+    c: N;
+    constructor(c: N) { this.c = c; }
+    poke(v: i64) { this.c.x = v; }
+}
+class Outer { h: H; constructor(h: H) { this.h = h; } }
+fn main() {
+    let n = new N(1); n.x = 3; n.f = 1.5; n.b = 9; n.x += 2;
+    println(n.x, n.f, n.b);
+    let h = new H(new N(1)); h.c.x = 5; println(h.c.x);
+    h.c.setx(6); println(h.c.x); h.poke(7); println(h.c.x);
+    let d = new Outer(new H(new N(1))); d.h.c.x = 8; println(d.h.c.x);
+    let xs = [new N(1), new N(2)]; xs[0].x = 4; xs[1].setx(3); println(xs[0].x, xs[1].x);
+}
+main();
+"#,
+        "5 1.5 9\n5\n6\n7\n8\n4 3",
+    );
+}

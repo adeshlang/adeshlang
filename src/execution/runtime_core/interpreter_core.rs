@@ -229,7 +229,7 @@ use super::interpreter::{
     find_method_with_visibility, format_input_type_error, get_prop, in_unsafe_context,
     infer_numeric_type, is_copy_value, is_field_accessible, is_method_accessible,
     language_integer_div, language_integer_rem, new_instance, select_best_overload, set_prop,
-    sizeof_value, untyped_integer, value_type_name, wrap_foreign_function,
+    sizeof_value, store_field, untyped_integer, value_type_name, wrap_foreign_function,
 };
 
 // Import utility functions from interpreter_impl modules
@@ -2229,7 +2229,7 @@ impl Interpreter {
                         vis_str, key, defining_class
                     ));
                 }
-                i.set_field(key, val)?;
+                store_field(i, key, val)?;
                 Ok(())
             }
             _ => Err(err("property set on non-object")),
@@ -20891,7 +20891,9 @@ impl ExecLegacy {
                     for (fname, init_expr) in field_inits {
                         match self.eval_expr(&init_expr) {
                             Ok(val) => {
-                                inst.set_field(&fname, val)?;
+                                crate::execution::runtime_core::interpreter::store_field(
+                                    &inst, &fname, val,
+                                )?;
                             }
                             Err(error) => {
                                 crate::execution::runtime_core::interpreter::object_lifecycle::destroy_payload_only(&inst);

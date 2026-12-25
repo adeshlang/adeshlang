@@ -152,7 +152,7 @@ impl Interpreter {
         for (fname, init_expr) in ordered_field_initializers(&inst.class) {
             match self.eval_expr(&init_expr, env, loader) {
                 Ok(val) => {
-                    inst.set_field(&fname, val)?;
+                    crate::execution::runtime_core::interpreter::store_field(&inst, &fname, val)?;
                 }
                 Err(error) => {
                     self.abort_construction(&inst)?;

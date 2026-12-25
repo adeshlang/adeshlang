@@ -435,6 +435,20 @@ pub(in crate::execution::runtime_core) fn get_prop(
 /// Handles property setting for:
 /// - Objects (with clone-on-write semantics)
 /// - Class instances (with visibility checking and setter support)
+/// Store a field of an instance, converted to the type the class declares.
+pub(in crate::execution::runtime_core) fn store_field(
+    instance: &UserInstance,
+    name: &str,
+    value: Value,
+) -> Result<(), String> {
+    let converted = match instance.class.field_types.get(name) {
+        Some(ty) => super::type_checking::coerce_to_fixed_width(&value, ty)
+            .map_err(|e| format!("Type error for field '{name}': {e}"))?,
+        None => None,
+    };
+    instance.set_field(name, converted.unwrap_or(value))
+}
+
 pub(in crate::execution::runtime_core) fn set_prop(
     obj: &mut Value,
     key: &str,
@@ -493,7 +507,7 @@ pub(in crate::execution::runtime_core) fn set_prop(
             }
 
             // Set the field normally
-            i.set_field(key, val)?;
+            store_field(i, key, val)?;
             Ok(())
         }
         _ => Err(err("property set on non-object")),
@@ -633,7 +647,7 @@ pub(in crate::execution::runtime_core) fn set_prop_exec(
             }
 
             // Set the field normally
-            i.set_field(key, val)?;
+            store_field(i, key, val)?;
             Ok(())
         }
         _ => set_prop(obj, key, val, current_context),
