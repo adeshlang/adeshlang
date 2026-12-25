@@ -2814,30 +2814,20 @@ pub(super) fn lower_expr(
             Ok(result)
         }
 
-        HirExpr::BorrowMut(inner) => {
-            // Borrow mutable: enforce exclusive via builtin
-            let inner_val = lower_expr(lir, func, ctx, inner)?;
-            let result = func.alloc_value();
-            func.push_to_block(
-                ctx.current_block,
-                LirInst::CallBuiltin(result, "borrow_mut".to_string(), vec![inner_val]),
-            );
-            ctx.value_types.insert(result, LirType::Ptr);
-            Ok(result)
-        }
+        // Variables hold values here, so a write through the borrow would
+        // change a copy. The native backend passes the variable's address.
+        HirExpr::BorrowMut(_) | HirExpr::Borrow(_, true) => Err(
+            "mutable borrows are not supported by the Cranelift engine; \
+             use `adesh run --adesh-njit` or `adesh build`"
+                .to_string(),
+        ),
 
-        HirExpr::Borrow(inner, is_exclusive) => {
-            // Unified borrow: auto-inferred exclusive or shared access
+        HirExpr::Borrow(inner, false) => {
             let inner_val = lower_expr(lir, func, ctx, inner)?;
             let result = func.alloc_value();
-            let builtin_name = if *is_exclusive {
-                "borrow_mut"
-            } else {
-                "borrow_immut"
-            };
             func.push_to_block(
                 ctx.current_block,
-                LirInst::CallBuiltin(result, builtin_name.to_string(), vec![inner_val]),
+                LirInst::CallBuiltin(result, "borrow_immut".to_string(), vec![inner_val]),
             );
             ctx.value_types.insert(result, LirType::Ptr);
             Ok(result)

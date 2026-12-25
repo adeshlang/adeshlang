@@ -451,3 +451,24 @@ main();
         assert_eq!(text(&run.stdout), "20\n1200", "{opt}");
     }
 }
+
+/// The Cranelift engine has no addresses of variables. It used to write to a
+/// copy and print the old value.
+#[test]
+fn the_cranelift_jit_rejects_a_mutable_borrow() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("borrow.adesh");
+    let source = "fn main() { let n = 1; { let r = &mut n; *r = 5; } println(n); }\nmain();\n";
+    std::fs::write(&program, source).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_adesh"))
+        .args(["run", "--njit", "--quiet"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{message}");
+    assert!(
+        message.contains("mutable borrows are not supported"),
+        "{message}"
+    );
+}
