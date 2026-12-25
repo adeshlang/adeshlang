@@ -2106,3 +2106,29 @@ fn untyped_arithmetic_takes_numbers_only() {
         }
     }
 }
+
+/// `--njit` read the bits of the number as an integer.
+#[test]
+fn functions_and_closures_read_floats_of_the_module() {
+    assert_prints(
+        r#"
+let half = 0.5;
+let sum = half * 2.0 + 1;
+class K { fn m() { return half; } }
+fn read() { return half; }
+fn math() { return half + 1.0; }
+fn bump() { half = half + 0.25; return half; }
+fn local() { let half = 7; return half; }
+fn parameter(half) { return half; }
+fn each() { let t = 0; for (sum in 0..3) { t = t + sum; } return t; }
+fn show() { return sum - 0.5; }
+print(read(), math(), new K().m());
+print(bump(), half, read(), local(), parameter(4), each(), sum, show());
+let add = fn() { half = half + 0.25; return half; };
+let nested = fn() { let inner = fn() { return half * 2.0; }; return inner(); };
+fn named() { let inner = fn() { return half + 1.0; }; return inner(); }
+print(add(), half, nested(), named());
+"#,
+        "0.5 1.5 0.5\n0.75 0.75 0.75 7 4 3 2.0 1.5\n1.0 1.0 2.0 2.0",
+    );
+}

@@ -312,7 +312,13 @@ fn loop_round<'a>(assembly: &'a str, function: &str) -> Vec<&'a str> {
     let head = lines
         .iter()
         .position(|line| {
-            line.starts_with(".L_for_range_start") || line.starts_with(".L_reg_for_unroll_body")
+            [
+                ".L_for_range_start",
+                ".L_reg_for_unroll_body",
+                ".L_while_start",
+            ]
+            .iter()
+            .any(|label| line.starts_with(label))
         })
         .unwrap();
     let mut round = Vec::new();

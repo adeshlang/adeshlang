@@ -5,12 +5,16 @@
 
 use super::super::{BlockId, LirFunction, LirInst, LirModule, LirType, ValueId};
 use crate::parsing::drop_insertion::DropPlan;
-use crate::parsing::hir::{HirClass, HirFunction, HirModule, HirStmt};
+use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirModule, HirStmt};
 use crate::parsing::hir_passes::plan_function_drops;
+use crate::utils::collections::FastSet;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::functions::{lower_class_def, lower_decorator_application, lower_hir_function};
+use super::functions::{
+    Assigned, collect_assigned_from_stmt, lower_class_def, lower_decorator_application,
+    lower_hir_function,
+};
 use super::statements::lower_stmt;
 
 /// Global counter for generating unique lambda names
@@ -328,6 +332,83 @@ pub(super) enum DropLoweringKind {
     Unknown,
 }
 
+/// The variables of the module without a declared type that get nothing but
+/// floats, wherever the program assigns them.
+fn float_globals(hir: &HirModule) -> FastSet<String> {
+    let mut floats = FastSet::default();
+    for stmt in &hir.statements {
+        if let HirStmt::Let {
+            name,
+            ty: None,
+            init: Some(_),
+            ..
+        } = stmt
+        {
+            floats.insert(name.clone());
+        }
+    }
+    let nested_classes = hir.statements.iter().filter_map(|stmt| match stmt {
+        HirStmt::ClassDef(class) => Some(class),
+        _ => None,
+    });
+    let methods = hir
+        .classes
+        .iter()
+        .chain(nested_classes)
+        .flat_map(|class| &class.methods);
+    let functions = hir
+        .functions
+        .iter()
+        .flat_map(|function| function.body.iter())
+        .chain(methods.flat_map(|method| method.body.iter()))
+        .map(|stmt| (stmt, false));
+    let module = hir.statements.iter().map(|stmt| (stmt, true));
+    let program: Vec<(&HirStmt, bool)> = functions.chain(module).collect();
+    // One that is no float can disprove others.
+    loop {
+        let before = floats.len();
+        for (stmt, in_module) in &program {
+            collect_assigned_from_stmt(stmt, &mut |assigned| match assigned {
+                // A function has its own variables.
+                Assigned::Declared(..) | Assigned::Loop(_) if !in_module => {}
+                Assigned::Declared(name, value) | Assigned::Value(name, value) => {
+                    if !is_float(value, &floats) {
+                        floats.remove(name);
+                    }
+                }
+                Assigned::Loop(name) | Assigned::Unpacked(name) => {
+                    floats.remove(name);
+                }
+                Assigned::Updated(_) => {}
+            });
+        }
+        if floats.len() == before {
+            return floats;
+        }
+    }
+}
+
+/// Whether `expr` is a float for certain, if `floats` are.
+fn is_float(expr: &HirExpr, floats: &FastSet<String>) -> bool {
+    use crate::parsing::hir::{BinOp, HirLiteral, UnaryOp};
+    match expr {
+        HirExpr::Literal(HirLiteral::Float(_) | HirLiteral::F64(_)) => true,
+        HirExpr::LoadVar(name) => floats.contains(name),
+        HirExpr::UnaryOp(UnaryOp::Neg, inner) => is_float(inner, floats),
+        HirExpr::BinaryOp(l, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, r) => {
+            let is_number = |expr: &HirExpr| {
+                is_float(expr, floats)
+                    || matches!(
+                        expr,
+                        HirExpr::Literal(HirLiteral::Int(_) | HirLiteral::I64(_))
+                    )
+            };
+            (is_float(l, floats) || is_float(r, floats)) && is_number(l) && is_number(r)
+        }
+        _ => false,
+    }
+}
+
 /// Main entry point: Convert HIR module to LIR module
 pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     let mut lir = LirModule::new();
@@ -352,6 +433,11 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
             }
             _ => {}
         }
+    }
+
+    lir.float_globals = float_globals(hir);
+    for name in &lir.float_globals {
+        lir.globals.insert(name.clone(), LirType::F64);
     }
 
     for class in &hir.classes {

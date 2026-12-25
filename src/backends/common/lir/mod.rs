@@ -368,6 +368,9 @@ impl ModuleExports {
 pub struct LirModule {
     pub functions: Vec<LirFunction>,
     pub globals: FastMap<String, LirType>,
+    /// The variables of the module without a declared type that only ever hold
+    /// floats. Their storage has the bits of the number.
+    pub float_globals: FastSet<String>,
     pub string_pool: Vec<String>,
     /// Module exports for import resolution
     pub exports: ModuleExports,
@@ -391,6 +394,7 @@ impl LirModule {
         LirModule {
             functions: Vec::new(),
             globals: FastMap::default(),
+            float_globals: FastSet::default(),
             string_pool: Vec::new(),
             exports: ModuleExports::new(),
             imports: FastMap::default(),

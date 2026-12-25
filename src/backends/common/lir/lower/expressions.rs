@@ -696,6 +696,11 @@ pub(super) fn lower_expr(
             // Track the type of this loaded value if we know the variable's type
             if let Some(var_type) = ctx.var_types.get(name) {
                 ctx.value_types.insert(val, *var_type);
+            } else if lir.float_globals.contains(name)
+                && func.get_var(name).is_none()
+                && !ctx.boxed_vars.contains(name)
+            {
+                ctx.value_types.insert(val, LirType::F64);
             }
             Ok(val)
         }
@@ -2168,15 +2173,16 @@ pub(super) fn lower_expr(
             let lambda_name = next_lambda_name();
 
             // Collect free variables that need to be captured
-            let mut captured_vars = collect_free_vars(params, body);
             // Variables of the module have one place, which every function
             // reads and writes.
             let is_top_level = func.name == "__top_level_wrapper";
-            captured_vars.retain(|name| {
-                !lir.globals.contains_key(name)
-                    || ctx.boxed_vars.contains(name)
-                    || !is_top_level && func.get_var(name).is_some()
-            });
+            let (captured_vars, module_vars): (Vec<_>, Vec<_>) = collect_free_vars(params, body)
+                .into_iter()
+                .partition(|name| {
+                    !lir.globals.contains_key(name)
+                        || ctx.boxed_vars.contains(name)
+                        || !is_top_level && func.get_var(name).is_some()
+                });
 
             // Create LIR parameters - captured vars come first as hidden params
             let mut lir_params: Vec<(String, LirType)> = captured_vars
@@ -2281,6 +2287,12 @@ pub(super) fn lower_expr(
             for (name, value, ty) in capture_types {
                 lambda_ctx.value_types.insert(value, ty);
                 lambda_ctx.var_types.insert(name, ty);
+            }
+            // The place holds the bits of a float, so its type matters here too.
+            for name in module_vars {
+                if let Some(ty @ (LirType::F64 | LirType::F32)) = ctx.var_types.get(&name) {
+                    lambda_ctx.var_types.insert(name, *ty);
+                }
             }
             for (name, _) in params.iter() {
                 super::functions::share_parameter(

@@ -15,24 +15,49 @@ use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirStmt, HirType};
 use std::collections::HashSet;
 
 /// Names that appear as assignment targets (`x = ...`) anywhere in `body`.
+/// A place in the program that gives a variable a value.
+pub(super) enum Assigned<'a> {
+    Value(&'a str, &'a HirExpr),
+    /// By `let`.
+    Declared(&'a str, &'a HirExpr),
+    /// `n++` and the like.
+    Updated(&'a str),
+    /// By a loop over values.
+    Loop(&'a str),
+    /// By taking a value apart.
+    Unpacked(&'a str),
+}
+
 fn collect_assigned_names(body: &[HirStmt]) -> HashSet<String> {
     let mut assigned = HashSet::new();
     for stmt in body {
-        collect_assigned_from_stmt(stmt, &mut assigned);
+        collect_assigned_from_stmt(stmt, &mut |target| {
+            if let Assigned::Value(name, _) | Assigned::Updated(name) = target {
+                assigned.insert(name.to_string());
+            }
+        });
     }
     assigned
 }
 
-fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
+pub(super) fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut dyn FnMut(Assigned)) {
     match stmt {
         HirStmt::Assign { target, value, .. } => {
             if let HirExpr::LoadVar(name) = target {
-                assigned.insert(name.clone());
+                assigned(Assigned::Value(name, value));
             }
             collect_assigned_from_expr(value, assigned);
             collect_assigned_from_expr(target, assigned);
         }
-        HirStmt::Let { init: Some(e), .. } | HirStmt::LetTuple { init: Some(e), .. } => {
+        HirStmt::Let {
+            name,
+            init: Some(e),
+            ..
+        } => {
+            assigned(Assigned::Declared(name, e));
+            collect_assigned_from_expr(e, assigned);
+        }
+        HirStmt::LetTuple { init: Some(e), .. } => {
             collect_assigned_from_expr(e, assigned);
         }
         HirStmt::If {
@@ -51,7 +76,10 @@ fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
             collect_assigned_from_expr(cond, assigned);
             collect_assigned_from_stmt(body, assigned);
         }
-        HirStmt::ForIn { iter, body, .. } => {
+        HirStmt::ForIn {
+            var, iter, body, ..
+        } => {
+            assigned(Assigned::Loop(var));
             collect_assigned_from_expr(iter, assigned);
             collect_assigned_from_stmt(body, assigned);
         }
@@ -83,7 +111,7 @@ fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
     }
 }
 
-fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut HashSet<String>) {
+fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut dyn FnMut(Assigned)) {
     match expr {
         HirExpr::Lambda(_, body, _) => {
             for s in body.iter() {
@@ -91,12 +119,12 @@ fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut HashSet<String>) {
             }
         }
         HirExpr::StoreVar(name, value) => {
-            assigned.insert(name.clone());
+            assigned(Assigned::Value(name, value));
             collect_assigned_from_expr(value, assigned);
         }
         HirExpr::Update(target, _, _) => {
             if let HirExpr::LoadVar(name) = target.as_ref() {
-                assigned.insert(name.clone());
+                assigned(Assigned::Updated(name));
             }
             collect_assigned_from_expr(target, assigned);
         }
@@ -170,7 +198,16 @@ fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut HashSet<String>) {
                 collect_assigned_from_expr(a, assigned);
             }
         }
-        HirExpr::AssignTuple(_, inner) | HirExpr::AssignObject(_, inner) => {
+        HirExpr::AssignTuple(names, inner) => {
+            for name in names {
+                assigned(Assigned::Unpacked(name));
+            }
+            collect_assigned_from_expr(inner, assigned);
+        }
+        HirExpr::AssignObject(names, inner) => {
+            for (key, name) in names {
+                assigned(Assigned::Unpacked(name.as_ref().unwrap_or(key)));
+            }
             collect_assigned_from_expr(inner, assigned);
         }
         HirExpr::Alloc(_, size) => collect_assigned_from_expr(size, assigned),
