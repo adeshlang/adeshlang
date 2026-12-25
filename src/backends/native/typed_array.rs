@@ -149,6 +149,20 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     fn compare(&mut self, lhs: MachineOperand, rhs: MachineOperand) {
+        // Only x86-64 compares with memory.
+        let rhs = if matches!(rhs, MachineOperand::Memory { .. })
+            && self.target.architecture != Architecture::X86_64
+        {
+            let loaded = MachineOperand::Register(MachineRegister::Virtual(self.func.alloc_vreg()));
+            self.emit(MachineInstruction::Load {
+                dst: loaded.clone(),
+                src: rhs,
+                size: 8,
+            });
+            loaded
+        } else {
+            rhs
+        };
         self.emit(MachineInstruction::Compare { lhs, rhs });
     }
 
@@ -221,6 +235,28 @@ impl<'a> FunctionLoweringContext<'a> {
 
     fn element(&mut self, header: VirtualRegister, index: VirtualRegister) -> MachineOperand {
         let data = self.load_word(field(header, DATA));
+        if self.target.architecture != Architecture::X86_64 {
+            // No scaled addressing there yet.
+            let register = |r| MachineOperand::Register(MachineRegister::Virtual(r));
+            let address = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: register(address),
+                src: register(index),
+            });
+            self.emit(MachineInstruction::Shl {
+                dst: register(address),
+                src: MachineOperand::Immediate(3),
+            });
+            self.emit(MachineInstruction::Add {
+                dst: register(address),
+                src: register(data),
+            });
+            return MachineOperand::Memory {
+                base: MachineRegister::Virtual(address),
+                offset: 0,
+                index: None,
+            };
+        }
         MachineOperand::Memory {
             base: MachineRegister::Virtual(data),
             offset: 0,
