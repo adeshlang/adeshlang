@@ -1603,8 +1603,13 @@ impl FunctionEncoding {
             }
             match src {
                 MachineOperand::Immediate(v) => {
-                    self.materialize_bits(SCRATCH, *v);
-                    self.enc.mov_rbp_offset_r64(slot, SCRATCH);
+                    match i32::try_from(*v) {
+                        Ok(imm) => self.enc.mov_rbp_offset_imm32(slot, imm),
+                        Err(_) => {
+                            self.materialize_bits(SCRATCH, *v);
+                            self.enc.mov_rbp_offset_r64(slot, SCRATCH);
+                        }
+                    }
                     return true;
                 }
                 MachineOperand::FloatImmediate(f) => {
@@ -4070,6 +4075,12 @@ impl CodegenBackend for X86_64Backend {
             )
         };
         let mut pipeline = OptimizationPipeline::with_config(self.opt_level, pipeline_config);
+        pipeline.scheduler = crate::opt::BasicBlockScheduler::with_encoder_scratch(&[
+            PhysicalRegister(SCRATCH),
+            PhysicalRegister(SCRATCH2),
+            PhysicalRegister(16 + FP_SCRATCH),
+            PhysicalRegister(16 + FP_SCRATCH2),
+        ]);
         pipeline.optimize_module_pre_alloc(&mut lowered)?;
 
         // PGO (Phase 4): instrument for counter collection (`--pgo=generate`)

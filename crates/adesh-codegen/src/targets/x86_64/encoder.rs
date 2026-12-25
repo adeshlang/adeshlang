@@ -241,6 +241,20 @@ impl X86_64Encoder {
         }
     }
 
+    /// MOV qword [rbp + offset], imm32 (C7 /0 with REX.W), sign-extended
+    pub fn mov_rbp_offset_imm32(&mut self, offset: i32, imm: i32) {
+        self.emit_rex(true, 0, 5);
+        self.emit_u8(0xC7);
+        if (-128..=127).contains(&offset) {
+            self.emit_modrm(0b01, 0, 5);
+            self.emit_u8(offset as i8 as u8);
+        } else {
+            self.emit_modrm(0b10, 0, 5);
+            self.emit_i32(offset);
+        }
+        self.emit_i32(imm);
+    }
+
     /// MOV reg64, [base + index*scale + offset] (8B /r with REX.W)
     pub fn mov_r64_mem(&mut self, dst: u8, base: u8, offset: i32, index: Option<(u8, u8)>) {
         let x = index.map(|(r, _)| r).unwrap_or(0);

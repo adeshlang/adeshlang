@@ -4,7 +4,9 @@
 //! and applies priority-list scheduling using an architecture-aware latency table to reduce pipeline stalls.
 
 use crate::error::CodegenError;
-use crate::machine_ir::{MachineBlock, MachineFunction, MachineInstruction, MachineRegister};
+use crate::machine_ir::{
+    MachineBlock, MachineFunction, MachineInstruction, MachineRegister, PhysicalRegister,
+};
 use crate::opt::memory_effects::MemoryEffect;
 use std::collections::HashSet;
 
@@ -121,17 +123,34 @@ impl SchedNode {
 const MAX_RUN: usize = 256;
 
 /// Conservative Basic Block Instruction Scheduler.
-pub struct BasicBlockScheduler;
-
-impl Default for BasicBlockScheduler {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Default)]
+pub struct BasicBlockScheduler {
+    /// Registers that the encoder overwrites to expand an instruction, which
+    /// the IR does not show.
+    encoder_scratch: Vec<PhysicalRegister>,
 }
 
 impl BasicBlockScheduler {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// A scheduler for a target whose encoder uses `registers` as scratch. The
+    /// allocator does not hand them out, but the moves before a call do hold
+    /// arguments in them for a few instructions.
+    pub fn with_encoder_scratch(registers: &[PhysicalRegister]) -> Self {
+        Self {
+            encoder_scratch: registers.to_vec(),
+        }
+    }
+
+    /// Whether `inst` names a scratch register. Any other instruction may
+    /// overwrite the register, so nothing may move past this one.
+    fn names_scratch(&self, inst: &MachineInstruction) -> bool {
+        !self.encoder_scratch.is_empty()
+            && (inst.defs().iter().chain(&inst.uses())).any(
+                |r| matches!(r, MachineRegister::Physical(p) if self.encoder_scratch.contains(p)),
+            )
     }
 
     /// Schedule instructions inside all basic blocks of a function.
@@ -159,7 +178,8 @@ impl BasicBlockScheduler {
         let mut scheduled = Vec::with_capacity(n);
         let mut run = Vec::new();
         for inst in &block.instructions {
-            let node = SchedNode::new(run.len(), inst.clone());
+            let mut node = SchedNode::new(run.len(), inst.clone());
+            node.is_barrier |= self.names_scratch(inst);
             if node.is_barrier || run.len() == MAX_RUN {
                 Self::schedule_run(std::mem::take(&mut run), &mut scheduled);
             }
@@ -259,10 +279,45 @@ impl BasicBlockScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine_ir::{MachineOperand, PhysicalRegister};
+    use crate::machine_ir::MachineOperand;
 
     fn reg(n: u8) -> MachineOperand {
         MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(n)))
+    }
+
+    /// The encoder expands a store of a constant with R10. It must not end up
+    /// between a move into R10 and the move that reads it.
+    #[test]
+    fn nothing_moves_into_the_life_of_a_scratch_register() {
+        let mv = |dst, src| MachineInstruction::Move { dst, src };
+        let mut block = MachineBlock::new(0, "entry");
+        block.instructions = vec![
+            mv(reg(10), reg(6)),
+            mv(reg(6), reg(7)),
+            mv(reg(7), reg(10)),
+            mv(MachineOperand::StackSlot(-24), MachineOperand::Immediate(0)),
+            MachineInstruction::FMul {
+                dst: reg(33),
+                src: reg(34),
+                size: 8,
+            },
+        ];
+        let is_store = |i: &MachineInstruction| {
+            matches!(
+                i,
+                MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(_),
+                    ..
+                }
+            )
+        };
+        let scheduler = BasicBlockScheduler::with_encoder_scratch(&[PhysicalRegister(10)]);
+        let scheduled = scheduler.schedule_block(&block);
+        assert_eq!(scheduled.len(), block.instructions.len());
+        assert!(
+            scheduled.iter().position(is_store) > Some(2),
+            "{scheduled:?}"
+        );
     }
 
     /// Runs move on their own: a long block costs as much as its runs do, and
