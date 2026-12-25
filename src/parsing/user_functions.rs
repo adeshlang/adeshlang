@@ -4,7 +4,9 @@
 //! can define a function called `min` or `len` itself, and then that one is
 //! meant everywhere. So it gets a name of its own before any backend sees it.
 
-use crate::parsing::hir::{HirClass, HirExpr, HirModule, HirPattern, HirStmt, HirType};
+use crate::parsing::hir::{
+    HirClass, HirExpr, HirFunction, HirModule, HirPattern, HirStmt, HirType,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -14,51 +16,20 @@ const BUILT_IN: &[&str] = &[
     "Array",
     "BigInt",
     "Boolean",
-    "Channel",
-    "Collections",
-    "Compression",
-    "Crypto",
     "Date",
     "Dict",
-    "Encoding",
-    "Env",
     "Err",
     "Error",
-    "FS",
-    "File",
-    "HTTP",
-    "IO",
-    "Input",
-    "JSON",
     "List",
     "Map",
-    "Math",
-    "Mutex",
-    "None",
     "Number",
     "Object",
     "Ok",
-    "Parallel",
-    "Path",
-    "Process",
     "Promise",
-    "Random",
-    "Regex",
-    "STD",
     "Set",
-    "Simd",
     "Some",
-    "Std",
     "String",
-    "System",
-    "Thread",
-    "ThreadPool",
-    "Time",
-    "abs",
     "acos",
-    "add",
-    "alloc",
-    "append",
     "arg",
     "argGet",
     "argHas",
@@ -72,52 +43,23 @@ const BUILT_IN: &[&str] = &[
     "array",
     "array_from",
     "array_get",
-    "array_to_dynamic",
-    "array_to_fixed",
-    "array_to_fixed_raw",
-    "array_to_raw",
     "asin",
     "assert",
     "assert_eq",
     "assert_ne",
     "atan",
-    "atan2",
     "atomic_fetch_add",
-    "background",
     "bigint",
-    "bold",
     "bool",
-    "borrow_immut",
-    "borrow_mut",
-    "borrow_release",
-    "call_indirect",
     "capacity",
     "ceil",
-    "char",
-    "clear",
     "clock",
-    "cmath",
-    "collections",
-    "color",
-    "compression",
     "concat",
     "containsKey",
     "cos",
-    "count",
-    "cpu_count",
-    "crypto",
-    "cryptoHash",
-    "cryptoMd5",
-    "cryptoSha256",
     "dict",
-    "dict_set",
-    "distinct",
-    "div",
-    "encoding",
-    "end",
     "env",
     "envAll",
-    "envClear",
     "envCommandLine",
     "envCount",
     "envFileGet",
@@ -126,171 +68,72 @@ const BUILT_IN: &[&str] = &[
     "envGet",
     "envGetMany",
     "envHas",
-    "envKeys",
-    "envPlatformInfo",
-    "envRemove",
     "envRuntimeAll",
     "envRuntimeGet",
     "envRuntimeHas",
     "envRuntimeLoad",
-    "envSet",
-    "envSetCurrentDir",
     "envSetIfAbsent",
     "envSystemInfo",
-    "envUnset",
-    "envUserDir",
     "envUserInfo",
-    "eq",
     "error",
     "execName",
     "exp",
-    "extend",
     "f32",
     "f64",
     "fabs",
-    "file",
-    "fileOpen",
-    "fileRelease",
     "first",
     "float",
     "floor",
-    "flush",
-    "fmod",
-    "format",
-    "free",
-    "fs",
-    "ge",
-    "get_field",
     "get_index",
-    "gt",
     "hasKey",
-    "http",
-    "i128",
     "i16",
     "i32",
     "i64",
     "i8",
     "input",
     "insert",
-    "instanceof",
     "int",
-    "int_div",
-    "io",
-    "io_pack_number",
-    "io_stderr_write",
-    "io_stdin_readchar",
-    "io_stdin_readline",
-    "io_stdout_write",
-    "io_unpack_number",
-    "is_alive",
-    "is_null",
-    "italic",
-    "json_parse",
-    "json_stringify",
     "last",
-    "le",
     "len",
     "length",
     "list",
     "log",
     "log10",
-    "log2",
-    "lt",
     "makeDict",
     "makeSet",
     "make_array",
-    "make_array_spread",
-    "make_cell",
     "make_dict",
-    "make_object",
     "make_set",
-    "make_set_from",
-    "make_tuple",
     "map",
     "max",
     "metadata_size",
     "min",
-    "mul",
-    "ne",
-    "nonnull",
-    "null_coalesce",
     "number",
-    "optional_get",
-    "parallel",
     "parseArgs",
-    "path",
-    "pathBasename",
-    "pathDirname",
-    "pathJoin",
-    "pathResolve",
-    "path_sep",
     "pop",
     "pow",
-    "pow_operator",
-    "pretty",
-    "print",
     "println",
-    "process",
-    "promise_catch",
-    "promise_fulfill",
-    "promise_reject_internal",
-    "promise_then",
     "push",
-    "random",
     "range",
     "remove",
     "reverse",
     "round",
-    "sep",
     "setTimeout",
-    "set_field",
-    "set_index",
-    "shift",
-    "sign",
-    "simd",
     "sin",
     "sizeOf",
     "sizeof",
     "sleep",
-    "slice",
-    "sort",
-    "spawn",
-    "spread",
-    "spread_object",
     "sqrt",
-    "std",
     "str",
     "str_concat",
-    "strict_eq",
-    "strict_ne",
-    "strikethrough",
     "string",
-    "strlen",
-    "strong_count",
-    "sub",
-    "substr",
-    "sum",
     "tan",
-    "thread",
-    "time",
-    "toSet",
-    "toTuple",
-    "trunc",
     "type",
     "typeOf",
-    "typeof",
-    "u128",
     "u16",
     "u32",
     "u64",
     "u8",
-    "underline",
-    "unshift",
-    "unwrap_f64",
-    "unwrap_i64",
-    "upgrade",
-    "value_drop",
-    "weak_count",
 ];
 
 fn new_name(name: &str) -> String {
@@ -309,13 +152,35 @@ fn can_be_called(ty: Option<&HirType>) -> bool {
     )
 }
 
+fn can_be_forwarded_to(function: &HirFunction) -> bool {
+    !function.is_async
+        && !function
+            .params
+            .iter()
+            .any(|(name, ..)| name.starts_with("..."))
+}
+
+/// What others see of an exported function, under the name that they know.
+fn forwarder(function: &HirFunction, target: &str) -> HirFunction {
+    let args = function
+        .params
+        .iter()
+        .map(|(name, ..)| HirExpr::LoadVar(name.clone()));
+    let callee = HirExpr::LoadVar(target.to_string());
+    let call = HirExpr::Call(Box::new(callee), args.collect(), Vec::new());
+    HirFunction {
+        body: Arc::new(vec![HirStmt::Return(Some(call))]),
+        ..function.clone()
+    }
+}
+
 /// Give the functions of `module` that hide a built-in one their own names.
 pub(super) fn rename(module: &mut HirModule) {
     let functions = module
         .functions
         .iter()
-        // Others know these by their names.
-        .filter(|f| !f.is_exported && !f.is_test && f.decorators.is_empty())
+        .filter(|f| !f.is_test && f.decorators.is_empty())
+        .filter(|f| !f.is_exported || can_be_forwarded_to(f))
         .filter(|f| is_built_in(&f.name))
         .map(|f| f.name.clone())
         .collect();
@@ -330,12 +195,19 @@ pub(super) fn rename(module: &mut HirModule) {
         }
     }
     pass.block(&mut module.statements);
+    let mut exported = Vec::new();
     for function in &mut module.functions {
         pass.function(&mut function.params, &mut function.body);
         if pass.functions.contains(&function.name) {
-            function.name = new_name(&function.name);
+            let name = new_name(&function.name);
+            if function.is_exported {
+                exported.push(forwarder(function, &name));
+                function.is_exported = false;
+            }
+            function.name = name;
         }
     }
+    module.functions.extend(exported);
     for class in &mut module.classes {
         pass.class(class);
     }
