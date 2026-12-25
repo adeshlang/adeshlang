@@ -41,6 +41,7 @@ pub mod concurrency_v2;
 pub mod explicit_int;
 pub mod free_functions;
 pub mod immediate;
+pub mod instance;
 pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;
@@ -51,6 +52,7 @@ pub mod platform;
 pub mod plugin;
 pub mod resource_trace;
 pub mod sanitizer_rt;
+pub(crate) mod sequence_methods;
 pub mod shared;
 pub mod stream_io;
 pub mod sys_io;
@@ -69,6 +71,7 @@ pub use allocator_v2::{AlignedAllocator, AllocStats, Allocator, BumpAllocator};
 pub use async_rt::*;
 pub use backtrace::*;
 pub use concurrency_v2::*;
+pub use instance::{InstanceRef, stored_value};
 pub use native_abi::*;
 pub use native_output::*;
 pub use panic::*;
@@ -207,6 +210,8 @@ pub enum RuntimeValue {
     Tuple(SharedVec),
     Set(SharedVec),
     Object(SharedMap),
+    /// A class instance that is a field, an element or part of another value.
+    Instance(instance::InstanceRef),
     Ref(Box<RuntimeValue>),
     Function(usize),
     VecDeque(std::collections::VecDeque<RuntimeValue>),
@@ -320,6 +325,7 @@ impl PartialEq for RuntimeValue {
             (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => a == b,
             (RuntimeValue::Set(a), RuntimeValue::Set(b)) => a == b,
             (RuntimeValue::Object(a), RuntimeValue::Object(b)) => a == b,
+            (RuntimeValue::Instance(a), RuntimeValue::Instance(b)) => a == b,
             (RuntimeValue::Function(a), RuntimeValue::Function(b)) => a == b,
             (RuntimeValue::VecDeque(a), RuntimeValue::VecDeque(b)) => a == b,
             (RuntimeValue::HashSet(a), RuntimeValue::HashSet(b)) => a == b,
@@ -415,6 +421,7 @@ fn variant_index(v: &RuntimeValue) -> u8 {
         RuntimeValue::BitSet(_) => 28,
         RuntimeValue::RingBuffer { .. } => 29,
         RuntimeValue::Ref(_) => 30,
+        RuntimeValue::Instance(_) => 31,
     }
 }
 
@@ -548,7 +555,13 @@ impl RuntimeValue {
                 out.push('}');
                 out
             }
+            RuntimeValue::Instance(instance) => format!("<{} instance>", instance.class_name()),
             RuntimeValue::Object(obj) => {
+                if let Some(RuntimeValue::String(class_name)) = obj.get(CLASS_TAG_KEY)
+                    && class_name != "Error"
+                {
+                    return format!("<{class_name} instance>");
+                }
                 let mut out = String::from("{");
                 for (i, (k, v)) in obj
                     .iter()
@@ -656,7 +669,7 @@ impl RuntimeValue {
             RuntimeValue::Array(_) => "array",
             RuntimeValue::Tuple(_) => "tuple",
             RuntimeValue::Set(_) => "set",
-            RuntimeValue::Object(_) => "object",
+            RuntimeValue::Object(_) | RuntimeValue::Instance(_) => "object",
             RuntimeValue::Ref(inner) => inner.type_name(),
             RuntimeValue::Function(_) => "function",
             RuntimeValue::VecDeque(_) => "VecDeque",
@@ -716,6 +729,7 @@ impl RuntimeValue {
                     .sum::<usize>()
             }
             RuntimeValue::Ref(inner) => 8 + inner.size_of_value(),
+            RuntimeValue::Instance(_) => 8,
             RuntimeValue::VecDeque(d) => 24 + d.iter().map(|v| v.size_of_value()).sum::<usize>(),
             RuntimeValue::HashSet(s) => 32 + s.iter().map(|k| k.len()).sum::<usize>(),
             RuntimeValue::BTreeMap(m) => {
@@ -890,9 +904,6 @@ impl<const SKIP: u32> std::hash::Hasher for HandleHasher<SKIP> {
 /// Handles in one shard are `16 * n + shard`.
 type HandleMap =
     std::collections::HashMap<u64, Entry, std::hash::BuildHasherDefault<HandleHasher<4>>>;
-/// A set of handles of all shards.
-pub(crate) type HandleSet =
-    std::collections::HashSet<u64, std::hash::BuildHasherDefault<HandleHasher<0>>>;
 
 /// A stored value and who keeps it alive.
 struct Entry {
@@ -1040,6 +1051,9 @@ pub(crate) fn lock_shard(handle: u64) -> RuntimeMutexGuard<'static, HandleTable>
 pub fn aot_store_value(value: RuntimeValue) -> u64 {
     if let Some(word) = immediate::encode(&value) {
         return word;
+    }
+    if let RuntimeValue::Instance(instance) = value {
+        return instance.into_handle();
     }
     let id = HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
     // 2^60 handles would take centuries, but a counter that ran into the
@@ -1207,18 +1221,13 @@ pub(crate) fn take_if_last_owner(handle: u64) -> Option<RuntimeValue> {
     }
     let entry = {
         let mut shard = lock_shard(handle);
-        if shard.values.get(&handle)?.owners > 1 {
+        let entry = shard.values.get(&handle)?;
+        // An instance stays in the table: others refer to it by its handle.
+        if entry.owners > 1 || entry.object.is_some() {
             return None;
         }
         shard.take(&handle)?
     };
-    if let Some(object) = entry.object {
-        for (_, child) in object.owned {
-            if take_if_last_owner(child).is_none() {
-                release_value(child);
-            }
-        }
-    }
     Some(entry.value)
 }
 
@@ -1257,6 +1266,21 @@ pub(crate) fn with_object_record<R>(
         .map(|entry| f(&mut entry.object))
 }
 
+/// Add an owner to an object if `f` finds what it needs in its record.
+pub(crate) fn share_instance<R>(
+    handle: u64,
+    f: impl FnOnce(&object_lifetime::ObjectRecord) -> Option<R>,
+) -> Option<R> {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return None;
+    }
+    let mut shard = lock_shard(handle);
+    let entry = shard.values.get_mut(&handle)?;
+    let found = f(entry.object.as_deref()?)?;
+    entry.owners = entry.owners.saturating_add(1);
+    Some(found)
+}
+
 /// Remove a handle no matter how many owners it has.
 pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
@@ -1286,15 +1310,7 @@ pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     drop(fields);
     // The shard is unlocked before resource owners run: they may call
     // processRelease/sys_close, which touch other runtime tables.
-    let removed = lock_shard(handle)
-        .take(&handle)
-        .map(|entry| (entry.value, entry.object));
-    let removed = removed.map(|(value, object)| {
-        for (_, child) in object.map(|object| object.owned).unwrap_or_default() {
-            release_value(child);
-        }
-        value
-    });
+    let removed = lock_shard(handle).remove(&handle);
     if removed.is_some() {
         sys_io::release_object_resource_owner(handle);
     }
@@ -1536,7 +1552,7 @@ pub fn try_cstr_abi_string(raw: u64) -> Option<String> {
 
 /// Apply the same ABI checks as string conversion without allocating a copy.
 pub fn try_cstr_abi_len(raw: u64) -> Option<usize> {
-    with_checked_string(raw, str::len)
+    with_checked_string(raw, |text| text.chars().count())
 }
 
 fn with_checked_string<T>(raw: u64, project: impl FnOnce(&str) -> T) -> Option<T> {
@@ -2019,6 +2035,16 @@ fn pretty_print_inner(
         RuntimeValue::Ref(inner) => {
             pretty_print_inner(inner, options, output, depth, current_indent);
         }
+        // Instances that refer to each other end at the depth limit.
+        RuntimeValue::Instance(instance) => {
+            pretty_print_inner(
+                &instance.fields(),
+                options,
+                output,
+                depth + 1,
+                current_indent,
+            );
+        }
         RuntimeValue::Function(ptr) => {
             let _ = write!(
                 output,
@@ -2224,6 +2250,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
 
         let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
         let mut obj = BTreeMap::new();
+        let mut replaced = Vec::new();
 
         for chunk in args.chunks(2) {
             if chunk.len() == 2 {
@@ -2238,8 +2265,8 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
                     continue;
                 };
 
-                let val = unpack_aot_arg(val_handle);
-                obj.insert(key_str, val);
+                let val = stored_value(val_handle);
+                replaced.extend(obj.insert(key_str, val));
             }
         }
 
@@ -2257,16 +2284,7 @@ pub extern "C" fn aot_set_field(obj_handle: u64, field_handle: u64, val_handle: 
                 _ => return 0,
             },
         };
-        let value = unpack_aot_arg(val_handle);
-
-        if arc_set_object_field(obj_handle, &field_name, &value) {
-            crate::object_lifetime::note_field_init(obj_handle, &field_name);
-            crate::object_lifetime::set_owned_field(obj_handle, &field_name, val_handle);
-            return obj_handle;
-        }
-        let written = write_field(obj_handle, &field_name, value);
-        crate::object_lifetime::set_owned_field(obj_handle, &field_name, val_handle);
-        written
+        write_field(obj_handle, &field_name, stored_value(val_handle))
     })
 }
 
@@ -2295,9 +2313,7 @@ pub extern "C" fn aot_set_field_str(
         let Some(field) = field_name(field_ptr) else {
             return 0;
         };
-        let written = write_field(obj_handle, field, unpack_aot_arg(val_handle));
-        crate::object_lifetime::set_owned_field(obj_handle, field, val_handle);
-        written
+        write_field(obj_handle, field, stored_value(val_handle))
     })
 }
 
@@ -2307,21 +2323,22 @@ pub extern "C" fn aot_set_field_i64(obj: u64, ptr: *const c_char, value: i64) ->
         let Some(field) = field_name(ptr) else {
             return 0;
         };
-        let written = write_field(obj, field, RuntimeValue::Int(value));
-        crate::object_lifetime::set_owned_field(obj, field, 0);
-        written
+        write_field(obj, field, RuntimeValue::Int(value))
     })
 }
 
 /// Store a container back into the field it was read from, after compiled code
-/// changed the copy in `child`. The field keeps owning what it owned before,
-/// so no destructor runs.
+/// changed the copy in `child`. A class instance is no copy: the field refers
+/// to it already.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_write_back_field(owner: u64, field: *const c_char, child: u64) -> u64 {
     ffi_guard(|| {
         let Some(field) = field_name(field) else {
             return 0;
         };
+        if object_lifetime::is_class_object(child) {
+            return owner;
+        }
         let Some(value) = aot_get_value(child) else {
             return 0;
         };
@@ -2354,21 +2371,15 @@ fn write_field(handle: u64, field: &str, value: RuntimeValue) -> u64 {
     let Some(RuntimeValue::Object(obj)) = shard.get_mut(&handle) else {
         return 0;
     };
-    let old = if let Some(slot) = obj.get_mut(field) {
-        Some(core::mem::replace(slot, value))
-    } else {
-        obj.insert(field.to_string(), value)
+    let old = match obj.get_mut(field) {
+        Some(slot) => Some(core::mem::replace(slot, value)),
+        None => obj.insert(field.to_string(), value),
     };
     drop(shard);
+    // Dropped after the lock. What the field owned is in the object record: a
+    // number is never a reference, whatever its bits are.
+    drop(old);
     crate::object_lifetime::note_field_init(handle, field);
-    if let Some(previous) = old {
-        // Replacing an owned field releases the previous nested handle once.
-        if let RuntimeValue::Int(raw) | RuntimeValue::I64(raw) = previous {
-            crate::object_lifetime::release_owned_word(raw);
-        } else if let RuntimeValue::U64(raw) = previous {
-            crate::object_lifetime::release_owned_word(raw as i64);
-        }
-    }
     handle
 }
 
@@ -2388,7 +2399,7 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
                 _ => RuntimeValue::Null,
             },
             RuntimeValue::String(s) if matches!(field_name, "len" | "length") => {
-                RuntimeValue::Int(s.len() as i64)
+                RuntimeValue::Int(s.chars().count() as i64)
             }
             _ => RuntimeValue::Null,
         };
@@ -2493,7 +2504,7 @@ pub extern "C" fn aot_get_field(obj_handle: u64, field_handle: u64) -> u64 {
             }
             RuntimeValue::String(s) => {
                 let val = match field_name.as_str() {
-                    "len" | "length" => RuntimeValue::Int(s.len() as i64),
+                    "len" | "length" => RuntimeValue::Int(s.chars().count() as i64),
                     _ => RuntimeValue::Null,
                 };
                 field_word(val)
@@ -2525,8 +2536,7 @@ pub unsafe extern "C" fn aot_make_array(args_ptr: *const u64, arg_count: usize) 
         let mut arr = Vec::with_capacity(arg_count);
 
         for &handle in args {
-            let val = unpack_aot_arg(handle);
-            arr.push(val);
+            arr.push(stored_value(handle));
         }
         unify_float_array_elements(&mut arr);
 
@@ -2566,7 +2576,7 @@ pub unsafe extern "C" fn aot_make_array_spread(
 
         let mut out: Vec<RuntimeValue> = Vec::with_capacity(arg_count);
         for i in 0..arg_count {
-            let val = unpack_aot_arg(values[i]);
+            let val = stored_value(values[i]);
             if flags[i] != 0 {
                 match val {
                     RuntimeValue::Array(inner) => out.extend(inner),
@@ -2889,7 +2899,7 @@ pub unsafe extern "C" fn aot_make_tuple(args_ptr: *const u64, arg_count: usize) 
         let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
         let mut arr = Vec::with_capacity(arg_count);
         for &handle in args {
-            arr.push(unpack_aot_arg(handle));
+            arr.push(stored_value(handle));
         }
         aot_store_value(RuntimeValue::Tuple(arr.into()))
     })
@@ -2910,7 +2920,7 @@ pub unsafe extern "C" fn aot_make_set(args_ptr: *const u64, arg_count: usize) ->
         let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
         let mut arr = Vec::with_capacity(arg_count);
         for &handle in args {
-            arr.push(unpack_aot_arg(handle));
+            arr.push(stored_value(handle));
         }
         aot_store_value(RuntimeValue::Set(arr.into()))
     })
@@ -3427,7 +3437,7 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
                 RuntimeValue::Array(v) => v.len() as i64,
                 RuntimeValue::Tuple(v) => v.len() as i64,
                 RuntimeValue::Set(v) => v.len() as i64,
-                RuntimeValue::String(s) => s.len() as i64,
+                RuntimeValue::String(s) => s.chars().count() as i64,
                 RuntimeValue::Object(m) => m.len() as i64,
                 RuntimeValue::BTreeMap(m) => m.len() as i64,
                 RuntimeValue::HashSet(s) => s.len() as i64,
@@ -3690,15 +3700,13 @@ fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64)
     set_index_value(
         container_handle,
         &unpack_index(index_handle),
-        unpack_aot_arg(val_handle),
+        stored_value(val_handle),
     )
 }
 
 fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValue) -> u64 {
     let mut val = Some(val);
-    let mut write = |container: &mut RuntimeValue| {
-        write_index(container, index, val.take().unwrap_or(RuntimeValue::Null))
-    };
+    let mut write = |container: &mut RuntimeValue| write_index(container, index, &mut val);
     if let Some(outcome) = with_value_mut(container_handle, &mut write) {
         // The replaced element is dropped here, after the lock.
         return match outcome {
@@ -3713,21 +3721,28 @@ fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValu
     }
 }
 
-/// Store one element and return the one it replaced.
+/// Store one element and return the one it replaced. After an error `val`
+/// still holds the element.
 fn write_index(
     container: &mut RuntimeValue,
     index: &RuntimeValue,
-    val: RuntimeValue,
+    val: &mut Option<RuntimeValue>,
 ) -> Result<Option<RuntimeValue>, std::borrow::Cow<'static, str>> {
     match container {
         RuntimeValue::Array(items) => {
             let position = write_position(index, items.len())?;
-            if let Some(ty) = violated_element_type(items, position, &val) {
-                return Err(format!("{} out of range for {ty}", val.as_string()).into());
+            if let Some(held) = val.as_ref()
+                && let Some(ty) = violated_element_type(items, position, held)
+            {
+                return Err(format!("{} out of range for {ty}", held.as_string()).into());
             }
+            let val = val.take().unwrap_or(RuntimeValue::Null);
             Ok(Some(core::mem::replace(&mut items[position], val)))
         }
-        RuntimeValue::Object(fields) => Ok(fields.insert(index.as_string(), val)),
+        RuntimeValue::Object(fields) => {
+            let val = val.take().unwrap_or(RuntimeValue::Null);
+            Ok(fields.insert(index.as_string(), val))
+        }
         _ => Err(ERR_NOT_INDEX_ASSIGNABLE.into()),
     }
 }
@@ -4003,7 +4018,7 @@ pub unsafe extern "C" fn aot_set_index_i64(
         set_index_value(
             container_handle,
             &RuntimeValue::Int(idx),
-            unpack_aot_arg(val_handle),
+            stored_value(val_handle),
         )
     })
 }
@@ -5400,9 +5415,9 @@ pub extern "C" fn aot_array_query(array: u64, callback: u64, query: i64) -> u64 
 pub extern "C" fn aot_array_reduce(array: u64, callback: u64, init: u64) -> u64 {
     ffi_guard(|| {
         let RuntimeValue::Array(items) = unpack_aot_arg(array) else {
-            return aot_store_value(unpack_aot_arg(init));
+            return aot_store_value(stored_value(init));
         };
-        reduce(callback as usize, items.into_iter(), unpack_aot_arg(init))
+        reduce(callback as usize, items.into_iter(), stored_value(init))
     })
 }
 
@@ -5636,6 +5651,7 @@ fn method_in_place(
     target: &mut RuntimeValue,
     method: &str,
     args: &[RuntimeValue],
+    dropped: &mut Vec<RuntimeValue>,
 ) -> Option<MethodResult> {
     use MethodResult::{Fail, Receiver, Value};
     let value = match target {
@@ -5657,7 +5673,7 @@ fn method_in_place(
             "len" | "length" => RuntimeValue::Int(deque.len() as i64),
             "isEmpty" => RuntimeValue::Bool(deque.is_empty()),
             "clear" => {
-                deque.clear();
+                dropped.extend(deque.drain(..));
                 RuntimeValue::Null
             }
             "get" => {
@@ -5701,7 +5717,7 @@ fn method_in_place(
         RuntimeValue::BTreeMap(map) => match method {
             "insert" | "set" => {
                 if let (Some(k), Some(v)) = (args.first(), args.get(1)) {
-                    map.insert(k.as_string(), v.clone());
+                    dropped.extend(map.insert(k.as_string(), v.clone()));
                 }
                 RuntimeValue::Null
             }
@@ -5742,7 +5758,7 @@ fn method_in_place(
                 RuntimeValue::Array(vals)
             }
             "clear" => {
-                map.clear();
+                dropped.push(RuntimeValue::BTreeMap(core::mem::take(map)));
                 RuntimeValue::Null
             }
             _ => RuntimeValue::Null,
@@ -5822,7 +5838,7 @@ fn method_in_place(
             tail,
             count,
             cap,
-        } => ring_buffer_method((buffer, head, tail, count, *cap), method, args),
+        } => ring_buffer_method((buffer, head, tail, count, *cap), method, args, dropped),
         RuntimeValue::Array(arr) => {
             // A read must not reach `DerefMut`, which copies shared elements.
             match method {
@@ -5857,14 +5873,14 @@ fn method_in_place(
                         && let Ok(position) = usize::try_from(position)
                         && position < arr.len()
                     {
-                        arr.remove(position);
+                        dropped.push(arr.remove(position));
                     }
                 }
                 "set_index" => {
                     if let [index, item, ..] = args {
                         let index = index.as_usize().unwrap_or(0);
                         if index < arr.len() {
-                            arr[index] = item.clone();
+                            dropped.push(core::mem::replace(&mut arr[index], item.clone()));
                         }
                     }
                 }
@@ -5886,7 +5902,7 @@ fn method_in_place(
                 }
                 "shift" => {
                     if !arr.is_empty() {
-                        arr.remove(0);
+                        dropped.push(arr.remove(0));
                     }
                 }
                 "unshift" => {
@@ -5894,7 +5910,10 @@ fn method_in_place(
                         arr.insert(0, item.clone());
                     }
                 }
-                "clear" => *arr = Vec::new().into(),
+                "clear" => {
+                    let old = core::mem::replace(arr, Vec::new().into());
+                    dropped.push(RuntimeValue::Array(old));
+                }
                 "sort" => arr.sort_by(cmp_runtime_value),
                 "reverse" => arr.reverse(),
                 _ => return None,
@@ -5904,7 +5923,20 @@ fn method_in_place(
         RuntimeValue::Set(set) => match method {
             // Matches the interpreter: the receiver is updated and the updated
             // set is also returned.
-            "add" => {
+            "delete" | "remove" => {
+                if let Some(item) = args.first()
+                    && let Some(at) = set.iter().position(|held| held == item)
+                {
+                    dropped.push(set.remove(at));
+                }
+                return Some(Receiver);
+            }
+            "clear" => {
+                let old = core::mem::replace(set, Vec::new().into());
+                dropped.push(RuntimeValue::Set(old));
+                return Some(Receiver);
+            }
+            "add" | "insert" => {
                 if let Some(item) = args.first()
                     && !set.contains(item)
                 {
@@ -5915,7 +5947,8 @@ fn method_in_place(
             "contains" | "has" => {
                 RuntimeValue::Bool(args.first().is_some_and(|item| set.contains(item)))
             }
-            "len" | "length" => RuntimeValue::Int(set.len() as i64),
+            "isEmpty" | "is_empty" => RuntimeValue::Bool(set.is_empty()),
+            "len" | "length" | "size" => RuntimeValue::Int(set.len() as i64),
             _ => return None,
         },
         RuntimeValue::Object(fields) if !has_hidden_key(fields) => match method {
@@ -5925,7 +5958,7 @@ fn method_in_place(
                 .unwrap_or(RuntimeValue::Null),
             "set" => {
                 if let [key, item, ..] = args {
-                    fields.insert(key.as_string(), item.clone());
+                    dropped.extend(fields.insert(key.as_string(), item.clone()));
                 }
                 return Some(Receiver);
             }
@@ -5962,6 +5995,7 @@ fn ring_buffer_method(
     ),
     method: &str,
     args: &[RuntimeValue],
+    dropped: &mut Vec<RuntimeValue>,
 ) -> RuntimeValue {
     let (buffer, head, tail, count, cap) = ring;
     match method {
@@ -5974,12 +6008,12 @@ fn ring_buffer_method(
                     if buffer.len() < cap {
                         buffer.push(item.clone());
                     } else if let Some(slot) = buffer.get_mut(*tail) {
-                        *slot = item.clone();
+                        dropped.push(core::mem::replace(slot, item.clone()));
                     }
                     *tail = (*tail + 1) % cap;
                     *count += 1;
                 } else if let Some(slot) = buffer.get_mut(*tail) {
-                    *slot = item.clone();
+                    dropped.push(core::mem::replace(slot, item.clone()));
                     *tail = (*tail + 1) % cap;
                     *head = (*head + 1) % cap;
                 }
@@ -6028,6 +6062,10 @@ fn aot_call_method_impl(
     call_named_method(target_handle, &method_name, raw_args, true)
 }
 
+fn fail_unknown_method(method: &str) -> u64 {
+    fail_invalid_index(&format!("Unknown method: '{method}'"))
+}
+
 /// Call a method of a runtime value. `want_result` is false when the caller
 /// drops the result: a changed receiver is then not returned a second time.
 fn call_named_method(
@@ -6036,16 +6074,20 @@ fn call_named_method(
     raw_args: &[u64],
     want_result: bool,
 ) -> u64 {
-    let args: Vec<RuntimeValue> = raw_args.iter().map(|&h| unpack_aot_arg(h)).collect();
+    let args: Vec<RuntimeValue> = raw_args.iter().map(|&h| stored_value(h)).collect();
+    // Destructors run after the lock is released.
+    let mut dropped = Vec::new();
     let in_place = |target: &mut RuntimeValue| {
-        let result = method_in_place(target, method_name, &args)?;
+        let result = method_in_place(target, method_name, &args, &mut dropped)?;
         let receiver = match result {
             MethodResult::Receiver if want_result => Some(target.clone()),
             _ => None,
         };
         Some((result, receiver))
     };
-    if let Some(Some((result, receiver))) = with_value_mut(target_handle, in_place) {
+    let outcome = with_value_mut(target_handle, in_place);
+    drop(core::mem::take(&mut dropped));
+    if let Some(Some((result, receiver))) = outcome {
         return match result {
             MethodResult::Value(value) => aot_store_value(value),
             MethodResult::Receiver => aot_store_value(receiver.unwrap_or(RuntimeValue::Null)),
@@ -6055,10 +6097,22 @@ fn call_named_method(
 
     let mut target_val = unpack_aot_arg(target_handle);
     // A container that is not in the handle table is a copy already.
-    match method_in_place(&mut target_val, method_name, &args) {
+    match method_in_place(&mut target_val, method_name, &args, &mut dropped) {
         Some(MethodResult::Value(value)) => return aot_store_value(value),
         Some(MethodResult::Receiver) => return aot_store_value(target_val),
         Some(MethodResult::Fail(message)) => return fail_invalid_index(message),
+        None => {}
+    }
+
+    let result = match &target_val {
+        RuntimeValue::Array(items) => sequence_methods::array_method(items, method_name, &args),
+        RuntimeValue::String(text) => sequence_methods::string_method(text, method_name, &args),
+        RuntimeValue::Set(items) => sequence_methods::set_method(items, method_name, &args),
+        _ => None,
+    };
+    match result {
+        Some(Ok(value)) => return aot_store_value(value),
+        Some(Err(message)) => return fail_invalid_index(&message),
         None => {}
     }
 
@@ -6106,45 +6160,24 @@ fn call_named_method(
                 reduce(callback, items, init.unwrap_or(RuntimeValue::Null))
             }
             "join" => {
-                let sep = args.first().map(|s| s.as_string()).unwrap_or_default();
+                let sep = match args.first() {
+                    Some(RuntimeValue::String(sep)) => sep.as_str(),
+                    _ => ",",
+                };
                 // Manual concat: avoid the generic `join` helper (see note in
                 // `as_string` about the missing archive symbol).
                 let mut out = String::new();
                 for (i, x) in arr.iter().enumerate() {
                     if i > 0 {
-                        out.push_str(&sep);
+                        out.push_str(sep);
                     }
                     out.push_str(&x.as_string());
                 }
                 aot_store_value(RuntimeValue::String(out))
             }
-            _ => aot_store_value(RuntimeValue::Null),
+            _ => fail_unknown_method(method_name),
         },
-        RuntimeValue::Set(set) => match method_name {
-            "union" => {
-                let mut union_items = set.clone();
-                if let Some(RuntimeValue::Set(other)) = args.first() {
-                    for item in other {
-                        if !union_items.contains(item) {
-                            union_items.push(item.clone());
-                        }
-                    }
-                }
-                aot_store_value(RuntimeValue::Set(union_items))
-            }
-            "intersection" => {
-                let mut inter_items = Vec::new();
-                if let Some(RuntimeValue::Set(other)) = args.first() {
-                    for item in &set {
-                        if other.contains(item) {
-                            inter_items.push(item.clone());
-                        }
-                    }
-                }
-                aot_store_value(RuntimeValue::Set(inter_items.into()))
-            }
-            _ => aot_store_value(RuntimeValue::Null),
-        },
+        RuntimeValue::Set(_) => fail_unknown_method(method_name),
         RuntimeValue::Object(mut map) => {
             #[cfg(not(target_arch = "wasm32"))]
             if (map.contains_key("__net_kind")
@@ -6217,69 +6250,14 @@ fn call_named_method(
                     };
                     aot_store_value(RuntimeValue::Bool(has))
                 }
-                _ => aot_store_value(RuntimeValue::Null),
+                // An object of the standard library may lack an optional method.
+                _ if has_hidden_key(&map) && !map.contains_key(CLASS_TAG_KEY) => {
+                    aot_store_value(RuntimeValue::Null)
+                }
+                _ => fail_unknown_method(method_name),
             }
         }
-        RuntimeValue::String(s) => match method_name {
-            "toLowerCase" => aot_store_value(RuntimeValue::String(s.to_lowercase())),
-            "toUpperCase" => aot_store_value(RuntimeValue::String(s.to_uppercase())),
-            "trim" => aot_store_value(RuntimeValue::String(s.trim().to_string())),
-            "split" => {
-                let sep = args.first().map(|x| x.as_string()).unwrap_or_default();
-                let parts = s
-                    .split(&sep)
-                    .map(|p| RuntimeValue::String(p.to_string()))
-                    .collect();
-                aot_store_value(RuntimeValue::Array(parts))
-            }
-            "replace" => {
-                let from = args.first().map(|x| x.as_string()).unwrap_or_default();
-                let to = args.get(1).map(|x| x.as_string()).unwrap_or_default();
-                aot_store_value(RuntimeValue::String(s.replace(&from, &to)))
-            }
-            "substring" | "slice" => {
-                let start = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
-                let end = if args.len() > 1 {
-                    args[1].as_usize().unwrap_or(s.len())
-                } else {
-                    s.len()
-                };
-                // Audit fix: byte slicing `&s[start..end]` panics when the
-                // indices are inverted or land inside a multi-byte character;
-                // the checked `get` yields an empty string for those instead.
-                let sub = s.get(start..end.min(s.len())).unwrap_or("");
-                aot_store_value(RuntimeValue::String(sub.to_string()))
-            }
-            "contains" | "includes" => {
-                let sub = args.first().map(|x| x.as_string()).unwrap_or_default();
-                aot_store_value(RuntimeValue::Bool(s.contains(&sub)))
-            }
-            "indexOf" => {
-                let sub = args.first().map(|x| x.as_string()).unwrap_or_default();
-                let pos = s.find(&sub).map(|i| i as i64).unwrap_or(-1);
-                aot_store_value(RuntimeValue::Int(pos))
-            }
-            "startsWith" => {
-                let prefix = args.first().map(|x| x.as_string()).unwrap_or_default();
-                aot_store_value(RuntimeValue::Bool(s.starts_with(&prefix)))
-            }
-            "endsWith" => {
-                let suffix = args.first().map(|x| x.as_string()).unwrap_or_default();
-                aot_store_value(RuntimeValue::Bool(s.ends_with(&suffix)))
-            }
-            "len" | "length" => aot_store_value(RuntimeValue::Int(s.len() as i64)),
-            "charAt" => {
-                let idx = args.first().and_then(|i| i.as_usize()).unwrap_or(0);
-                let ch = s
-                    .chars()
-                    .nth(idx)
-                    .map(|c| c.to_string())
-                    .unwrap_or_default();
-                aot_store_value(RuntimeValue::String(ch))
-            }
-            "toString" => aot_store_value(RuntimeValue::String(s)),
-            _ => aot_store_value(RuntimeValue::Null),
-        },
+        RuntimeValue::String(_) => fail_unknown_method(method_name),
         other => {
             // AOT `ATP.listen` / `ATP.connect` return raw C-ABI handles.
             // OOP calls such as `server.localPort()` arrive here as integers.
@@ -6832,7 +6810,9 @@ mod audit_tests {
     #[test]
     fn audit_string_substring_boundaries() {
         locked(|| {
-            let s = str_handle("héllo"); // byte 2 is inside 'é' (bytes 1..3)
+            // Positions count characters, as in the interpreter: byte 2 is
+            // inside 'é'.
+            let s = str_handle("héllo");
             let sub_m = str_handle("substring");
             let two = int_handle(2);
             let four = int_handle(4);
@@ -6841,7 +6821,7 @@ mod audit_tests {
             let mid_char = unsafe { aot_call_method(s, sub_m, [two, four].as_ptr(), 2) };
             assert_eq!(
                 aot_get_value(mid_char),
-                Some(RuntimeValue::String(String::new()))
+                Some(RuntimeValue::String("ll".to_string()))
             );
 
             let inverted = unsafe { aot_call_method(s, sub_m, [five, two].as_ptr(), 2) };

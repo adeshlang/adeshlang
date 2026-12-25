@@ -1115,3 +1115,163 @@ main();
         "text\n[1]\n2\nnull\nin\n9007199254740993",
     );
 }
+
+/// Overwriting an integer in a field released the handle with the same bits.
+#[test]
+fn numbers_in_fields_are_never_references() {
+    assert_prints(
+        r#"
+class C { v: i64; constructor() { this.v = 0; } }
+fn word(n: i64): string { return "text number " + n; }
+fn main() {
+    let xs = [];
+    for i in 0..40 { xs.push(word(i)); }
+    let keep = word(777);
+    let c = new C();
+    for i in 0..400 { c.v = 5764607523034234880 + i; c.v = 0; }
+    println(keep, xs.len(), c.v);
+}
+main();
+"#,
+        "text number 777 40 0",
+    );
+    assert_prints(
+        r#"
+class C { v: i64; constructor() { this.v = 0; } poke(n: i64) { this.v = n; this.v = 0; } }
+fn word(n: i64): string { return "text number " + n; }
+fn main() {
+    let keep = [word(777), word(778)];
+    let t = word(5);
+    let c = new C();
+    for i in 0..4000 { c.poke(5764607523034234880 + i); }
+    println(keep[0], keep.len(), t, c.v);
+}
+main();
+"#,
+        "text number 777 2 text number 5 0",
+    );
+}
+
+/// For features that the two JITs do not have yet.
+#[track_caller]
+fn assert_executables_print(source: &str, expected: &str) {
+    for (engine, output) in on_every_engine(source) {
+        if engine.starts_with("aot") || engine.starts_with("--backend") {
+            let (out, err) = (text(&output.stdout), text(&output.stderr));
+            assert_eq!(out, expected, "{engine} printed the wrong output:\n{err}");
+            assert!(output.status.success(), "{engine}: {:?}", output.status);
+        }
+    }
+}
+
+#[test]
+fn containers_and_variables_share_an_instance() {
+    assert_executables_print(
+        r#"
+class Node { let v = 0; let next = null; constructor(v) { this.v = v; } fn bump() { this.v = this.v + 1; } }
+fn main() {
+    let a = new Node(1);
+    let xs = [a, new Node(2)];
+    a.v = 10;
+    println(xs[0].v);
+    xs[0].bump();
+    println(a.v);
+    for n in xs { n.v = n.v + 100; }
+    println(a.v, xs[1].v);
+    let part = xs.slice(0, 1);
+    part[0].v = 5;
+    println(a.v);
+    let b = new Node(7);
+    a.next = b;
+    b.v = 8;
+    println(a.next.v);
+    a.next.next = new Node(9);
+    println(b.next.v);
+    let o = { k: b };
+    o.k.v = 6;
+    println(b.v, a.next.v);
+    let last = xs.pop();
+    last.v = 1;
+    println(last.v, xs.len());
+}
+main();
+"#,
+        "10\n11\n111 102\n5\n8\n9\n6 6\n1 1",
+    );
+}
+
+#[test]
+fn array_methods_agree_with_the_interpreter() {
+    assert_executables_print(
+        r#"
+fn main() {
+    let xs = [3, 1, 2, 1];
+    println(xs.slice(1, 3), xs.slice(-2), xs.slice(9), xs.slice(0, 99));
+    println(xs.first(), xs.last(), [].first(), [].last());
+    println(xs.indexOf(1), xs.lastIndexOf(1), xs.indexOf(9));
+    println(xs.concat([4], 5), [[1], [2, 3], 4].flat());
+    println(xs.sum(), xs.min(), xs.max());
+    println(xs.toString(), xs.join(), xs.join("-"));
+    println(xs);
+}
+main();
+"#,
+        "[1, 2] [2, 1] [] [3, 1, 2, 1]\n3 1 null null\n1 3 -1\n[3, 1, 2, 1, 4, 5] [1, 2, 3, 4]\n\
+         7 1 3\n[3, 1, 2, 1] 3,1,2,1 3-1-2-1\n[3, 1, 2, 1]",
+    );
+}
+
+#[test]
+fn string_methods_agree_with_the_interpreter() {
+    assert_executables_print(
+        r#"
+fn main() {
+    let s = "héllo";
+    println(s.slice(-3), s.slice(1, 3), s.substring(2, 4), s.charAt(1), s.len());
+    println(s.repeat(2), s.padStart(7, "xy"), s.padEnd(7, "-"), s.reverse());
+    println("a-b-a".replace("a", "c"), "a-b-a".lastIndexOf("a"), "a".indexOf("z"));
+    println("[" + "  a ".trimStart() + "][" + "  a ".trimEnd() + "]");
+}
+main();
+"#,
+        "llo él ll é 5\nhéllohéllo xyhéllo héllo-- olléh\nc-b-a 4 -1\n[a ][  a]",
+    );
+}
+
+#[test]
+fn an_unknown_method_is_an_error() {
+    for (value, method) in [("[1, 2]", "nosuch"), ("\"ab\"", "charCodeAt")] {
+        let source = format!(
+            "fn main() {{ let v = {value}; println(\"start\"); v.{method}(0); println(\"UNREACHABLE\"); }}\nmain();\n"
+        );
+        for (engine, output) in on_every_engine(&source) {
+            if engine.starts_with("aot") || engine.starts_with("--backend") {
+                let all = format!("{}{}", text(&output.stdout), text(&output.stderr));
+                assert!(!output.status.success(), "{engine} succeeded:\n{all}");
+                assert!(
+                    all.contains(&format!("Unknown method: '{method}'")),
+                    "{engine}:\n{all}"
+                );
+                assert!(!all.contains("UNREACHABLE"), "{engine} ran on:\n{all}");
+            }
+        }
+    }
+}
+
+#[test]
+fn string_positions_count_characters_on_every_engine() {
+    assert_prints(
+        r#"
+fn main() {
+    let s = "héllo wörld";
+    let n = 0;
+    for i in 0..s.len() { if s[i] == "l" { n = n + 1; } }
+    println(n, s.len(), len(s), s.charAt(len(s) - 1));
+    println(s.substring(1, 5), "abcdef".substring(2, 4));
+    println([2.5, 1.25].sum(), [1, 2].toString(), "é".toString());
+}
+main();
+"#,
+        "3 11 11 d\néllo cd\n3.75 [1, 2] é",
+    );
+}

@@ -104,12 +104,14 @@ pub fn is_float_type(ty: Option<&HirType>) -> bool {
     matches!(ty, Some(HirType::Float | HirType::F64 | HirType::F32))
 }
 
-/// Types whose values are never handles. A value of any other static type may
-/// be a handle at run time.
-/// Builtin container methods that can leave an exception pending: `pop` on an
-/// empty array, and whatever a callback throws.
+/// Methods that every kind of container has or that only grow one. Any other
+/// can leave an exception pending: `pop` on an empty array, whatever a callback
+/// throws, or a method that the receiver does not have.
 fn method_can_fail(method: &str) -> bool {
-    matches!(method, "pop" | "map" | "filter" | "reduce" | "forEach")
+    !matches!(
+        method,
+        "len" | "length" | "toString" | "push" | "append" | "get" | "has"
+    )
 }
 
 /// Builtin container methods that change their receiver.
@@ -134,6 +136,8 @@ fn changes_receiver(method: &str) -> bool {
     )
 }
 
+/// Types whose values are never handles. A value of any other static type may
+/// be a handle at run time.
 pub(super) fn is_scalar_number_type(ty: Option<&HirType>) -> bool {
     ty.is_some_and(is_word_int_type)
         || is_float_type(ty)
@@ -8669,11 +8673,37 @@ impl<'a> FunctionLoweringContext<'a> {
                 if self.counts_owners()
                     && matches!(
                         method.as_str(),
-                        "toLowerCase" | "toUpperCase" | "trim" | "replace" | "substring" | "slice"
+                        "toLowerCase"
+                            | "toUpperCase"
+                            | "capitalize"
+                            | "trim"
+                            | "trimStart"
+                            | "trimEnd"
+                            | "replace"
+                            | "substring"
+                            | "substr"
+                            | "slice"
+                            | "charAt"
+                            | "repeat"
+                            | "padStart"
+                            | "padEnd"
+                            | "reverse"
                     )
                     && matches!(self.infer_expr_type(target), Some(HirType::String)) =>
             {
                 Some(HirType::String)
+            }
+            HirExpr::MethodCall(target, method, _)
+                if self.counts_owners()
+                    && matches!(method.as_str(), "slice" | "distinct")
+                    && matches!(self.infer_expr_type(target), Some(HirType::Array(..))) =>
+            {
+                match self.infer_expr_type(target) {
+                    Some(HirType::Array(element, _)) => {
+                        Some(HirType::Array(element, crate::ir::hir::ArrayKind::Dynamic))
+                    }
+                    _ => None,
+                }
             }
             HirExpr::MethodCall(_, method, _) if method == "is_alive" => Some(HirType::Bool),
             HirExpr::MethodCall(target, method, _) if method == "upgrade" => {
@@ -15103,6 +15133,8 @@ impl<'a> FunctionLoweringContext<'a> {
                             0,
                         ))),
                     });
+                    self.release_copied(lhs, l_h);
+                    self.release_copied(rhs, r_h);
                     if matches!(op, BinOp::Ne | BinOp::StrictNe) {
                         self.emit(MachineInstruction::Xor {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),

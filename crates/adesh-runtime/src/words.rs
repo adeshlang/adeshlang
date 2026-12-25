@@ -7,9 +7,9 @@
 //! is rather than through a copy of every container around it.
 
 use crate::{
-    ERR_INDEX_OUT_OF_BOUNDS, ERR_NOT_INDEX_ASSIGNABLE, MethodResult, RuntimeValue, aot_store_value,
-    fail_invalid_index, ffi_guard, immediate, is_handle_tagged, method_in_place, read_position,
-    unpack_aot_arg, with_arg, with_value, with_value_mut, write_index,
+    ERR_INDEX_OUT_OF_BOUNDS, ERR_NOT_INDEX_ASSIGNABLE, InstanceRef, MethodResult, RuntimeValue,
+    aot_store_value, fail_invalid_index, ffi_guard, immediate, is_handle_tagged, method_in_place,
+    read_position, stored_value, unpack_aot_arg, with_arg, with_value, with_value_mut, write_index,
 };
 use std::ffi::{CStr, c_char};
 
@@ -42,9 +42,9 @@ pub mod kind {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Step {
-    word: u64,
+    pub word: u64,
     /// [`kind::INT`] for an element, [`kind::LITERAL`] for a field name.
-    kind: u64,
+    pub kind: u64,
 }
 
 /// The text of a literal.
@@ -81,7 +81,7 @@ unsafe fn take(word: u64, kind: u64) -> RuntimeValue {
         kind::F32 => RuntimeValue::F32(f32::from_bits(word as u32)),
         kind::BOOL => RuntimeValue::Bool(word != 0),
         kind::CHAR => RuntimeValue::Char(char::from_u32(word as u32).unwrap_or('\0')),
-        _ => unpack_aot_arg(word),
+        _ => stored_value(word),
     }
 }
 
@@ -90,21 +90,36 @@ pub(crate) fn take_owned(handle: u64) -> RuntimeValue {
     if let Some(value) = crate::take_if_last_owner(handle) {
         return value;
     }
+    if let Some(instance) = crate::object_lifetime::adopt(handle) {
+        return RuntimeValue::Instance(instance);
+    }
     let value = unpack_aot_arg(handle);
     crate::native_abi::aot_release_handle(handle);
     value
+}
+
+/// Where a path leads.
+enum Place<'a, 'p> {
+    /// The element or field that the path names.
+    Found(&'a mut RuntimeValue),
+    /// An instance on the way or at the end, and the rest of the path. It is
+    /// another entry of the table.
+    Instance(InstanceRef, &'p [Step]),
 }
 
 /// Follow `path` from `value` to the element or field it names.
 ///
 /// # Safety
 /// Every step of kind [`kind::LITERAL`] must satisfy [`literal`].
-unsafe fn place<'a>(
+unsafe fn place<'a, 'p>(
     mut value: &'a mut RuntimeValue,
-    path: &[Step],
-) -> Result<&'a mut RuntimeValue, &'static str> {
-    for step in path {
+    path: &'p [Step],
+) -> Result<Place<'a, 'p>, &'static str> {
+    for (at, step) in path.iter().enumerate() {
         value = match value {
+            RuntimeValue::Instance(instance) => {
+                return Ok(Place::Instance(instance.clone(), &path[at..]));
+            }
             RuntimeValue::Array(items) if step.kind == kind::INT => {
                 let index = RuntimeValue::Int(step.word as i64);
                 let position = read_position(&index, items.len())?;
@@ -124,7 +139,50 @@ unsafe fn place<'a>(
             _ => return Err(ERR_NOT_INDEX_ASSIGNABLE),
         };
     }
-    Ok(value)
+    Ok(match value {
+        RuntimeValue::Instance(instance) => Place::Instance(instance.clone(), &[]),
+        value => Place::Found(value),
+    })
+}
+
+/// Run `change` on what `path` names from the variable `root`. `None` if there
+/// is no such variable.
+///
+/// # Safety
+/// As for [`place`].
+unsafe fn with_place<R>(
+    root: u64,
+    path: &[Step],
+    change: impl FnOnce(&mut RuntimeValue) -> R,
+) -> Option<Result<R, &'static str>> {
+    enum Next<'p, R> {
+        Done(R),
+        Go(InstanceRef, &'p [Step]),
+    }
+    let mut change = Some(change);
+    let (mut root, mut path) = (root, path);
+    // Keeps the entry behind `root` alive; dropped without a lock.
+    let mut _instance = None;
+    loop {
+        let next = with_root(root, |root| {
+            // SAFETY: guaranteed by the caller.
+            Ok(match unsafe { place(root, path) }? {
+                Place::Found(value) => {
+                    let change = change.take().ok_or(ERR_NOT_INDEX_ASSIGNABLE)?;
+                    Next::Done(change(value))
+                }
+                Place::Instance(instance, rest) => Next::Go(instance, rest),
+            })
+        })?;
+        match next {
+            Ok(Next::Done(result)) => return Some(Ok(result)),
+            Ok(Next::Go(instance, rest)) => {
+                (root, path) = (instance.handle(), rest);
+                _instance = Some(instance);
+            }
+            Err(message) => return Some(Err(message)),
+        }
+    }
 }
 
 /// Run `change` on the value a variable holds, in the handle table or shared.
@@ -164,15 +222,17 @@ pub unsafe extern "C" fn aot_place_store(
     ffi_guard(|| {
         // SAFETY: guaranteed by the caller.
         let (path, value) = unsafe { (steps(path, len), take(word, kind)) };
-        let outcome = with_root(root, |root| {
-            // SAFETY: as above.
-            let container = unsafe { place(root, path) }?;
-            write_index(container, &RuntimeValue::Int(index), value)
-        });
-        match outcome {
+        // Dropped after the lock if it is not stored.
+        let mut value = Some(value);
+        let store = |container: &mut RuntimeValue| {
+            write_index(container, &RuntimeValue::Int(index), &mut value)
+        };
+        // SAFETY: as above.
+        match unsafe { with_place(root, path, store) } {
             // The replaced element is dropped here, after the lock.
-            Some(Ok(_replaced)) => 0,
-            Some(Err(message)) => fail_invalid_index(&message),
+            Some(Ok(Ok(_replaced))) => 0,
+            Some(Ok(Err(message))) => fail_invalid_index(&message),
+            Some(Err(message)) => fail_invalid_index(message),
             None => fail_invalid_index(ERR_NOT_INDEX_ASSIGNABLE),
         }
     })
@@ -187,6 +247,48 @@ pub mod form {
     pub const HANDLE: u64 = 3;
 }
 
+/// What [`read_place`] came to.
+enum Read<'p> {
+    Value(RuntimeValue),
+    /// An instance on the way, and the rest of the path.
+    Instance(InstanceRef, &'p [Step]),
+}
+
+/// The value at the end of `path`, which has at least one step.
+///
+/// # Safety
+/// Every step of kind [`kind::LITERAL`] must satisfy [`literal`].
+unsafe fn read_place<'p>(root: &RuntimeValue, path: &'p [Step]) -> Result<Read<'p>, &'static str> {
+    let last = path.len().checked_sub(1).ok_or(ERR_INDEX_OUT_OF_BOUNDS)?;
+    let missing = RuntimeValue::Null;
+    let mut value = root;
+    for (at, step) in path.iter().enumerate() {
+        if let RuntimeValue::Instance(instance) = value {
+            return Ok(Read::Instance(instance.clone(), &path[at..]));
+        }
+        if at == last {
+            break;
+        }
+        value = match value {
+            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) if step.kind == kind::INT => {
+                let index = RuntimeValue::Int(step.word as i64);
+                &items[read_position(&index, items.len())?]
+            }
+            RuntimeValue::Object(fields) if step.kind == kind::LITERAL => {
+                // SAFETY: guaranteed by the caller.
+                fields
+                    .get(unsafe { literal(step.word) })
+                    .unwrap_or(&missing)
+            }
+            RuntimeValue::Object(fields) => fields
+                .get(&(step.word as i64).to_string())
+                .unwrap_or(&missing),
+            _ => return Err(crate::ERR_NOT_INDEXABLE),
+        };
+    }
+    crate::read_index(value, &RuntimeValue::Int(path[last].word as i64)).map(Read::Value)
+}
+
 /// Read the element that the last step of `path` names, without copying the
 /// containers on the way.
 ///
@@ -196,33 +298,21 @@ pub mod form {
 pub unsafe extern "C" fn aot_place_load(root: u64, path: *const Step, len: u64, form: u64) -> u64 {
     ffi_guard(|| {
         // SAFETY: guaranteed by the caller.
-        let path = unsafe { steps(path, len) };
-        let element = with_arg(root, |root| {
-            let (last, parents) = path.split_last().ok_or(ERR_INDEX_OUT_OF_BOUNDS)?;
-            let mut value = root;
-            let missing = RuntimeValue::Null;
-            for step in parents {
-                value = match value {
-                    RuntimeValue::Array(items) | RuntimeValue::Tuple(items)
-                        if step.kind == kind::INT =>
-                    {
-                        let index = RuntimeValue::Int(step.word as i64);
-                        &items[read_position(&index, items.len())?]
-                    }
-                    RuntimeValue::Object(fields) if step.kind == kind::LITERAL => {
-                        // SAFETY: guaranteed by the caller.
-                        fields
-                            .get(unsafe { literal(step.word) })
-                            .unwrap_or(&missing)
-                    }
-                    RuntimeValue::Object(fields) => fields
-                        .get(&(step.word as i64).to_string())
-                        .unwrap_or(&missing),
-                    _ => return Err(crate::ERR_NOT_INDEXABLE),
-                };
+        let mut path = unsafe { steps(path, len) };
+        let mut root = root;
+        // Keeps the entry behind `root` alive.
+        let mut _instance = None;
+        let element = loop {
+            // SAFETY: as above.
+            match with_arg(root, |root| unsafe { read_place(root, path) }) {
+                Ok(Read::Value(element)) => break Ok(element),
+                Ok(Read::Instance(instance, rest)) => {
+                    (root, path) = (instance.handle(), rest);
+                    _instance = Some(instance);
+                }
+                Err(message) => break Err(message),
             }
-            crate::read_index(value, &RuntimeValue::Int(last.word as i64))
-        });
+        };
         match element {
             Ok(element) => loaded(element, form),
             Err(message) => fail_invalid_index(message),
@@ -289,17 +379,22 @@ pub unsafe extern "C" fn aot_place_push(
     ffi_guard(|| {
         // SAFETY: guaranteed by the caller.
         let (path, value) = unsafe { (steps(path, len), take(word, kind)) };
-        let outcome = with_root(root, |root| {
-            // SAFETY: as above.
-            match unsafe { place(root, path) }? {
-                RuntimeValue::Array(items) => {
-                    items.push(value);
-                    Ok(None)
-                }
-                other => Ok(method_in_place(other, "push", &[value])),
+        // Dropped after the lock.
+        let mut dropped = Vec::new();
+        let push = |container: &mut RuntimeValue| match container {
+            RuntimeValue::Array(items) => {
+                items.push(value);
+                None
             }
-        });
-        match outcome {
+            other => {
+                let values = vec![value];
+                let result = method_in_place(other, "push", &values, &mut dropped);
+                dropped.extend(values);
+                result
+            }
+        };
+        // SAFETY: as above.
+        match unsafe { with_place(root, path, push) } {
             Some(Ok(Some(MethodResult::Fail(message))) | Err(message)) => {
                 fail_invalid_index(message)
             }
@@ -372,7 +467,6 @@ pub unsafe extern "C" fn aot_call_named(
 pub unsafe extern "C" fn aot_field_store(root: u64, name: u64, word: u64, kind: u64) -> u64 {
     ffi_guard(|| {
         if kind <= kind::OWNED {
-            // The field may have to own an instance, so the handle is needed.
             let written = crate::aot_set_field_str(root, name as *const c_char, word);
             if kind == kind::OWNED {
                 crate::native_abi::aot_release_handle(word);
@@ -381,9 +475,7 @@ pub unsafe extern "C" fn aot_field_store(root: u64, name: u64, word: u64, kind: 
         }
         // SAFETY: guaranteed by the caller.
         let (name, value) = unsafe { (literal(name), take(word, kind)) };
-        let written = crate::write_field(root, name, value);
-        crate::object_lifetime::set_owned_field(root, name, 0);
-        written
+        crate::write_field(root, name, value)
     })
 }
 
@@ -419,11 +511,9 @@ pub unsafe extern "C" fn aot_place_call(
     ffi_guard(|| {
         // SAFETY: guaranteed by the caller.
         let path = unsafe { steps(path, len) };
-        let taken = with_root(root, |root| {
-            // SAFETY: as above.
-            let place = unsafe { place(root, path) }?;
-            Ok(std::mem::replace(place, RuntimeValue::Null))
-        });
+        let take = |place: &mut RuntimeValue| std::mem::replace(place, RuntimeValue::Null);
+        // SAFETY: as above.
+        let taken = unsafe { with_place(root, path, take) };
         let target = match taken {
             Some(Ok(value)) => aot_store_value(value),
             Some(Err(message)) => return fail_invalid_index(message),
@@ -431,13 +521,9 @@ pub unsafe extern "C" fn aot_place_call(
         };
         // SAFETY: guaranteed by the caller.
         let result = unsafe { aot_call_named(target, name, args, count, 1) };
-        let mut changed = Some(take_owned(target));
-        with_root(root, |root| {
-            // SAFETY: as above.
-            if let Ok(place) = unsafe { place(root, path) } {
-                *place = changed.take().unwrap_or(RuntimeValue::Null);
-            }
-        });
+        let changed = take_owned(target);
+        // SAFETY: as above.
+        unsafe { with_place(root, path, |place| *place = changed) };
         result
     })
 }

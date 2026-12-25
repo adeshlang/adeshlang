@@ -4,26 +4,21 @@
 //! fields in reverse declaration order, releases nested owned handles exactly
 //! once, and never destroys a field that was never written.
 
-use crate::{CLASS_TAG_KEY, HandleSet, RuntimeValue, is_handle_tagged, with_object_record};
+use crate::instance::InstanceRef;
+use crate::{CLASS_TAG_KEY, RuntimeValue, is_handle_tagged, with_object_record};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Kept in the handle table next to the value of an object.
 #[derive(Debug, Default)]
 pub(crate) struct ObjectRecord {
     /// For class instances.
     lifetime: Option<ObjectLifetime>,
-    /// Name and handle of the fields that own a class instance. The field
-    /// itself holds a value: the handle is kept because the destructor of the
-    /// instance must run once, when the last owner is gone.
-    pub(crate) owned: Vec<(Box<str>, u64)>,
-    /// Whether `owned` ever had an entry.
-    owns_fields: bool,
 }
 
 #[derive(Debug)]
 struct ObjectLifetime {
-    class_name: String,
+    class_name: Arc<str>,
     /// The fields written so far, in the order of the first write.
     initialized: Vec<Box<str>>,
     construction_complete: bool,
@@ -33,37 +28,21 @@ struct ObjectLifetime {
 
 static DROPS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
-/// Make `owner.field` an owner of `child` if that is a class instance, and give
-/// up the handle the field owned before.
-pub fn set_owned_field(owner: u64, field: &str, child: u64) {
-    if field == CLASS_TAG_KEY || child == owner {
-        return;
-    }
-    let is_instance = crate::with_value(
-        child,
-        |value| matches!(value, RuntimeValue::Object(fields) if fields.contains_key(CLASS_TAG_KEY)),
-    ) == Some(true);
-    if is_instance {
-        crate::retain_value(child);
-    }
-    let previous = with_object_record(owner, |record| {
-        if !is_instance && !record.as_ref().is_some_and(|r| r.owns_fields) {
-            return None;
-        }
-        let record = record.get_or_insert_default();
-        let position = record.owned.iter().position(|(name, _)| **name == *field);
-        let previous = position.map(|at| record.owned.swap_remove(at).1);
-        if is_instance {
-            record.owns_fields = true;
-            record.owned.push((field.into(), child));
-        }
-        previous
-    });
-    // The object behind a `shared` handle has no table entry to note this in.
-    // Its child is then never released, rather than too early.
-    if let Some(Some(previous)) = previous {
-        crate::release_value(previous);
-    }
+/// A new owner of the class instance `handle`, or `None` for anything else.
+pub(crate) fn share(handle: u64) -> Option<InstanceRef> {
+    let class_name = crate::share_instance(handle, |record| {
+        let life = record.lifetime.as_ref().filter(|life| !life.destroyed)?;
+        Some(life.class_name.clone())
+    })?;
+    Some(InstanceRef::from_owned(handle, class_name))
+}
+
+/// The class instance `handle`, whose owner gives it up to the reference.
+pub(crate) fn adopt(handle: u64) -> Option<InstanceRef> {
+    let class_name = with_lifetime(handle, |life| {
+        (!life.destroyed).then(|| life.class_name.clone())
+    })??;
+    Some(InstanceRef::from_owned(handle, class_name))
 }
 
 type DropFn = extern "C" fn(u64);
@@ -116,7 +95,7 @@ pub fn begin_class_object(handle: u64, class_name: String) {
             .get_or_insert_default()
             .lifetime
             .replace(ObjectLifetime {
-                class_name,
+                class_name: class_name.into(),
                 initialized: Vec::new(),
                 construction_complete: false,
                 parent_complete,
@@ -161,7 +140,7 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
     /// What is left to do for an object.
     struct Teardown {
         /// The class whose destructor chain runs.
-        class_name: String,
+        class_name: Arc<str>,
         construction_complete: bool,
         parent_complete: bool,
         initialized: Vec<Box<str>>,
@@ -172,29 +151,23 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
         }
         life.destroyed = true;
         Some(Teardown {
-            class_name: std::mem::take(&mut life.class_name),
+            class_name: life.class_name.clone(),
             construction_complete: life.construction_complete,
             parent_complete: life.parent_complete,
             initialized: std::mem::take(&mut life.initialized),
         })
     })
     .flatten();
-    let owns_fields = with_object_record(handle, |record| {
-        record.as_ref().is_some_and(|record| record.owns_fields)
-    }) == Some(true);
-    // Without a record this is a copy, made by reading a field or an element.
-    // The original owns what the fields refer to.
-    if life.is_none() && !owns_fields {
+    // Without a record this is a copy of the fields, not the instance.
+    let Some(life) = life else {
         return value;
-    }
-    if let Some(life) = life.as_ref() {
-        if life.construction_complete {
-            run_drop_chain(handle, &life.class_name);
-        } else if life.parent_complete
-            && let Some(parent) = crate::native_abi::class_parent_of(&life.class_name)
-        {
-            run_drop_chain(handle, &parent);
-        }
+    };
+    if life.construction_complete {
+        run_drop_chain(handle, &life.class_name);
+    } else if life.parent_complete
+        && let Some(parent) = crate::native_abi::class_parent_of(&life.class_name)
+    {
+        run_drop_chain(handle, &parent);
     }
     // The destructors may have changed the fields and what they own.
     drop(value);
@@ -204,72 +177,19 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
     })
     .unwrap_or(RuntimeValue::Null);
     let record = with_object_record(handle, Option::take).flatten();
-    let mut owned = record.map(|record| record.owned).unwrap_or_default();
     let RuntimeValue::Object(mut map) = value else {
         return value;
     };
-    let mut names = match life {
-        Some(life) => life.initialized,
-        // Sorted by name.
-        None => map
-            .keys()
-            .filter(|k| k.as_str() != CLASS_TAG_KEY)
-            .map(|k| k.as_str().into())
-            .collect(),
-    };
-    let mut visiting = HandleSet::default();
-    visiting.insert(handle);
-    while let Some(name) = names.pop() {
-        let field = map.remove(&*name);
-        if let Some(at) = owned.iter().position(|(field, _)| *field == name) {
-            let (_, child) = owned.swap_remove(at);
-            if visiting.insert(child) {
-                crate::aot_release_handle(child);
-            }
-        } else if let Some(field) = field {
-            destroy_owned_value(field, &mut visiting);
-        }
-    }
-    // Fields that were deleted.
-    for (_, child) in owned {
-        if visiting.insert(child) {
-            crate::aot_release_handle(child);
-        }
+    // The destructors may have written more fields.
+    let written = record
+        .and_then(|record| record.lifetime)
+        .map(|life| life.initialized)
+        .unwrap_or_default();
+    for name in life.initialized.iter().chain(&written).rev() {
+        // Releases the instance that the field refers to.
+        drop(map.remove(&**name));
     }
     RuntimeValue::Object(map)
-}
-
-fn destroy_owned_value(value: RuntimeValue, visiting: &mut HandleSet) {
-    match value {
-        RuntimeValue::Object(map) => {
-            let mut keys: Vec<_> = map
-                .keys()
-                .filter(|k| k.as_str() != CLASS_TAG_KEY)
-                .cloned()
-                .collect();
-            keys.sort();
-            for key in keys.into_iter().rev() {
-                if let Some(field) = map.get(&key).cloned() {
-                    destroy_owned_value(field, visiting);
-                }
-            }
-        }
-        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) | RuntimeValue::Set(items) => {
-            for item in items.into_iter().rev() {
-                destroy_owned_value(item, visiting);
-            }
-        }
-        RuntimeValue::Int(raw) | RuntimeValue::I64(raw) => {
-            let handle = raw as u64;
-            if is_handle_tagged(handle) && visiting.insert(handle) {
-                crate::aot_release_handle(handle);
-            }
-        }
-        RuntimeValue::U64(raw) if is_handle_tagged(raw) && visiting.insert(raw) => {
-            crate::aot_release_handle(raw);
-        }
-        _ => {}
-    }
 }
 
 /// Release a tagged ABI word if it still names a live handle.
@@ -313,7 +233,7 @@ impl Drop for OwnedAbiWord {
 }
 
 pub fn class_name_of(handle: u64) -> Option<String> {
-    with_lifetime(handle, |life| life.class_name.clone())
+    with_lifetime(handle, |life| life.class_name.to_string())
 }
 
 #[cfg(test)]

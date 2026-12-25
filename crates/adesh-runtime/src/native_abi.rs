@@ -872,6 +872,15 @@ pub extern "C" fn aot_value_eq(left_handle: u64, right_handle: u64) -> i64 {
     }
     let left = crate::aot_get_value(left_handle).unwrap_or_else(|| unpack_aot_arg(left_handle));
     let right = crate::aot_get_value(right_handle).unwrap_or_else(|| unpack_aot_arg(right_handle));
+    // An instance has one handle, and is equal to itself only.
+    if matches!(
+        (&left, &right),
+        (RuntimeValue::Object(_), RuntimeValue::Object(_))
+    ) && crate::object_lifetime::is_class_object(left_handle)
+        && crate::object_lifetime::is_class_object(right_handle)
+    {
+        return 0;
+    }
     i64::from(values_equal(&left, &right))
 }
 
@@ -963,7 +972,7 @@ pub extern "C" fn aot_contains(container_handle: u64, item_handle: u64) -> i64 {
     crate::ffi_guard(|| {
         let container = crate::aot_get_value(container_handle)
             .unwrap_or_else(|| unpack_aot_arg(container_handle));
-        let item = crate::aot_get_value(item_handle).unwrap_or_else(|| unpack_aot_arg(item_handle));
+        let item = crate::stored_value(item_handle);
         match container {
             RuntimeValue::Array(v) => v.contains(&item) as i64,
             RuntimeValue::Tuple(v) => v.contains(&item) as i64,
@@ -993,7 +1002,7 @@ pub extern "C" fn aot_contains(container_handle: u64, item_handle: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_array_init(elem_handle: u64, count: i64) -> u64 {
     crate::ffi_guard(|| {
-        let elem = crate::aot_get_value(elem_handle).unwrap_or_else(|| unpack_aot_arg(elem_handle));
+        let elem = crate::stored_value(elem_handle);
         let count_usize = if count <= 0 {
             0
         } else {
@@ -1258,7 +1267,7 @@ pub extern "C" fn aot_col_vec_new() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_vec_push(vec_handle: u64, val_handle: u64) -> i64 {
     crate::ffi_guard(|| {
-        let elem = crate::aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
+        let elem = crate::stored_value(val_handle);
         let mut guard = crate::lock_shard(vec_handle);
         match guard.get_mut(&vec_handle) {
             Some(RuntimeValue::Array(items)) => {
@@ -1316,19 +1325,15 @@ pub extern "C" fn aot_col_vec_set(vec_handle: u64, index: i64, val_handle: u64) 
         if index < 0 {
             return 0;
         }
-        let elem = crate::aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
-        let mut guard = crate::lock_shard(vec_handle);
-        match guard.get_mut(&vec_handle) {
-            Some(RuntimeValue::Array(items)) => {
-                if let Some(slot) = items.get_mut(index as usize) {
-                    *slot = elem;
-                    1
-                } else {
-                    0
-                }
-            }
-            _ => 0,
-        }
+        let elem = crate::stored_value(val_handle);
+        let replaced = crate::with_value_mut(vec_handle, |held| match held {
+            RuntimeValue::Array(items) => items
+                .get_mut(index as usize)
+                .map(|slot| core::mem::replace(slot, elem.clone())),
+            _ => None,
+        });
+        // The replaced element is dropped after the lock.
+        i64::from(matches!(replaced, Some(Some(_))))
     })
 }
 
@@ -1337,15 +1342,17 @@ pub extern "C" fn aot_col_vec_set(vec_handle: u64, index: i64, val_handle: u64) 
 pub extern "C" fn aot_col_map_set(map_handle: u64, key_handle: u64, val_handle: u64) -> i64 {
     crate::ffi_guard(|| {
         let key = value_as_string(key_handle);
-        let val = crate::aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
-        let mut guard = crate::lock_shard(map_handle);
-        match guard.get_mut(&map_handle) {
-            Some(RuntimeValue::Object(m)) | Some(RuntimeValue::BTreeMap(m)) => {
-                m.insert(key, val);
-                1
+        let val = crate::stored_value(val_handle);
+        let mut replaced = None;
+        let stored = crate::with_value_mut(map_handle, |held| match held {
+            RuntimeValue::Object(m) | RuntimeValue::BTreeMap(m) => {
+                replaced = m.insert(key, val.clone());
+                true
             }
-            _ => 0,
-        }
+            _ => false,
+        });
+        drop(replaced);
+        i64::from(stored == Some(true))
     })
 }
 
@@ -1375,13 +1382,12 @@ pub extern "C" fn aot_col_map_get(map_handle: u64, key_handle: u64) -> u64 {
 pub extern "C" fn aot_col_map_remove(map_handle: u64, key_handle: u64) -> i64 {
     crate::ffi_guard(|| {
         let key = value_as_string(key_handle);
-        let mut guard = crate::lock_shard(map_handle);
-        match guard.get_mut(&map_handle) {
-            Some(RuntimeValue::Object(m)) | Some(RuntimeValue::BTreeMap(m)) => {
-                if m.remove(&key).is_some() { 1 } else { 0 }
-            }
-            _ => 0,
-        }
+        let removed = crate::with_value_mut(map_handle, |held| match held {
+            RuntimeValue::Object(m) | RuntimeValue::BTreeMap(m) => m.remove(&key),
+            _ => None,
+        });
+        // The removed value is dropped after the lock.
+        i64::from(matches!(removed, Some(Some(_))))
     })
 }
 
@@ -1395,7 +1401,7 @@ pub extern "C" fn aot_col_set_new() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_set_add(set_handle: u64, item_handle: u64) -> i64 {
     crate::ffi_guard(|| {
-        let item = crate::aot_get_value(item_handle).unwrap_or_else(|| unpack_aot_arg(item_handle));
+        let item = crate::stored_value(item_handle);
         let mut guard = crate::lock_shard(set_handle);
         match guard.get_mut(&set_handle) {
             Some(RuntimeValue::Set(items)) => {
@@ -1422,12 +1428,14 @@ pub extern "C" fn aot_col_set_add(set_handle: u64, item_handle: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_set_remove(set_handle: u64, item_handle: u64) -> i64 {
     crate::ffi_guard(|| {
-        let item = crate::aot_get_value(item_handle).unwrap_or_else(|| unpack_aot_arg(item_handle));
+        let item = crate::stored_value(item_handle);
+        // Dropped after the lock.
+        let _removed;
         let mut guard = crate::lock_shard(set_handle);
         match guard.get_mut(&set_handle) {
             Some(RuntimeValue::Set(items)) => {
                 if let Some(pos) = items.iter().position(|x| x == &item) {
-                    items.remove(pos);
+                    _removed = items.remove(pos);
                     1
                 } else {
                     0

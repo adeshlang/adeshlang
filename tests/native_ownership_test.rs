@@ -213,8 +213,21 @@ fn objects_and_closures_do_not_accumulate() {
     assert_flat(&[
         "let p = new P(build(i)); p.add(i); let l = p.label();",
         r#"let p = new P(build(i)); let n = 0; if p.name == null { n = 1; } if null != p.name { n = 2; }"#,
+        r#"let c = new P(build(i)); let p = new P(c); p.items = c; let q = new P(p);"#,
         r#"let p = new P(new P(build(i))); if p.name == null { return; } let q = p.name.name; p.name = null;"#,
         "let k = [1, 2, 3]; let f = (a: int) => a + k[0]; let r = 0; r = r + f(1);",
+    ]);
+}
+
+#[test]
+fn shared_instances_do_not_accumulate() {
+    assert_flat(&[
+        r#"let xs = [new P(build(i)), new P("b")]; let q = xs.slice(0, 1); q[0].name = build(1); for p in xs { p.name = "c"; }"#,
+        r#"let o = { k: new P(new P(build(i))) }; let p = o.k.name; p.name = "d"; let d = {"k": p}; let q = d["k"];"#,
+        r#"let xs = [new P("a")]; let at = xs.indexOf(new P("a")); let same = xs[0] == xs[0]; xs[0] = new P("b"); xs.clear();"#,
+        r#"let h = new P(new P([1])); h.name.name.push(3); let c = h.name; c.name.push(4); let n = h.name.name.len();"#,
+        r#"let s = build(i); let t = s.repeat(2).padStart(200, "*").trimEnd(); let u = t.chars(); let v = t.reverse();"#,
+        r#"try { let xs = [new P(build(i))]; xs.nosuch(); } catch (e) { let m = e; }"#,
     ]);
 }
 

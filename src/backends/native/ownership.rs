@@ -499,8 +499,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Lower an operand that the runtime copies into a container or reads
-    /// during the call. An instance is left alone: its destructor must not run
-    /// while a copy of it is in use.
+    /// during the call. A container that takes an instance becomes an owner.
     pub(super) fn lower_copied(&mut self, expr: &HirExpr, held: &mut Held) -> VirtualRegister {
         let handle = self.lower_to_handle(expr);
         self.hold_copied(expr, handle, held);
@@ -510,7 +509,7 @@ impl<'a> FunctionLoweringContext<'a> {
     pub(super) fn hold_copied(&mut self, expr: &HirExpr, handle: VirtualRegister, held: &mut Held) {
         if self.is_boxed_scalar(expr) {
             held.boxed.push(handle);
-        } else if !self.is_instance(expr) {
+        } else {
             self.guard_temporary(expr, handle, &mut held.guards);
         }
     }
@@ -526,7 +525,7 @@ impl<'a> FunctionLoweringContext<'a> {
     pub(super) fn release_copied(&mut self, expr: &HirExpr, handle: VirtualRegister) {
         if self.is_boxed_scalar(expr) {
             self.emit_call_with_args("aot_release_handle", &[handle]);
-        } else if !self.is_instance(expr) {
+        } else {
             self.release_temporary(expr, handle);
         }
     }
@@ -783,8 +782,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// when it has this method: no class of the program has it.
     fn is_untyped_container(&self, expr: &HirExpr, method: &str) -> bool {
         let may_be_one = match expr {
-            HirExpr::MemberAccess(owner, _) => self.is_instance(owner) || self.is_object(owner),
-            HirExpr::MethodCall(..) => self.ownership(expr) == Ownership::Owned,
+            HirExpr::MemberAccess(..) | HirExpr::MethodCall(..) => {
+                self.ownership(expr) == Ownership::Owned
+            }
             _ => false,
         };
         may_be_one

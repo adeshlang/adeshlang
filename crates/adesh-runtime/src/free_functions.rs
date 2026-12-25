@@ -3,7 +3,9 @@
 //!
 //! Arguments and results are value handles unless stated otherwise.
 
-use crate::{RuntimeValue, aot_store_value, aot_update_value, ffi_guard, unpack_aot_arg};
+use crate::{
+    RuntimeValue, aot_store_value, aot_update_value, ffi_guard, stored_value, unpack_aot_arg,
+};
 
 /// The elements of an array-like value.
 fn elements_mut(value: &mut RuntimeValue) -> Option<&mut Vec<RuntimeValue>> {
@@ -26,7 +28,7 @@ pub extern "C" fn aot_push(array: u64, value: u64) -> u64 {
     ffi_guard(|| {
         let mut array = unpack_aot_arg(array);
         if let Some(items) = elements_mut(&mut array) {
-            items.push(unpack_aot_arg(value));
+            items.push(stored_value(value));
         }
         aot_store_value(array)
     })
@@ -58,7 +60,7 @@ pub extern "C" fn aot_insert(array: u64, index: u64, value: u64) -> u64 {
             } else {
                 (index as usize).min(len)
             };
-            items.insert(at, unpack_aot_arg(value));
+            items.insert(at, stored_value(value));
         }
         aot_store_value(array)
     })
@@ -100,7 +102,7 @@ pub extern "C" fn aot_extend(array: u64, other: u64) -> u64 {
     ffi_guard(|| {
         let items = |handle| match unpack_aot_arg(handle) {
             RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => items,
-            value => vec![value].into(),
+            _ => vec![stored_value(handle)].into(),
         };
         let mut all = items(array);
         all.extend(items(other));
@@ -129,7 +131,7 @@ pub extern "C" fn aot_iter_items(handle: u64) -> u64 {
 /// A copy of a value whose elements are spread into a call or literal.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_spread(handle: u64) -> u64 {
-    ffi_guard(|| aot_store_value(unpack_aot_arg(handle)))
+    ffi_guard(|| aot_store_value(stored_value(handle)))
 }
 
 /// Turn an integer handle into its word; every other value stays a handle.
@@ -165,7 +167,7 @@ pub unsafe extern "C" fn aot_make_plain_array(values: *const u64, count: usize) 
             unsafe { std::slice::from_raw_parts(values, count) }
         };
         aot_store_value(RuntimeValue::Array(
-            values.iter().map(|&v| unpack_aot_arg(v)).collect(),
+            values.iter().map(|&v| stored_value(v)).collect(),
         ))
     })
 }
