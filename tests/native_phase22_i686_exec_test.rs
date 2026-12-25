@@ -112,7 +112,7 @@ fn register_pressure_and_six_stack_arguments_execute() {
 fn x87_double_arithmetic_comparisons_and_printing_execute() {
     source_case(
         "fp_arithmetic",
-        b"0.30000000000000004\n25\n2.5\n-0.1\n7.5\n15\ngt\nlt\nne\n0.3333333333333333\n10.5\n9\n",
+        b"0.30000000000000004\n25.0\n2.5\n-0.1\n7.5\n15.0\ngt\nlt\nne\n0.3333333333333333\n10.5\n9\n",
         0,
     );
 }
@@ -121,7 +121,7 @@ fn x87_double_arithmetic_comparisons_and_printing_execute() {
 fn x87_calls_returns_globals_and_conversions_execute() {
     source_case(
         "fp_calls_and_conversions",
-        b"5\n5\n3628800\ninf\n-inf\nNaN\nnan ne\nnan !lt\n-7\n3000000000\n3000000\n1 2.5\n2475\n",
+        b"5.0\n5.0\n3628800.0\ninf\n-inf\nNaN\nnan ne\nnan !lt\n-7\n3000000000.0\n3000000.0\n1.0 2.5\n2475.0\n",
         7,
     );
 }
@@ -311,7 +311,7 @@ fn main() -> i32 {
     return 0;
 }
 "#,
-        b"4 -3.5\n",
+        b"4.0 -3.5\n",
         0,
     );
 }
@@ -353,7 +353,7 @@ fn main() -> i32 {
     return 0;
 }
 "#,
-        b"3000000000 3000000000\n250 -5 60000 -300\n42 0\nfalse false false true true\n-6 -36\n",
+        b"3000000000.0 3000000000\n250.0 -5.0 60000.0 -300.0\n42.0 0.0\nfalse false false true true\n-6 -36\n",
         0,
     );
 }
@@ -384,7 +384,7 @@ fn main() -> i32 {
     return 0;
 }
 "#,
-        b"0 -0 true false\ntrue true NaN\nfalse true false false false false\ntrue true\ntrue true\n",
+        b"0.0 -0.0 true false\ntrue true NaN\nfalse true false false false false\ntrue true\ntrue true\n",
         0,
     );
 }
