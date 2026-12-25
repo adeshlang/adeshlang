@@ -1722,3 +1722,27 @@ fn an_integer_in_a_float_field_of_a_struct_literal_is_a_float() {
          3.5 {__struct: \"P\", n: 1, x: 7.0}",
     );
 }
+
+/// Length and index count characters, and stay right while the text grows.
+#[test]
+fn a_growing_text_is_measured_and_indexed_by_character() {
+    assert_prints(
+        r#"
+fn scan(part: string, wanted: string): i64 {
+    let s = "";
+    let found = 0;
+    for (let i = 0; i < 300; i++) {
+        s = s + part;
+        if (s[s.length - 1] == wanted) { found = found + 1; }
+    }
+    for (let i = 0; i < s.length; i++) { if (s[i] == wanted) { found = found + 1; } }
+    for (let i = s.length - 1; i >= 0; i--) { if (s[i] == wanted) { found = found + 1; } }
+    return found * 10000 + s.length;
+}
+print(scan("ab", "b"), scan("né", "é"), scan("a😀€", "€"));
+let t = "aé";
+try { print(t[1]); print(t[2]); } catch (e) { print("outside"); }
+"#,
+        "9000600 9000600 9000900\né\noutside",
+    );
+}

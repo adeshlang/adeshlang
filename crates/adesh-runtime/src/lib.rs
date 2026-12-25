@@ -960,19 +960,41 @@ impl Entry {
     }
 }
 
+/// Facts about the text of `handle`. All are about a prefix of it, so they stay
+/// true when something is appended.
+#[derive(Clone, Copy)]
+struct TextFacts {
+    handle: u64,
+    /// This many leading bytes are ASCII. There the position of a character is
+    /// the position of its byte.
+    ascii: usize,
+    /// The first `measured.0` bytes are `measured.1` characters.
+    measured: (usize, usize),
+    /// The character number `cursor.1` starts at the byte `cursor.0`.
+    cursor: (usize, usize),
+}
+
+impl TextFacts {
+    const NONE: Self = Self {
+        handle: 0,
+        ascii: 0,
+        measured: (0, 0),
+        cursor: (0, 0),
+    };
+}
+
 /// One shard of the handle store.
 pub(crate) struct HandleTable {
     values: handle_map::HandleMap<Entry>,
-    /// The string indexed last, and how many of its leading bytes are known to
-    /// be ASCII. In that prefix the character position is the byte position.
-    ascii: (u64, usize),
+    /// What is known about the string that was indexed or measured last.
+    text: TextFacts,
 }
 
 impl HandleTable {
     const fn new() -> Self {
         Self {
             values: handle_map::HandleMap::new(),
-            ascii: (0, 0),
+            text: TextFacts::NONE,
         }
     }
 
@@ -984,8 +1006,8 @@ impl HandleTable {
     }
 
     pub(crate) fn get_mut(&mut self, handle: &u64) -> Option<&mut RuntimeValue> {
-        if self.ascii.0 == *handle {
-            self.ascii = (0, 0);
+        if self.text.handle == *handle {
+            self.text = TextFacts::NONE;
         }
         self.values.get_mut(handle).map(|entry| {
             entry.settle();
@@ -1015,15 +1037,15 @@ impl HandleTable {
         &mut RuntimeValue,
         Option<&mut object_lifetime::ObjectRecord>,
     )> {
-        if self.ascii.0 == handle {
-            self.ascii = (0, 0);
+        if self.text.handle == handle {
+            self.text = TextFacts::NONE;
         }
         let entry = self.values.get_mut(&handle)?;
         entry.settle();
         Some((&mut entry.value, entry.object.as_deref_mut()))
     }
 
-    /// Handles are never reused, so a new entry cannot match `ascii`.
+    /// Handles are never reused, so a new entry cannot match `text`.
     fn insert(&mut self, handle: u64, value: RuntimeValue) {
         let entry = Entry {
             value,
@@ -1045,30 +1067,60 @@ impl HandleTable {
         Some(entry)
     }
 
-    /// The character at `index` of a string, or `None` if `handle` is not a
-    /// string or its text up to `index` is not ASCII.
-    ///
-    /// Scanning a string once by index looks at every byte once.
-    fn ascii_char(&mut self, handle: u64, index: usize) -> Option<u8> {
-        // Asked for before every indexed read, so it must not convert an array.
+    /// The string `handle` and what is known about it. Asked for before every
+    /// indexed read, so it must not convert an array.
+    fn text(&mut self, handle: u64) -> Option<(&str, &mut TextFacts)> {
         let RuntimeValue::String(text) = &self.values.get(&handle)?.value else {
             return None;
         };
-        let byte = *text.as_bytes().get(index)?;
-        let known = if self.ascii.0 == handle {
-            self.ascii.1
-        } else {
-            0
-        };
-        if index >= known {
-            // Check ahead, so that a forward scan does not come back each time.
-            let end = text.len().min(index.saturating_add(256));
-            if !text.as_bytes()[known..end].is_ascii() {
-                return text.as_bytes()[known..=index].is_ascii().then_some(byte);
-            }
-            self.ascii = (handle, end);
+        if self.text.handle != handle {
+            self.text = TextFacts {
+                handle,
+                ..TextFacts::NONE
+            };
         }
-        Some(byte)
+        Some((text, &mut self.text))
+    }
+
+    /// The character at `index` of a string, or `None` if `handle` is not a
+    /// string or shorter. Reading a string from its start to its end looks at
+    /// every byte once.
+    fn char_at(&mut self, handle: u64, index: usize) -> Option<char> {
+        let (text, facts) = self.text(handle)?;
+        let bytes = text.as_bytes();
+        if index < facts.ascii {
+            return Some(char::from(bytes[index]));
+        }
+        // The prefix ends at the end of the text or before the first other byte,
+        // unless the rest was not looked at yet.
+        if bytes.get(facts.ascii).is_some_and(u8::is_ascii) {
+            // Check ahead, so that a forward scan does not come back each time.
+            let end = bytes.len().min(index.saturating_add(256));
+            let ahead = &bytes[facts.ascii..end];
+            let found = ahead.iter().position(|byte| !byte.is_ascii());
+            facts.ascii += found.unwrap_or(ahead.len());
+            if index < facts.ascii {
+                return Some(char::from(bytes[index]));
+            }
+        }
+        let mut from = facts.cursor;
+        if index < from.1 || from.0 < facts.ascii {
+            from = (facts.ascii, facts.ascii);
+        }
+        let (offset, found) = text.get(from.0..)?.char_indices().nth(index - from.1)?;
+        facts.cursor = (from.0 + offset, index);
+        Some(found)
+    }
+
+    /// The number of characters of a string. Only what was appended since the
+    /// last time is counted.
+    fn text_length(&mut self, handle: u64) -> Option<usize> {
+        let (text, facts) = self.text(handle)?;
+        let (bytes, chars) = facts.measured;
+        if bytes != text.len() {
+            facts.measured = (text.len(), chars + text.get(bytes..)?.chars().count());
+        }
+        Some(facts.measured.1)
     }
 }
 
@@ -1291,7 +1343,7 @@ pub(crate) fn append_if_only_owner(handle: u64, addition: &str) -> bool {
         return false;
     }
     match lock_shard(handle).values.get_mut(&handle) {
-        // Appending leaves the prefix that is known to be ASCII as it was.
+        // Appending leaves true what is known about the text so far.
         Some(Entry {
             value: RuntimeValue::String(text),
             owners: 1,
@@ -3610,10 +3662,13 @@ pub extern "C" fn aot_live_handles() -> u64 {
 /// The characters of the text that `handle` is, or `None` if it is no string.
 pub fn text_length(handle: u64) -> Option<i64> {
     if is_handle_tagged(handle) {
-        return with_value(handle, |value| match value {
-            RuntimeValue::String(text) => Some(text.chars().count() as i64),
-            _ => None,
-        })?;
+        if immediate::is_immediate(handle) {
+            return with_value(handle, |value| match value {
+                RuntimeValue::String(text) => Some(text.chars().count() as i64),
+                _ => None,
+            })?;
+        }
+        return Some(lock_shard(handle).text_length(handle)? as i64);
     }
     with_checked_string(handle, |text| text.chars().count() as i64)
 }
@@ -3831,21 +3886,25 @@ pub fn unpack_index(word: u64) -> RuntimeValue {
 /// The result is always a handle. An element whose static type is unknown must
 /// keep its runtime type; as a bare word, a float could pass for an integer
 /// and an integer for a handle.
-/// The one-character string at `index` of an ASCII string, without a scan from
-/// the start and without a table entry. `None` leaves the case to [`read_index`].
-fn index_ascii(container: u64, index: i64) -> Option<u64> {
+/// The one-character string at `index` of a string, without a scan from the
+/// start and, for ASCII, without a table entry. `None` leaves the case to
+/// [`read_index`].
+fn index_text(container: u64, index: i64) -> Option<u64> {
     if !is_handle_tagged(container) || immediate::is_immediate(container) {
         return None;
     }
     let index = usize::try_from(index).ok()?;
-    let byte = lock_shard(container).ascii_char(container, index)?;
-    (byte != 0).then(|| immediate::ascii_string(byte))
+    let found = lock_shard(container).char_at(container, index)?;
+    Some(match u8::try_from(found) {
+        Ok(byte @ 1..=127) => immediate::ascii_string(byte),
+        _ => aot_store_value(RuntimeValue::String(found.to_string())),
+    })
 }
 
 fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
     let index = unpack_index(index_handle);
     if let RuntimeValue::Int(index) = index
-        && let Some(word) = index_ascii(container_handle, index)
+        && let Some(word) = index_text(container_handle, index)
     {
         return word;
     }
@@ -3961,7 +4020,7 @@ fn write_index(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
     ffi_guard(|| {
-        if let Some(word) = index_ascii(container_handle, idx) {
+        if let Some(word) = index_text(container_handle, idx) {
             return word;
         }
         // Bounds and sign are decided in one place; see `read_index`.
@@ -6901,6 +6960,29 @@ mod audit_tests {
                 }
                 aot_free_handle(s);
             }
+        });
+    }
+
+    #[test]
+    fn text_is_measured_and_indexed_in_any_order() {
+        locked(|| {
+            let mut text = "a".repeat(300) + "é€😀z";
+            let s = aot_store_value(RuntimeValue::String(text.clone()));
+            for step in 0..40 {
+                let chars: Vec<char> = text.chars().collect();
+                assert_eq!(text_length(s), Some(chars.len() as i64));
+                for at in [step * 7 % 310, 303, 302, 0, chars.len() - 1, 299, 300] {
+                    let expected = chars.get(at).copied();
+                    let mut shard = lock_shard(s);
+                    assert_eq!(shard.char_at(s, at), expected, "{step} {at}");
+                    assert!(shard.text.ascii <= 300);
+                }
+                assert_eq!(lock_shard(s).char_at(s, chars.len()), None);
+                let more = ["", "b", "ü", "日本"][step % 4];
+                assert!(append_if_only_owner(s, more));
+                text.push_str(more);
+            }
+            aot_free_handle(s);
         });
     }
 

@@ -327,7 +327,7 @@ pub unsafe extern "C" fn aot_place_load(root: u64, path: *const Step, len: u64, 
 /// `root[index]` of any container; [`aot_place_load`] with one step.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
-    if let Some(word) = crate::index_ascii(root, index) {
+    if let Some(word) = crate::index_text(root, index) {
         return word;
     }
     // Reads that count from the end or are out of range come here too.
