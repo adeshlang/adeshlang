@@ -714,3 +714,29 @@ fn id(x) { return x; }
         ],
     );
 }
+
+/// Compiled code counts the owners of what it reads from a field itself.
+#[test]
+fn fields_release_what_they_hold() {
+    assert_flat_with(
+        r#"
+class A { x: i64; next; constructor(x) { this.x = x; this.next = null; } fn child() { return this.next; } }
+class V { v; constructor(v) { this.v = v; } }
+"#,
+        &[
+            "let a = new A(i); a.next = new A(1); let b = a.next; b.x = 4; let c = a.child(); if (a.next.next == null) { a.next = null; }",
+            r#"let a = new V("a long text " + i); let t = a.v; a.v = new V(new A(2)); let z = a.v.v.x; a.v.v.next = a.v.v.next;"#,
+            "let v = new V(new V(1)); v.v = v.v.v; let w = v.v; v.v = new V(null); let q = v.v == null;",
+        ],
+    );
+}
+
+/// An integer that does not fit in its handle needs memory, which was lost when
+/// the loop took the number out.
+#[test]
+fn loops_release_large_integers() {
+    assert_flat(&[
+        "for (w in [9223372036854775807, true]) { let q = w; }",
+        "for (w in [9223372036854775807 - i, 4]) { if (i == 3) { continue; } }",
+    ]);
+}

@@ -2132,3 +2132,388 @@ print(add(), half, nested(), named());
         "0.5 1.5 0.5\n0.75 0.75 0.75 7 4 3 2.0 1.5\n1.0 1.0 2.0 2.0",
     );
 }
+
+/// For programs that still differ on the JITs, which copy instances and do not
+/// know the types of all values.
+fn assert_executable_prints(source: &str, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    let interpreter = adesh()
+        .args(["run", "--quiet", "--backend=interpreter"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    let mut results = vec![("interpreter", interpreter)];
+    for opt in ["-O0", "-O2", "-O3"] {
+        results.push((opt, build_and_run(&program, dir.path(), opt)));
+    }
+    for (engine, output) in results {
+        assert!(
+            output.status.success(),
+            "{engine}: {}",
+            text(&output.stderr)
+        );
+        assert_eq!(text(&output.stdout).trim(), expected, "{engine}");
+    }
+}
+
+/// One access sees several classes, kinds of value and storage.
+#[test]
+fn fields_are_found_wherever_they_are() {
+    assert_executable_prints(
+        r#"
+class A { x: i64; y: f64; next; constructor(x) { this.x = x; this.y = 0.5; this.next = null; } }
+class B { next; y: f64; x: i64; constructor(x) { this.next = null; this.y = 1.5; this.x = x; } }
+class V { v; constructor(v) { this.v = v; } fn set(w) { this.v = w; } fn get() { return this.v; } }
+class Big { a; b; c; d; e; f; g; constructor() { this.a = 1; this.b = 2; this.c = 3; this.d = 4; this.e = 5; this.f = 6; this.g = 7; } }
+fn x_of(o) { return o.x; }
+fn sum(o) { return o.a + o.g; }
+let a = new A(1); let b = new B(2);
+let total = 0;
+for (i in 0..10) { total = total + x_of(a) * 10 + x_of(b); a.x = a.x + 1; b.x = b.x + 2; }
+print(total, a.x, b.x, a.y + b.y);
+for (w in [1, null, 2.5, "text", true, 9000000000000000, "x"]) { let h = new V(1); h.set(2); h.set(w); print(h.get()); }
+let h = new V(1); h.v = new A(11); print(h.v.x, h.v.y);
+h.v = new V(new V(7)); print(h.v.v.v);
+h.v = 5; h.v = h.v + 1; print(h.v);
+let head = null;
+for (i in 0..5) { let n = new A(i); n.next = head; head = n; }
+let c = head; let s = 0;
+while (c != null) { s = s * 10 + c.x; c = c.next; }
+print(s);
+fn last(): i64 { let t = new A(41); t.x = t.x + 1; return t.x; }
+for (i in 0..3) { print(last()); }
+print(sum(new Big()));
+let arr = [new V(1), new V(2)];
+for (e in arr) { e.v = e.v + 1; }
+print(arr[0].v, arr[1].v);
+print(a);
+a.x = a.x + 1; print(a.x);
+"#,
+        r#"660 11 22 2.0
+1
+null
+2.5
+text
+true
+9000000000000000
+x
+11 0.5
+7
+6
+43210
+42
+42
+42
+8
+2 3
+<A instance>
+12"#,
+    );
+}
+
+/// Compiled code leaves instances to the runtime once there are threads.
+#[test]
+fn fields_are_found_after_a_thread_started() {
+    assert_executable_prints(
+        r#"
+class A { x: i64; next; constructor(x) { this.x = x; this.next = null; } }
+fn x_of(o: A) { return o.x; }
+let a = new A(1); a.next = new A(5);
+for (i in 0..5) { a.x = a.x + 1; }
+print(x_of(a), a.next.x);
+let t = spawn(fn() { return 1; });
+for (i in 0..5) { a.x = a.x + 1; }
+print(x_of(a), a.next.x);
+"#,
+        r#"6 5
+11 5"#,
+    );
+}
+
+/// `true` became `1` and a character its code where no type was known.
+#[test]
+fn untyped_booleans_and_characters_stay_what_they_are() {
+    assert_executable_prints(
+        r#"
+class V { v; constructor(v) { this.v = v; } fn get() { return this.v; } }
+let h = new V('q'); print(h.v, h.get(), h.v == 'q');
+let (x, y, z) = (true, 1, 'c'); print(x, y, z);
+let a = [1, true, 'c', 2.5, "s"];
+while (a.length > 0) { print(a.pop()); }
+let m = { "k": true, "c": 'x' }; print(m["k"], m.k, m["c"]);
+if (m["k"]) { print("in"); } if (m["k"] == true) { print("eq"); } if (m["c"] == 'x') { print("ch"); }
+print([1, true].map(fn(q) { return q; }), [true, false].map(fn(q) { return q; }), ['a'].map(fn(q) { return q; }));
+print([true, false].map(fn(q: bool): bool { return !q; }), [true, false].map(fn(q) { return !q; }));
+[1, true, 'c'].forEach(fn(q) { print(q); });
+fn named(b: bool): bool { return !b; } print([true, false].map(named));
+fn loose(b) { return b == true; } print([true, 1, false].map(loose));
+print(["ab", "c"].map(fn(s) { return s.contains("a"); }), [3, 1].reduce(fn(p, q) { return p + q; }, 0), [true, true].reduce(fn(p, q) { return p && q; }, true));
+print([1, 2].contains(2), "abc".startsWith("a")); let ok = [1, 2].contains(3); if (!ok) { print("not"); }
+for (e in ['a', 'b', 1]) { print(e, e == 'a'); }
+for (e in ['a', 'b']) { print(e, e == 'a'); }
+for (e in [true, false]) { print(e, !e); }
+let s = [[true, 'x'], [2, false]]; print(s[0][0], s[1][1], s[0][1]);
+for (r in s) { for (c in r) { print(c); } }
+"#,
+        r#"q q true
+true 1 c
+s
+2.5
+c
+true
+1
+true true x
+in
+eq
+ch
+[1, true] [true, false] ['a']
+[false, true] [false, true]
+1
+true
+c
+[false, true]
+[true, true, false]
+[true, false] 4 true
+true true
+not
+a true
+b false
+1 false
+a true
+b false
+true false
+false true
+true false x
+true
+x
+2
+false"#,
+    );
+}
+
+/// The variable of a loop over mixed values.
+#[test]
+fn loop_variables_keep_booleans() {
+    assert_executable_prints(
+        r#"
+let a = [1, true]; print(a); print(a[1]);
+let b = [true, 1]; print(b); print(b[0]);
+for (w in a) { print(w); }
+for (w in b) { print(w); }
+for (w in [2.5, true, "s"]) { print(w); }
+for (w in ["s", true]) { print(w); }
+for (w in [true, false]) { print(w); }
+"#,
+        r#"[1, true]
+true
+[true, 1]
+true
+1
+true
+true
+1
+2.5
+true
+s
+s
+true
+true
+false"#,
+    );
+}
+
+/// Closures return booleans and characters to callers with and without types.
+#[test]
+fn closures_return_booleans_and_characters() {
+    assert_executable_prints(
+        r#"
+print(['a', 1], ('a', "b"), {"k": 'a', "s": "t"}, 'a', "" + ['a']);
+let f = fn(x: i64): bool { return x > 1; }; if (f(2)) { print("y"); } if (!f(0)) { print("n"); } print(f(3), f(3) == true, f(0) == f(1));
+let g = fn(x) { return x > 1; }; if (g(2) && !g(0)) { print("y"); } print(g(3), [1, 2, 3].filter(g), [1, 2].some(g), [1, 2].every(g));
+fn h(q) { return q(5); } print(h(f), h(g)); if (h(f)) { print("hy"); }
+let c = fn(): char { return 'z'; }; print(c(), c() == 'z');
+let nested = fn(x) { return fn(y) { return x == y; }; }; print(nested(1)(1), nested(1)(2)); if (nested(2)(2)) { print("nn"); }
+print([3, 1, 2].sort(fn(a, b) { return a - b; }));
+fn mk(): bool { let t = fn() { return true; }; return t(); } print(mk()); if (mk()) { print("mk"); }
+"#,
+        r#"['a', 1] ('a', "b") {k: 'a', s: "t"} a ['a']
+y
+n
+true true true
+y
+true [2, 3] true false
+true true
+hy
+z true
+true false
+nn
+[1, 2, 3]
+true
+mk"#,
+    );
+}
+
+/// `print` showed the code of a character variable.
+#[test]
+fn characters_print_as_characters() {
+    assert_executable_prints(
+        r#"
+let z = 'c'; print(z);
+fn f() { let w = 'd'; print(w); let (a, b) = ('e', true); print(a); print(b); print(a, b); let q = [a]; print(q); return a; }
+print(f());
+print('c'); print('é', 1, "s"); println(z);
+fn up(c: char): char { return c; } print(['a', 'b'].map(up)); let k = up; print(k('q'));
+fn inv(b: bool): bool { return !b; } let i2 = inv; print(i2(true), i2(false)); if (i2(false)) { print("i"); }
+fn app(ff, v) { return ff(v); } print(app(fn(b: bool): bool { return !b; }, true));
+for (c in ['x', 'y']) { print(c); if (c == 'y') { print("Y"); } }
+class C { c: char; b: bool; constructor(c, b) { this.c = c; this.b = b; } fn g(): char { return this.c; } }
+let o = new C('p', false); print(o.c, o.b, o.g()); print(o.c); if (o.c == 'p' && !o.b) { print("ok"); } o.b = true; o.c = 'u'; print(o.b, o.c, o.g() == 'u');
+"#,
+        r#"c
+d
+e
+true
+e true
+['e']
+e
+c
+é 1 s
+c
+['a', 'b']
+q
+false true
+i
+false
+x
+y
+Y
+p false p
+p
+ok
+true u true"#,
+    );
+}
+
+/// Native code ran the module first and `main` once at the end, however the
+/// module called it.
+#[test]
+fn main_runs_where_it_is_called() {
+    assert_prints(
+        r#"
+let x = 1;
+fn main() { print("main", x); x = x + 1; }
+print("before");
+main();
+print("after", x);
+main();
+print("last", x);
+"#,
+        "before\nmain 1\nafter 2\nmain 2\nlast 3",
+    );
+    // Without a call in the module it also runs at the end.
+    assert_prints(
+        r#"
+fn main() { print("main"); }
+fn go() { main(); }
+go();
+print("module");
+"#,
+        "main\nmodule\nmain",
+    );
+    assert_prints(
+        "fn main() { print(\"main\"); }\nprint(\"module\");",
+        "module\nmain",
+    );
+    assert_prints(
+        "print(\"module\");\nfn main() { print(\"main\"); }\nmain();",
+        "module\nmain",
+    );
+}
+
+/// `--njit` runs the module again for each call.
+#[test]
+fn main_can_call_itself() {
+    assert_executable_prints(
+        r#"
+let n = 0;
+fn main() { n = n + 1; print("main", n); if (n < 3) { main(); } }
+print("module");
+main();
+"#,
+        "module\nmain 1\nmain 2\nmain 3",
+    );
+}
+
+/// The thread took a closure for the address of code, or called its code
+/// without what it had captured.
+#[test]
+fn threads_run_closures() {
+    let source = r#"
+import thread;
+fn work() { print("function"); }
+fn failing() { throw "bad"; }
+let k = 5;
+let words = ["a", "b"];
+let t = thread.spawn(fn() { print(k + 1, words[1], words.length); });
+t.join();
+fn start() {
+    let own = 7;
+    let named = fn() { print("named", own, k); };
+    return thread.spawn(named);
+}
+start().join();
+thread.spawn(work).join();
+for (i in 0..20) { let t = thread.spawn(fn() { let s = "text " + i; }); t.join(); }
+thread.spawn(failing).join();
+print("end");
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for opt in ["-O0", "-O2", "-O3", "--adesh-njit"] {
+        let output = if opt.starts_with("--") {
+            let mut run = adesh();
+            run.args(["run", "--quiet", opt]).arg(&program);
+            run.output().unwrap()
+        } else {
+            build_and_run(&program, dir.path(), opt)
+        };
+        let errors = text(&output.stderr);
+        assert!(output.status.success(), "{opt}: {errors}");
+        assert_eq!(
+            text(&output.stdout),
+            "6 b 2\nnamed 7 5\nfunction\nend",
+            "{opt}"
+        );
+        assert!(errors.contains("error]: bad"), "{opt}: {errors}");
+    }
+}
+
+/// `spawn` of a call evaluates the argument here and the rest in the thread.
+#[test]
+fn spawned_calls_return_their_result() {
+    let source = r#"
+fn twice(n: i64): i64 { return n * 2; }
+fn inverse(b: bool): bool { return !b; }
+async fn main() {
+    let k = 5;
+    let a = spawn twice(21);
+    print(await a);
+    let b = spawn (fn() { return k + 1; });
+    print(await b);
+    let c = spawn inverse(false);
+    print(await c);
+}
+main();
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for opt in ["-O0", "-O2", "-O3"] {
+        let output = build_and_run(&program, dir.path(), opt);
+        assert!(output.status.success(), "{opt}: {}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), "42\n6\ntrue", "{opt}");
+    }
+}
