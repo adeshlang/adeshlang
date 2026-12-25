@@ -6,33 +6,66 @@
 
 use crate::words::{literal, take};
 use crate::{RuntimeValue, aot_store_value, ffi_guard, field_word, with_arg};
+use std::ffi::{CStr, c_char};
 use std::sync::Arc;
+
+/// The address of a literal of the program, which is never freed.
+#[derive(Debug, Clone, Copy)]
+struct Name(u64);
+
+impl Name {
+    /// # Safety
+    /// `address` must satisfy [`literal`].
+    unsafe fn new(address: u64) -> Self {
+        Self(address)
+    }
+
+    fn text(self) -> &'static str {
+        // SAFETY: guaranteed by the caller of `new`.
+        unsafe { literal(self.0) }
+    }
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        // A program has one copy of each literal, unless it is linked from
+        // several modules.
+        if self.0 == other.0 {
+            return true;
+        }
+        if self.0 == 0 || other.0 == 0 {
+            return false;
+        }
+        // SAFETY: guaranteed by the caller of `new`; neither is null.
+        let text = |name: &Self| unsafe { CStr::from_ptr(name.0 as *const c_char) };
+        text(self) == text(other)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct EnumValue {
-    /// Names are literals of the program, which are never freed.
-    enum_name: &'static str,
-    variant: &'static str,
+    enum_name: Name,
+    variant: Name,
     /// Several arguments of a constructor are an array.
     payload: Option<RuntimeValue>,
 }
 
 impl EnumValue {
     pub fn enum_name(&self) -> &str {
-        self.enum_name
+        self.enum_name.text()
     }
 
     /// Whether a pattern for `variant` accepts this value. The payload is
     /// `needed` by a pattern that looks at it.
-    fn is_variant(&self, variant: &str, needed: bool) -> bool {
+    fn is_variant(&self, variant: Name, needed: bool) -> bool {
         self.variant == variant && (!needed || self.payload.is_some())
     }
 
     /// `value.name`; null if there is no such field.
     pub fn field(&self, name: &str) -> RuntimeValue {
         match name {
-            "tag" | "__tag" => RuntimeValue::String(self.variant.to_string()),
-            "__enum" => RuntimeValue::String(self.enum_name.to_string()),
+            "tag" | "__tag" => RuntimeValue::String(self.variant.text().to_string()),
+            "__enum" => RuntimeValue::String(self.enum_name.text().to_string()),
             "value" => self.payload.clone().unwrap_or(RuntimeValue::Null),
             _ => RuntimeValue::Null,
         }
@@ -75,13 +108,13 @@ impl EnumValue {
 
 impl std::fmt::Display for EnumValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{{tag: \"{}\"", self.variant)?;
+        write!(f, "{{tag: \"{}\"", self.variant.text())?;
         match &self.payload {
             Some(RuntimeValue::String(text)) => write!(f, ", value: \"{text}\"")?,
             Some(value) => write!(f, ", value: {}", value.as_string())?,
             None => {}
         }
-        write!(f, ", __enum: \"{}\"}}", self.enum_name)
+        write!(f, ", __enum: \"{}\"}}", self.enum_name.text())
     }
 }
 
@@ -102,8 +135,8 @@ pub unsafe extern "C" fn aot_make_enum(
         // SAFETY: guaranteed by the caller.
         let value = unsafe {
             EnumValue {
-                enum_name: literal(enum_name),
-                variant: literal(variant),
+                enum_name: Name::new(enum_name),
+                variant: Name::new(variant),
                 payload: match payload_kind {
                     NO_PAYLOAD => None,
                     kind => Some(take(word, kind)),
@@ -132,12 +165,13 @@ fn object_variant(fields: &crate::SharedMap) -> Option<&str> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_enum_is(value: u64, variant: u64, needs_payload: u64) -> u64 {
     // SAFETY: guaranteed by the caller.
-    let variant = unsafe { literal(variant) };
+    let variant = unsafe { Name::new(variant) };
     let needed = needs_payload != 0;
     let check = |value: &RuntimeValue| match value {
         RuntimeValue::Enum(value) => value.is_variant(variant, needed),
         RuntimeValue::Object(fields) => {
-            object_variant(fields) == Some(variant) && (!needed || fields.contains_key("value"))
+            object_variant(fields) == Some(variant.text())
+                && (!needed || fields.contains_key("value"))
         }
         _ => false,
     };
