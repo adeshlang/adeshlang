@@ -8347,6 +8347,9 @@ impl<'a> FunctionLoweringContext<'a> {
             HirType::I8 => "aot_make_i8",
             HirType::I16 => "aot_make_i16",
             HirType::I32 => "aot_make_i32",
+            HirType::F64 | HirType::F32 | HirType::Float => {
+                return self.lower_field_handle(value, Some(elem));
+            }
             _ => return self.lower_to_handle(value),
         };
         if !self.is_int_word(value) || self.is_bigint_expr(value) {
@@ -14351,9 +14354,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 let mut handles = Vec::new();
                 // `a.push(x)`, `a.append(x)` and `a.insert(i, x)` store their
                 // last argument as an element.
-                let element = matches!(method_name.as_str(), "push" | "append" | "insert")
-                    .then(|| self.array_elem_type(target))
-                    .flatten();
+                let element = matches!(
+                    method_name.as_str(),
+                    "push" | "append" | "insert" | "unshift"
+                )
+                .then(|| self.array_elem_type(target))
+                .flatten();
                 for (i, arg) in args.iter().enumerate() {
                     let h = match &element {
                         Some(ty) if i + 1 == args.len() => self.lower_element(arg, ty),

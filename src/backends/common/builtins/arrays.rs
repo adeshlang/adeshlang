@@ -482,7 +482,7 @@ pub(crate) fn runtime_unshift(args: &[RuntimeValue]) -> RuntimeValue {
                 }
             }
             let mut new_data = Vec::with_capacity(data.len() + 1);
-            new_data.push(val_to_insert);
+            new_data.push(float_element(val_to_insert, concrete_type));
             new_data.extend(data.iter().cloned());
             RuntimeValue::DynArray {
                 data: new_data,
@@ -545,7 +545,7 @@ pub(crate) fn runtime_insert(args: &[RuntimeValue]) -> RuntimeValue {
             } else {
                 (index_raw as usize).min(new_data.len())
             };
-            new_data.insert(idx, val);
+            new_data.insert(idx, float_element(val, concrete_type));
             RuntimeValue::DynArray {
                 data: new_data,
                 element_type: element_type.clone(),

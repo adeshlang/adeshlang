@@ -796,7 +796,7 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             None => (self.lower_copied(target, &mut held), None),
         };
-        let element = matches!(method, "push" | "append" | "insert")
+        let element = matches!(method, "push" | "append" | "insert" | "unshift")
             .then(|| self.array_elem_type(target))
             .flatten();
         let mut handles = Vec::with_capacity(args.len());

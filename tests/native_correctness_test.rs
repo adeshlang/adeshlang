@@ -1604,6 +1604,7 @@ fn main() {
     let z: f64 = 1; z = 5; println(z, z / 2);
     let xs: [f64] = [1.0, 2.0]; xs[0] = 7; xs.push(8); println(xs, xs[0] / 2);
     let ys = [1.5, 2.5]; ys[0] = 7; ys.push(8); println(ys, ys.sum());
+    ys.append(4); ys.insert(0, 3); ys.unshift(9); println(ys);
     let e: [f64] = []; e.push(3); println(e);
     let mixed = [1.5, "a"]; mixed[0] = 7; println(mixed);
     let m: [[f64]] = [[1.0]]; m[0][0] = 4; println(m);
@@ -1613,7 +1614,7 @@ main();
         "1.0\n2.0 0.5\n9.0 4.5\n4.0\n\
          3.0 1.0 4.0\n3.5 10.0\n7\n4.5\n\
          1.0\n6.0 1.5 3.0\n5.0 2.5\n\
-         [7.0, 2.0, 8.0] 3.5\n[7.0, 2.5, 8.0] 17.5\n[3.0]\n[7, \"a\"]\n[[4.0]]",
+         [7.0, 2.0, 8.0] 3.5\n[7.0, 2.5, 8.0] 17.5\n[9.0, 3.0, 7.0, 2.5, 8.0, 4.0]\n[3.0]\n[7, \"a\"]\n[[4.0]]",
     );
 }
 
