@@ -549,6 +549,12 @@ impl<'a> FunctionLoweringContext<'a> {
         {
             return None;
         }
+        if matches!(method, "len" | "length")
+            && args.is_empty()
+            && let Some(len) = self.try_lower_typed_len(target)
+        {
+            return Some(len);
+        }
         // Methods that call back must see the container in its place.
         let runs_no_code = args.iter().all(|arg| {
             self.infer_expr_type(arg)
@@ -648,7 +654,7 @@ impl<'a> FunctionLoweringContext<'a> {
         ]
     }
 
-    fn frame_address(&mut self, offset: i32) -> VirtualRegister {
+    pub(super) fn frame_address(&mut self, offset: i32) -> VirtualRegister {
         let address = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(address)),
@@ -1123,10 +1129,24 @@ impl<'a> FunctionLoweringContext<'a> {
         if element.is_none() && !is_untyped_field {
             return false;
         }
+        let typed = steps
+            .is_empty()
+            .then(|| self.typed_variable(root))
+            .flatten();
         let root = self.lower_container(root);
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let index = self.lower_expression(index);
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
+        if let Some(variable) = typed
+            && word_kind == variable.word_kind()
+        {
+            self.store_typed_element(variable, root, index, word, |ctx| {
+                let word_kind = ctx.emit_imm_vreg(word_kind as i64);
+                ctx.emit_call_with_args("aot_index_store", &[root, index, word, word_kind]);
+                ctx.emit_index_error_check();
+            });
+            return true;
+        }
         let word_kind = self.emit_imm_vreg(word_kind as i64);
         match path {
             Some([path, len]) => self.emit_call_with_args(
@@ -1157,9 +1177,23 @@ impl<'a> FunctionLoweringContext<'a> {
         if element.is_none() && !self.is_untyped_container(container, method) {
             return false;
         }
+        let typed = steps
+            .is_empty()
+            .then(|| self.typed_variable(root))
+            .flatten();
         let root = self.lower_container(root);
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
+        if let Some(variable) = typed
+            && word_kind == variable.word_kind()
+        {
+            self.push_typed_element(variable, root, word, |ctx| {
+                let word_kind = ctx.emit_imm_vreg(word_kind as i64);
+                ctx.emit_call_with_args("aot_array_push", &[root, word, word_kind]);
+                ctx.emit_index_error_check();
+            });
+            return true;
+        }
         let word_kind = self.emit_imm_vreg(word_kind as i64);
         match path {
             Some([path, len]) => {
@@ -1226,6 +1260,17 @@ impl<'a> FunctionLoweringContext<'a> {
             Some(ref ty) if is_word_int_type(ty) => form::WORD,
             _ => form::HANDLE,
         };
+        if let Some(variable) = self.typed_variable(target) {
+            let array = self.lower_expression(target);
+            let position = self.lower_expression(index);
+            let word = self.load_typed_element(variable, array, position, |ctx| {
+                let load_form = ctx.emit_imm_vreg(load_form as i64);
+                let word = ctx.call_for_word("aot_index_load", &[array, position, load_form]);
+                ctx.emit_index_error_check_of(word);
+                word
+            });
+            return Some(self.maybe_bitcast_index_float_result(target, index, word));
+        }
         let place = matches!(target, HirExpr::Index(..) | HirExpr::MemberAccess(..))
             .then(|| self.place(target))
             .flatten();

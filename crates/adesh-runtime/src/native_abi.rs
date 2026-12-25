@@ -1292,7 +1292,7 @@ pub extern "C" fn aot_col_vec_get(vec_handle: u64, index: i64) -> u64 {
             return aot_store_value(RuntimeValue::Null);
         }
         let item = {
-            let guard = crate::lock_shard(vec_handle);
+            let mut guard = crate::lock_shard(vec_handle);
             match guard.get(&vec_handle) {
                 Some(RuntimeValue::Array(items)) => items.get(index as usize).cloned(),
                 _ => None,
@@ -1351,7 +1351,7 @@ pub extern "C" fn aot_col_map_get(map_handle: u64, key_handle: u64) -> u64 {
     crate::ffi_guard(|| {
         let key = value_as_string(key_handle);
         let val = {
-            let guard = crate::lock_shard(map_handle);
+            let mut guard = crate::lock_shard(map_handle);
             match guard.get(&map_handle) {
                 Some(RuntimeValue::Object(m)) | Some(RuntimeValue::BTreeMap(m)) => {
                     m.get(&key).cloned()

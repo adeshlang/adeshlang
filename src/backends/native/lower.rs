@@ -451,6 +451,7 @@ pub struct FunctionLoweringContext<'a> {
     /// Non-escaping local arrays stack-allocated as contiguous raw `i64` buffers.
     /// Maps each to its element count, which bounds every access.
     pub unboxed_raw_arrays: HashMap<String, usize>,
+    typed_arrays: typed_array::TypedArrays,
     /// Compile-time ids of active `adesh_rt_scope_enter` frames (innermost last).
     /// Kept in lockstep with `var_scopes` after the function root scope is entered.
     pub tracked_scope_stack: Vec<i64>,
@@ -2871,6 +2872,7 @@ impl<'a> FunctionLoweringContext<'a> {
             atomic_locals: HashSet::new(),
             i128_pairs: HashMap::new(),
             unboxed_raw_arrays: HashMap::new(),
+            typed_arrays: Default::default(),
             tracked_scope_stack: Vec::new(),
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
@@ -2963,6 +2965,7 @@ impl<'a> FunctionLoweringContext<'a> {
             atomic_locals: HashSet::new(),
             i128_pairs: HashMap::new(),
             unboxed_raw_arrays: HashMap::new(),
+            typed_arrays: Default::default(),
             tracked_scope_stack: Vec::new(),
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
@@ -5076,6 +5079,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_weak_clone"
                 | "adesh_rt_weak_drop"
                 | "aot_release_handle"
+                | "adesh_rt_array_view"
+                | "adesh_rt_array_grow"
+                | "aot_len"
                 | "aot_finish_class_object"
                 | "aot_abort_class_if_exception"
                 | "aot_mark_parent_complete"
@@ -7903,8 +7909,30 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.write_back_nested(parent_expr, parent_reg);
                 self.release_temporary(parent_expr, parent_reg);
             }
+            // Reading a variable that closures share copies it out of its cell.
+            HirExpr::LoadVar(name) if self.is_shared_container(name) => {
+                let cell = self.emit_load_boxed_cell(name);
+                self.emit_store_cell_payload(cell, child);
+            }
             _ => {}
         }
+    }
+
+    /// Whether `name` is a container in a cell that closures share. Class
+    /// instances keep their identity when they are read from the cell.
+    fn is_shared_container(&self, name: &str) -> bool {
+        self.boxed_vars.contains(name)
+            && (self.local_vars.contains_key(name) || self.captured_vars.contains_key(name))
+            && matches!(
+                self.var_type(name),
+                None | Some(
+                    HirType::Any
+                        | HirType::Array(..)
+                        | HirType::Dict(..)
+                        | HirType::Set(_)
+                        | HirType::Object
+                )
+            )
     }
 
     /// Whether `expr` names storage: a variable, or a field or element of one
@@ -7928,8 +7956,12 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// [`Self::write_back_nested`] after a method may have changed `receiver`.
     fn write_back_receiver(&mut self, receiver: &HirExpr, value: VirtualRegister) {
-        if matches!(receiver, HirExpr::MemberAccess(..) | HirExpr::Index(..))
-            && self.is_stored_place(receiver)
+        let is_copy = match receiver {
+            HirExpr::MemberAccess(..) | HirExpr::Index(..) => self.is_stored_place(receiver),
+            HirExpr::LoadVar(name) => self.is_shared_container(name),
+            _ => false,
+        };
+        if is_copy
         {
             self.write_back_nested(receiver, value);
         }
@@ -12706,6 +12738,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     field_name.as_str(),
                     "len" | "length" | "capacity" | "metadata_size"
                 ) {
+                    if matches!(field_name.as_str(), "len" | "length")
+                        && let Some(len) = self.try_lower_typed_len(target)
+                    {
+                        return len;
+                    }
                     let target_handle = self.lower_receiver(target);
                     let helper = match field_name.as_str() {
                         "capacity" => "aot_capacity",
@@ -13617,6 +13654,11 @@ impl<'a> FunctionLoweringContext<'a> {
                         "len" | "length" | "capacity" | "metadata_size"
                     )
                 {
+                    if matches!(method_name.as_str(), "len" | "length")
+                        && let Some(len) = self.try_lower_typed_len(target)
+                    {
+                        return len;
+                    }
                     let target_handle = self.lower_receiver(target);
                     let helper = match method_name.as_str() {
                         "capacity" => "aot_capacity",
@@ -14013,6 +14055,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                     lambda_ctx.boxed_vars = lambda_boxed;
                     lambda_ctx.own_assigned_parameters(body);
+                    lambda_ctx.mark_body_start();
                     lambda_ctx.enter_tracked_scope();
                     for stmt in body.iter() {
                         lambda_ctx.lower_statement(stmt);
@@ -14025,6 +14068,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     lambda_ctx.exit_all_tracked_scopes();
                     lambda_ctx.emit(MachineInstruction::Return);
                     lambda_ctx.strip_unneeded_tracked_scopes();
+                    lambda_ctx.set_up_typed_arrays();
                     lambda_ctx.finalize_eh_landing_pads();
                 }
                 self.module.add_function(lambda_func);
@@ -19559,6 +19603,7 @@ fn lower_hir_function_inner(
         ctx.escaping_vars = compute_escaping_vars(&hir_func.body);
         ctx.boxed_vars = compute_boxed_vars(&hir_func.body);
         ctx.own_assigned_parameters(&hir_func.body);
+        ctx.mark_body_start();
         ctx.enter_tracked_scope();
 
         for stmt in top_level_init_stmts {
@@ -19622,6 +19667,7 @@ fn lower_hir_function_inner(
             ctx.emit(MachineInstruction::Return);
         }
         ctx.strip_unneeded_tracked_scopes();
+        ctx.set_up_typed_arrays();
         ctx.finalize_eh_landing_pads();
     }
 
@@ -21681,6 +21727,7 @@ fn lower_hir_module_internal(
             ctx.scope = scope.clone();
             ctx.escaping_vars = compute_escaping_vars(&hir.statements);
             ctx.boxed_vars = compute_boxed_vars(&hir.statements);
+            ctx.mark_body_start();
             ctx.enter_tracked_scope();
             for stmt in &hir.statements {
                 match stmt {
@@ -21722,6 +21769,7 @@ fn lower_hir_module_internal(
                 ctx.emit(MachineInstruction::Return);
             }
             ctx.strip_unneeded_tracked_scopes();
+            ctx.set_up_typed_arrays();
             ctx.finalize_eh_landing_pads();
         }
         module.add_function(main_func);
@@ -21769,6 +21817,9 @@ fn lower_hir_module_internal(
 
 #[path = "ownership.rs"]
 mod ownership;
+
+#[path = "typed_array.rs"]
+mod typed_array;
 
 #[cfg(test)]
 mod tests {

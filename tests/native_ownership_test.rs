@@ -472,3 +472,79 @@ fn the_cranelift_jit_rejects_a_mutable_borrow() {
         "{message}"
     );
 }
+
+/// A container that a closure changes is read out of a shared cell, and a
+/// change used to stay in the copy.
+#[test]
+fn a_change_of_an_array_that_a_closure_shares_is_kept() {
+    assert_prints(
+        r#"
+fn main() {
+    let a: [i64] = [3, 1, 2];
+    a[1] = 55;
+    println(a[1]);
+    a.sort();
+    println(a[0]);
+    a = [7, 8];
+    let change = () => { a[0] = 1; return a[0]; };
+    println(change());
+    println(a.len());
+}
+main();
+"#,
+        "55\n2\n1\n2",
+    );
+}
+
+const TYPED_ARRAYS: &str = r#"
+fn fill(n: i64): [i64] {
+    let a: [i64] = [];
+    for (i in 0..n) { a.push(i * 2); }
+    return a;
+}
+fn bump(a: [i64]): [i64] { a[0] = a[0] + 100; a.push(7); return a; }
+fn total(xs: [f64]): f64 {
+    let s = 0.0;
+    for (i in 0..xs.len()) { s = s + xs[i]; }
+    return s;
+}
+fn main() {
+    let first = fill(5);
+    println(first, first[-1]);
+    let a = bump(first);
+    println(a, a.len());
+    for (i in [6, 99, -7]) {
+        try { println(a[i]); } catch (e) { println("no read"); }
+    }
+    for (i in [6, -1]) {
+        try { a[i] = 1; } catch (e) { println("no write"); }
+    }
+    let f: [f64] = [1.5, 2.5];
+    f.push(0.1);
+    println(f);
+    f[0] = 3.25;
+    println(total(f));
+    let empty = fill(0);
+    println(empty.len(), empty.length);
+    try { println(empty[0]); } catch (e) { println("empty"); }
+    a.sort();
+    println(a, a[0]);
+    a[0] = 5;
+    println(a);
+    for (k in 0..3) { let t: [i64] = [k]; t.push(k); println(t[1]); }
+    a = fill(2);
+    println(a[1], a.len());
+}
+main();
+"#;
+
+/// Inline access, the runtime's general functions and errors on one array.
+#[test]
+fn typed_arrays_change_storage_without_changing_values() {
+    assert_prints(
+        TYPED_ARRAYS,
+        "[0, 2, 4, 6, 8] 8\n[100, 2, 4, 6, 8, 7] 6\nno read\nno read\nno read\n\
+         no write\nno write\n[1.5, 2.5, 0.1]\n5.85\n0 0\nempty\n[2, 4, 6, 7, 8, 100] 2\n\
+         [5, 4, 6, 7, 8, 100]\n0\n1\n2\n2 2",
+    );
+}

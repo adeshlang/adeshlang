@@ -499,6 +499,7 @@ fn thread_handle_map() -> &'static StdMutex<std::collections::HashMap<u64, JoinH
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_thread_spawn(func_ptr: usize, arg: u64) -> u64 {
+    crate::typed_array::leave_single_thread();
     let id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
     let handle = std::thread::spawn(move || {
         let f: extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(func_ptr) };

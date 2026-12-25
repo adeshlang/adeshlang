@@ -55,6 +55,7 @@ pub mod shared;
 pub mod stream_io;
 pub mod sys_io;
 pub mod threading;
+pub mod typed_array;
 pub mod unwind_abi;
 pub mod url;
 pub mod wasm_alloc;
@@ -887,6 +888,38 @@ struct Entry {
     owners: u32,
     /// Whether `object_lifetime` knows handles owned by fields of this value.
     owns_fields: bool,
+    /// Requests for typed storage since the array was last converted.
+    requests: u32,
+    /// The elements, if they are not in `value`. `value` is then an empty array.
+    typed: Option<typed_array::TypedArray>,
+}
+
+impl Entry {
+    /// Put the elements of a typed array back into `value`.
+    fn settle(&mut self) {
+        if let Some(mut typed) = self.typed.take() {
+            self.value = RuntimeValue::Array(typed.take_values().into());
+            self.requests = 0;
+        }
+    }
+
+    /// The typed storage of an array, converted now if that pays off.
+    fn typed(&mut self, handle: u64, floats: bool) -> Option<&mut typed_array::TypedArray> {
+        if self.typed.is_none() {
+            let RuntimeValue::Array(items) = &self.value else {
+                return None;
+            };
+            self.requests = self.requests.saturating_add(1);
+            if !typed_array::earned(self.requests, items.len()) {
+                return None;
+            }
+            self.requests = 0;
+            self.typed = Some(typed_array::TypedArray::from_values(handle, items, floats)?);
+            // Other holders of the same values keep them.
+            self.value = RuntimeValue::Array(Vec::new().into());
+        }
+        self.typed.as_mut().filter(|typed| typed.is_float() == floats)
+    }
 }
 
 /// One shard of the handle store.
@@ -905,15 +938,21 @@ impl HandleTable {
         }
     }
 
-    pub(crate) fn get(&self, handle: &u64) -> Option<&RuntimeValue> {
-        self.values.get(handle).map(|entry| &entry.value)
+    pub(crate) fn get(&mut self, handle: &u64) -> Option<&RuntimeValue> {
+        self.values.get_mut(handle).map(|entry| {
+            entry.settle();
+            &entry.value
+        })
     }
 
     pub(crate) fn get_mut(&mut self, handle: &u64) -> Option<&mut RuntimeValue> {
         if self.ascii.0 == *handle {
             self.ascii = (0, 0);
         }
-        self.values.get_mut(handle).map(|entry| &mut entry.value)
+        self.values.get_mut(handle).map(|entry| {
+            entry.settle();
+            &mut entry.value
+        })
     }
 
     /// Handles are never reused, so a new entry cannot match `ascii`.
@@ -922,6 +961,8 @@ impl HandleTable {
             value,
             owners: 1,
             owns_fields: false,
+            requests: u32::MAX,
+            typed: None,
         };
         self.values.insert(handle, entry);
     }
@@ -931,7 +972,9 @@ impl HandleTable {
     }
 
     fn take(&mut self, handle: &u64) -> Option<Entry> {
-        self.values.remove(handle)
+        let mut entry = self.values.remove(handle)?;
+        entry.settle();
+        Some(entry)
     }
 
     /// The character at `index` of a string, or `None` if `handle` is not a
@@ -939,7 +982,8 @@ impl HandleTable {
     ///
     /// Scanning a string once by index looks at every byte once.
     fn ascii_char(&mut self, handle: u64, index: usize) -> Option<u8> {
-        let Some(RuntimeValue::String(text)) = self.get(&handle) else {
+        // Asked for before every indexed read, so it must not convert an array.
+        let RuntimeValue::String(text) = &self.values.get(&handle)?.value else {
             return None;
         };
         let byte = *text.as_bytes().get(index)?;
@@ -1016,6 +1060,46 @@ pub fn with_value_mut<R>(handle: u64, f: impl FnOnce(&mut RuntimeValue) -> R) ->
     lock_shard(handle).get_mut(&handle).map(f)
 }
 
+/// Run `f` on the typed storage of an array of 64-bit integers or doubles. The
+/// rules of [`with_value`] apply.
+pub(crate) fn with_typed_array<R>(
+    handle: u64,
+    floats: bool,
+    f: impl FnOnce(&mut typed_array::TypedArray) -> R,
+) -> Option<R> {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return None;
+    }
+    let mut shard = lock_shard(handle);
+    // Read under the lock: `retire_typed_arrays` takes it after the change.
+    if !typed_array::is_single_threaded() {
+        return None;
+    }
+    let entry = shard.values.get_mut(&handle)?;
+    entry.typed(handle, floats).map(f)
+}
+
+/// Run `f` on the typed storage an array has now.
+pub(crate) fn if_typed<R>(
+    handle: u64,
+    f: impl FnOnce(&mut typed_array::TypedArray) -> R,
+) -> Option<R> {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return None;
+    }
+    let mut shard = lock_shard(handle);
+    shard.values.get_mut(&handle)?.typed.as_mut().map(f)
+}
+
+/// Convert every typed array back.
+pub(crate) fn retire_typed_arrays() {
+    for shard in &HANDLE_SHARDS {
+        for entry in shard.lock().values.values_mut() {
+            entry.settle();
+        }
+    }
+}
+
 /// Update an existing live handle's stored value. Never resurrects freed or
 /// forged handles.
 pub fn aot_update_value(handle: u64, value: RuntimeValue) {
@@ -1077,14 +1161,23 @@ pub(crate) fn release_value(handle: u64) {
     if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
         return;
     }
-    if let Some(entry) = lock_shard(handle).values.get_mut(&handle)
-        && entry.owners > 1
-    {
-        if entry.owners != u32::MAX {
-            entry.owners -= 1;
+    let mut shard = lock_shard(handle);
+    if let Some(entry) = shard.values.get_mut(&handle) {
+        if entry.owners > 1 {
+            if entry.owners != u32::MAX {
+                entry.owners -= 1;
+            }
+            return;
         }
-        return;
+        if entry.typed.is_some() {
+            // Numbers need no destructor: do not turn them into values first.
+            let dead = shard.values.remove(&handle);
+            drop(shard);
+            drop(dead);
+            return;
+        }
     }
+    drop(shard);
     aot_remove_value(handle);
 }
 
@@ -3317,6 +3410,9 @@ pub extern "C" fn aot_len(handle: u64) -> i64 {
         if handle == 0 {
             return 0;
         }
+        if let Some(len) = if_typed(handle, |array| array.len()) {
+            return len as i64;
+        }
         if is_handle_tagged(handle) {
             return with_value(handle, |val| match val {
                 RuntimeValue::Array(v) => v.len() as i64,
@@ -3699,6 +3795,9 @@ pub extern "C" fn aot_unbox_f32_bits(handle: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_array_to_dynamic(array: u64, type_name: u64) -> u64 {
     let element_type = unpack_aot_arg(type_name).as_string();
+    if if_typed(array, |typed| typed.retype(&element_type)) == Some(true) {
+        return array;
+    }
     let is_converted = with_value(array, |value| match value {
         RuntimeValue::Array(items) => items.iter().all(|item| has_type(item, &element_type)),
         _ => false,

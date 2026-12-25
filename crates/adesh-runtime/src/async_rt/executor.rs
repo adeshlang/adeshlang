@@ -925,6 +925,7 @@ pub struct BlockingPool {
 
 impl BlockingPool {
     pub fn new(num_threads: usize, max_queue: usize, metrics: Arc<RuntimeMetrics>) -> Self {
+        crate::typed_array::leave_single_thread();
         let inner = Arc::new(BlockingPoolInner {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),

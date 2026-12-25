@@ -236,6 +236,14 @@ pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
     if let Some(word) = crate::index_ascii(root, index) {
         return word;
     }
+    // Reads that count from the end or are out of range come here too.
+    let typed = crate::if_typed(root, |array| {
+        let position = read_position(&RuntimeValue::Int(index), array.len()).ok()?;
+        array.get(position)
+    });
+    if let Some(Some(element)) = typed {
+        return loaded(element, form);
+    }
     let step = Step {
         word: index as u64,
         kind: kind::INT,
