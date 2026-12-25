@@ -24,6 +24,30 @@ impl Exec {
             .ok_or_else(|| err_with_span(format!("Undefined '{}'", name), span))
     }
 
+    /// `++` and `--` before or, if `post`, after a variable.
+    pub(super) fn eval_update(
+        &mut self,
+        up: bool,
+        post: bool,
+        target: &Expr,
+    ) -> Result<Value, String> {
+        let ExprKind::Variable(name) = &target.kind else {
+            return Err(err(
+                "`++` and `--` need a variable in a callback or on another thread",
+            ));
+        };
+        let old = self
+            .get_fast(name)
+            .ok_or_else(|| err_with_span(format!("Undefined '{}'", name), &target.span))?;
+        let new = crate::execution::runtime_core::interpreter_core::step_value(&old, up)?;
+        if !self.assign(name, new.clone()) {
+            return Err(err(
+                crate::execution::runtime_core::interpreter_core::get_assign_error(name, true),
+            ));
+        }
+        Ok(if post { old } else { new })
+    }
+
     pub(super) fn eval_assign(
         &mut self,
         name: &str,

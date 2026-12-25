@@ -2,12 +2,33 @@
 
 use crate::execution::runtime_core::{err, format::fmt};
 use crate::parsing::ast::{Expr, Pattern, Value};
+use crate::parsing::error::{ErrorKind, LangError};
 
 use super::super::core::Exec;
 
+thread_local! {
+    /// The error of the last `throw`, until a `catch` binds it. A call can use
+    /// an evaluator of its own, so this is not part of one.
+    static THROWN: std::cell::RefCell<Option<LangError>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The thrown error whose text is `message`. Any other error that was thrown
+/// before has been handled elsewhere and is forgotten.
+pub(in crate::execution::runtime_core) fn take_thrown(message: &str) -> Option<LangError> {
+    THROWN
+        .with(|thrown| thrown.borrow_mut().take())
+        .filter(|error| error.message == message)
+}
+
 impl Exec {
     pub(super) fn eval_throw(&mut self, v: &Expr) -> Result<Value, String> {
-        let msg = fmt(&self.eval_expr(v)?);
+        let thrown = self.eval_expr(v)?;
+        let error = match thrown {
+            Value::Error(error) => error,
+            other => LangError::new(ErrorKind::Runtime, fmt(&other), 0, 0, String::new()),
+        };
+        let msg = error.message.clone();
+        THROWN.with(|thrown| *thrown.borrow_mut() = Some(error));
         Err(msg)
     }
 

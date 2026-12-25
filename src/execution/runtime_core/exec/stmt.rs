@@ -121,6 +121,107 @@ impl Exec {
         s: &Stmt,
     ) -> Result<ExecFlow, String> {
         match &s.kind {
+            StmtKind::ExprStmt(e) => {
+                self.eval_expr(e)?;
+                Ok(ExecFlow::Next)
+            }
+            StmtKind::Block(b) => {
+                // Rust-like scope management: acquire, execute, release (deterministic drop)
+                let parent = self.current;
+                let env = self.acquire_scope(Some(parent));
+                let prev = self.current;
+                self.current = env;
+                let block_res = self.exec_block(b);
+                self.current = prev;
+                // Release scope immediately when block ends (like Rust's RAII)
+                self.release_scope(env);
+                block_res
+            }
+            StmtKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let cv = self.eval_expr(cond)?;
+                if cv.truthy() {
+                    self.exec_stmt(then_branch)
+                } else if let Some(el) = else_branch {
+                    self.exec_stmt(el)
+                } else {
+                    Ok(ExecFlow::Next)
+                }
+            }
+            StmtKind::Return(v) => {
+                let val = if let Some(e) = v {
+                    self.eval_expr(e)?
+                } else {
+                    Value::Null
+                };
+                Ok(ExecFlow::Return(Some(val)))
+            }
+            StmtKind::While { cond, body } => {
+                let loop_env = self.current;
+                loop {
+                    self.current = loop_env;
+                    if !self.eval_expr(cond)?.truthy() {
+                        break;
+                    }
+                    self.current = loop_env;
+                    let exec_res = self.exec_stmt(body)?;
+                    match exec_res {
+                        ExecFlow::Next => {}
+                        ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
+                        ExecFlow::Break => break,
+                        ExecFlow::Continue => continue,
+                        ExecFlow::Jump(_n) => continue,
+                    }
+                }
+                self.current = loop_env;
+                Ok(ExecFlow::Next)
+            }
+            StmtKind::UnsafeBlock(body) => {
+                let prev = crate::execution::runtime_core::UNSAFE_DEPTH.with(|c| {
+                    let v = c.get();
+                    c.set(v.saturating_add(1));
+                    v
+                });
+                let res = self.exec_stmt(body);
+                crate::execution::runtime_core::UNSAFE_DEPTH.with(|c| c.set(prev));
+                res
+            }
+            StmtKind::TryCatch {
+                try_block,
+                err_name,
+                catch_block,
+            } => {
+                let current = self.current;
+                let message = match self.exec_stmt(try_block) {
+                    Ok(flow) => return Ok(flow),
+                    Err(message) => message,
+                };
+                // The error left the scopes of the calls it came through.
+                self.current = current;
+                let error = match super::expression_eval::take_thrown(&message) {
+                    Some(thrown) => Value::Error(thrown),
+                    None => Value::Str(message),
+                };
+                let catch_env = self.acquire_scope(Some(current));
+                self.envs[catch_env].insert_value(err_name.clone(), error);
+                self.current = catch_env;
+                let flow = self.exec_stmt(catch_block);
+                self.current = current;
+                self.release_scope(catch_env);
+                flow
+            }
+            _ => self.exec_other_stmt(s),
+        }
+    }
+
+    /// The statements that need much stack. Apart from those that contain others
+    /// in most programs, so that nested calls need less.
+    #[inline(never)]
+    fn exec_other_stmt(&mut self, s: &Stmt) -> Result<ExecFlow, String> {
+        match &s.kind {
             StmtKind::LetTuple(names, type_anns, init, _is_export, is_const, is_readonly) => {
                 let tuple_val = if let Some(e) = init {
                     self.eval_expr(e)?
@@ -475,36 +576,6 @@ impl Exec {
                     self.envs[self.current].exports.insert(e.name.clone(), v);
                 }
                 Ok(ExecFlow::Next)
-            }
-            StmtKind::ExprStmt(e) => {
-                self.eval_expr(e)?;
-                Ok(ExecFlow::Next)
-            }
-            StmtKind::Block(b) => {
-                // Rust-like scope management: acquire, execute, release (deterministic drop)
-                let parent = self.current;
-                let env = self.acquire_scope(Some(parent));
-                let prev = self.current;
-                self.current = env;
-                let block_res = self.exec_block(b);
-                self.current = prev;
-                // Release scope immediately when block ends (like Rust's RAII)
-                self.release_scope(env);
-                block_res
-            }
-            StmtKind::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
-                let cv = self.eval_expr(cond)?;
-                if cv.truthy() {
-                    self.exec_stmt(then_branch)
-                } else if let Some(el) = else_branch {
-                    self.exec_stmt(el)
-                } else {
-                    Ok(ExecFlow::Next)
-                }
             }
             StmtKind::Function(f, is_export) => {
                 // For closures, we need to capture the environment at definition time.
@@ -957,40 +1028,12 @@ impl Exec {
                     .insert("default".into(), class);
                 Ok(ExecFlow::Next)
             }
-            StmtKind::Return(v) => {
-                let val = if let Some(e) = v {
-                    self.eval_expr(e)?
-                } else {
-                    Value::Null
-                };
-                Ok(ExecFlow::Return(Some(val)))
-            }
             StmtKind::Break => Ok(ExecFlow::Break),
             StmtKind::Continue => Ok(ExecFlow::Continue),
             StmtKind::Jump(expr) => {
                 let v = self.eval_expr(expr)?;
                 let n = num(v)?;
                 Ok(ExecFlow::Jump(n))
-            }
-            StmtKind::While { cond, body } => {
-                let loop_env = self.current;
-                loop {
-                    self.current = loop_env;
-                    if !self.eval_expr(cond)?.truthy() {
-                        break;
-                    }
-                    self.current = loop_env;
-                    let exec_res = self.exec_stmt(body)?;
-                    match exec_res {
-                        ExecFlow::Next => {}
-                        ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
-                        ExecFlow::Break => break,
-                        ExecFlow::Continue => continue,
-                        ExecFlow::Jump(_n) => continue,
-                    }
-                }
-                self.current = loop_env;
-                Ok(ExecFlow::Next)
             }
             StmtKind::ForIn { name, iter, body } => {
                 let it = self.eval_expr(iter)?;
@@ -1103,18 +1146,13 @@ impl Exec {
                 self.envs[self.current].defers.push(block.clone());
                 Ok(ExecFlow::Next)
             }
-            StmtKind::UnsafeBlock(body) => {
-                let prev = crate::execution::runtime_core::UNSAFE_DEPTH.with(|c| {
-                    let v = c.get();
-                    c.set(v.saturating_add(1));
-                    v
-                });
-                let res = self.exec_stmt(body);
-                crate::execution::runtime_core::UNSAFE_DEPTH.with(|c| c.set(prev));
-                res
-            }
             StmtKind::Region { body, .. } => self.exec_stmt(body),
-            _ => Ok(ExecFlow::Next),
+            // Declares nothing at run time.
+            StmtKind::Interface(..) => Ok(ExecFlow::Next),
+            // Skipping it would go on with wrong values.
+            _ => Err(err(
+                "this statement is not supported in a callback or on another thread",
+            )),
         }
     }
 }

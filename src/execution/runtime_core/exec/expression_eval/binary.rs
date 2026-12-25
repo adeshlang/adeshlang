@@ -70,6 +70,20 @@ impl Exec {
     ) -> Result<Value, String> {
         let lv = self.eval_expr(l)?;
         let rv = self.eval_expr(r)?;
+        self.apply_binary(op, l, r, lv, rv)
+    }
+
+    /// Apart from the evaluation of the operands `l` and `r`, so that nested
+    /// expressions need less stack.
+    #[inline(never)]
+    fn apply_binary(
+        &mut self,
+        op: &TokenKind,
+        l: &Expr,
+        r: &Expr,
+        lv: Value,
+        rv: Value,
+    ) -> Result<Value, String> {
         match op {
             TokenKind::StrictEqual => {
                 return Ok(Value::Bool(

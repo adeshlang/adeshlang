@@ -108,7 +108,7 @@ fn resolve_alias_name_for_object(
     None
 }
 
-fn cast_value(val: Value, target_ty: &str) -> Value {
+pub(in crate::execution::runtime_core) fn cast_value(val: Value, target_ty: &str) -> Value {
     let target = target_ty.trim();
     if target.starts_with('[') && target.ends_with(']') {
         let inner = target[1..target.len() - 1].trim();
@@ -239,7 +239,7 @@ use super::interpreter_impl::utilities::*;
 
 /// An error if the stack of this thread is nearly used up, so that a function
 /// that calls itself without end does not crash the process.
-fn check_stack(what: &str) -> Result<(), String> {
+pub(in crate::execution::runtime_core) fn check_stack(what: &str) -> Result<(), String> {
     /// Enough for everything between two checks.
     const RESERVE: usize = 1024 * 1024;
     match adesh_runtime::stack::remaining() {
@@ -842,7 +842,10 @@ fn coerce_returned_number(value: Value, declared: &Option<String>) -> Result<Val
 }
 
 /// `value + 1` or `value - 1`.
-fn step_value(value: &Value, up: bool) -> Result<Value, String> {
+pub(in crate::execution::runtime_core) fn step_value(
+    value: &Value,
+    up: bool,
+) -> Result<Value, String> {
     if let Some(result) = checked_step(value, up) {
         return result.map_err(err);
     }
@@ -19395,6 +19398,7 @@ pub(crate) fn call_user_with_this(
         }
         v
     }));
+    check_stack(&u.name)?;
     let flow_res = exec.exec_block(&u.body);
     if let Some(prev) = prev_unsafe {
         UNSAFE_DEPTH.with(|c| c.set(prev));
@@ -19551,6 +19555,7 @@ pub(crate) fn call_user_with_this_value(
         exec.envs[fn_env].insert_value(u.name.clone(), Value::UserFunction(u.clone()));
     }
 
+    check_stack(&u.name)?;
     let flow = exec.exec_block(&u.body)?;
     let result = match flow {
         ExecFlow::Return(Some(v)) => v,

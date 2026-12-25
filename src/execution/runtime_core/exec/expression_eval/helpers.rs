@@ -229,6 +229,7 @@ impl Exec {
         u: &crate::parsing::ast::UserFn,
         args: Vec<Value>,
     ) -> Result<Value, String> {
+        crate::execution::runtime_core::interpreter_core::check_stack(&u.name)?;
         // Check pure recursion memoization cache for single-argument numerical functions
         let memo_key = if args.len() == 1 && !u.name.is_empty() && u.name != "<anon>" {
             match &args[0] {
@@ -330,6 +331,7 @@ impl Exec {
         args: Vec<Value>,
         this_val: Value,
     ) -> Result<(Value, Value), String> {
+        crate::execution::runtime_core::interpreter_core::check_stack(&u.name)?;
         let saved_current = self.current;
         let fn_env = self.acquire_scope(Some(u.closure));
 
