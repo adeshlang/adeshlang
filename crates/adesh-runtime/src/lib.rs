@@ -890,9 +890,7 @@ impl<const SKIP: u32> std::hash::Hasher for HandleHasher<SKIP> {
 /// Handles in one shard are `16 * n + shard`.
 type HandleMap =
     std::collections::HashMap<u64, Entry, std::hash::BuildHasherDefault<HandleHasher<4>>>;
-/// A table of the handles of all shards.
-pub(crate) type AllHandles<V> =
-    std::collections::HashMap<u64, V, std::hash::BuildHasherDefault<HandleHasher<0>>>;
+/// A set of handles of all shards.
 pub(crate) type HandleSet =
     std::collections::HashSet<u64, std::hash::BuildHasherDefault<HandleHasher<0>>>;
 
@@ -902,8 +900,8 @@ struct Entry {
     /// Variables, closures and class fields that hold the handle. A new handle
     /// belongs to whoever made it.
     owners: u32,
-    /// Whether `object_lifetime` knows handles owned by fields of this value.
-    owns_fields: bool,
+    /// What only class instances and objects that hold them need.
+    object: Option<Box<object_lifetime::ObjectRecord>>,
     /// Requests for typed storage since the array was last converted.
     requests: u32,
     /// The elements, if they are not in `value`. `value` is then an empty array.
@@ -978,7 +976,7 @@ impl HandleTable {
         let entry = Entry {
             value,
             owners: 1,
-            owns_fields: false,
+            object: None,
             requests: u32::MAX,
             typed: None,
         };
@@ -1214,13 +1212,10 @@ pub(crate) fn take_if_last_owner(handle: u64) -> Option<RuntimeValue> {
         }
         shard.take(&handle)?
     };
-    if matches!(entry.value, RuntimeValue::Object(_)) {
-        object_lifetime::forget_class_object(handle);
-        if entry.owns_fields {
-            for child in object_lifetime::take_owned_fields(handle) {
-                if take_if_last_owner(child).is_none() {
-                    release_value(child);
-                }
+    if let Some(object) = entry.object {
+        for (_, child) in object.owned {
+            if take_if_last_owner(child).is_none() {
+                release_value(child);
             }
         }
     }
@@ -1246,24 +1241,20 @@ pub(crate) fn append_if_only_owner(handle: u64, addition: &str) -> bool {
     }
 }
 
-/// Mark that fields of `handle` own handles. Returns false for a dead handle.
-pub(crate) fn mark_owns_fields(handle: u64) -> bool {
-    match lock_shard(handle).values.get_mut(&handle) {
-        Some(entry) => {
-            entry.owns_fields = true;
-            true
-        }
-        None => false,
+/// Run `f` on what the table keeps about an object besides its value.
+/// The rules of [`with_value`] apply.
+pub(crate) fn with_object_record<R>(
+    handle: u64,
+    f: impl FnOnce(&mut Option<Box<object_lifetime::ObjectRecord>>) -> R,
+) -> Option<R> {
+    if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
+        return None;
     }
-}
-
-pub(crate) fn owns_fields(handle: u64) -> bool {
-    is_handle_tagged(handle)
-        && !immediate::is_immediate(handle)
-        && lock_shard(handle)
-            .values
-            .get(&handle)
-            .is_some_and(|entry| entry.owns_fields)
+    let mut shard = lock_shard(handle);
+    shard
+        .values
+        .get_mut(&handle)
+        .map(|entry| f(&mut entry.object))
 }
 
 /// Remove a handle no matter how many owners it has.
@@ -1285,7 +1276,7 @@ pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     };
     // Language destructors read fields through the live handle, so class
     // teardown runs before the handle is removed from the table.
-    if fields.contains_key(CLASS_TAG_KEY) || object_lifetime::is_class_object(handle) {
+    if object_lifetime::is_class_object(handle) || fields.contains_key(CLASS_TAG_KEY) {
         let residual = object_lifetime::destroy_class_object(handle, RuntimeValue::Object(fields));
         let dead = lock_shard(handle).remove(&handle);
         drop(dead);
@@ -1295,15 +1286,15 @@ pub fn aot_remove_value(handle: u64) -> Option<RuntimeValue> {
     drop(fields);
     // The shard is unlocked before resource owners run: they may call
     // processRelease/sys_close, which touch other runtime tables.
-    let children = if owns_fields(handle) {
-        object_lifetime::take_owned_fields(handle)
-    } else {
-        Vec::new()
-    };
-    let removed = lock_shard(handle).remove(&handle);
-    for child in children {
-        release_value(child);
-    }
+    let removed = lock_shard(handle)
+        .take(&handle)
+        .map(|entry| (entry.value, entry.object));
+    let removed = removed.map(|(value, object)| {
+        for (_, child) in object.map(|object| object.owned).unwrap_or_default() {
+            release_value(child);
+        }
+        value
+    });
     if removed.is_some() {
         sys_io::release_object_resource_owner(handle);
     }

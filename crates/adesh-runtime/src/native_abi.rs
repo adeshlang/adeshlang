@@ -741,13 +741,17 @@ pub fn class_parent_of(class_name: &str) -> Option<String> {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
     if let Some(name) = cstr_to_string(name)
-        && let Some(RuntimeValue::Object(mut map)) = crate::aot_get_value(obj)
+        && let Some(Some(previous)) = {
+            let tag = RuntimeValue::String(name.clone());
+            crate::with_value_mut(obj, |value| match value {
+                RuntimeValue::Object(map) => {
+                    Some(map.insert(crate::CLASS_TAG_KEY.to_string(), tag))
+                }
+                _ => None,
+            })
+        }
     {
-        map.insert(
-            crate::CLASS_TAG_KEY.to_string(),
-            RuntimeValue::String(name.clone()),
-        );
-        crate::aot_update_value(obj, RuntimeValue::Object(map));
+        drop(previous);
         crate::object_lifetime::begin_class_object(obj, name);
     }
     obj
