@@ -7,7 +7,7 @@
 //! - Lifetime tracking to prevent use-after-free
 //! - No implicit cloning or reference counting
 
-use super::hir::{HirExpr, HirFunction, HirId, HirModule, HirStmt, HirType};
+use super::hir::{HirExpr, HirFunction, HirId, HirModule, HirPattern, HirStmt, HirType};
 use std::collections::{HashMap, HashSet};
 
 // ============================================
@@ -143,6 +143,8 @@ impl OwnershipContext {
                     move_id,
                 })
             }
+            // The variant, which is made anew each time.
+            None if name == "None" => Ok(()),
             None => Err(OwnershipError::UnknownVariable {
                 variable: name.to_string(),
             }),
@@ -1080,12 +1082,45 @@ fn check_expr_moves(expr: &HirExpr, ctx: &mut OwnershipContext, errors: &mut Vec
 
         HirExpr::Match(expr, arms) => {
             check_expr_moves(expr, ctx, errors);
-            for (_, arm_expr) in arms {
+            for (pattern, arm_expr) in arms {
+                let mut names = Vec::new();
+                collect_pattern_names(pattern, &mut names);
+                // The names of an arm hide variables of the same name.
+                let hidden: Vec<_> = names
+                    .into_iter()
+                    .map(|name| {
+                        let outer = ctx.ownership.insert(name.clone(), OwnershipState::Owned);
+                        (name, outer)
+                    })
+                    .collect();
                 check_expr_moves(arm_expr, ctx, errors);
+                for (name, outer) in hidden.into_iter().rev() {
+                    match outer {
+                        Some(state) => ctx.ownership.insert(name, state),
+                        None => ctx.ownership.remove(&name),
+                    };
+                }
             }
         }
 
         _ => {}
+    }
+}
+
+/// The names that `pattern` gives to what it matches.
+fn collect_pattern_names(pattern: &HirPattern, names: &mut Vec<String>) {
+    match pattern {
+        HirPattern::Variable(name) => names.push(name.clone()),
+        HirPattern::Or(left, right) => {
+            collect_pattern_names(left, names);
+            collect_pattern_names(right, names);
+        }
+        HirPattern::EnumVariant(_, parts) => {
+            for part in parts {
+                collect_pattern_names(part, names);
+            }
+        }
+        HirPattern::Literal(_) | HirPattern::Wildcard => {}
     }
 }
 
