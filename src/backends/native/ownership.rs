@@ -1685,6 +1685,19 @@ impl<'a> FunctionLoweringContext<'a> {
         self.store_operands(&words)
     }
 
+    /// The element that `indexes` lead to, read by the runtime.
+    pub(super) fn load_at(
+        &mut self,
+        root: VirtualRegister,
+        indexes: &[VirtualRegister],
+        load_form: u64,
+    ) -> VirtualRegister {
+        let steps: Vec<_> = indexes.iter().map(|&index| (index, kind::INT)).collect();
+        let [path, len] = self.store_operands(&steps);
+        let load_form = self.emit_imm_vreg(load_form as i64);
+        self.call_for_word("aot_place_load", &[root, path, len, load_form])
+    }
+
     /// Write words and their kinds to the stack; returns address and number.
     fn store_operands(&mut self, words: &[(VirtualRegister, u64)]) -> [VirtualRegister; 2] {
         let size = (words.len() as i32 * 16).max(8);
@@ -1745,24 +1758,35 @@ impl<'a> FunctionLoweringContext<'a> {
         if element.is_none() && !is_untyped_field {
             return false;
         }
-        let typed = steps
-            .is_empty()
-            .then(|| self.typed_variable(root))
-            .flatten();
+        if let Some(place) = self.typed_place(container) {
+            let (variable, rows) = (place.variable, place.rows);
+            let root = self.lower_expression(place.root);
+            let rows: Vec<_> = rows.iter().map(|row| self.lower_expression(row)).collect();
+            let index = self.lower_expression(index);
+            let (word, word_kind) = self.lower_operand(value, element.as_ref());
+            let general = |ctx: &mut Self| {
+                let given = ctx.emit_imm_vreg(word_kind as i64);
+                if rows.is_empty() {
+                    ctx.emit_call_with_args("aot_index_store", &[root, index, word, given]);
+                } else {
+                    let steps: Vec<_> = rows.iter().map(|&row| (row, kind::INT)).collect();
+                    let [path, len] = ctx.store_operands(&steps);
+                    let args = [root, path, len, index, word, given];
+                    ctx.emit_call_with_args("aot_place_store", &args);
+                }
+                ctx.emit_index_error_check();
+            };
+            if variable.takes(value, word_kind) {
+                self.store_typed_element(variable, (root, &rows), index, word, general);
+            } else {
+                general(self);
+            }
+            return true;
+        }
         let root = self.lower_container(root);
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let index = self.lower_expression(index);
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
-        if let Some(variable) = typed
-            && variable.takes(value, word_kind)
-        {
-            self.store_typed_element(variable, root, index, word, |ctx| {
-                let word_kind = ctx.emit_imm_vreg(word_kind as i64);
-                ctx.emit_call_with_args("aot_index_store", &[root, index, word, word_kind]);
-                ctx.emit_index_error_check();
-            });
-            return true;
-        }
         let word_kind = self.emit_imm_vreg(word_kind as i64);
         match path {
             Some([path, len]) => self.emit_call_with_args(
@@ -1876,12 +1900,20 @@ impl<'a> FunctionLoweringContext<'a> {
             Some(ref ty) if is_word_int_type(ty) => form::WORD,
             _ => form::HANDLE,
         };
-        if let Some(variable) = self.typed_variable(target) {
-            let array = self.lower_expression(target);
+        if let Some(place) = self.typed_place(target) {
+            let array = self.lower_expression(place.root);
+            let rows = place.rows.iter();
+            let rows: Vec<_> = rows.map(|row| self.lower_expression(row)).collect();
             let position = self.lower_expression(index);
-            let word = self.load_typed_element(variable, array, position, |ctx| {
-                let load_form = ctx.emit_imm_vreg(load_form as i64);
-                let word = ctx.call_for_word("aot_index_load", &[array, position, load_form]);
+            let word = self.load_typed_element(place.variable, array, &rows, position, |ctx| {
+                let word = if rows.is_empty() {
+                    let load_form = ctx.emit_imm_vreg(load_form as i64);
+                    ctx.call_for_word("aot_index_load", &[array, position, load_form])
+                } else {
+                    let mut indexes = rows.clone();
+                    indexes.push(position);
+                    ctx.load_at(array, &indexes, load_form)
+                };
                 ctx.emit_index_error_check_of(word);
                 word
             });

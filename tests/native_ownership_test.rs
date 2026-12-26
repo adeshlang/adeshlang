@@ -781,3 +781,13 @@ fn untyped_operators_release_their_operands() {
         ],
     );
 }
+
+#[test]
+fn typed_storage_is_freed_with_its_array() {
+    assert_flat(&[
+        "let a: [u8] = [1, 2, 3]; for (let k = 0; k < 20; k++) { a.push(k as u8); a[k] = 7; }",
+        "let b: [bool] = []; b.push(true); b[0] = !b[0]; let f: [f32] = [1.5]; f.push(f[0]);",
+        "let m: [[f64]] = [[1.5], [2.5, 3.5]]; let t = 0.0; for (let k = 0; k < 9; k++) { t = t + m[k % 2][0]; m[1][k % 2] = t * 1.0; t = t + (m[k % 2].length as f64); } m.push([1.0]); m[0].push(t * 2.0); let r = m[1];",
+        "let c: [[[i32]]] = [[[1], []], []]; let t = 0; for (let k = 0; k < 9; k++) { t = t + c[0][0][0] + c[1].length; } c[1] = [[5]]; t = t + c[1][0][0];",
+    ]);
+}

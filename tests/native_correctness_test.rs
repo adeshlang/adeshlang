@@ -2959,3 +2959,44 @@ let o = {"a": 1}; o["b"] = 3 > 2; print(o["b"]);
         "[false, false, true] true 0\ntrue",
     );
 }
+
+#[test]
+fn nested_arrays_keep_their_rows() {
+    assert_prints(
+        r#"
+fn make(n: i64): [[f64]] { let m: [[f64]] = []; for (i in 0..n) { let r: [f64] = []; for (j in 0..n) { r.push((i * j) as f64 + 0.5); } m.push(r); } return m; }
+fn trace(a: [[f64]], b: [[f64]], n: i64): f64 { let t = 0.0; for (i in 0..n) { for (j in 0..n) { for (k in 0..n) { t = t + a[i][k] * b[k][j]; } } } return t; }
+fn paths(n: i64): i64 { let d: [[i64]] = []; for (i in 0..n) { let r: [i64] = []; for (j in 0..n) { r.push(1); } d.push(r); } for (let i = 1; i < n; i++) { for (let j = 1; j < d[i].length; j++) { d[i][j] = d[i - 1][j] + d[i][j - 1]; } } return d[n - 1][n - 1]; }
+fn jagged(): i64 { let g: [[i32]] = [[1, 2, 3], [], [-4]]; let s = 0; for (let r = 0; r < 12; r++) { for (let i = 0; i < g.length; i++) { for (let j = 0; j < g[i].length; j++) { s = s + (g[i][j] as i64); } } } g[1].push(7); g.push([9, 9]); for (let r = 0; r < 12; r++) { s = s + (g[1][0] as i64) + (g[3][1] as i64) + g[1].length; } return s; }
+fn deep(): i64 { let c: [[[i64]]] = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]; let s = 0; for (let r = 0; r < 6; r++) { for (i in 0..2) { for (j in 0..2) { for (k in 0..2) { c[i][j][k] = c[i][j][k] + 1; s = s + c[i][j][k]; } } } } return s; }
+fn flags(): i64 { let f: [[bool]] = [[true, false], [false, false]]; let c = 0; for (let r = 0; r < 10; r++) { f[1][r % 2] = !f[1][r % 2]; if (f[1][0]) { c = c + 1; } } return c; }
+print(trace(make(8), make(8), 8), paths(10), jagged(), deep(), flags());
+let m = make(3); let t = 0.0; for (let r = 0; r < 9; r++) { t = t + m[r % 3][1]; }
+let row = m[1]; row[0] = 99.0; m[2][2] = -1.0; print(t, m, row, m[1][-1], m[-1][0]);
+m[0] = [7.5]; for (let r = 0; r < 9; r++) { t = t + m[r % 3][0]; } print(t, m[0].length, m.length);
+try { print(m[0][1]); } catch (e) { print("read"); }
+try { print(m[3][0]); } catch (e) { print("row"); }
+try { m[1][3] = 1.0; } catch (e) { print("write"); }
+try { m[1][9223372036854775807] = 1.0; } catch (e) { print("far"); }
+print(m);
+"#,
+        "116160.0 48620 228 384 6\n13.5 [[0.5, 0.5, 0.5], [0.5, 1.5, 2.5], [0.5, 2.5, -1.0]] [99.0, 1.5, 2.5] 2.5 0.5\n39.0 1 3\nread\nrow\nwrite\nfar\n[[7.5], [0.5, 1.5, 2.5], [0.5, 2.5, -1.0]]",
+    );
+}
+
+#[test]
+fn shared_float_variables_hold_floats() {
+    assert_prints(
+        r#"
+let m: [[f64]] = [[0.5, 1.5]]; let t = 0.0; let calls = 0; let kept = 0.5;
+fn seen() { return kept; }
+for (let r = 0; r < 4; r++) { t = t + m[0][1]; calls = calls + 1; }
+for (let r = 0; r < 4; r++) { kept = kept + m[0][r % 2]; }
+print(t, calls, kept, seen());
+let word = "a"; for (let r = 0; r < 3; r++) { word = word + r; } print(word);
+let f = () => t + 1.0; t = 2.0; print(t);
+let sum = 0.0; let n2: [[f64]] = [[0.5, 1.5]]; fn add(m2: [[f64]]) { for (let r = 0; r < 4; r++) { sum = sum + m2[0][r % 2]; } } sum = sum + n2[0][0]; add(n2); print(sum);
+"#,
+        "6.0 4 4.5 4.5\na012\n2.0\n4.5",
+    );
+}

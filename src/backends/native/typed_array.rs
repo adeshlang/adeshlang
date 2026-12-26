@@ -9,9 +9,9 @@
 //! Every path that is not a plain element access inside the bounds goes to the
 //! general runtime call, which also raises the errors.
 
-use super::ownership::word_kind;
+use super::ownership::{is_pure, word_kind};
 use super::*;
-use adesh_runtime::words::kind;
+use adesh_runtime::words::{form, kind};
 
 // Offsets in `adesh_runtime::typed_array::ArrayHeader`, checked there.
 const DATA: i32 = 0;
@@ -42,6 +42,17 @@ pub(super) struct TypedVariable {
 // the number of their word kind.
 const INTEGERS: u64 = 0;
 const DOUBLES: u64 = 1;
+/// Added for each array around these; the runtime has room for 4 levels.
+const ROWS: u64 = 16;
+const LEVELS: usize = 4;
+
+/// An element of a variable, or a row of it.
+pub(super) struct TypedPlace<'e> {
+    pub(super) root: &'e HirExpr,
+    pub(super) variable: TypedVariable,
+    /// The indexes of the rows it is in.
+    pub(super) rows: Vec<&'e HirExpr>,
+}
 
 fn reg(v: VirtualRegister) -> MachineOperand {
     MachineOperand::Register(MachineRegister::Virtual(v))
@@ -80,21 +91,26 @@ impl TypedVariable {
         let is_small_literal =
             matches!(value, HirExpr::Literal(HirLiteral::Int(number)) if *number >= 0);
         given == self.word_kind()
-            || (self.code == kind::U64 && given == kind::INT && is_small_literal)
+            || (self.element() == kind::U64 && given == kind::INT && is_small_literal)
     }
 
     /// The kind of operand that has the elements' words.
     fn word_kind(self) -> u64 {
-        match self.code {
+        match self.element() {
             INTEGERS => kind::INT,
             DOUBLES => kind::F64,
             code => code,
         }
     }
 
+    /// The kind of the innermost elements.
+    fn element(self) -> u64 {
+        self.code % ROWS
+    }
+
     /// Bytes per element.
     fn size(self) -> u8 {
-        match self.code {
+        match self.element() {
             kind::U8 | kind::I8 | kind::BOOL => 1,
             kind::U16 | kind::I16 => 2,
             kind::U32 | kind::I32 | kind::F32 => 4,
@@ -103,7 +119,7 @@ impl TypedVariable {
     }
 
     fn is_signed(self) -> bool {
-        matches!(self.code, kind::I8 | kind::I16 | kind::I32)
+        matches!(self.element(), kind::I8 | kind::I16 | kind::I32)
     }
 }
 
@@ -163,25 +179,42 @@ impl<'a> FunctionLoweringContext<'a> {
         self.func.blocks[index].instructions.extend(rest);
     }
 
-    /// Whether the elements of `container` may be numbers side by side.
-    pub(super) fn typed_variable(&mut self, container: &HirExpr) -> Option<TypedVariable> {
+    /// The storage of `container`, if its elements may be numbers side by side.
+    pub(super) fn typed_place<'e>(&mut self, container: &'e HirExpr) -> Option<TypedPlace<'e>> {
         self.typed_arrays.start?;
-        let HirExpr::LoadVar(name) = container else {
+        let mut rows = Vec::new();
+        let mut root = container;
+        while let HirExpr::Index(outer, index) = root {
+            if !self.is_int_word(index) || !is_pure(index) {
+                return None;
+            }
+            rows.push(&**index);
+            root = outer;
+        }
+        rows.reverse();
+        let HirExpr::LoadVar(name) = root else {
             return None;
         };
         if self.boxed_vars.contains(name) || self.unboxed_raw_arrays.contains_key(name) {
             return None;
         }
-        let Some(HirType::Array(element, _)) = self.infer_expr_type(container) else {
+        let mut ty = self.infer_expr_type(root)?;
+        let mut levels = 0;
+        while let HirType::Array(element, _) = ty {
+            levels += 1;
+            ty = *element;
+        }
+        if levels != rows.len() + 1 || levels > LEVELS {
             return None;
-        };
-        let code = match *element {
+        }
+        let element = match ty {
             HirType::Int | HirType::I64 => INTEGERS,
             HirType::Float | HirType::F64 => DOUBLES,
             HirType::F32 => kind::F32,
             HirType::Char => return None,
-            ref narrow => word_kind(narrow)?,
+            narrow => word_kind(&narrow)?,
         };
+        let code = element + ROWS * rows.len() as u64;
         let (slot, _) = *self.local_vars.get(name)?;
         let header_slot = match self.typed_arrays.headers.get(&(slot, code)) {
             Some(&header) => header,
@@ -191,7 +224,36 @@ impl<'a> FunctionLoweringContext<'a> {
                 header
             }
         };
-        Some(TypedVariable { header_slot, code })
+        Some(TypedPlace {
+            root,
+            variable: TypedVariable { header_slot, code },
+            rows,
+        })
+    }
+
+    /// `container`, if it is a variable whose elements may be numbers side by
+    /// side.
+    pub(super) fn typed_variable(&mut self, container: &HirExpr) -> Option<TypedVariable> {
+        let place = matches!(container, HirExpr::LoadVar(_)).then(|| self.typed_place(container));
+        Some(place??.variable)
+    }
+
+    /// The header of the array that `rows` leads to, or go to `slow`.
+    fn row_header(
+        &mut self,
+        variable: TypedVariable,
+        array: VirtualRegister,
+        rows: &[VirtualRegister],
+        slow: &str,
+    ) -> VirtualRegister {
+        let mut header = self.current_header(variable, array);
+        for &row in rows {
+            self.compare(reg(row), field(header, LEN));
+            self.unless(ConditionCode::AboveOrEqual, slow);
+            let element = self.element(header, row, 8);
+            header = self.load_word(element);
+        }
+        header
     }
 
     fn load_header(&mut self, variable: TypedVariable) -> VirtualRegister {
@@ -342,12 +404,13 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    /// `array[index]`; `general` reads it any other way. Returns the word of
-    /// the element.
+    /// The element `index` of `array`, or of the row that `rows` leads to;
+    /// `general` reads it any other way. Returns the word of the element.
     pub(super) fn load_typed_element(
         &mut self,
         variable: TypedVariable,
         array: VirtualRegister,
+        rows: &[VirtualRegister],
         index: VirtualRegister,
         general: impl FnOnce(&mut Self) -> VirtualRegister,
     ) -> VirtualRegister {
@@ -355,7 +418,7 @@ impl<'a> FunctionLoweringContext<'a> {
             self.fresh_label("typed_slow"),
             self.fresh_label("typed_done"),
         );
-        let header = self.current_header(variable, array);
+        let header = self.row_header(variable, array, rows, &slow);
         self.compare(reg(index), field(header, LEN));
         self.unless(ConditionCode::AboveOrEqual, &slow);
         let element = self.element(header, index, variable.size());
@@ -391,11 +454,11 @@ impl<'a> FunctionLoweringContext<'a> {
         word
     }
 
-    /// `array[index] = word`; `general` writes it any other way.
+    /// Write what [`Self::load_typed_element`] reads.
     pub(super) fn store_typed_element(
         &mut self,
         variable: TypedVariable,
-        array: VirtualRegister,
+        (array, rows): (VirtualRegister, &[VirtualRegister]),
         index: VirtualRegister,
         word: VirtualRegister,
         general: impl FnOnce(&mut Self),
@@ -404,7 +467,7 @@ impl<'a> FunctionLoweringContext<'a> {
             self.fresh_label("typed_slow"),
             self.fresh_label("typed_done"),
         );
-        let header = self.current_header(variable, array);
+        let header = self.row_header(variable, array, rows, &slow);
         self.compare(reg(index), field(header, LEN));
         self.unless(ConditionCode::AboveOrEqual, &slow);
         let element = self.element(header, index, variable.size());
@@ -492,8 +555,15 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// The number of elements of `container`, if it is such a variable.
     pub(super) fn try_lower_typed_len(&mut self, container: &HirExpr) -> Option<VirtualRegister> {
-        let variable = self.typed_variable(container)?;
-        let array = self.lower_expression(container);
+        let TypedPlace {
+            root,
+            variable,
+            rows,
+        } = self.typed_place(container)?;
+        let array = self.lower_expression(root);
+        if !rows.is_empty() {
+            return Some(self.typed_row_len(variable, array, &rows));
+        }
         let (slow, done) = (
             self.fresh_label("typed_slow"),
             self.fresh_label("typed_done"),
@@ -512,5 +582,35 @@ impl<'a> FunctionLoweringContext<'a> {
         self.go_to(&done);
         self.current_block_id = self.func.create_block(&done);
         Some(len)
+    }
+    /// The number of elements in a row.
+    fn typed_row_len(
+        &mut self,
+        variable: TypedVariable,
+        array: VirtualRegister,
+        rows: &[&HirExpr],
+    ) -> VirtualRegister {
+        let rows: Vec<_> = rows.iter().map(|row| self.lower_expression(row)).collect();
+        let (slow, done) = (
+            self.fresh_label("typed_slow"),
+            self.fresh_label("typed_done"),
+        );
+        let header = self.row_header(variable, array, &rows, &slow);
+        let len = self.load_word(field(header, LEN));
+        self.go_to(&done);
+        self.start_cold_block(&slow);
+        let first = self.func.blocks.len();
+        let row = self.load_at(array, &rows, form::HANDLE);
+        self.emit_index_error_check_of(row);
+        let other = self.call_for_word("aot_len", &[row]);
+        self.emit_call_with_args("aot_release_handle", &[row]);
+        self.mark_cold_from(first);
+        self.emit(MachineInstruction::Move {
+            dst: reg(len),
+            src: reg(other),
+        });
+        self.go_to(&done);
+        self.current_block_id = self.func.create_block(&done);
+        len
     }
 }

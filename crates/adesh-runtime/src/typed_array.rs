@@ -12,6 +12,10 @@
 //!    about negative indexes and raises the error;
 //! 3. load or store `header.data[index]`.
 //!
+//! An array of such arrays has the addresses of the headers of its rows as
+//! elements, so `a[i][j]` repeats steps 2 and 3. Only the outer array has a
+//! handle; the rows belong to it.
+//!
 //! # Fallback
 //! The storage is private to the table entry. A runtime operation that asks the
 //! table for the `RuntimeValue` turns the elements back into values first
@@ -45,7 +49,11 @@ const NO_HANDLE: u64 = u64::MAX;
 /// for doubles, and the number of [`kind`] for the others.
 const INTEGERS: u64 = 0;
 const DOUBLES: u64 = 1;
-const CODES: usize = 16;
+/// Added for each level of nesting: `ROWS + DOUBLES` is an array of arrays of
+/// doubles.
+const ROWS: u64 = 16;
+/// Room for up to four levels.
+const CODES: usize = 64;
 
 /// Which values the elements of an array stand for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,6 +74,8 @@ enum Element {
     U8,
     F32,
     Bool,
+    /// Arrays; the number is the kind of this one.
+    Rows(u8),
 }
 
 impl Element {
@@ -83,6 +93,7 @@ impl Element {
             Element::U8 => kind::U8,
             Element::F32 => kind::F32,
             Element::Bool => kind::BOOL,
+            Element::Rows(code) => u64::from(code),
         }
     }
 
@@ -100,6 +111,7 @@ impl Element {
             kind::U8 => Element::U8,
             kind::F32 => Element::F32,
             kind::BOOL => Element::Bool,
+            code if (ROWS..CODES as u64).contains(&code) => Element::Rows(code as u8),
             _ => return None,
         })
     }
@@ -159,8 +171,10 @@ impl Element {
         }
     }
 
+    /// The value of a number. Rows have to be converted: see `take_values`.
     fn value(self, word: u64) -> RuntimeValue {
         match self {
+            Element::Rows(_) => RuntimeValue::Null,
             Element::Int => RuntimeValue::Int(word as i64),
             Element::I64 => RuntimeValue::I64(word as i64),
             Element::Float => RuntimeValue::Float(f64::from_bits(word)),
@@ -263,20 +277,21 @@ pub(crate) struct TypedArray(NonNull<ArrayHeader>);
 unsafe impl Send for TypedArray {}
 
 impl TypedArray {
-    /// Storage for `items`, whose elements all are of the kind `element`.
-    fn new(handle: u64, items: &[RuntimeValue], element: Element) -> Self {
+    /// Storage for the elements with these words.
+    fn new(handle: u64, words: impl ExactSizeIterator<Item = u64>, element: Element) -> Self {
         let header = POOL.lock().0[element.code() as usize]
             .pop()
             .unwrap_or_else(|| {
                 // Not freed on purpose: compiled code may keep the address.
                 NonNull::from(Box::leak(Box::new(RETIRED)))
             });
-        let units = items.len().div_ceil(element.per_unit());
+        let len = words.len();
+        let units = len.div_ceil(element.per_unit());
         let mut buffer = vec![Unit::uninit(); units];
         let data = buffer.as_mut_ptr().cast::<u8>();
-        for (position, item) in items.iter().enumerate() {
-            // SAFETY: the buffer has room for all items.
-            unsafe { element.write(data, position, element.word(item)) };
+        for (position, word) in words.enumerate().take(len) {
+            // SAFETY: the buffer has room for `len` elements.
+            unsafe { element.write(data, position, word) };
         }
         let mut typed = Self(header);
         // SAFETY: the header left the pool, so this is its only owner.
@@ -286,7 +301,7 @@ impl TypedArray {
             header.array.elem_size = element.stride();
             header.array.elem_align = element.stride();
         }
-        typed.put(buffer, items.len());
+        typed.put(buffer, len);
         // SAFETY: as above. Compiled code may use the header from here on.
         unsafe { (*header.as_ptr()).handle = handle };
         typed
@@ -294,6 +309,18 @@ impl TypedArray {
 
     /// Typed storage for `items`, if they are all of the kind `code`.
     pub(crate) fn from_values(handle: u64, items: &[RuntimeValue], code: u64) -> Option<Self> {
+        if let Some(element @ Element::Rows(_)) = Element::default_of(code) {
+            let row = |item: &RuntimeValue| match item {
+                RuntimeValue::Array(row) => Self::from_values(NO_HANDLE, row, code - ROWS),
+                _ => None,
+            };
+            let rows: Vec<Self> = items.iter().map(row).collect::<Option<_>>()?;
+            return Some(Self::new(
+                handle,
+                rows.into_iter().map(Self::into_word),
+                element,
+            ));
+        }
         let element = match items.first() {
             Some(first) => Element::of(first, code)?,
             None => Element::default_of(code)?,
@@ -301,7 +328,37 @@ impl TypedArray {
         items
             .iter()
             .all(|item| Element::of(item, code) == Some(element))
-            .then(|| Self::new(handle, items, element))
+            .then(|| Self::new(handle, items.iter().map(|item| element.word(item)), element))
+    }
+
+    /// The address of the header, as an element of the outer array.
+    fn into_word(self) -> u64 {
+        let row = core::mem::ManuallyDrop::new(self);
+        row.0.as_ptr().expose_provenance() as u64
+    }
+
+    /// The row that an outer array gives up.
+    ///
+    /// # Safety
+    /// `word` must be from [`Self::into_word`], and used only once.
+    unsafe fn from_word(word: u64) -> Self {
+        let header = core::ptr::with_exposed_provenance_mut(word as usize);
+        // SAFETY: the address of a header is not null.
+        Self(unsafe { NonNull::new_unchecked(header) })
+    }
+
+    /// Take the rows out of an array of arrays. None for other arrays.
+    fn take_rows(&mut self) -> Vec<Self> {
+        let element = self.header().element;
+        if !matches!(element, Element::Rows(_)) {
+            return Vec::new();
+        }
+        let (buffer, len) = self.take();
+        let data = buffer.as_ptr().cast::<u8>();
+        (0..len)
+            // SAFETY: `len` rows are in the buffer, which is not used again.
+            .map(|position| unsafe { Self::from_word(element.read(data, position)) })
+            .collect()
     }
 
     fn header(&self) -> &ArrayHeader {
@@ -340,9 +397,10 @@ impl TypedArray {
         self.header().array.len
     }
 
+    /// The number at `position`. `None` for rows too.
     pub(crate) fn get(&self, position: usize) -> Option<RuntimeValue> {
         let ArrayHeader { array, element, .. } = self.header();
-        if position >= array.len {
+        if position >= array.len || matches!(element, Element::Rows(_)) {
             return None;
         }
         // SAFETY: the position was checked; see `take` for the elements.
@@ -393,6 +451,12 @@ impl TypedArray {
     /// The elements as values. The storage is empty afterwards.
     pub(crate) fn take_values(&mut self) -> Vec<RuntimeValue> {
         let element = self.header().element;
+        if matches!(element, Element::Rows(_)) {
+            let rows = self.take_rows().into_iter();
+            return rows
+                .map(|mut row| RuntimeValue::Array(row.take_values().into()))
+                .collect();
+        }
         let (buffer, len) = self.take();
         let data = buffer.as_ptr().cast::<u8>();
         // SAFETY: `len` elements are in the buffer.
@@ -412,6 +476,7 @@ impl TypedArray {
 
 impl Drop for TypedArray {
     fn drop(&mut self) {
+        drop(self.take_rows());
         drop(self.take());
         let code = self.header().element.code();
         // SAFETY: as in `header`. From here on no variable matches the header.
@@ -420,10 +485,23 @@ impl Drop for TypedArray {
     }
 }
 
-/// Whether an array of `len` values has been asked for its storage often enough
-/// since it was last converted.
-pub(crate) fn earned(requests: u32, len: usize) -> bool {
-    requests as usize >= len / 8
+/// Requests that a new array does not have to wait for.
+pub(crate) const AT_ONCE: u32 = u32::MAX;
+
+/// How often an array has to be asked for its storage, after it was converted
+/// back, to pay for the conversion.
+pub(crate) fn price(items: &[RuntimeValue], code: u64) -> u32 {
+    fn weight(items: &[RuntimeValue], code: u64) -> usize {
+        if code < ROWS {
+            return items.len();
+        }
+        let rows = items.iter().map(|item| match item {
+            RuntimeValue::Array(row) => weight(row, code - ROWS),
+            _ => 0,
+        });
+        rows.fold(items.len(), usize::saturating_add)
+    }
+    u32::try_from(weight(items, code) / 8).map_or(AT_ONCE - 1, |price| price.min(AT_ONCE - 1))
 }
 
 static MANY_THREADS: AtomicBool = AtomicBool::new(false);
@@ -501,6 +579,29 @@ mod tests {
         let mixed = [V::U8(1), V::Int(2)];
         assert!(TypedArray::from_values(1, &mixed, kind::U8).is_none());
         assert!(TypedArray::from_values(1, &[V::Int(2)], kind::U8).is_none());
+    }
+
+    #[test]
+    fn rows_come_back_as_they_were() {
+        use RuntimeValue as V;
+        let rows = vec![
+            V::Array(vec![V::F64(1.5), V::F64(-2.0)].into()),
+            V::Array(Vec::new().into()),
+            V::Array(vec![V::F64(0.1)].into()),
+        ];
+        for _ in 0..3 {
+            let mut typed = TypedArray::from_values(1, &rows, ROWS + DOUBLES).expect("rows");
+            assert!(typed.holds(ROWS + DOUBLES) && !typed.holds(DOUBLES));
+            assert_eq!((typed.len(), typed.get(0)), (3, None));
+            typed.grow();
+            assert_eq!(typed.take_values(), rows);
+            drop(TypedArray::from_values(1, &rows, ROWS + DOUBLES));
+        }
+        assert!(TypedArray::from_values(1, &rows, ROWS).is_none());
+        assert!(TypedArray::from_values(1, &rows, 2 * ROWS + DOUBLES).is_none());
+        let deep = [V::Array(rows.into())];
+        let mut typed = TypedArray::from_values(1, &deep, 2 * ROWS + DOUBLES).expect("rows");
+        assert_eq!(typed.take_values(), deep);
     }
 
     #[test]

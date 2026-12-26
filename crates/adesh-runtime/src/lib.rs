@@ -920,7 +920,8 @@ struct Entry {
     owners: u32,
     /// What only class instances and objects that hold them need.
     object: Option<Box<object_lifetime::ObjectRecord>>,
-    /// Requests for typed storage since the array was last converted.
+    /// How many requests for typed storage are missing until the array is
+    /// converted; 0 if none was made since it was converted back.
     requests: u32,
     /// The elements, if they are not in `value`. `value` is then an empty array.
     typed: Option<typed_array::TypedArray>,
@@ -941,8 +942,12 @@ impl Entry {
             let RuntimeValue::Array(items) = &self.value else {
                 return None;
             };
-            self.requests = self.requests.saturating_add(1);
-            if !typed_array::earned(self.requests, items.len()) {
+            let missing = match self.requests {
+                0 => typed_array::price(items, code),
+                missing => missing,
+            };
+            if missing > 1 && missing != typed_array::AT_ONCE {
+                self.requests = missing - 1;
                 return None;
             }
             self.requests = 0;
@@ -1055,7 +1060,7 @@ impl HandleTable {
             value,
             owners: 1,
             object: None,
-            requests: u32::MAX,
+            requests: typed_array::AT_ONCE,
             typed: None,
         };
         self.values.insert(handle, entry);
