@@ -2459,6 +2459,8 @@ pub struct ModuleScope {
     /// bodies, mapped to their storage symbol, inferred type, and whether the
     /// symbol lives in `.tls` (Phase 18) rather than `.data`.
     pub globals: HashMap<String, (String, Option<HirType>, bool /* is_tls */)>,
+    /// Variables that can get another value; see `parsing::replaced_variables`.
+    pub replaced_variables: HashSet<String>,
     /// Class name -> parent class name.
     pub class_parents: HashMap<String, String>,
     /// Class name -> instance fields with optional default initializers.
@@ -4324,14 +4326,14 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// The module global `name` resolves to, unless a local or captured
     /// binding shadows it. The bool is `true` for thread-local symbols.
-    fn global_for(&self, name: &str) -> Option<(String, Option<HirType>, bool)> {
+    pub(super) fn global_for(&self, name: &str) -> Option<(String, Option<HirType>, bool)> {
         if self.local_vars.contains_key(name) || self.captured_vars.contains_key(name) {
             return None;
         }
         self.scope.globals.get(name).cloned()
     }
 
-    fn emit_global_addr(&mut self, sym: &str, is_tls: bool) -> VirtualRegister {
+    pub(super) fn emit_global_addr(&mut self, sym: &str, is_tls: bool) -> VirtualRegister {
         let addr = self.func.alloc_vreg();
         if is_tls {
             self.emit(MachineInstruction::TlsAddress {
@@ -4813,7 +4815,12 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Floats round-trip through a stack slot because memory loads and
     /// stores only move general-purpose registers. On 32-bit targets (`scalar_slot_size == 4`),
     /// load both 32-bit halves so the upper 32 bits of an `f64` are preserved.
-    fn emit_global_load(&mut self, sym: &str, is_fp: bool, is_tls: bool) -> VirtualRegister {
+    pub(super) fn emit_global_load(
+        &mut self,
+        sym: &str,
+        is_fp: bool,
+        is_tls: bool,
+    ) -> VirtualRegister {
         let addr = self.emit_global_addr(sym, is_tls);
         if is_fp && self.scalar_slot_size() == 4 {
             let slot = self.alloc_stack_slot(8);
@@ -4881,7 +4888,7 @@ impl<'a> FunctionLoweringContext<'a> {
         fp
     }
 
-    fn emit_global_store(&mut self, sym: &str, val: VirtualRegister, is_tls: bool) {
+    pub(super) fn emit_global_store(&mut self, sym: &str, val: VirtualRegister, is_tls: bool) {
         if self.func.vreg_class(val) == RegisterClass::Float && self.scalar_slot_size() == 4 {
             let slot = self.alloc_stack_slot(8);
             let off = -(slot + 8);
@@ -11624,10 +11631,12 @@ impl<'a> FunctionLoweringContext<'a> {
                     } else {
                         // Only integers have a word that an untyped variable
                         // can hold as it is.
-                        let is_untyped = matches!(
-                            self.local_vars.get(name),
-                            Some((_, None | Some(HirType::Any)))
-                        );
+                        let global = self.global_for(name);
+                        let variable = match self.local_vars.get(name) {
+                            Some((slot, ty)) => Some((Some(*slot), ty.clone())),
+                            None => global.as_ref().map(|(_, ty, _)| (None, ty.clone())),
+                        };
+                        let is_untyped = matches!(variable, Some((_, None | Some(HirType::Any))));
                         // A number in a variable for text stays one.
                         let is_untyped_text = self.is_untyped_value(value)
                             && matches!(self.var_type(name), Some(HirType::String));
@@ -11645,10 +11654,10 @@ impl<'a> FunctionLoweringContext<'a> {
                                 word
                             }
                         };
-                        if !self.local_vars.contains_key(name) {
+                        if variable.is_none() {
                             self.own_stored(value, val_vreg);
                         }
-                        if let Some((slot, var_ty)) = self.local_vars.get(name).cloned() {
+                        if let Some((slot, var_ty)) = variable {
                             if let Some(declared) = &var_ty {
                                 self.emit_int_store_check(value, val_vreg, declared);
                             }
@@ -11714,6 +11723,10 @@ impl<'a> FunctionLoweringContext<'a> {
                                     src: MachineOperand::Immediate(0),
                                 });
                             }
+                            let Some(slot) = slot else {
+                                self.assign_global(name, value, val_vreg);
+                                return;
+                            };
                             if matches!(var_ty, Some(HirType::Shared(_)) | Some(HirType::Weak(_))) {
                                 self.emit_release_local(var_ty.as_ref(), slot);
                             }
@@ -11740,8 +11753,6 @@ impl<'a> FunctionLoweringContext<'a> {
                                 src: MachineOperand::Register(MachineRegister::Virtual(val_vreg)),
                                 size: word_bytes,
                             });
-                        } else if let Some((sym, _, is_tls)) = self.global_for(name) {
-                            self.emit_global_store(&sym, val_vreg, is_tls);
                         } else {
                             self.check_capture(name);
                             let word_bytes = self.scalar_slot_size();
@@ -13098,7 +13109,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     return out_reg;
                 }
                 if let Some((sym, ty, is_tls)) = self.global_for(name) {
-                    return self.emit_global_load(&sym, is_float_type(ty.as_ref()), is_tls);
+                    let value = self.emit_global_load(&sym, is_float_type(ty.as_ref()), is_tls);
+                    self.own_global_value(name, value);
+                    return value;
                 }
                 if self.boxed_vars.contains(name)
                     && (self.local_vars.contains_key(name) || self.captured_vars.contains_key(name))
@@ -13295,6 +13308,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.store_shared(name, cell, expr, payload);
                     return val_reg;
                 }
+                if let Some((sym, ty, is_tls)) = self.global_for(name) {
+                    self.lower_statement(&HirStmt::Assign {
+                        target: HirExpr::LoadVar(name.clone()),
+                        value: (**expr).clone(),
+                        is_move: false,
+                    });
+                    return self.emit_global_load(&sym, is_float_type(ty.as_ref()), is_tls);
+                }
                 let val_reg = self.lower_stored(expr);
                 self.own_stored(expr, val_reg);
                 let ty = self.infer_expr_type(expr);
@@ -13322,8 +13343,6 @@ impl<'a> FunctionLoweringContext<'a> {
                         src: MachineOperand::Register(MachineRegister::Virtual(val_reg)),
                         size: word_bytes,
                     });
-                } else if let Some((sym, _, is_tls)) = self.global_for(name) {
-                    self.emit_global_store(&sym, val_reg, is_tls);
                 } else {
                     self.check_capture(name);
                     let word_bytes = self.scalar_slot_size();
@@ -13921,6 +13940,9 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Index(target, index_expr) => {
                 if let Some(element) = self.try_lower_index_load(target, index_expr) {
                     return element;
+                }
+                if self.counts_owners() && !self.is_raw_memory(target) {
+                    return self.lower_keyed_load(target, index_expr);
                 }
                 let borrowed_inner = match self.infer_expr_type(target) {
                     Some(HirType::Borrow(inner, _))
@@ -20424,16 +20446,9 @@ fn lower_async_hir_function(
             ctx.declare_words();
             for stmt in top_level_init_stmts {
                 match stmt {
-                    HirStmt::Let { name, ty, init, .. } if ctx.global_for(name).is_some() => {
-                        let (sym, _, is_tls) = ctx.global_for(name).expect("checked above");
-                        if let Some(expr) = init {
-                            let vreg = ctx.lower_expression(expr);
-                            let vreg = ctx.coerce_to_declared_float(ty.as_ref(), expr, vreg);
-                            let src_ty =
-                                ctx.normalize_target_int_type(expr, ctx.infer_expr_type(expr));
-                            let vreg =
-                                ctx.widen_to_32_if_needed(vreg, src_ty.as_ref(), ty.as_ref());
-                            ctx.emit_global_store(&sym, vreg, is_tls);
+                    HirStmt::Let { name, init, .. } if ctx.global_for(name).is_some() => {
+                        if let Some(init) = init {
+                            ctx.init_global(name, init);
                         }
                     }
                     _ => ctx.lower_statement(stmt),
@@ -20711,14 +20726,9 @@ fn lower_hir_function_inner(
 
         for stmt in top_level_init_stmts {
             match stmt {
-                HirStmt::Let { name, ty, init, .. } if ctx.global_for(name).is_some() => {
-                    let (sym, _, is_tls) = ctx.global_for(name).expect("checked above");
-                    if let Some(expr) = init {
-                        let vreg = ctx.lower_expression(expr);
-                        let vreg = ctx.coerce_to_declared_float(ty.as_ref(), expr, vreg);
-                        let src_ty = ctx.normalize_target_int_type(expr, ctx.infer_expr_type(expr));
-                        let vreg = ctx.widen_to_32_if_needed(vreg, src_ty.as_ref(), ty.as_ref());
-                        ctx.emit_global_store(&sym, vreg, is_tls);
+                HirStmt::Let { name, init, .. } if ctx.global_for(name).is_some() => {
+                    if let Some(init) = init {
+                        ctx.init_global(name, init);
                     }
                 }
                 _ => ctx.lower_statement(stmt),
@@ -23036,6 +23046,7 @@ fn lower_hir_module_internal(
         generics: generics::Generics::new(&hir.functions),
         borrowed_params: borrowed_params(&hir.functions),
         kept_values: crate::parsing::kept_values::KeptValues::of(hir),
+        replaced_variables: crate::parsing::replaced_variables::replaced_variables(hir),
     });
 
     // Top-level statements run as prologue of `fn main`. Skip a bare
@@ -23103,16 +23114,9 @@ fn lower_hir_module_internal(
             ctx.enter_tracked_scope();
             for stmt in &hir.statements {
                 match stmt {
-                    HirStmt::Let { name, ty, init, .. } if ctx.global_for(name).is_some() => {
-                        let (sym, _, is_tls) = ctx.global_for(name).expect("checked above");
-                        if let Some(expr) = init {
-                            let vreg = ctx.lower_expression(expr);
-                            let vreg = ctx.coerce_to_declared_float(ty.as_ref(), expr, vreg);
-                            let src_ty =
-                                ctx.normalize_target_int_type(expr, ctx.infer_expr_type(expr));
-                            let vreg =
-                                ctx.widen_to_32_if_needed(vreg, src_ty.as_ref(), ty.as_ref());
-                            ctx.emit_global_store(&sym, vreg, is_tls);
+                    HirStmt::Let { name, init, .. } if ctx.global_for(name).is_some() => {
+                        if let Some(init) = init {
+                            ctx.init_global(name, init);
                         }
                     }
                     _ => {

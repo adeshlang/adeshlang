@@ -134,6 +134,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 {
                     // A function, module or enum variant.
                     Unknown
+                } else if self.global_for(name).is_some() {
+                    // Its value may be replaced while it is used.
+                    if self.is_replaced_global(name) {
+                        Owned
+                    } else {
+                        Borrowed
+                    }
                 } else if self.boxed_vars.contains(name) {
                     // Copied out of the cell.
                     Owned
@@ -179,13 +186,7 @@ impl<'a> FunctionLoweringContext<'a> {
             {
                 Owned
             }
-            HirExpr::Index(target, index) if !self.is_raw_pointer_expr(target) => {
-                match self.infer_expr_type(target) {
-                    Some(HirType::Array(..) | HirType::String | HirType::Tuple(_)) => Owned,
-                    None | Some(HirType::Any) if self.is_int_word(index) => Owned,
-                    _ => Unknown,
-                }
-            }
+            HirExpr::Index(target, _) if !self.is_raw_memory(target) => Owned,
             HirExpr::MemberAccess(target, field)
                 if self.is_instance(target)
                     || self.is_object(target)
@@ -1118,7 +1119,8 @@ impl<'a> FunctionLoweringContext<'a> {
         let mut held = Held::default();
         let (receiver, path) = match place {
             Some((root, steps)) => {
-                let root = self.lower_container(root);
+                let root =
+                    self.lower_root(root, &args.iter().collect::<Vec<_>>(), &mut held.guards);
                 (root, Some(self.lower_steps(&steps)))
             }
             None => (self.lower_copied(target, &mut held), None),
@@ -1173,6 +1175,12 @@ impl<'a> FunctionLoweringContext<'a> {
         let may_be_one = match expr {
             HirExpr::MemberAccess(..) | HirExpr::MethodCall(..) => {
                 self.ownership(expr) == Ownership::Owned
+            }
+            // A parameter can be a number, which has no handle.
+            HirExpr::LoadVar(name) => {
+                self.is_variable(name)
+                    && !self.param_names.contains(name)
+                    && !self.thread_handles.contains(name)
             }
             _ => false,
         };
@@ -1365,6 +1373,82 @@ impl<'a> FunctionLoweringContext<'a> {
                 src: MachineOperand::Register(MachineRegister::Virtual(value)),
             });
         }
+    }
+
+    /// Whether assigning to the module variable `name` releases what it held.
+    /// Each use of such a variable owns the value it reads.
+    fn is_replaced_global(&self, name: &str) -> bool {
+        self.counts_owners()
+            && self.scope.replaced_variables.contains(name)
+            && self
+                .global_for(name)
+                .is_some_and(|(_, ty, _)| self.may_be_handle(ty.as_ref()))
+    }
+
+    /// Own the `value` that was read from the module variable `name`, if
+    /// [`Self::ownership`] says that reading it does.
+    pub(super) fn own_global_value(&mut self, name: &str, value: VirtualRegister) {
+        if self.is_replaced_global(name) {
+            self.emit_call_with_args("aot_retain_handle", &[value]);
+        }
+    }
+
+    /// Store the value of `expr` in a module variable.
+    pub(super) fn assign_global(&mut self, name: &str, expr: &HirExpr, value: VirtualRegister) {
+        let Some((symbol, ty, is_tls)) = self.global_for(name) else {
+            return;
+        };
+        let is_float = self.func.vreg_class(value) == RegisterClass::Float;
+        let value_ty = self.infer_expr_type(expr);
+        let may_own = self.may_be_handle(ty.as_ref()) && self.may_be_handle(value_ty.as_ref());
+        if self.counts_owners() && !is_float && may_own {
+            match self.ownership(expr) {
+                Ownership::Borrowed => self.emit_retain(expr, value),
+                // Not known to be ours to release.
+                Ownership::Unknown if !self.is_owned_handle_type(ty.as_ref()) => {
+                    self.emit_retain(expr, value);
+                }
+                _ => {}
+            }
+        }
+        if self.is_replaced_global(name) && !is_float {
+            let address = self.emit_global_addr(&symbol, is_tls);
+            self.emit_call_with_args("aot_replace_global", &[address, value]);
+        } else {
+            self.emit_global_store(&symbol, value, is_tls);
+        }
+    }
+
+    /// Lower the declaration of a module variable.
+    pub(super) fn init_global(&mut self, name: &str, init: &HirExpr) {
+        self.lower_statement(&HirStmt::Assign {
+            target: HirExpr::LoadVar(name.to_string()),
+            value: init.clone(),
+            is_move: false,
+        });
+    }
+
+    /// Lower the container that the variable `root` holds, for an access that
+    /// also evaluates `others`. Only their code can replace a module variable
+    /// before the access.
+    fn lower_root(
+        &mut self,
+        root: &HirExpr,
+        others: &[&HirExpr],
+        guards: &mut Vec<Guard>,
+    ) -> VirtualRegister {
+        if let HirExpr::LoadVar(name) = root
+            && self.is_replaced_global(name)
+            && others.iter().all(|other| is_pure(other))
+            && let Some((symbol, _, is_tls)) = self.global_for(name)
+        {
+            return self.emit_global_load(&symbol, false, is_tls);
+        }
+        let container = self.lower_container(root);
+        if !self.is_borrow(root) {
+            self.guard_temporary(root, container, guards);
+        }
+        container
     }
 
     /// Lower an operand of a runtime function that takes words with their kind.
@@ -1870,7 +1954,8 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             return true;
         }
-        let root = self.lower_container(root);
+        let mut guards = Vec::new();
+        let root = self.lower_root(root, &[index, value], &mut guards);
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let index = self.lower_expression(index);
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
@@ -1882,8 +1967,40 @@ impl<'a> FunctionLoweringContext<'a> {
             ),
             None => self.emit_call_with_args("aot_index_store", &[root, index, word, word_kind]),
         }
+        self.end_guards(guards);
         self.emit_index_error_check();
         true
+    }
+
+    /// Whether `expr` is a raw pointer or borrows one.
+    pub(super) fn is_raw_memory(&self, expr: &HirExpr) -> bool {
+        self.is_raw_pointer_expr(expr)
+            || matches!(
+                self.referent_type(expr),
+                Some(HirType::Class(name)) if name.starts_with('*')
+            )
+    }
+
+    /// `target[key]` for a key that is not an integer word.
+    pub(super) fn lower_keyed_load(&mut self, target: &HirExpr, key: &HirExpr) -> VirtualRegister {
+        let mut held = Held::default();
+        let container = self.lower_container(target);
+        if !self.is_borrow(target) {
+            self.guard_temporary(target, container, &mut held.guards);
+        }
+        let key_handle = self.lower_copied(key, &mut held);
+        let element = self.call_for_word("aot_get_index", &[container, key_handle]);
+        self.end_held(held);
+        self.emit_index_error_check_of(element);
+        // `aot_unbox` leaves a float in its handle.
+        let unbox = match self.index_elem_type(target, key) {
+            Some(HirType::Float | HirType::F64) => "aot_unbox_f64_bits",
+            Some(HirType::F32) => "aot_unbox_f32_bits",
+            ty => unbox_symbol(ty.as_ref()),
+        };
+        let word = self.call_for_word(unbox, &[element]);
+        self.emit_call_with_args("aot_release_replaced", &[element, word]);
+        self.maybe_bitcast_index_float_result(target, key, word)
     }
 
     /// `container.push(value)` whose result is not used.
@@ -1908,7 +2025,8 @@ impl<'a> FunctionLoweringContext<'a> {
             .is_empty()
             .then(|| self.typed_variable(root))
             .flatten();
-        let root = self.lower_container(root);
+        let mut guards = Vec::new();
+        let root = self.lower_root(root, &[value], &mut guards);
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
         if let Some(variable) = typed
@@ -1928,6 +2046,7 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             None => self.emit_call_with_args("aot_array_push", &[root, word, word_kind]),
         }
+        self.end_guards(guards);
         self.emit_index_error_check();
         true
     }
@@ -1947,6 +2066,21 @@ impl<'a> FunctionLoweringContext<'a> {
         let HirExpr::BinaryOp(lhs, BinOp::Add, rhs) = value else {
             return false;
         };
+        if let Some((symbol, ty, is_tls)) = self.global_for(name) {
+            // Other code may replace the text, whose old value counts.
+            if !is_target(lhs)
+                || !is_pure(rhs)
+                || ty != Some(HirType::String)
+                || !self.is_replaced_global(name)
+            {
+                return false;
+            }
+            let (word, word_kind) = self.lower_operand(rhs, None);
+            let word_kind = self.emit_imm_vreg(word_kind as i64);
+            let address = self.emit_global_addr(&symbol, is_tls);
+            self.emit_call_with_args("aot_append_to_global", &[address, word, word_kind]);
+            return true;
+        }
         let Some((slot, Some(HirType::String))) = self.local_vars.get(name).cloned() else {
             return false;
         };
@@ -2010,17 +2144,23 @@ impl<'a> FunctionLoweringContext<'a> {
             .then(|| self.place(target))
             .flatten();
         let mut temporary = None;
+        let mut guards = Vec::new();
         let word = if let Some((root, mut steps)) = place
             && is_pure(index)
         {
             steps.push(PlaceStep::Element(index));
-            let root = self.lower_container(root);
+            let root = self.lower_root(root, &[], &mut guards);
             let [path, len] = self.lower_steps(&steps);
             let load_form = self.emit_imm_vreg(load_form as i64);
             self.call_for_word("aot_place_load", &[root, path, len, load_form])
         } else {
-            let container = self.lower_container(target);
-            if !self.is_borrow(target) && self.is_temporary(target, container) {
+            let is_variable = matches!(target, HirExpr::LoadVar(_)) && is_pure(index);
+            let container = if is_variable {
+                self.lower_root(target, &[index], &mut guards)
+            } else {
+                self.lower_container(target)
+            };
+            if !is_variable && !self.is_borrow(target) && self.is_temporary(target, container) {
                 temporary = Some(container);
             }
             let index = self.lower_expression(index);
@@ -2030,6 +2170,7 @@ impl<'a> FunctionLoweringContext<'a> {
         if let Some(container) = temporary {
             self.emit_call_with_args("aot_release_handle", &[container]);
         }
+        self.end_guards(guards);
         self.emit_index_error_check_of(word);
         Some(self.maybe_bitcast_index_float_result(target, index, word))
     }

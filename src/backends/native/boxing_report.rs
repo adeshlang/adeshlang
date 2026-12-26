@@ -33,9 +33,10 @@ fn reason(function: &str) -> Option<&'static str> {
         | "adesh_rt_alloc_closure"
         | "aot_register_closure" => "a closure",
         "aot_struct_copy" => "a struct argument that its function changes",
-        "aot_release_handle" | "aot_retain_handle" | "aot_release_replaced" => {
-            "counting the owners of a value"
-        }
+        "aot_release_handle"
+        | "aot_retain_handle"
+        | "aot_release_replaced"
+        | "aot_replace_global" => "counting the owners of a value",
         "aot_words_equal" | "aot_words_compare" | "aot_type_eq" | "aot_instanceof" => {
             "comparing values"
         }
@@ -49,6 +50,7 @@ fn reason(function: &str) -> Option<&'static str> {
         _ if function.contains("index") || function.starts_with("aot_array_") => {
             "an element of a container without typed storage"
         }
+        "aot_append_to_global" => "a string",
         _ if function.contains("string") => "a string",
         _ => return None,
     })

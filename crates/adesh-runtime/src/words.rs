@@ -12,6 +12,7 @@ use crate::{
     read_position, stored_value, unpack_aot_arg, with_arg, with_value, with_value_mut, write_index,
 };
 use std::ffi::c_char;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What the word of an operand holds.
 pub mod kind {
@@ -1077,6 +1078,48 @@ pub unsafe extern "C" fn aot_string_append(target: u64, word: u64, kind: u64) ->
         unsafe { push_text(&mut text, target, kind::OWNED) };
         text.push_str(addition);
         aot_store_value(RuntimeValue::String(text))
+    })
+}
+
+/// Store `value` in a module variable and release what it held. The variable
+/// becomes the owner that the caller was.
+///
+/// Once other threads run, one of them may be about to use the old value
+/// without owning it yet, so it is kept.
+///
+/// # Safety
+/// `variable` must be the address of a module variable of the program.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_replace_global(variable: *mut u64, value: u64) {
+    ffi_guard(|| {
+        // SAFETY: the variable is an aligned word that lives as long as the
+        // program, and threads only access it whole.
+        let variable = unsafe { AtomicU64::from_ptr(variable) };
+        // Stored first: a destructor must not see the old value in it.
+        let old = variable.swap(value, Ordering::AcqRel);
+        if crate::typed_array::is_single_threaded() {
+            crate::release_value(old);
+        }
+    })
+}
+
+/// [`aot_string_append`] for the text in a module variable.
+///
+/// # Safety
+/// As for [`aot_string_append`] and [`aot_replace_global`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_append_to_global(variable: *mut u64, word: u64, kind: u64) {
+    ffi_guard(|| {
+        // SAFETY: as in `aot_replace_global`.
+        let variable = unsafe { AtomicU64::from_ptr(variable) };
+        let old = variable.load(Ordering::Acquire);
+        if !crate::typed_array::is_single_threaded() {
+            // Another thread may read the old text, which has to stay as it is.
+            crate::retain_value(old);
+        }
+        // SAFETY: guaranteed by the caller.
+        let text = unsafe { aot_string_append(old, word, kind) };
+        variable.store(text, Ordering::Release);
     })
 }
 

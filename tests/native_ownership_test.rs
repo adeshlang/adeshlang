@@ -982,3 +982,137 @@ fn returned_and_stored_closures_are_freed() {
         ],
     );
 }
+
+const MODULE_VARIABLES: &str = r#"
+class Box { let v = 0; constructor(v) { this.v = v; } fn get() { return this.v; } }
+let gs = "";
+let ga = [0];
+let gu = null;
+let gp = new Box(0);
+let gd = {"k": 0};
+let gf = null;
+fn setu(v) { gu = v; }
+fn swap(a, i) { ga = [i, i]; return a.length + a[0]; }
+fn give() { return ga; }
+fn fresh(i) { ga = [i]; return i; }
+"#;
+
+#[test]
+fn a_module_variable_releases_what_it_held() {
+    assert_flat_with(
+        MODULE_VARIABLES,
+        &[
+            r#"gs = "a long text " + i; gs = gs + i; gs = gs + "x"; let c = gs[0];"#,
+            "ga = [i, 2]; ga.push(3); ga[0] = 5; let x = ga[1];",
+            r#"setu([i]); setu("s" + i); setu(1.5); setu(true); setu(new Box(i)); setu(null);"#,
+            "setu(fn(x) { return x + i; });",
+            "gp = new Box(i); let r = gp.v + gp.get(); gp.v = 3;",
+            r#"gd = {"k": i}; gd["z"] = i; let r = gd["k"]; let c = gd; c["y"] = "v" + i;"#,
+            "gf = fn(x) { return x + i; }; let r = gf(3);",
+            "let r = swap(ga, i);",
+            "let a = give(); a.push(1); let b = ga; b.push(2);",
+            "for (v in ga) { ga = [i]; }",
+            "ga[0] = fresh(i); ga.push(fresh(i));",
+            "setu(1); gu++; ++gu; let z = gu++; setu(1.5); gu++;",
+            r#"try { gs = "e" + i; throw gs; } catch (e) { setu(e); }"#,
+            "setu(ga); ga = [i]; setu(gu);",
+        ],
+    );
+}
+
+#[test]
+fn values_found_by_a_key_or_an_untyped_receiver_are_released() {
+    assert_flat_with(
+        "fn list(i) { return [i]; }\nfn dict(i) { return {\"k\": \"text \" + i}; }\n",
+        &[
+            "let a = list(i); a.push(1); let r = a.pop();",
+            r#"let d = {"k": "text " + i}; let r = d["k"]; let key = "k"; let q = d[key];"#,
+            r#"let r = dict(i)["k"]; let q = {"n1": 1.5}["n" + 1];"#,
+        ],
+    );
+}
+
+/// A function keeps the value it was given, and an expression the value it has
+/// read, when a call gives the module variable another one.
+#[test]
+fn a_replaced_module_variable_stays_valid_where_it_is_in_use() {
+    let source = r#"class P { let v = 0; constructor(v) { this.v = v; } fn get() { return this.v; } fn swap(i) { gp = new P(i); return this.v; } }
+let gs = "first text that is long";
+let ga = [1, 2, 3];
+let gn = [[1], [2, 3]];
+let gp = new P(1);
+let gd = {"k": 5};
+let gx = null;
+let gf = 1.5;
+let gi = 0;
+let gc = null;
+fn setx(v) { gx = v; }
+fn news(i: int) { gs = "text number " + i; return i; }
+fn newa(i: int): i64 { ga = [i, i + 1]; return i; }
+fn newn(i: int): i64 { gn = [[i], [i]]; return i; }
+fn swap(a, i: int) { newa(i); return a.length + a[0]; }
+fn swaps(s, i: int) { news(i); return s + "/" + gs; }
+fn hold(s: string, n: int) { return s.length + n; }
+fn thrower(a, i: int) { newa(i); throw "t" + a[0]; }
+fn main() {
+    print(swap(ga, 7), ga);
+    print(swaps(gs, 3), hold(gs, news(4)), gs);
+    print(gs + news(5) + gs);
+    ga[1] = newa(20); print(ga);
+    ga.push(newa(30)); print(ga);
+    gn[0][0] = newn(4); print(gn);
+    gn[1].push(newn(6)); print(gn);
+    gn[1].push(9); gn[0][0] = 8; print(gn, gn[1][1]);
+    for (v in ga) { newa(v + 1); print(v); }
+    print(ga);
+    print(gp.swap(5), gp.v, gp.get());
+    gp.v = 11; print(gp.v);
+    gd = {"k": 6}; gd["z"] = 7; print(gd["k"], gd["z"]);
+    setx("abc"); print(gx); setx(2.5); print(gx); setx(7); print(gx); setx(true); print(gx);
+    setx([1, 2]); print(gx); setx(null); print(gx); setx(5000000000000000000); print(gx);
+    try { thrower(ga, 50); } catch (e) { print(e, ga); }
+    gs = "a"; for (let i = 0; i < 5; i++) { gs = gs + i; gs = gs + "-"; } print(gs, gs.length);
+    let keep = gs; gs = gs + "x"; print(keep, gs);
+    gf = 2; print(gf); gf = gf + 0.5; print(gf);
+    gi = gi + 3; gi++; print(gi);
+    let k = 4; gc = fn(x: int): int { return x + k; }; let c = gc; gc = fn(x: int): int { return x * k; }; print(c(3), gc(3));
+    let b = ga; newa(60); print(b, ga);
+}
+main();
+"#;
+    let expected = r#"4 [7, 8]
+first text that is long/text number 3 17 text number 4
+text number 45text number 5
+[20, 21]
+[30, 31]
+[[4], [4]]
+[[6], [6]]
+[[8], [6, 9]] 9
+30
+31
+[32, 33]
+1 5 5
+11
+6 7
+abc
+2.5
+7
+true
+[1, 2]
+null
+5000000000000000000
+t32 [50, 51]
+a0-1-2-3-4- 11
+a0-1-2-3-4- a0-1-2-3-4-x
+2.0
+2.5
+4
+7 12
+[50, 51] [60, 61]"#;
+    let dir = tempfile::tempdir().unwrap();
+    for opt in ["-O0", "-O2"] {
+        let run = build_and_run(source, opt, dir.path());
+        assert_eq!(text(&run.stdout), expected, "{opt}: {}", text(&run.stderr));
+        assert!(run.status.success(), "{opt}: {:?}", run.status);
+    }
+}

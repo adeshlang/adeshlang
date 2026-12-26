@@ -47,6 +47,7 @@ pub mod ownership;
 pub mod ownership_enhanced;
 pub mod parser;
 pub(crate) mod recurrence;
+pub mod replaced_variables;
 pub mod safety_hir_adapter;
 pub mod unified_safety_pass;
 pub mod unsafe_pointer_tracking;
