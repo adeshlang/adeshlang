@@ -1266,7 +1266,17 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// Whether the scope that declares this slot releases what it holds.
     pub(super) fn slot_is_owned(&self, slot: i32, ty: Option<&HirType>) -> bool {
-        self.is_owned_handle_type(ty) || self.owned_slots.contains(&slot)
+        !self.kept_slots.contains(&slot)
+            && (self.is_owned_handle_type(ty) || self.owned_slots.contains(&slot))
+    }
+
+    /// Without counts, a scope must not release what something else keeps.
+    pub(super) fn note_kept_values(&mut self, statements: &[HirStmt]) {
+        if !self.counts_owners() {
+            let params: Vec<_> = self.param_names.iter().map(String::as_str).collect();
+            let kept = self.scope.kept_values.locals_of(statements, &params);
+            self.kept_names.extend(kept);
+        }
     }
 
     /// Make `slot` an owner although its static type is not known. `init` is

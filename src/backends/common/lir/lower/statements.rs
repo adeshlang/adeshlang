@@ -85,7 +85,9 @@ pub(super) fn lower_stmt(
                     | HirExpr::Call(_, _, _)
                     | HirExpr::MethodCall(_, _, _)
                     | HirExpr::TupleLiteral(_) => {
-                        ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
+                        if !ctx.kept_locals.contains(name) {
+                            ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
+                        }
                     }
                     _ => {}
                 }
@@ -1299,6 +1301,7 @@ pub(super) fn lower_stmt(
                 ptr_elem_sizes: std::collections::HashMap::new(),
                 var_ptr_elem_sizes: std::collections::HashMap::new(),
                 drop_kinds: std::collections::HashMap::new(),
+                kept_locals: Default::default(),
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
                 drop_scopes: vec![Vec::new()],

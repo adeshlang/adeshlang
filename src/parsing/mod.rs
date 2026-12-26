@@ -37,6 +37,7 @@ pub mod hir_lower;
 pub mod hir_passes;
 pub mod hir_type_verify;
 pub mod interprocedural;
+pub mod kept_values;
 pub mod lexer;
 pub mod lifetime_tracking;
 pub mod ownership;

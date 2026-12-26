@@ -83,6 +83,8 @@ pub(super) struct LowerCtx {
     pub(super) var_types: std::collections::HashMap<String, LirType>, // Track the type of each variable by name
     pub(super) ptr_elem_sizes: std::collections::HashMap<ValueId, i64>, // Track pointer element sizes by value
     pub(super) var_ptr_elem_sizes: std::collections::HashMap<String, i64>, // Track pointer element sizes per variable
+    /// Variables whose value something else keeps: their scope leaves it alone.
+    pub(super) kept_locals: HashSet<String>,
     pub(super) drop_kinds: std::collections::HashMap<String, DropLoweringKind>, // Track RC vs Weak for drop lowering
     pub(super) in_unsafe_context: bool, // Track whether we're inside an unsafe block
     /// Stack of defer scopes. Each scope is a list of defer blocks registered in that scope.
@@ -472,6 +474,7 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     }
 
     let drop_plans = plan_function_drops(hir);
+    lir.kept_values = crate::parsing::kept_values::KeptValues::of(hir);
 
     // Collect decorated functions - they need special handling
     let mut decorated_functions: Vec<&HirFunction> = Vec::new();
@@ -587,6 +590,7 @@ fn lower_main(
         ptr_elem_sizes: std::collections::HashMap::new(),
         var_ptr_elem_sizes: std::collections::HashMap::new(),
         drop_kinds: std::collections::HashMap::new(),
+        kept_locals: lir.kept_values.locals_of(stmts, &[]),
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         drop_scopes: vec![Vec::new()],

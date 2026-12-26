@@ -387,6 +387,8 @@ pub struct LirModule {
     pub float_fields: FastMap<String, Vec<String>>,
     /// The fields of each class that have a default value.
     pub field_defaults: FastMap<String, Vec<(String, crate::parsing::hir::HirExpr)>>,
+    /// Which arguments the functions of the module keep.
+    pub kept_values: crate::parsing::kept_values::KeptValues,
 }
 
 impl LirModule {
@@ -404,6 +406,7 @@ impl LirModule {
             class_ctors: FastSet::default(),
             float_fields: FastMap::default(),
             field_defaults: FastMap::default(),
+            kept_values: Default::default(),
         }
     }
 

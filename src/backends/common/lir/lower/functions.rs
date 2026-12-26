@@ -867,6 +867,12 @@ pub(super) fn lower_decorator_application(
     Ok(())
 }
 
+fn kept_locals(lir: &LirModule, function: &HirFunction) -> HashSet<String> {
+    let params: Vec<_> = function.params.iter().map(|(name, ..)| name).collect();
+    let params: Vec<_> = params.into_iter().map(String::as_str).collect();
+    lir.kept_values.locals_of(&function.body, &params)
+}
+
 pub(super) fn lower_hir_function(
     lir: &mut LirModule,
     hir_func: &HirFunction,
@@ -945,6 +951,7 @@ pub(super) fn lower_hir_function(
         ptr_elem_sizes: std::collections::HashMap::new(),
         var_ptr_elem_sizes: std::collections::HashMap::new(),
         drop_kinds: std::collections::HashMap::new(),
+        kept_locals: kept_locals(lir, hir_func),
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         drop_scopes: vec![Vec::new()],

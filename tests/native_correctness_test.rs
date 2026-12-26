@@ -3320,7 +3320,7 @@ main();
 #[test]
 fn closures_keep_a_shared_parameter_after_the_call() {
     assert_prints_except(
-        WITHOUT_JITS,
+        WITHOUT_CRANELIFT_JIT,
         r#"
 class Maker { fn make(a) { a.push(2); return fn() { a.push(5); return a.length; }; } }
 fn local() { let m = new Maker(); let a = [1]; return m.make(a); }
@@ -3329,6 +3329,51 @@ fn main() { let f = local(); println(other()); println(f()); println(f()); }
 main();
 "#,
         "6\n3\n4",
+    );
+}
+
+/// The scope that made a value does not release it while a closure, a field, a
+/// variable of the module or the result of the function refers to it.
+#[test]
+fn values_outlive_the_scope_that_made_them() {
+    assert_prints(
+        r#"
+class H { let v = null; constructor(a) { this.v = a; } fn set(a) { this.v = a; } }
+class M { fn make(a) { return fn() { return a.length; }; } fn wrap(a) { return [a]; } fn same(a) { return a; } fn d(a) { return {"k": a}; } }
+let g = null;
+fn put(a) { g = a; }
+fn l1() { let a = [1, 2]; let h = new H(a); return h; }
+fn l2() { let m = new M(); let a = [1, 2]; return m.make(a); }
+fn l3() { let m = new M(); let a = [1, 2]; return m.wrap(a); }
+fn l4() { let m = new M(); let a = [1, 2]; return m.same(a); }
+fn l5() { let m = new M(); let a = [1, 2]; return m.d(a); }
+fn l6() { let a = [1, 2]; put(a); }
+fn l7() { let a = [1, 2]; return fn() { return a.length; }; }
+fn l8() { let a = "te" + "xt"; let m = new M(); return m.make(a); }
+fn noise() { let q = [7, 7, 7]; let r = {"z": 1}; return q.length; }
+fn main() {
+ let h = l1(); noise(); println(h.v); let c = l2(); noise(); println(c());
+ let w = l3(); noise(); println(w); println(l4()); let d = l5(); noise(); println(d["k"]); l6(); noise(); println(g); let z = l7(); noise(); println(z()); let y = l8(); noise(); println(y());
+}
+main();
+"#,
+        "[1, 2]\n2\n[[1, 2]]\n[1, 2]\n[1, 2]\n[1, 2]\n2\n4",
+    );
+}
+
+/// `null` as the first value does not fix the type of a variable.
+#[test]
+fn a_module_variable_that_starts_as_null_takes_any_value() {
+    assert_prints(
+        r#"
+let g = null;
+fn put(a) { g = a; }
+fn main() {
+  put(5); println(g); put([1]); println(g); put("s"); println(g); put(null); println(g);
+}
+main();
+"#,
+        "5\n[1]\ns\nnull",
     );
 }
 

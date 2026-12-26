@@ -2935,6 +2935,23 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
     }
 }
 
+/// What a field gets when code stores the word of a value whose type it does
+/// not know. The value is copied, as it is into a container, because the scope
+/// that made it releases its handle. An instance is a reference.
+fn field_word(word: i64) -> RuntimeValue {
+    let copy = with_value_ref(word as u64, |value| match value {
+        RuntimeValue::Object(fields)
+            if fields.contains_key("__class") || fields.contains_key("__class__") =>
+        {
+            None
+        }
+        // The word of another value.
+        RuntimeValue::U64(_) => None,
+        _ => Some(value.clone()),
+    });
+    copy.flatten().unwrap_or(RuntimeValue::Int(word))
+}
+
 // The compiler passes only a module-owned ConstString here. Avoid the
 // dynamic ABI's pointer lookup and reuse the object's existing key.
 unsafe extern "C" fn jit_set_literal_int(
@@ -2944,7 +2961,7 @@ unsafe extern "C" fn jit_set_literal_int(
 ) -> u64 {
     let field = unsafe { std::ffi::CStr::from_ptr(ptr) };
     let Ok(name) = field.to_str() else { return 0 };
-    let val = RuntimeValue::Int(value);
+    let val = field_word(value);
     if crate::execution::arc_bridge::arc_set_object_field(obj, name, &val) {
         return obj;
     }
@@ -5500,6 +5517,10 @@ pub extern "C" fn jit_call_method(
                 let f: extern "C" fn(u64, u64, u64, u64, u64) -> u64 =
                     unsafe { std::mem::transmute(func_ptr) };
                 let raw_ret = f(obj_handle, a0, a1, a2, a3);
+                // A closure is no value of the table; its word is all there is.
+                if JIT_CLOSURES.with(|closures| closures.borrow().contains_key(&raw_ret)) {
+                    return raw_ret;
+                }
                 // Wrap the raw return value (which may be a string pointer,
                 // raw integer, or handle) into a proper RuntimeValue handle so
                 // that `typeof`, comparisons, and downstream operations work

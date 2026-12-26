@@ -495,6 +495,10 @@ pub struct FunctionLoweringContext<'a> {
     /// (returned, captured by a lambda, stored in a global/field/collection,
     /// passed to a call, or thrown).
     pub escaping_vars: HashSet<String>,
+    /// Where owners are not counted, the variables whose value something else
+    /// keeps, and the slots of those declared so far.
+    kept_names: HashSet<String>,
+    kept_slots: HashSet<i32>,
     /// The same for closures, which functions can borrow.
     escaping_closures: HashSet<String>,
     /// Locals captured by a nested lambda/IIFE and mutated somewhere in the
@@ -2482,6 +2486,8 @@ pub struct ModuleScope {
     pub generics: generics::Generics,
     /// For functions of the module, which arguments the function does not keep.
     pub borrowed_params: HashMap<String, Vec<bool>>,
+    /// Which arguments the functions of the module keep.
+    pub kept_values: crate::parsing::kept_values::KeptValues,
 }
 
 pub fn default_variant_tags() -> HashMap<String, (i64, bool)> {
@@ -2953,6 +2959,8 @@ impl<'a> FunctionLoweringContext<'a> {
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
+            kept_names: HashSet::new(),
+            kept_slots: HashSet::new(),
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
@@ -3049,6 +3057,8 @@ impl<'a> FunctionLoweringContext<'a> {
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
+            kept_names: HashSet::new(),
+            kept_slots: HashSet::new(),
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
@@ -4275,6 +4285,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// restored when the enclosing block exits.
     pub fn declare_local(&mut self, name: &str, slot: i32, ty: Option<HirType>) {
         self.local_vars.insert(name.to_string(), (slot, ty.clone()));
+        if self.kept_names.contains(name) {
+            self.kept_slots.insert(slot);
+        }
         if let Some(top) = self.var_scopes.last_mut() {
             top.insert(name.to_string(), (slot, ty));
         }
@@ -15047,6 +15060,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         lambda_ctx.declare_local(p_name, slot, p_ty.clone());
                     }
                     lambda_ctx.escaping_vars = compute_escaping_vars(body);
+                    lambda_ctx.note_kept_values(body);
                     let names = params.iter().map(|(name, _)| name).chain(&captured);
                     let names: Vec<_> = names.cloned().collect();
                     lambda_ctx.escaping_closures =
@@ -20066,6 +20080,7 @@ fn lower_async_hir_function(
             // All frame-persisted locals escape the poll invocation so tracked scopes
             // never prematurely free heap values held across a suspension point.
             ctx.escaping_vars = compute_escaping_vars(&plan.prepared_body);
+            ctx.note_kept_values(&plan.prepared_body);
             ctx.boxed_vars = compute_boxed_vars(&plan.prepared_body);
             for (var_name, _) in &plan.frame_slots {
                 ctx.escaping_vars.insert(var_name.clone());
@@ -20677,6 +20692,8 @@ fn lower_hir_function_inner(
         // associates with this frame (or a nested block scope) and is freed
         // on return / fallthrough even if RAII free insertion missed a path.
         ctx.escaping_vars = compute_escaping_vars(&hir_func.body);
+        ctx.note_kept_values(&hir_func.body);
+        ctx.note_kept_values(top_level_init_stmts);
         let names: Vec<_> = hir_func.params.iter().map(|p| p.0.clone()).collect();
         ctx.escaping_closures =
             compute_escaping_closures(&hir_func.body, &names, &scope.borrowed_params);
@@ -22899,6 +22916,8 @@ fn lower_hir_module_internal(
                     .insert(name.clone(), (0, inferred.clone()));
                 if fn_refs.contains(name) {
                     let sym = format!("__adesh_global_{}", name);
+                    // `null` says nothing about what a function assigns later.
+                    let inferred = inferred.filter(|ty| *ty != HirType::Null);
                     globals.insert(name.clone(), (sym, inferred, false));
                 }
             }
@@ -23010,6 +23029,7 @@ fn lower_hir_module_internal(
         non_throwing_functions: super::throw_analysis::non_throwing_functions(hir),
         generics: generics::Generics::new(&hir.functions),
         borrowed_params: borrowed_params(&hir.functions),
+        kept_values: crate::parsing::kept_values::KeptValues::of(hir),
     });
 
     // Top-level statements run as prologue of `fn main`. Skip a bare
@@ -23069,6 +23089,7 @@ fn lower_hir_module_internal(
             ctx.pod_layouts = pod_layouts.clone();
             ctx.scope = scope.clone();
             ctx.escaping_vars = compute_escaping_vars(&hir.statements);
+            ctx.note_kept_values(&hir.statements);
             ctx.escaping_closures =
                 compute_escaping_closures(&hir.statements, &[], &scope.borrowed_params);
             ctx.boxed_vars = compute_boxed_vars(&hir.statements);
