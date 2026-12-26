@@ -18096,9 +18096,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     let mut arg_regs = vec![obj_handle];
                     arg_regs.extend(self.coerce_arguments(ctor, args, &values, &mut guards));
                     self.emit_call_with_args(ctor, &arg_regs);
-                    self.emit_call_with_args("aot_abort_class_if_exception", &[obj_handle]);
+                    self.finish_instance(obj_handle, "aot_abort_class_if_exception");
                 } else {
-                    self.emit_call_with_args("aot_finish_class_object", &[obj_handle]);
+                    self.finish_instance(obj_handle, "aot_finish_class_object");
                 }
                 // Ownership transfers to the caller. Clear the guard so scope
                 // exit and later landing pads do not destroy the instance again.

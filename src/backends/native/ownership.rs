@@ -38,7 +38,12 @@ enum PlaceStep<'e> {
 }
 
 /// An owned value in a stack slot for the duration of a call.
-pub(super) struct Guard(pub(super) String);
+pub(super) struct Guard {
+    pub(super) name: String,
+    /// Something else mostly owns the value too, so that the release at the
+    /// end is only a count.
+    pub(super) is_shared: bool,
+}
 
 /// Operands of a runtime call that nothing holds afterwards.
 #[derive(Default)]
@@ -658,9 +663,7 @@ impl<'a> FunctionLoweringContext<'a> {
             if ty.and_then(number_kind) != Some(word_kind) {
                 unchecked.push((field.clone(), value.clone()));
             }
-            let word_kind = self.emit_imm_vreg(word_kind as i64);
-            let field = self.literal_address(field);
-            self.emit_call_with_args("aot_field_store", &[object, field, word, word_kind]);
+            self.store_field_word(object, field, word, word_kind);
         }
         // The caller becomes the owner.
         self.forget_guards(guards);
@@ -700,6 +703,9 @@ impl<'a> FunctionLoweringContext<'a> {
     ) {
         if self.is_temporary(expr, value) {
             self.push_guard(value, guards);
+            if let Some(guard) = guards.last_mut() {
+                guard.is_shared = matches!(expr, HirExpr::MemberAccess(..));
+            }
         }
     }
 
@@ -711,7 +717,10 @@ impl<'a> FunctionLoweringContext<'a> {
         });
         let name = format!("__temporary{off}");
         self.declare_local(&name, off, Some(HirType::Any));
-        guards.push(Guard(name));
+        guards.push(Guard {
+            name,
+            is_shared: false,
+        });
     }
 
     /// Hold a handle that was made from the number `expr` like a temporary.
@@ -841,7 +850,10 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     pub(super) fn end_hidden_owner(&mut self, name: String) {
-        self.end_guards(vec![Guard(name)]);
+        self.end_guards(vec![Guard {
+            name,
+            is_shared: false,
+        }]);
     }
 
     /// `object.field = value` for an instance or object handle.
@@ -1061,8 +1073,22 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     pub(super) fn end_guards(&mut self, guards: Vec<Guard>) {
-        for Guard(name) in guards.into_iter().rev() {
-            if let Some((slot, _)) = self.undeclare_local(&name) {
+        for guard in guards.into_iter().rev() {
+            let Some((slot, _)) = self.undeclare_local(&guard.name) else {
+                continue;
+            };
+            if guard.is_shared {
+                let value = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(value)),
+                    src: MachineOperand::StackSlot(slot),
+                });
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(slot),
+                    src: MachineOperand::Immediate(0),
+                });
+                self.release_field_value(value);
+            } else {
                 self.emit_release_local(Some(&HirType::Any), slot);
             }
         }
@@ -1070,8 +1096,8 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// End guards after code that does not return.
     pub(super) fn forget_guards(&mut self, guards: Vec<Guard>) {
-        for Guard(name) in guards {
-            self.undeclare_local(&name);
+        for guard in guards {
+            self.undeclare_local(&guard.name);
         }
     }
 

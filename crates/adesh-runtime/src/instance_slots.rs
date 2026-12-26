@@ -63,21 +63,37 @@ pub mod layout {
     pub const HANDLE: i32 = offset_of!(Slot, handle) as i32;
     pub const SHAPE: i32 = offset_of!(Slot, shape) as i32;
     pub const OWNERS: i32 = offset_of!(Slot, owners) as i32;
+    /// A byte: how many fields were written.
+    pub const WRITTEN: i32 = offset_of!(Slot, written) as i32;
+    /// A byte: one for a class instance, zero for a value.
+    pub const IS_CLASS: i32 = offset_of!(Slot, is_class) as i32;
+    /// Two bytes, which are [`WHOLE`] when the constructor is done.
+    pub const COMPLETE: i32 = offset_of!(Slot, complete) as i32;
+    pub const WHOLE: i64 = 0x0101;
     pub(super) const FIELDS: usize = offset_of!(Slot, fields);
     const _: () = assert!(size_of::<Slot>().is_power_of_two());
 
     /// In a field, a tag of four bytes and a word.
     pub const TAG: i32 = 0;
     pub const WORD: i32 = 8;
+    /// The tag of a field that was never written.
+    pub const ABSENT: i64 = 0;
+    /// Fields with a tag up to this one own nothing.
+    pub const LAST_PLAIN: i64 = F64;
     pub const NULL: i64 = 1;
     pub const INT: i64 = 4;
     pub const I64: i64 = 5;
     pub const F64: i64 = 6;
+    /// The four bytes after this tag are the shape of the instance.
     pub const INSTANCE: i64 = 7;
     const _: () = assert!(size_of::<Field>() == 16);
 
     /// In a [`super::FieldCache`] that knows nothing yet.
     pub const NO_SHAPE: u64 = u64::MAX;
+    pub const CACHE_SHAPE: i32 = offset_of!(super::FieldCache, shape) as i32;
+    pub const CACHE_OFFSET: i32 = offset_of!(super::FieldCache, offset) as i32;
+    pub const CACHE_AT: i32 = offset_of!(super::FieldCache, at) as i32;
+    pub const CACHE_BYTES: usize = size_of::<super::FieldCache>();
 }
 
 /// The value of a field. The common ones need no allocation.
@@ -123,6 +139,8 @@ pub struct FieldCache {
     shape: u64,
     /// From the start of the slot, in bytes.
     offset: u64,
+    /// The position of the field in the shape.
+    at: u64,
 }
 
 impl Field {
@@ -179,9 +197,18 @@ pub struct Slot {
     /// How many fields were written. They were written in the order of the
     /// shape: an instance that does it differently goes to the table.
     written: u8,
-    construction_complete: bool,
-    parent_complete: bool,
+    /// Not a struct or an enum value.
+    is_class: bool,
+    complete: Complete,
     fields: [Field; MAX_FIELDS],
+}
+
+/// How far the constructors of an instance got.
+#[repr(C, align(2))]
+#[derive(Clone, Copy, Default)]
+struct Complete {
+    construction: bool,
+    parent: bool,
 }
 
 struct Slots {
@@ -226,8 +253,7 @@ impl Slots {
     /// The slot of `handle` if it is a class instance.
     fn instance(&self, handle: u64) -> Option<usize> {
         let index = self.index(handle)?;
-        let shape = self.slots[index].shape as usize;
-        (self.shapes[shape].kind == Kind::Class).then_some(index)
+        self.slots[index].is_class.then_some(index)
     }
 
     fn shape(&mut self, class: &'static str, kind: Kind) -> Option<u32> {
@@ -248,6 +274,7 @@ impl Slots {
 
     /// The handle of a slot with one owner and without fields.
     fn allocate(&mut self, shape: u32, parent_complete: bool) -> Option<(u64, &mut Slot)> {
+        let is_class = self.shapes.get(shape as usize)?.kind == Kind::Class;
         let index = match self.unused.pop() {
             Some(index) => index,
             None => {
@@ -258,8 +285,8 @@ impl Slots {
                     owners: 0,
                     shape: 0,
                     written: 0,
-                    construction_complete: false,
-                    parent_complete: false,
+                    is_class: false,
+                    complete: Complete::default(),
                     fields: Default::default(),
                 });
                 self.publish();
@@ -270,8 +297,11 @@ impl Slots {
         slot.owners = 1;
         slot.shape = shape;
         slot.written = 0;
-        slot.construction_complete = false;
-        slot.parent_complete = parent_complete;
+        slot.is_class = is_class;
+        slot.complete = Complete {
+            construction: false,
+            parent: parent_complete,
+        };
         let handle = IN_SLOT | u64::from(slot.generation) << 32 | u64::from(index);
         slot.handle = handle;
         Some((handle, slot))
@@ -343,7 +373,7 @@ fn create_as(class: *const std::ffi::c_char, kind: Kind) -> Option<u64> {
     let known = slots
         .shapes
         .iter()
-        .position(|shape| shape.kind == kind && std::ptr::eq(shape.class.as_ptr(), class.cast()));
+        .position(|shape| std::ptr::eq(shape.class.as_ptr(), class.cast()) && shape.kind == kind);
     let shape = match known {
         Some(shape) => u32::try_from(shape).ok()?,
         None => slots.shape(crate::field_name(class)?, kind)?,
@@ -448,7 +478,7 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     let index = slots.index(handle)?;
     let slot = &slots.slots[index];
     let (owners, shape) = (slot.owners, slot.shape as usize);
-    let complete = (slot.construction_complete, slot.parent_complete);
+    let complete = slot.complete;
     let mut taken = slots.take(index);
     let class = slots.shapes[shape].class;
     let kind = slots.shapes[shape].kind;
@@ -466,7 +496,8 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
         CLASS_TAG_KEY
     };
     fields.insert(tag, RuntimeValue::String(class.to_string()));
-    let mut record = (!is_struct).then(|| ObjectRecord::new(class, complete.0, complete.1));
+    let mut record =
+        (!is_struct).then(|| ObjectRecord::new(class, complete.construction, complete.parent));
     for at in 0..taken.written {
         let name = slots.shapes[shape].fields[at];
         let value = slots.value(std::mem::take(&mut taken.fields[at]));
@@ -594,8 +625,8 @@ pub(crate) fn complete(handle: u64, whole: bool) -> bool {
     match slots.instance(handle) {
         Some(index) => {
             let slot = &mut slots.slots[index];
-            slot.construction_complete |= whole;
-            slot.parent_complete = true;
+            slot.complete.construction |= whole;
+            slot.complete.parent = true;
             true
         }
         None => false,
@@ -780,7 +811,7 @@ pub(crate) fn load_float(handle: u64, name: u64) -> Option<u64> {
 ///
 /// # Safety
 /// `name` must be the address of a literal of the program, and `cache` valid
-/// for writes.
+/// for reads and writes.
 #[cold]
 pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
     if !may_be_in_slot(handle) {
@@ -791,6 +822,10 @@ pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
         return;
     };
     let shape = slots.slots[index].shape;
+    // SAFETY: guaranteed by the caller.
+    if unsafe { (*cache).shape } == u64::from(shape) {
+        return;
+    }
     let kind = slots.shapes[shape as usize].kind;
     let names = &slots.shapes[shape as usize].fields;
     // A variant has no names.
@@ -802,6 +837,7 @@ pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
             cache.write(FieldCache {
                 shape: shape.into(),
                 offset: offset as u64,
+                at: at as u64,
             });
         }
     }
@@ -903,6 +939,7 @@ mod tests {
         let mut cache = FieldCache {
             shape: layout::NO_SHAPE,
             offset: 0,
+            at: 0,
         };
         // SAFETY: a literal and a cache of our own.
         unsafe { remember(object, name, &mut cache) };
@@ -925,6 +962,22 @@ mod tests {
         let field = cache.offset as i32;
         assert_eq!(i64::from(read_half(field + layout::TAG)), layout::F64);
         assert_eq!(read(field + layout::WORD), 2.5f64.to_bits());
+        let read_byte = |at: i32| unsafe { base.offset(at as isize).read() };
+        assert_eq!(cache.at + 1, u64::from(read_byte(layout::WRITTEN)));
+        assert_eq!(read_byte(layout::IS_CLASS), 1);
+        assert_eq!(read(field + 16) as u32, layout::ABSENT as u32);
+        drop(slots);
+        let child = instance("SlotsLayoutChild").unwrap();
+        drop(store_instance(object, "z", child, true).unwrap());
+        assert!(complete(object, true));
+        let slots = SLOTS.lock();
+        let shape = slots.slots[(child & 0xffff_ffff) as usize].shape;
+        let field = field + 16;
+        assert_eq!(i64::from(read_half(field)), layout::INSTANCE);
+        assert_eq!(read_half(field + 4), shape);
+        assert_eq!(read(field + layout::WORD), child);
+        assert_eq!(read_byte(layout::COMPLETE), 1);
+        assert_eq!(read_byte(layout::COMPLETE + 1), 1);
         drop(slots);
 
         assert!(release(object));

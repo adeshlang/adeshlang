@@ -5441,11 +5441,29 @@ pub(crate) fn with_current_exception<R>(f: impl FnOnce(&mut Option<RuntimeValue>
     let key = thread_key();
     let mut map = CURRENT_EXCEPTIONS.lock();
     let slot = map.entry(key).or_insert(None);
-    f(slot)
+    let before = slot.is_some();
+    let result = f(slot);
+    match (before, slot.is_some()) {
+        (false, true) => adesh_rt_pending_exceptions.fetch_add(1, Ordering::Release),
+        (true, false) => adesh_rt_pending_exceptions.fetch_sub(1, Ordering::Release),
+        _ => 0,
+    };
+    result
 }
+
+/// How many threads have an exception pending, changed under the lock of
+/// `CURRENT_EXCEPTIONS`. A thread always sees its own: so zero means that it
+/// has none. Compiled code reads this symbol.
+#[allow(non_upper_case_globals)]
+#[unsafe(no_mangle)]
+pub static adesh_rt_pending_exceptions: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_has_exception() -> i64 {
+    if adesh_rt_pending_exceptions.load(Ordering::Acquire) == 0 {
+        return 0;
+    }
     with_current_exception(|exc| if exc.is_some() { 1 } else { 0 })
 }
 

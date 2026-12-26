@@ -53,6 +53,14 @@ impl<'a> FunctionLoweringContext<'a> {
         address
     }
 
+    /// The address of a variable of the runtime.
+    fn runtime_address(&mut self, symbol: &str) -> VirtualRegister {
+        if !self.module.imports.iter().any(|name| name == symbol) {
+            self.module.imports.push(symbol.to_string());
+        }
+        self.symbol_address(symbol)
+    }
+
     fn copy(&mut self, src: VirtualRegister) -> VirtualRegister {
         let dst = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
@@ -86,27 +94,30 @@ impl<'a> FunctionLoweringContext<'a> {
             target: slow.to_string(),
         });
         let next = self.fresh_label("slot");
+        self.enter(&next);
+    }
+
+    /// Go on in a new block, which others may branch to.
+    fn enter(&mut self, block: &str) {
         self.emit(MachineInstruction::Branch {
-            target: next.clone(),
+            target: block.to_string(),
         });
-        self.current_block_id = self.func.create_block(&next);
+        self.current_block_id = self.func.create_block(block);
     }
 
     /// The memory for what one access remembers.
     fn field_cache(&mut self) -> String {
         let symbol = format!("__adesh_field_{}", self.module.data_sections.len());
         let empty = layout::NO_SHAPE.to_le_bytes();
-        let bytes = [empty, [0; 8]].concat();
+        let mut bytes = vec![0; layout::CACHE_BYTES];
+        bytes[layout::CACHE_SHAPE as usize..][..empty.len()].copy_from_slice(&empty);
         self.module.data_sections.push((symbol.clone(), bytes));
         symbol
     }
 
     /// The address of the slot of `handle`.
     fn slot_of(&mut self, handle: VirtualRegister, slow: &str) -> VirtualRegister {
-        if !self.module.imports.iter().any(|name| name == layout::TABLE) {
-            self.module.imports.push(layout::TABLE.to_string());
-        }
-        let table = self.symbol_address(layout::TABLE);
+        let table = self.runtime_address(layout::TABLE);
         // The low half of the handle is the number of the slot.
         let slot = self.copy(handle);
         self.emit(MachineInstruction::Shl {
@@ -137,6 +148,15 @@ impl<'a> FunctionLoweringContext<'a> {
         slot
     }
 
+    /// The address of `cache`, which knows the class of what is in `slot`.
+    fn cached_shape(&mut self, slot: VirtualRegister, cache: &str, slow: &str) -> VirtualRegister {
+        let shape = self.load(at(slot, layout::SHAPE), 4);
+        let cache = self.symbol_address(cache);
+        let known = at(cache, layout::CACHE_SHAPE);
+        self.leave_if(reg(shape), ConditionCode::NotEqual, known, slow);
+        cache
+    }
+
     /// The address of the field that `cache` remembers, in the slot of `object`.
     fn cached_field(
         &mut self,
@@ -145,10 +165,8 @@ impl<'a> FunctionLoweringContext<'a> {
         slow: &str,
     ) -> VirtualRegister {
         let slot = self.slot_of(object, slow);
-        let shape = self.load(at(slot, layout::SHAPE), 4);
-        let cache = self.symbol_address(cache);
-        self.leave_if(reg(shape), ConditionCode::NotEqual, at(cache, 0), slow);
-        let position = self.load(at(cache, 8), 8);
+        let cache = self.cached_shape(slot, cache, slow);
+        let position = self.load(at(cache, layout::CACHE_OFFSET), 8);
         self.emit(MachineInstruction::Add {
             dst: reg(position),
             src: reg(slot),
@@ -309,6 +327,9 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// `object.name = word`.
+    ///
+    /// Compiled code does it if the field owns nothing yet: the field has a
+    /// plain value, or it is the next one that a constructor writes.
     pub(super) fn store_field_word(
         &mut self,
         object: VirtualRegister,
@@ -316,30 +337,103 @@ impl<'a> FunctionLoweringContext<'a> {
         word: VirtualRegister,
         word_kind: u64,
     ) {
-        let Some(expected) = tag_of_kind(word_kind).filter(|_| self.can_reach_slots()) else {
+        let is_handle = matches!(word_kind, kind::BORROWED | kind::OWNED);
+        let plain_tag = tag_of_kind(word_kind);
+        if !self.can_reach_slots() || !(is_handle || plain_tag.is_some()) {
             let name = self.literal_address(name);
             let word_kind = self.emit_imm_vreg(word_kind as i64);
             self.emit_call_with_args("aot_field_store", &[object, name, word, word_kind]);
             return;
-        };
+        }
         let (slow, done) = (
             self.fresh_label("field_slow"),
             self.fresh_label("field_done"),
         );
-        let cache = self.field_cache();
-        let position = self.cached_field(object, &cache, &slow);
-        // What is there owns nothing, and only the number changes.
-        let tag = self.load(at(position, layout::TAG), 4);
+        let cache_symbol = self.field_cache();
+        let slot = self.slot_of(object, &slow);
+        let cache = self.cached_shape(slot, &cache_symbol, &slow);
+        let position = self.load(at(cache, layout::CACHE_OFFSET), 8);
+        self.emit(MachineInstruction::Add {
+            dst: reg(position),
+            src: reg(slot),
+        });
+
+        let old = self.load(at(position, layout::TAG), 4);
         self.leave_if(
-            reg(tag),
-            ConditionCode::NotEqual,
-            MachineOperand::Immediate(expected),
+            reg(old),
+            ConditionCode::Above,
+            MachineOperand::Immediate(layout::LAST_PLAIN),
             &slow,
         );
+        // Fields are written in the order of the shape.
+        let known = self.fresh_label("field_known");
+        let absent = MachineOperand::Immediate(layout::ABSENT);
+        self.leave_if(reg(old), ConditionCode::NotEqual, absent.clone(), &known);
+        let written = self.load(at(slot, layout::WRITTEN), 1);
+        self.leave_if(
+            reg(written),
+            ConditionCode::NotEqual,
+            at(cache, layout::CACHE_AT),
+            &slow,
+        );
+        self.enter(&known);
+
+        let write = |ctx: &mut Self, tag: MachineOperand| {
+            ctx.emit(MachineInstruction::Store {
+                dst: at(position, layout::TAG),
+                src: tag,
+                size: 8,
+            });
+            ctx.emit(MachineInstruction::Store {
+                dst: at(position, layout::WORD),
+                src: reg(word),
+                size: 8,
+            });
+        };
+        if let Some(tag) = plain_tag {
+            write(self, MachineOperand::Immediate(tag));
+        } else {
+            let (instance, stored) = (
+                self.fresh_label("field_instance"),
+                self.fresh_label("field_stored"),
+            );
+            let null = self.emit_imm_vreg(NULL_WORD as i64);
+            self.leave_if(reg(word), ConditionCode::NotEqual, reg(null), &instance);
+            write(self, MachineOperand::Immediate(layout::NULL));
+            self.emit(MachineInstruction::Branch {
+                target: stored.clone(),
+            });
+            self.current_block_id = self.func.create_block(&instance);
+            let child = self.slot_of(word, &slow);
+            // A struct or an enum value is copied.
+            let is_class = self.load(at(child, layout::IS_CLASS), 1);
+            let no = MachineOperand::Immediate(0);
+            self.leave_if(reg(is_class), ConditionCode::Equal, no, &slow);
+            if word_kind == kind::BORROWED {
+                self.change_owners(child, 1, &slow);
+            }
+            let tag = self.load(at(child, layout::SHAPE), 4);
+            self.emit(MachineInstruction::Shl {
+                dst: reg(tag),
+                src: MachineOperand::Immediate(32),
+            });
+            self.emit(MachineInstruction::Or {
+                dst: reg(tag),
+                src: MachineOperand::Immediate(layout::INSTANCE),
+            });
+            write(self, reg(tag));
+            self.enter(&stored);
+        }
+        self.leave_if(reg(old), ConditionCode::NotEqual, absent, &done);
+        let written = self.load(at(cache, layout::CACHE_AT), 8);
+        self.emit(MachineInstruction::Add {
+            dst: reg(written),
+            src: MachineOperand::Immediate(1),
+        });
         self.emit(MachineInstruction::Store {
-            dst: at(position, layout::WORD),
-            src: reg(word),
-            size: 8,
+            dst: at(slot, layout::WRITTEN),
+            src: reg(written),
+            size: 1,
         });
         self.emit(MachineInstruction::Branch {
             target: done.clone(),
@@ -348,11 +442,40 @@ impl<'a> FunctionLoweringContext<'a> {
         let first = self.start_slow(&slow);
         let name = self.literal_address(name);
         let word_kind = self.emit_imm_vreg(word_kind as i64);
-        let cache = self.symbol_address(&cache);
+        let cache = self.symbol_address(&cache_symbol);
         self.emit_call_with_args(
             "aot_field_store_at",
             &[object, name, word, word_kind, cache],
         );
+        self.finish_slow(first, &done);
+    }
+
+    /// The constructor of `object` returned. `runtime` does this in general.
+    pub(super) fn finish_instance(&mut self, object: VirtualRegister, runtime: &str) {
+        if !self.can_reach_slots() {
+            self.emit_call_with_args(runtime, &[object]);
+            return;
+        }
+        let (slow, done) = (
+            self.fresh_label("finish_slow"),
+            self.fresh_label("finish_done"),
+        );
+        let pending = self.runtime_address("adesh_rt_pending_exceptions");
+        let none = MachineOperand::Immediate(0);
+        let pending = self.load(at(pending, 0), 8);
+        self.leave_if(reg(pending), ConditionCode::NotEqual, none, &slow);
+        let slot = self.slot_of(object, &slow);
+        let whole = self.emit_imm_vreg(layout::WHOLE);
+        self.emit(MachineInstruction::Store {
+            dst: at(slot, layout::COMPLETE),
+            src: reg(whole),
+            size: 2,
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        let first = self.start_slow(&slow);
+        self.emit_call_with_args(runtime, &[object]);
         self.finish_slow(first, &done);
     }
 }

@@ -2557,3 +2557,112 @@ for (n in names) { print(n, f(1, 2, 3), 1.5); }
         }
     }
 }
+
+/// Compiled code writes the fields of a new instance itself, if they come in
+/// the usual order.
+#[test]
+fn constructors_write_fields_in_any_order() {
+    assert_executable_prints(
+        r#"
+class P { a; b; c;
+  constructor(m, v) {
+    if (m == 0) { this.a = v; this.b = v; this.c = v; }
+    if (m == 1) { this.c = v; this.a = v; this.b = null; }
+    if (m == 2) { this.a = v; this.a = 5; this.a = v; this.b = this; this.b = null; this.c = 2.5; }
+    if (m == 3) { this.a = v; throw "stop"; }
+    if (m == 4) { this.a = null; this.b = 1; this.c = "x"; }
+  }
+}
+struct S { x: i64; y: f64; }
+class Q { s; n: i64; f: f64; next; constructor(s, n) { this.s = s; this.n = n; this.f = 0.5; this.next = null; } }
+class Base { id; constructor(id) { this.id = id; } fn name() { return "base"; } }
+class Derived extends Base { extra; constructor(id, extra) { super(id); this.extra = extra; } fn name() { return "derived"; } }
+class Plain { n = 3; fn get() { return this.n; } }
+fn show(o) { if (o == null) { return "null"; } return "" + o; }
+for (round in 0..3) {
+  for (m in [0, 1, 2, 4]) {
+    let inner = new Base(m + 10);
+    let p = new P(m, inner);
+    let id = 0; if (p.a != null) { id = p.a.id; }
+    print(round, m, id, p.b == null, inner.id);
+    inner.id = 99;
+    if (p.a != null) { print(p.a.id); }
+  }
+  for (v in [1, 2.5, true, "text", 9000000000000000, null]) { let p = new P(0, v); print(p.a, p.b, p.c); }
+  try { let p = new P(3, new Base(1)); print("no"); } catch (e) { print("caught", e); }
+  let s = S { x: 1, y: 2.0 };
+  let q = new Q(s, round);
+  s.x = 50;
+  print(q.s.x, q.s.y, q.n, q.f, q.next == null);
+  q.s.x = 7; q.n = q.n + 1; q.f = q.f * 3.0; q.next = new Q(s, 8); q.next = q.next; print(q.s.x, s.x, q.n, q.f, q.next.s.x, q.next.n);
+  q.next = null; q.next = new Q(s, 9); print(q.next.n);
+  let d = new Derived(round, new Derived(5, 6));
+  print(d.id, d.name(), d.extra.id, d.extra.extra, d instanceof Base);
+  print(new Plain().get());
+}
+let chain = null;
+for (i in 0..1000) { let b = new P(0, chain); chain = b; }
+let n = 0; let c = chain; while (c != null) { n = n + 1; c = c.b; }
+print(n);
+"#,
+        "\
+0 0 10 false 10
+99
+0 1 11 true 11
+99
+0 2 12 true 12
+99
+0 4 0 false 14
+1 1 1
+2.5 2.5 2.5
+true true true
+text text text
+9000000000000000 9000000000000000 9000000000000000
+null null null
+caught stop
+1 2.0 0 0.5 true
+7 50 1 1.5 50 8
+9
+0 derived 5 6 true
+3
+1 0 10 false 10
+99
+1 1 11 true 11
+99
+1 2 12 true 12
+99
+1 4 0 false 14
+1 1 1
+2.5 2.5 2.5
+true true true
+text text text
+9000000000000000 9000000000000000 9000000000000000
+null null null
+caught stop
+1 2.0 1 0.5 true
+7 50 2 1.5 50 8
+9
+1 derived 5 6 true
+3
+2 0 10 false 10
+99
+2 1 11 true 11
+99
+2 2 12 true 12
+99
+2 4 0 false 14
+1 1 1
+2.5 2.5 2.5
+true true true
+text text text
+9000000000000000 9000000000000000 9000000000000000
+null null null
+caught stop
+1 2.0 2 0.5 true
+7 50 3 1.5 50 8
+9
+2 derived 5 6 true
+3
+1000",
+    );
+}

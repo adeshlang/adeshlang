@@ -143,7 +143,10 @@ impl<'a> FunctionLoweringContext<'a> {
             let owner = self.declare_hidden_owner(nothing);
             let slot = self.local_vars[&owner].0;
             payloads.push(slot);
-            held.push(ownership::Guard(owner));
+            held.push(ownership::Guard {
+                name: owner,
+                is_shared: false,
+            });
         }
 
         let out = if is_float_type(ty.as_ref()) {
