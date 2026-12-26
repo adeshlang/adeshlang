@@ -935,7 +935,10 @@ core::arch::global_asm!(
 /// Landing pad of `adesh_rt_call_catching`.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 extern "C" fn adesh_rt_callback_threw(exception: u64) -> u64 {
-    crate::aot_throw_exception(crate::unwind_abi::adesh_rt_unwind_catch_enter(exception));
+    let value = crate::unwind_abi::adesh_rt_unwind_catch_enter(exception);
+    // The pending exception has a copy.
+    crate::aot_throw_exception(value);
+    crate::release_value(value);
     crate::INDEX_ERROR_WORD
 }
 

@@ -155,6 +155,7 @@ pub fn adesh_rv_to_value(v: &adesh_runtime::RuntimeValue) -> Value {
         }
         adesh_runtime::RuntimeValue::Object(map) => convert_object_map(map),
         adesh_runtime::RuntimeValue::Function(fp) => Value::I64(*fp as i64),
+        adesh_runtime::RuntimeValue::Closure(closure) => Value::I64(closure.address() as i64),
         adesh_runtime::RuntimeValue::U8(n) => Value::U8(*n),
         adesh_runtime::RuntimeValue::U16(n) => Value::U16(*n),
         adesh_runtime::RuntimeValue::U32(n) => Value::U32(*n),

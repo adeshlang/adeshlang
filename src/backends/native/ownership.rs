@@ -92,11 +92,12 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Whether a value of this static type can be a counted handle.
     pub(super) fn may_be_handle(&self, ty: Option<&HirType>) -> bool {
         match ty {
+            // A closure that can leave its scope is a value of the runtime.
+            Some(HirType::Function(..)) => self.counts_owners(),
             Some(
                 HirType::Bool
                 | HirType::Char
                 | HirType::Null
-                | HirType::Function(..)
                 | HirType::Borrow(..)
                 | HirType::BorrowImmut(_)
                 | HirType::BorrowMut(_)
@@ -147,6 +148,7 @@ impl<'a> FunctionLoweringContext<'a> {
             | HirExpr::TupleLiteral(_)
             | HirExpr::ObjectLiteral(_)
             | HirExpr::StructLiteral(..)
+            | HirExpr::Lambda(..)
             | HirExpr::Format(..) => Owned,
             HirExpr::NewInstance(name, _) if self.scope.class_fields.contains_key(name) => Owned,
             HirExpr::BinaryOp(_, BinOp::Add, _)
@@ -235,12 +237,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     Owned
                 }
                 // A closure returns like any other compiled function.
-                HirExpr::LoadVar(name)
-                    if self.local_vars.contains_key(name)
-                        || self.captured_vars.contains_key(name) =>
-                {
-                    Owned
-                }
+                HirExpr::LoadVar(name) if self.is_variable(name) => Owned,
                 HirExpr::Lambda(..) | HirExpr::Call(..) => Owned,
                 _ => Unknown,
             },
@@ -878,13 +875,15 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    pub(super) fn own_captured(&mut self, name: &str, value: VirtualRegister) {
+    /// Whether the closure that captures `name` now owns `value`.
+    pub(super) fn own_captured(&mut self, name: &str, value: VirtualRegister) -> bool {
         let ty = self.var_type(name);
-        if self.counts_owners()
-            && (self.boxed_vars.contains(name) || self.may_be_handle(ty.as_ref()))
-        {
+        let may_own = self.counts_owners()
+            && (self.boxed_vars.contains(name) || self.may_be_handle(ty.as_ref()));
+        if may_own {
             self.emit_call_with_args("aot_retain_handle", &[value]);
         }
+        may_own
     }
 
     /// Release what the scopes of a loop body hold, before `break` or
@@ -1054,7 +1053,9 @@ impl<'a> FunctionLoweringContext<'a> {
     ) -> VirtualRegister {
         let mut held = Held::default();
         let mut args = vec![self.lower_copied(target, &mut held)];
-        args.push(self.lower_callback(callback, true));
+        let function = self.lower_callback(callback, true);
+        self.guard_temporary(callback, function, &mut held.guards);
+        args.push(function);
         match extra {
             Some(literal @ HirExpr::Literal(HirLiteral::Int(_))) if symbol == "aot_array_query" => {
                 args.push(self.lower_expression(literal));

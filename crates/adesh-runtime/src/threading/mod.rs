@@ -500,9 +500,13 @@ fn thread_handle_map() -> &'static StdMutex<std::collections::HashMap<u64, JoinH
 /// Call `func_ptr`, a function or a closure, in a new thread. An exception ends
 /// only that thread, which is reported.
 #[unsafe(no_mangle)]
-pub extern "C" fn adesh_thread_spawn(func_ptr: usize, arg: u64) -> u64 {
+pub extern "C" fn adesh_thread_spawn(callee: usize, arg: u64) -> u64 {
+    let callee = callee as u64;
+    let Some(function) = crate::closure::Callable::of(callee) else {
+        return crate::fail_not_callable(callee);
+    };
     start_thread(move || {
-        let result = crate::native_abi::try_call_callable(func_ptr, &[arg as i64]);
+        let result = function.try_call(&[arg as i64]);
         result.unwrap_or_else(|| {
             crate::unwind_abi::report_failed_thread();
             0

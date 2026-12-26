@@ -37,6 +37,7 @@ pub mod allocator;
 pub mod allocator_v2;
 pub mod async_rt;
 pub mod backtrace;
+pub mod closure;
 pub mod concurrency_v2;
 pub mod enum_value;
 pub mod explicit_int;
@@ -90,6 +91,7 @@ pub use sys_io::*;
 pub use threading::*;
 pub use unwind_abi::*;
 
+use closure::Callable;
 use fields::{FieldMap, Name};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -222,6 +224,8 @@ pub enum RuntimeValue {
     Enum(std::sync::Arc<enum_value::EnumValue>),
     Ref(Box<RuntimeValue>),
     Function(usize),
+    /// A closure that outlives the scope that made it.
+    Closure(closure::ClosureRef),
     VecDeque(std::collections::VecDeque<RuntimeValue>),
     HashSet(std::collections::HashSet<String>),
     BTreeMap(SharedMap),
@@ -336,6 +340,7 @@ impl PartialEq for RuntimeValue {
             (RuntimeValue::Instance(a), RuntimeValue::Instance(b)) => a == b,
             (RuntimeValue::Enum(a), RuntimeValue::Enum(b)) => a.equals(b, |a, b| a == b),
             (RuntimeValue::Function(a), RuntimeValue::Function(b)) => a == b,
+            (RuntimeValue::Closure(a), RuntimeValue::Closure(b)) => a == b,
             (RuntimeValue::VecDeque(a), RuntimeValue::VecDeque(b)) => a == b,
             (RuntimeValue::HashSet(a), RuntimeValue::HashSet(b)) => a == b,
             (RuntimeValue::BTreeMap(a), RuntimeValue::BTreeMap(b)) => a == b,
@@ -421,7 +426,7 @@ fn variant_index(v: &RuntimeValue) -> u8 {
         RuntimeValue::Tuple(_) => 19,
         RuntimeValue::Set(_) => 20,
         RuntimeValue::Object(_) => 21,
-        RuntimeValue::Function(_) => 22,
+        RuntimeValue::Function(_) | RuntimeValue::Closure(_) => 22,
         RuntimeValue::VecDeque(_) => 23,
         RuntimeValue::HashSet(_) => 24,
         RuntimeValue::BTreeMap(_) => 25,
@@ -607,6 +612,7 @@ impl RuntimeValue {
             }
             RuntimeValue::Ref(inner) => inner.as_string(),
             RuntimeValue::Function(ptr) => format!("<function@0x{:x}>", ptr),
+            RuntimeValue::Closure(closure) => format!("{closure:?}"),
             RuntimeValue::VecDeque(d) => {
                 let mut out = String::from("VecDeque([");
                 for (i, v) in d.iter().enumerate() {
@@ -696,7 +702,7 @@ impl RuntimeValue {
             RuntimeValue::Set(_) => "set",
             RuntimeValue::Object(_) | RuntimeValue::Instance(_) | RuntimeValue::Enum(_) => "object",
             RuntimeValue::Ref(inner) => inner.type_name(),
-            RuntimeValue::Function(_) => "function",
+            RuntimeValue::Function(_) | RuntimeValue::Closure(_) => "function",
             RuntimeValue::VecDeque(_) => "VecDeque",
             RuntimeValue::HashSet(_) => "HashSet",
             RuntimeValue::BTreeMap(_) => "BTreeMap",
@@ -741,7 +747,8 @@ impl RuntimeValue {
             | RuntimeValue::U64(_)
             | RuntimeValue::I64(_)
             | RuntimeValue::F64(_)
-            | RuntimeValue::Function(_) => 8,
+            | RuntimeValue::Function(_)
+            | RuntimeValue::Closure(_) => 8,
             RuntimeValue::U128(_) | RuntimeValue::I128(_) => 16,
             RuntimeValue::String(s) => s.len(),
             RuntimeValue::Array(arr) => 24 + arr.iter().map(|v| v.size_of_value()).sum::<usize>(),
@@ -820,9 +827,12 @@ impl RuntimeValue {
         }
     }
 
+    /// An address that stays valid: a closure is never freed after this. Use
+    /// [`closure::Callable`] for a call that is over soon.
     pub fn as_fn_ptr(&self) -> Option<usize> {
         match self {
             RuntimeValue::Function(ptr) => Some(*ptr),
+            RuntimeValue::Closure(closure) => Some(closure.leak()),
             RuntimeValue::Int(ptr) | RuntimeValue::I64(ptr) => {
                 if *ptr != 0 {
                     Some(*ptr as usize)
@@ -2256,11 +2266,13 @@ fn pretty_print_inner(
                 current_indent,
             );
         }
-        RuntimeValue::Function(ptr) => {
+        RuntimeValue::Function(_) | RuntimeValue::Closure(_) => {
             let _ = write!(
                 output,
-                "{}<function@0x{:x}>{}",
-                options.colors.type_hint, ptr, options.colors.reset
+                "{}{}{}",
+                options.colors.type_hint,
+                value.as_string(),
+                options.colors.reset
             );
         }
         RuntimeValue::VecDeque(d) => {
@@ -4954,6 +4966,12 @@ fn lock_tracked_allocations() -> RuntimeMutexGuard<'static, BTreeMap<usize, Trac
     TRACKED_ALLOCATIONS.lock()
 }
 
+/// Stop tracking the allocation at `address`, and return its size.
+pub(crate) fn forget_tracked(address: usize) -> Option<usize> {
+    let allocation = lock_tracked_allocations().remove(&address)?;
+    Some(allocation.size)
+}
+
 /// Per-OS thread identity without Rust TLS.
 ///
 /// `std::thread::current().id()` touches the Rust runtime's thread-local
@@ -5749,8 +5767,11 @@ fn callback_arguments(array: u64) -> impl Iterator<Item = (i64, RuntimeValue)> {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_array_for_each(array: u64, callback: u64) -> u64 {
     ffi_guard(|| {
+        let Some(callback) = Callable::of(callback) else {
+            return fail_not_callable(callback);
+        };
         for (word, _) in callback_arguments(array) {
-            if visit(callback, word).is_none() {
+            if visit(&callback, word).is_none() {
                 return INDEX_ERROR_WORD;
             }
         }
@@ -5760,8 +5781,8 @@ pub extern "C" fn aot_array_for_each(array: u64, callback: u64) -> u64 {
 
 /// Call `callback` with one element, and take its result. The callback borrows
 /// `word`, which was made for this call.
-fn visit(callback: u64, word: i64) -> Option<RuntimeValue> {
-    let result = native_abi::try_call_callable(callback as usize, &[word])?;
+fn visit(callback: &Callable, word: i64) -> Option<RuntimeValue> {
+    let result = callback.try_call(&[word])?;
     let value = words::take_owned(result);
     native_abi::aot_release_handle(word as u64);
     Some(value)
@@ -5770,32 +5791,42 @@ fn visit(callback: u64, word: i64) -> Option<RuntimeValue> {
 /// `arr.map(cb)`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_array_map(array: u64, callback: u64) -> u64 {
-    ffi_guard(|| {
-        let mut out = Vec::new();
-        for (word, _) in callback_arguments(array) {
-            match visit(callback, word) {
-                Some(result) => out.push(result),
-                None => return INDEX_ERROR_WORD,
-            }
-        }
-        aot_store_value(RuntimeValue::Array(out.into()))
+    ffi_guard(|| match Callable::of(callback) {
+        Some(callback) => map(array, &callback),
+        None => fail_not_callable(callback),
     })
+}
+
+fn map(array: u64, callback: &Callable) -> u64 {
+    let mut out = Vec::new();
+    for (word, _) in callback_arguments(array) {
+        match visit(callback, word) {
+            Some(result) => out.push(result),
+            None => return INDEX_ERROR_WORD,
+        }
+    }
+    aot_store_value(RuntimeValue::Array(out.into()))
 }
 
 /// `arr.filter(cb)`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_array_filter(array: u64, callback: u64) -> u64 {
-    ffi_guard(|| {
-        let mut out = Vec::new();
-        for (word, item) in callback_arguments(array) {
-            match visit(callback, word) {
-                Some(result) if result.is_truthy() => out.push(item),
-                Some(_) => {}
-                None => return INDEX_ERROR_WORD,
-            }
-        }
-        aot_store_value(RuntimeValue::Array(out.into()))
+    ffi_guard(|| match Callable::of(callback) {
+        Some(callback) => filter(array, &callback),
+        None => fail_not_callable(callback),
     })
+}
+
+fn filter(array: u64, callback: &Callable) -> u64 {
+    let mut out = Vec::new();
+    for (word, item) in callback_arguments(array) {
+        match visit(callback, word) {
+            Some(result) if result.is_truthy() => out.push(item),
+            Some(_) => {}
+            None => return INDEX_ERROR_WORD,
+        }
+    }
+    aot_store_value(RuntimeValue::Array(out.into()))
 }
 
 /// `arr.some(cb)`, `arr.every(cb)`, `arr.find(cb)` and `arr.findIndex(cb)`,
@@ -5803,10 +5834,13 @@ pub extern "C" fn aot_array_filter(array: u64, callback: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_array_query(array: u64, callback: u64, query: i64) -> u64 {
     ffi_guard(|| {
+        let Some(callback) = Callable::of(callback) else {
+            return fail_not_callable(callback);
+        };
         let every = query == 1;
         let mut found = None;
         for (index, (word, item)) in callback_arguments(array).enumerate() {
-            match visit(callback, word) {
+            match visit(&callback, word) {
                 Some(result) if result.is_truthy() != every => {
                     found = Some((index, item));
                     break;
@@ -5830,16 +5864,22 @@ pub extern "C" fn aot_array_reduce(array: u64, callback: u64, init: u64) -> u64 
         let RuntimeValue::Array(items) = unpack_aot_arg(array) else {
             return aot_store_value(stored_value(init));
         };
-        reduce(callback as usize, items.into_iter(), stored_value(init))
+        let Some(callback) = Callable::of(callback) else {
+            return fail_not_callable(callback);
+        };
+        reduce(&callback, items.into_iter(), stored_value(init))
     })
 }
 
-fn reduce(callback: usize, items: impl Iterator<Item = RuntimeValue>, init: RuntimeValue) -> u64 {
+fn reduce(
+    callback: &Callable,
+    items: impl Iterator<Item = RuntimeValue>,
+    init: RuntimeValue,
+) -> u64 {
     let mut acc = untyped_word(init);
     for item in items {
         let word = untyped_word(item);
-        let Some(result) = native_abi::try_call_callable(callback, &[acc as i64, word as i64])
-        else {
+        let Some(result) = callback.try_call(&[acc as i64, word as i64]) else {
             return INDEX_ERROR_WORD;
         };
         let value = words::take_owned(result);
@@ -5866,30 +5906,17 @@ pub unsafe extern "C" fn aot_call_indirect(
     argc: u64,
 ) -> u64 {
     ffi_guard(|| {
-        if !may_be_callable(callee) {
+        let Some(function) = Callable::of(callee) else {
             return fail_not_callable(callee);
-        }
+        };
         let count = (argc as usize).min(3);
         let raw = [a0, a1, a2];
         let mut args = Vec::with_capacity(count);
         for &item in raw.iter().take(count) {
             args.push(item as i64);
         }
-        if let Some(RuntimeValue::Function(fp)) = aot_get_value(callee) {
-            return native_abi::call_callable(fp, &args);
-        }
-        // Native closure fat pointer or raw function address.
-        native_abi::call_callable(callee as usize, &args)
+        function.call(&args)
     })
-}
-
-/// Whether `callee` is a function value, or the address of a function.
-fn may_be_callable(callee: u64) -> bool {
-    match with_value(callee, |value| matches!(value, RuntimeValue::Function(_))) {
-        Some(is_function) => is_function,
-        // Nothing is mapped at the lowest addresses.
-        None => callee >= 0x10000 && !is_handle_tagged(callee),
-    }
 }
 
 fn fail_not_callable(callee: u64) -> u64 {
@@ -5901,12 +5928,13 @@ fn fail_not_callable(callee: u64) -> u64 {
 }
 
 /// The closure that `callee` is, for compiled code that calls it directly. An
-/// exception is pending if it is none.
+/// exception is pending if it is none. The owner of `callee` keeps the closure.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_closure_of(callee: u64) -> u64 {
     ffi_guard(|| {
         let closure = match with_value(callee, RuntimeValue::clone) {
             Some(RuntimeValue::Function(closure)) => closure as u64,
+            Some(RuntimeValue::Closure(closure)) => closure.address() as u64,
             _ => callee,
         };
         if native_abi::is_native_closure(closure) {
@@ -5923,14 +5951,16 @@ pub extern "C" fn aot_closure_of(callee: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_parallel_for_each(start: i64, end: i64, callback: u64) -> u64 {
     ffi_guard(|| {
-        let callback = callback as usize;
+        let Some(callback) = Callable::of(callback) else {
+            return fail_not_callable(callback);
+        };
         let total = end.saturating_sub(start);
         let threads = AdeshThreadPool::global().thread_count().max(1) as i64;
         // Small ranges run inline: pool overhead would dominate, and the
         // serial path keeps iteration order deterministic.
         if total <= threads {
             for i in start..end {
-                if native_abi::try_call_callable(callback, &[i]).is_none() {
+                if callback.try_call(&[i]).is_none() {
                     return INDEX_ERROR_WORD;
                 }
             }
@@ -5941,7 +5971,7 @@ pub extern "C" fn aot_parallel_for_each(start: i64, end: i64, callback: u64) -> 
         let error = std::sync::Arc::new(RuntimeMutex::new(None));
         let first_error = std::sync::Arc::clone(&error);
         AdeshThreadPool::global().parallel_for_each(start, end, chunk, move |i| {
-            if native_abi::try_call_callable(callback, &[i]).is_some() {
+            if callback.try_call(&[i]).is_some() {
                 return true;
             }
             let thrown = with_current_exception(|exc| exc.take());
@@ -6594,20 +6624,18 @@ fn call_named_method(
 
     match target_val {
         RuntimeValue::Array(arr) => match method_name {
-            "map" | "filter" => match args.first().and_then(|f| f.as_fn_ptr()) {
-                Some(callback) if method_name == "map" => {
-                    aot_array_map(target_handle, callback as u64)
-                }
-                Some(callback) => aot_array_filter(target_handle, callback as u64),
+            "map" | "filter" => match args.first().and_then(Callable::from_value) {
+                Some(callback) if method_name == "map" => map(target_handle, &callback),
+                Some(callback) => filter(target_handle, &callback),
                 None => aot_store_value(RuntimeValue::Array(arr)),
             },
             "reduce" => {
-                let Some(callback) = args.first().and_then(|f| f.as_fn_ptr()) else {
+                let Some(callback) = args.first().and_then(Callable::from_value) else {
                     return aot_store_value(RuntimeValue::Null);
                 };
                 let mut items = arr.into_iter();
                 let init = args.get(1).cloned().or_else(|| items.next());
-                reduce(callback, items, init.unwrap_or(RuntimeValue::Null))
+                reduce(&callback, items, init.unwrap_or(RuntimeValue::Null))
             }
             "join" => {
                 let sep = match args.first() {

@@ -884,3 +884,101 @@ fn main() {
         assert!(run.status.success(), "{opt}: {:?}", run.status);
     }
 }
+
+/// Functions that keep, return and combine closures.
+const CLOSURES: &str = r#"
+class Btn {
+    let cb = null;
+    let label: string = "";
+    constructor(f, l: string) { this.cb = f; this.label = l; }
+    fn click(x: i64) { let c = this.cb; return c(x); }
+}
+struct Op { name: string, run: fn(i64) -> i64 }
+fn typed(k: i64): fn(i64) -> i64 { return fn(x: i64): i64 { return x * k; }; }
+fn compose(f, g) { return fn(x) { return g(f(x)); }; }
+fn five(k: i64) { return fn(a, b, c, d, e) { return a + b + c + d + e + k; }; }
+let slot = null;
+fn replace_self(n: i64) {
+    let text = "captured " + n;
+    slot = fn(x) { slot = null; let junk = "x" + x; return text + junk; };
+}
+fn thrower(k: i64) { let t = "failed " + k; return fn(x) { if (x > 1) { throw t; } return x; }; }
+"#;
+
+/// A closure that is returned or stored lives as long as its last owner.
+#[test]
+fn returned_and_stored_closures_keep_what_they_captured() {
+    let source = format!(
+        "{CLOSURES}{}",
+        r#"
+fn round(i: i64) {
+    let out = "";
+    let b = new Btn(typed(i), "b" + i);
+    out = out + b.click(3) + " ";
+    let t: fn(i64) -> i64 = typed(5);
+    out = out + t(i) + " ";
+    let both = compose(typed(2), compose(fn(x) { return x + 1; }, typed(3)));
+    out = out + both(i) + " ";
+    let f = five(i);
+    out = out + f(1, 2, 3, 4, 5) + " ";
+    replace_self(i);
+    let s = slot;
+    out = out + slot(7) + " ";
+    let d = { "a": typed(7), "b": compose(typed(2), typed(2)) };
+    let da = d["a"];
+    let db = d["b"];
+    out = out + da(2) + " " + db(i) + " ";
+    let m = [1, 2, 3].map(typed(i));
+    out = out + m[2] + " ";
+    let list = [typed(4), typed(6)];
+    let r = [1, 2, 3].map(list[1]);
+    out = out + r[1] + " ";
+    let h = thrower(i);
+    try { h(1); out = out + h(2); } catch (e) { out = out + e + " "; }
+    try { thrower(i)(9); } catch (e) { out = out + e + " "; }
+    let cond = i % 2 == 0 ? typed(1) : compose(typed(1), typed(10));
+    out = out + cond(i) + " ";
+    cond = typed(100);
+    out = out + cond(1) + " ";
+    out = out + (fn(x) { return x + i; })(1);
+    return out;
+}
+fn main() {
+    println(round(0)); println(round(3));
+    let n = 0;
+    for (let i = 0; i < 300; i++) { n = n + round(i).length; }
+    println(n);
+}
+"#
+    );
+    assert_prints(
+        &source,
+        "0 0 3 15 captured 0x7 14 0 0 12 failed 0 failed 0 0 100 1\n\
+         9 15 21 18 captured 3x7 14 12 9 12 failed 3 failed 3 30 100 4\n\
+         23055",
+    );
+}
+
+#[test]
+fn returned_and_stored_closures_are_freed() {
+    assert_flat_with(
+        &CLOSURES.replace(
+            "struct Op",
+            "fn hold(f) { return fn(x) { return f; }; }\nstruct Op",
+        ),
+        &[
+            r#"let b = new Btn(typed(i), "button number " + i); b.click(3);"#,
+            "let t: fn(i64) -> i64 = typed(5); t(i);",
+            "let both = compose(typed(2), compose(typed(4), typed(3))); both(i);",
+            "let f = five(i); f(1, 2, 3, 4, 5);",
+            r#"let d = { "a": typed(7) }; let da = d["a"]; da(2);"#,
+            "let list = [typed(4), typed(6)]; let r = [1, 2, 3].map(list[1]);",
+            "let r = [1, 2, 3].map(typed(i));",
+            "let h = thrower(i); try { h(2); } catch (e) { }",
+            "try { thrower(i)(9); } catch (e) { }",
+            "let c = i % 2 == 0 ? typed(1) : typed(2); c(i); c = typed(100); c(1);",
+            r#"let r = hold("a text that is long " + i);"#,
+            "let k = 0; let inc = fn() { k = k + 1; return k; }; let l = [inc]; let g = l[0]; g();",
+        ],
+    );
+}

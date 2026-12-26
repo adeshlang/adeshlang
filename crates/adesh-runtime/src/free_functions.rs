@@ -201,7 +201,12 @@ pub extern "C" fn aot_value_strict_eq(a: u64, b: u64) -> i64 {
         let has_identity = |v: &V| {
             matches!(
                 v,
-                V::Array(_) | V::Tuple(_) | V::Set(_) | V::Object(_) | V::Function(_)
+                V::Array(_)
+                    | V::Tuple(_)
+                    | V::Set(_)
+                    | V::Object(_)
+                    | V::Function(_)
+                    | V::Closure(_)
             )
         };
         if has_identity(&left) || has_identity(&right) {

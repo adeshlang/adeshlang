@@ -4690,7 +4690,8 @@ impl<'a> FunctionLoweringContext<'a> {
                 let value = self.lower_expression(callable);
                 let closure = self.call_for_word("aot_closure_of", &[value]);
                 self.emit_index_error_check();
-                closure
+                // The thread becomes an owner of a handle.
+                if self.counts_owners() { value } else { closure }
             }
         };
         let argument = match argument {
@@ -4700,7 +4701,11 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             None => self.emit_imm_vreg(0),
         };
-        self.call_for_word("adesh_thread_spawn", &[callee, argument])
+        let thread = self.call_for_word("adesh_thread_spawn", &[callee, argument]);
+        if matches!(callable, HirExpr::Lambda(..)) || adapter.is_some() {
+            self.release_temporary(adapter.as_ref().unwrap_or(callable), callee);
+        }
+        thread
     }
 
     /// `IO.MemoryWriter` → `MemoryWriter` when the bare class is what HIR owns.
@@ -10128,7 +10133,27 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             let closure = self.call_for_word("aot_closure_of", &[callee]);
             self.emit_index_error_check();
+            // The function may replace the variable that holds it.
+            let counts_owners = self.counts_owners();
+            if counts_owners {
+                self.emit_call_with_args("aot_retain_handle", &[callee]);
+            }
             self.emit_indirect_call_with_args(closure, &words);
+            if counts_owners {
+                let result = self.return_reg();
+                let saved = self.func.alloc_vreg();
+                let saved = MachineOperand::Register(MachineRegister::Virtual(saved));
+                let result = MachineOperand::Register(MachineRegister::Physical(result));
+                self.emit(MachineInstruction::Move {
+                    dst: saved.clone(),
+                    src: result.clone(),
+                });
+                self.emit_call_with_args("aot_release_handle", &[callee]);
+                self.emit(MachineInstruction::Move {
+                    dst: result,
+                    src: saved,
+                });
+            }
             return;
         }
         while words.len() < 3 {
@@ -10951,7 +10976,13 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Lambda(..) => {
                 let fn_ptr_reg = self.lower_expression(expr);
                 let out_handle = self.func.alloc_vreg();
-                self.emit_call_with_args("aot_make_function", &[fn_ptr_reg]);
+                let wrap = if self.counts_owners() {
+                    // It may be a handle already.
+                    "aot_wrap_ptr"
+                } else {
+                    "aot_make_function"
+                };
+                self.emit_call_with_args(wrap, &[fn_ptr_reg]);
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_handle)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
@@ -12072,6 +12103,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 // scope releases the value it was made from.
                 let mut guards = Vec::new();
                 self.guard_temporary(expr, handle, &mut guards);
+                self.guard_boxed(expr, handle, &mut guards);
                 self.emit_throw(handle, self.in_catch_depth > 0);
                 self.forget_guards(guards);
             }
@@ -15099,6 +15131,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     size: 8,
                 });
 
+                // One bit for each capture that the closure owns.
+                let mut owned = 0i64;
                 // Store captured variables
                 for (i, name) in captured.iter().enumerate() {
                     let val_reg = if let Some(&(slot, _)) = self.local_vars.get(name) {
@@ -15136,8 +15170,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     };
                     // A closure that stays in this scope borrows; one that can
                     // leave it owns what it captured.
-                    if !non_esc {
-                        self.own_captured(name, val_reg);
+                    if !non_esc && self.own_captured(name, val_reg) && i < 63 {
+                        owned |= 1 << i;
                     }
 
                     self.emit(MachineInstruction::Store {
@@ -15170,6 +15204,10 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 if !use_tracked_rt {
                     self.emit_call_with_args("aot_register_closure", &[closure_reg]);
+                }
+                if self.counts_owners() && !non_esc {
+                    let owned = self.emit_imm_vreg(owned);
+                    return self.call_for_word("aot_own_closure", &[closure_reg, owned]);
                 }
                 closure_reg
             }
@@ -16561,7 +16599,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     if !self.may_be_handle(ty.as_ref()) {
                         return value;
                     }
-                    return self.call_for_word("aot_struct_copy", &[value]);
+                    let copy = self.call_for_word("aot_struct_copy", &[value]);
+                    self.release_temporary(argument, value);
+                    return copy;
                 }
                 let out_reg = self.func.alloc_vreg();
 
@@ -17690,9 +17730,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 if let HirExpr::LoadVar(fn_name) = &**callee {
                     let is_value_or_fn = self.fn_signatures.contains_key(fn_name)
                         || self.rest_functions.contains_key(fn_name)
-                        || self.local_vars.contains_key(fn_name)
-                        || self.captured_vars.contains_key(fn_name)
-                        || self.param_names.contains(fn_name)
+                        || self.is_variable(fn_name)
                         || self.module.functions.iter().any(|f| f.name == *fn_name)
                         || matches!(self.var_type(fn_name), Some(HirType::Function(..)));
                     if !is_value_or_fn {
@@ -18027,24 +18065,25 @@ impl<'a> FunctionLoweringContext<'a> {
                     // Indirect when the callee is a local / parameter / capture
                     // (higher-order `f(x)` / nested `g(x)`). Only fall back to a
                     // direct symbol call for known module functions.
-                    let is_value_callee = self.local_vars.contains_key(target_sym)
-                        || self.captured_vars.contains_key(target_sym)
-                        || self.param_names.contains(target_sym)
+                    let is_value_callee = self.is_variable(target_sym)
                         || matches!(self.var_type(target_sym), Some(HirType::Function(..)));
                     if is_value_callee {
                         let callee_reg = self.lower_expression(callee);
+                        self.guard_temporary(callee, callee_reg, &mut held.guards);
                         self.call_value(callee_reg, args, &arg_regs);
                         self.closure_result_to_word(expr);
                     } else {
                         self.emit_call_with_args_and_pops(target_sym, &arg_regs, callee_pops);
                     }
                 } else {
-                    let callee_reg = self.lower_expression(callee);
-                    if matches!(&**callee, HirExpr::Lambda(..)) {
+                    let is_lambda = matches!(&**callee, HirExpr::Lambda(..));
+                    // Nothing but this call can use the closure.
+                    let callee_reg = self.lower_callback(callee, is_lambda);
+                    if is_lambda && !(self.counts_owners() && self.coro_frame_slot.is_some()) {
                         self.emit_indirect_call_with_args(callee_reg, &arg_regs);
                     } else {
+                        self.guard_temporary(callee, callee_reg, &mut held.guards);
                         self.call_value(callee_reg, args, &arg_regs);
-                        self.release_temporary(callee, callee_reg);
                     }
                     self.closure_result_to_word(expr);
                 }
@@ -21140,7 +21179,12 @@ pub(super) fn block_expression(expr: &HirExpr) -> Option<&std::sync::Arc<Vec<Hir
 }
 
 fn compute_boxed_vars(body: &[HirStmt]) -> HashSet<String> {
-    let assigned = collect_assigned_names(body);
+    // The copies of struct arguments are made before any closure exists.
+    let copies = body.iter().take_while(|stmt| {
+        matches!(stmt, HirStmt::Assign { value: HirExpr::Call(callee, args, _), .. }
+            if super::struct_params::copied_argument(callee, args).is_some())
+    });
+    let assigned = collect_assigned_names(&body[copies.count()..]);
     let mut lambdas: Vec<(Vec<(String, Option<HirType>)>, std::sync::Arc<Vec<HirStmt>>)> =
         Vec::new();
     for stmt in body {

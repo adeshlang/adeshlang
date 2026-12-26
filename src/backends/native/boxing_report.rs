@@ -28,7 +28,10 @@ fn reason(function: &str) -> Option<&'static str> {
         "aot_new_struct" => "a struct that leaves its function",
         "aot_make_object" | "aot_make_dict" | "aot_object_spread" => "an object or a dictionary",
         "aot_make_array" | "aot_make_plain_array" | "aot_make_range" => "an array",
-        "aot_make_function" | "adesh_rt_alloc_closure" | "aot_register_closure" => "a closure",
+        "aot_make_function"
+        | "aot_own_closure"
+        | "adesh_rt_alloc_closure"
+        | "aot_register_closure" => "a closure",
         "aot_struct_copy" => "a struct argument that its function changes",
         "aot_release_handle" | "aot_retain_handle" | "aot_release_replaced" => {
             "counting the owners of a value"

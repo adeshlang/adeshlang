@@ -36,6 +36,9 @@ pub fn adesh_rv_to_core_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeValue {
             RuntimeValue::Object(out)
         }
         adesh_runtime::RuntimeValue::Function(fp) => RuntimeValue::Int(*fp as i64),
+        adesh_runtime::RuntimeValue::Closure(closure) => {
+            RuntimeValue::Int(closure.address() as i64)
+        }
         adesh_runtime::RuntimeValue::U8(n) => RuntimeValue::U8(*n),
         adesh_runtime::RuntimeValue::U16(n) => RuntimeValue::U16(*n),
         adesh_runtime::RuntimeValue::U32(n) => RuntimeValue::U32(*n),

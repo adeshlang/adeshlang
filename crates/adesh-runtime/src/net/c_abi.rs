@@ -2580,9 +2580,9 @@ pub unsafe extern "C" fn adesh_net_invoke_callable(
         let res = crate::net::obj_bridge::invoke_named_callable(cname, &args);
         return crate::aot_store_value(res);
     }
-    if let Some(fp) = target_val.as_fn_ptr() {
+    if let Some(function) = crate::closure::Callable::from_value(&target_val) {
         let iargs: Vec<i64> = raw_args.iter().map(|&h| h as i64).collect();
-        return crate::native_abi::call_callable(fp, &iargs);
+        return function.call(&iargs);
     }
     crate::aot_store_value(crate::RuntimeValue::Null)
 }
