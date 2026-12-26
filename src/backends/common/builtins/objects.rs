@@ -358,6 +358,42 @@ pub(crate) fn runtime_optional_get(args: &[RuntimeValue]) -> RuntimeValue {
 /// Math methods on numeric receivers (`x.abs()`, `x.sqrt()`, `x.pow(2)`), shared by every
 /// backend that dispatches `receiver.method(..)` through the runtime. Returns `None` for
 /// receivers or methods that are not numeric so other dispatch rules still apply.
+/// The methods that numbers have in every engine. `None` for others.
+fn number_method(obj: &RuntimeValue, method: &str, rest: &[RuntimeValue]) -> Option<RuntimeValue> {
+    use adesh_runtime::RuntimeValue as Value;
+    let convert = |value: &RuntimeValue| match *value {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Value::Int(n),
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => Value::F64(n),
+        RuntimeValue::I32(n) => Value::I32(n),
+        RuntimeValue::I16(n) => Value::I16(n),
+        RuntimeValue::I8(n) => Value::I8(n),
+        RuntimeValue::U64(n) => Value::U64(n),
+        RuntimeValue::U32(n) => Value::U32(n),
+        RuntimeValue::U16(n) => Value::U16(n),
+        RuntimeValue::U8(n) => Value::U8(n),
+        RuntimeValue::F32(n) => Value::F32(n),
+        _ => Value::Null,
+    };
+    let args: Vec<_> = rest.iter().map(convert).collect();
+    Some(
+        match adesh_runtime::number_methods::call(&convert(obj), method, &args)? {
+            Ok(Value::Int(n)) => RuntimeValue::Int(n),
+            Ok(Value::U64(n)) => RuntimeValue::U64(n),
+            Ok(Value::F64(n)) => RuntimeValue::Float(n),
+            Ok(Value::Bool(b)) => RuntimeValue::Bool(b),
+            Ok(Value::String(text)) => RuntimeValue::String(text),
+            // The receiver itself.
+            Ok(_) => obj.clone(),
+            Err(message) => {
+                super::CURRENT_EXCEPTION.with(|exception| {
+                    *exception.borrow_mut() = Some(RuntimeValue::String(message));
+                });
+                RuntimeValue::Null
+            }
+        },
+    )
+}
+
 fn runtime_numeric_method(
     obj: &RuntimeValue,
     method: &str,
@@ -446,6 +482,9 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         return field.clone();
     }
 
+    if let Some(result) = number_method(obj, &method_name, &args[2..]) {
+        return result;
+    }
     if let Some(result) = runtime_numeric_method(obj, &method_name, &args[2..]) {
         return result;
     }

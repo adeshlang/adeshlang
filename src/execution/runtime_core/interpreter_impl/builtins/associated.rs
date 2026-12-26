@@ -245,7 +245,10 @@ pub fn call_number_method(obj: &Value, name: &str, args: &[Value]) -> Result<Val
                     "clamp(min, max): min must be less than or equal to max",
                 ));
             }
-            Ok(Value::Number(n.clamp(min, max)))
+            Ok(like_args(
+                &[obj.clone(), args[0].clone(), args[1].clone()],
+                n.clamp(min, max),
+            ))
         }
         "toString" => Ok(Value::Str(fmt(obj))),
         _ => Err(err(format!("Unknown numeric method: '{}'", name))),
