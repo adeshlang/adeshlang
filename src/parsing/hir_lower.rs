@@ -15,6 +15,7 @@ use super::hir::{
     ArrayKind, BinOp, HirClass, HirEnum, HirExpr, HirExternFunction, HirFunction, HirLiteral,
     HirMethod, HirModule, HirPattern, HirStmt, HirStruct, HirTlsVariable, HirType, UnaryOp,
 };
+use crate::backends::native::scalar_structs::pattern_names;
 
 thread_local! {
     pub(crate) static KNOWN_STRUCTS: RefCell<HashMap<String, Vec<(String, String)>>> = RefCell::new(HashMap::new());
@@ -611,6 +612,13 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                 init: init_expr,
                 is_const: *is_const,
             }))
+        }
+
+        StmtKind::ExprStmt(Expr {
+            kind: ExprKind::Match(value, arms),
+            ..
+        }) if stmt.leaves_block() => {
+            lower_leaving_match(value, arms, &stmt.span, include_tests).map(LoweredStmt::Stmt)
         }
 
         StmtKind::ExprStmt(expr) => {
@@ -2303,6 +2311,127 @@ fn lower_pattern(pat: &Pattern) -> Result<HirPattern, String> {
                 subpats.iter().map(lower_pattern).collect();
             Ok(HirPattern::EnumVariant(name.clone(), hir_subpats?))
         }
+    }
+}
+
+/// Lower a `match` that is a statement and has an arm that leaves the function
+/// or a loop around it. Each arm becomes a branch of an `if`, so that every
+/// analysis sees where it goes:
+///
+/// ```text
+/// if match value { Some(_) => true, _ => false } {
+///     let v = match value { Some(v) => v, _ => null };
+///     ...
+/// } else ...
+/// ```
+fn lower_leaving_match(
+    value: &Expr,
+    arms: &[(Pattern, Expr)],
+    span: &super::ast::Span,
+    include_tests: bool,
+) -> Result<HirStmt, String> {
+    let mut stmts = Vec::new();
+    let value = match lower_expr(value)? {
+        HirExpr::LoadVar(name) => HirExpr::LoadVar(name),
+        value => {
+            // No name of a program has a dot.
+            let name = format!("match.{}.{}", span.line, span.col);
+            stmts.push(HirStmt::Let {
+                name: name.clone(),
+                ty: None,
+                init: Some(value),
+                is_const: false,
+                is_borrowed: None,
+                is_atomic: false,
+            });
+            HirExpr::LoadVar(name)
+        }
+    };
+    let choose = |pattern, yes, no| {
+        let arms = vec![(pattern, yes), (HirPattern::Wildcard, no)];
+        HirExpr::Match(Box::new(value.clone()), arms)
+    };
+
+    // The branches, and the condition of each but the last one.
+    let mut branches = Vec::new();
+    for (pattern, arm) in arms {
+        let pattern = lower_pattern(pattern)?;
+        let mut names = Vec::new();
+        pattern_names(&pattern, &mut names);
+        let mut body: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let load = HirExpr::LoadVar(name.clone());
+                let only = keep_names(&pattern, Some(name));
+                let init = if matches!(only, HirPattern::Variable(_)) {
+                    HirExpr::Match(Box::new(value.clone()), vec![(only, load)])
+                } else {
+                    choose(only, load, HirExpr::Literal(HirLiteral::Null))
+                };
+                HirStmt::Let {
+                    name: name.clone(),
+                    ty: None,
+                    init: Some(init),
+                    is_const: false,
+                    is_borrowed: None,
+                    is_atomic: false,
+                }
+            })
+            .collect();
+        match arm.arm_block() {
+            Some(block) => {
+                let block = Stmt {
+                    kind: StmtKind::Block(block.as_ref().clone()),
+                    span: arm.span.clone(),
+                };
+                match lower_stmt(&block, include_tests)? {
+                    LoweredStmt::Stmt(HirStmt::Block(stmts)) => body.extend(stmts),
+                    _ => return Err("a block did not lower to a block".into()),
+                }
+            }
+            None => body.push(HirStmt::Expr(lower_expr(arm)?)),
+        }
+        let condition = match keep_names(&pattern, None) {
+            HirPattern::Wildcard => None,
+            pattern => Some(choose(
+                pattern,
+                HirExpr::Literal(HirLiteral::Bool(true)),
+                HirExpr::Literal(HirLiteral::Bool(false)),
+            )),
+        };
+        let is_last = condition.is_none();
+        branches.push((condition, HirStmt::Block(body)));
+        if is_last {
+            break;
+        }
+    }
+    let mut rest = None;
+    for (condition, body) in branches.into_iter().rev() {
+        rest = Some(match condition {
+            None => body,
+            Some(cond) => HirStmt::If {
+                cond,
+                then_branch: Box::new(body),
+                else_branch: rest.map(Box::new),
+            },
+        });
+    }
+    stmts.extend(rest);
+    Ok(HirStmt::Block(stmts))
+}
+
+/// `pattern` with `_` in place of every name but `kept`.
+fn keep_names(pattern: &HirPattern, kept: Option<&String>) -> HirPattern {
+    match pattern {
+        HirPattern::Variable(name) if Some(name) != kept => HirPattern::Wildcard,
+        HirPattern::Or(a, b) => {
+            HirPattern::Or(Box::new(keep_names(a, kept)), Box::new(keep_names(b, kept)))
+        }
+        HirPattern::EnumVariant(name, parts) => HirPattern::EnumVariant(
+            name.clone(),
+            parts.iter().map(|part| keep_names(part, kept)).collect(),
+        ),
+        pattern => pattern.clone(),
     }
 }
 

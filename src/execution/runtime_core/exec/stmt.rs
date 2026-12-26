@@ -121,6 +121,27 @@ impl Exec {
         s: &Stmt,
     ) -> Result<ExecFlow, String> {
         match &s.kind {
+            StmtKind::ExprStmt(crate::parsing::ast::Expr {
+                kind: ExprKind::Match(value, arms),
+                ..
+            }) => {
+                let v = self.eval_expr(value)?;
+                for (pat, arm) in arms {
+                    if self.match_pattern(pat, &v) {
+                        let prev = self.current;
+                        let env = self.acquire_scope(Some(prev));
+                        self.current = env;
+                        let flow = match arm.arm_block() {
+                            Some(body) => self.exec_block(body),
+                            None => self.eval_expr(arm).map(|_| ExecFlow::Next),
+                        };
+                        self.current = prev;
+                        self.release_scope(env);
+                        return flow;
+                    }
+                }
+                Err(err("no pattern matched"))
+            }
             StmtKind::ExprStmt(e) => {
                 self.eval_expr(e)?;
                 Ok(ExecFlow::Next)

@@ -2284,3 +2284,72 @@ pub enum TokenKind {
     Ignore,     // ignore attribute for tests
     ExpectFail, // expect_fail attribute for tests
 }
+
+impl Expr {
+    /// The statements of a `match` arm that is a block. The parser makes such
+    /// an arm a function that is called at once, so that `return` gives the
+    /// arm its value. In a `match` that is a statement the block is an
+    /// ordinary one instead: `return` leaves the function around it.
+    pub fn arm_block(&self) -> Option<&Arc<Vec<Stmt>>> {
+        let ExprKind::Call(callee, args, _) = &self.kind else {
+            return None;
+        };
+        match &callee.kind {
+            ExprKind::Fn(params, body, false) if params.is_empty() && args.is_empty() => Some(body),
+            _ => None,
+        }
+    }
+
+    /// Like [`Expr::arm_block`].
+    pub fn arm_block_mut(&mut self) -> Option<&mut Vec<Stmt>> {
+        self.arm_block()?;
+        let ExprKind::Call(callee, ..) = &mut self.kind else {
+            return None;
+        };
+        match &mut callee.kind {
+            ExprKind::Fn(_, body, _) => Some(Arc::make_mut(body)),
+            _ => None,
+        }
+    }
+}
+
+impl Stmt {
+    /// Whether this statement may leave the block around it by `return`, or by
+    /// a `break`, `continue` or `jump` of a loop outside of the statement.
+    pub fn leaves_block(&self) -> bool {
+        self.leaves(false)
+    }
+
+    fn leaves(&self, in_loop: bool) -> bool {
+        match &self.kind {
+            StmtKind::Return(_) => true,
+            StmtKind::Break | StmtKind::Continue | StmtKind::Jump(_) => !in_loop,
+            StmtKind::Block(stmts) => stmts.iter().any(|stmt| stmt.leaves(in_loop)),
+            StmtKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                then_branch.leaves(in_loop)
+                    || else_branch.as_ref().is_some_and(|e| e.leaves(in_loop))
+            }
+            StmtKind::While { body, .. } | StmtKind::ForIn { body, .. } => body.leaves(true),
+            StmtKind::TryCatch {
+                try_block,
+                catch_block,
+                ..
+            } => try_block.leaves(in_loop) || catch_block.leaves(in_loop),
+            StmtKind::Region { body, .. } | StmtKind::UnsafeBlock(body) | StmtKind::Defer(body) => {
+                body.leaves(in_loop)
+            }
+            StmtKind::ExprStmt(Expr {
+                kind: ExprKind::Match(_, arms),
+                ..
+            }) => arms
+                .iter()
+                .filter_map(|(_, arm)| arm.arm_block())
+                .any(|body| body.iter().any(|stmt| stmt.leaves(in_loop))),
+            _ => false,
+        }
+    }
+}

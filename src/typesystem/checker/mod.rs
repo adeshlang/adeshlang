@@ -257,6 +257,8 @@ pub fn is_subtype(sub: &Ty, sup: &Ty) -> bool {
         (Struct(a), Struct(b)) => a == b,
         (Interface(a), Interface(b)) => a == b,
         (Enum(a), Enum(b)) => a == b,
+        // `[None, Some(1)]` has elements of several types that are optional.
+        (Union(sources), OptionTy(_) | Nullable(_)) => sources.iter().all(|c| is_subtype(c, sup)),
         (OptionTy(a), OptionTy(b)) => is_subtype(a, b),
         (ResultTy(t1, e1), ResultTy(t2, e2)) => is_subtype(t1, t2) && is_subtype(e1, e2),
         (Null, OptionTy(_)) => true,

@@ -708,6 +708,18 @@ impl Parser {
                 Self::transform_continue_for_post(try_block, post_expr);
                 Self::transform_continue_for_post(catch_block, post_expr);
             }
+            StmtKind::ExprStmt(Expr {
+                kind: ExprKind::Match(_, arms),
+                ..
+            }) => {
+                for stmt in arms
+                    .iter_mut()
+                    .filter_map(|(_, arm)| arm.arm_block_mut())
+                    .flatten()
+                {
+                    Self::transform_continue_for_post(stmt, post_expr);
+                }
+            }
             // Nested loop constructs manage their own `continue` statements
             StmtKind::While { .. } | StmtKind::ForIn { .. } => {}
             _ => {}

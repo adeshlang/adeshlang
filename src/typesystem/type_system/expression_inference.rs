@@ -1087,6 +1087,41 @@ pub(crate) fn infer_expr_type(
                                 type_params,
                             )?;
                         }
+                        StmtKind::ExprStmt(Expr {
+                            kind: ExprKind::Match(value, arms),
+                            ..
+                        }) => {
+                            let value = infer_expr_type(
+                                value,
+                                env,
+                                fns,
+                                fns_type_params,
+                                fns_ret_types,
+                                aliases,
+                                generic_aliases,
+                                type_params,
+                            )?;
+                            for (pattern, arm) in arms {
+                                let Some(body) = arm.arm_block() else {
+                                    continue;
+                                };
+                                let mut scope = FastMap::default();
+                                bind_pattern_types(pattern, &value, &mut scope);
+                                env.push(scope);
+                                collect_return_types(
+                                    body,
+                                    env,
+                                    fns,
+                                    fns_type_params,
+                                    fns_ret_types,
+                                    acc,
+                                    aliases,
+                                    generic_aliases,
+                                    type_params,
+                                )?;
+                                env.pop();
+                            }
+                        }
                         // other statements don't contain returns we care about for now
                         _ => {}
                     }
@@ -2208,25 +2243,8 @@ pub(crate) fn infer_expr_type(
                 for (pat, expr) in arms {
                     env.push(FastMap::default());
 
-                    // Bind pattern variables with narrowed types for Option-like matches.
                     if let Some(scope) = env.last_mut() {
-                        match pat {
-                            Pattern::Variable(name) => {
-                                scope.insert(name.clone(), val_ty.clone());
-                            }
-                            Pattern::EnumVariant(variant, inner_patterns) => {
-                                if variant == "Some" {
-                                    if let Ty::Nullable(inner) = &val_ty {
-                                        if inner_patterns.len() == 1 {
-                                            if let Pattern::Variable(name) = &inner_patterns[0] {
-                                                scope.insert(name.clone(), (**inner).clone());
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
+                        bind_pattern_types(pat, &val_ty, scope);
                     }
 
                     arm_tys.push(infer_expr_type(
@@ -2280,5 +2298,21 @@ pub(crate) fn infer_expr_type(
                     .unwrap_or(Ty::Unknown),
             )
         }
+    }
+}
+
+/// Declare the names of `pattern`, which looks at a value of type `value`.
+/// The payload of a present optional has the type of the optional.
+pub(super) fn bind_pattern_types(pattern: &Pattern, value: &Ty, scope: &mut FastMap<String, Ty>) {
+    match (pattern, value) {
+        (Pattern::Variable(name), _) => {
+            scope.insert(name.clone(), value.clone());
+        }
+        (Pattern::EnumVariant(variant, parts), Ty::Nullable(inner)) if variant == "Some" => {
+            if let [Pattern::Variable(name)] = parts.as_slice() {
+                scope.insert(name.clone(), (**inner).clone());
+            }
+        }
+        _ => {}
     }
 }

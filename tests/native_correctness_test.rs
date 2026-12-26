@@ -3983,3 +3983,171 @@ fn names_of_match_arms_hide_other_variables() {
         "2\n5\n4\n{tag: \"Some\", value: 3, __enum: \"Option\"}\n[1, 2, 3] 3\n[2, 4, 6]",
     );
 }
+
+/// `return`, `break` and `continue` in the block of an arm act on the function
+/// and loop around a `match` that is a statement. In a `match` that is an
+/// expression, `return` gives the arm its value.
+#[test]
+fn arms_of_a_match_statement_leave_the_function() {
+    assert_prints(
+        r#"fn get(o: Option<f64>): f64 { match o { Some(v) => { return v; }, None => { return 0.5; } } } print(get(Some(1.5)), get(None));
+"#,
+        "1.5 0.5",
+    );
+    assert_prints(
+        r#"fn f(o) { match o { Some(v) => { return v; }, None => { return 7; } } } print(f(Some(1)), f(None), f(Some("s")));
+"#,
+        "1 7 s",
+    );
+    assert_prints(
+        r#"fn f(o) { match o { Some(v) => return v, None => return 7 } } print(f(Some(1)), f(None));
+"#,
+        "1 7",
+    );
+    assert_prints(
+        r#"fn f(o) { let x = match o { Some(v) => { return v; }, None => { return 7; } }; return x + 100; } print(f(Some(1)), f(None));
+"#,
+        "101 107",
+    );
+    assert_prints(
+        r#"fn f(o) { match o { Some(v) => { return v; }, None => { print("n"); } } return "after"; } print(f(Some(1)), f(None));
+"#,
+        "n\n1 after",
+    );
+    assert_prints(
+        r#"fn f(l) { let t = 0; for (let i = 0; i < l.length; i++) { match l[i] { Some(v) => { if (v > 5) { break; } t += v; }, None => { continue; } } t += 100; } return t; } print(f([Some(1), None, Some(2), Some(9), Some(3)]));
+"#,
+        "203",
+    );
+    assert_prints(
+        r#"fn f(l) { let t = 0; for (x in l) { match x { 1 => { continue; }, 2 => print("two"), 3 => { break; }, other => { t += other; } } t += 100; } return t; } print(f([1, 2, 5, 3, 7]));
+"#,
+        "two\n205",
+    );
+    assert_prints(
+        r#"fn f(l) { let i = 0; while (true) { match i { 3 => { return "done"; }, _ => { i += 1; } } for (let k = 0; k < 9; k++) { match k { 2 => { break; }, _ => {} } print(i, k); } } } print(f([]));
+"#,
+        "1 0\n1 1\n2 0\n2 1\n3 0\n3 1\ndone",
+    );
+    assert_prints(
+        r#"fn sq(n: i64): Result<i64, string> { match n { 0 => { return Err("zero"); }, _ => { return Ok(n * n); } } } fn both(n: i64): Result<i64, string> { match sq(n) { Ok(v) => { match sq(v - 4) { Ok(w) => { return Ok(v + w); }, Err(e) => { return Err(e + "!"); } } }, Err(e) => { return Err(e); } } } print(both(0), both(2), both(3));
+"#,
+        "{tag: \"Err\", value: \"zero\", __enum: \"Result\"} {tag: \"Err\", value: \"zero!\", __enum: \"Result\"} {tag: \"Ok\", value: 34, __enum: \"Result\"}",
+    );
+    assert_prints(
+        r#"class C { let o: Option<string> = None; fn set(s: string) { this.o = Some(s); } fn name(): string { match this.o { Some(s) => { return s + "."; }, None => {} } return "?"; } } let c = new C(); print(c.name()); c.set("a" + "b"); print(c.name(), c.name());
+"#,
+        "?\nab. ab.",
+    );
+    assert_prints(
+        r#"fn f(v) { match v { Some(v) => { v += 1; return v; }, None => {} } return v; } print(f(Some(3)), f(None)); let v = 1; for (let i = 0; i < 3; i++) { match Some(i) { Some(v) => { if (v == 1) { continue; } print(v); }, None => {} } } print(v);
+"#,
+        "4 {tag: \"None\", __enum: \"Option\"}\n0\n2\n1",
+    );
+    assert_prints(
+        r#"fn f(o) { let g = fn(x) { match x { Some(v) => { return v * 2; }, None => { return 0; } } }; return g(o) + 1; } print(f(Some(4)), f(None)); print([Some(1), None].map(fn(x) { match x { Some(v) => { return v; }, None => { return -1; } } }));
+"#,
+        "9 1\n[1, -1]",
+    );
+    assert_prints(
+        r#"fn f(o) { match o { Some(Some(v)) => { return v; }, Some(None) => { return "inner"; }, None => { return "outer"; } } } print(f(Some(Some(3))), f(Some(None)), f(None)); enum S { Circle(f64), Square(f64), Empty } fn area(s) { match s { Circle(r) => { return r * r * 3; }, Square(a) => { return a * a; }, Empty => { return 0; } } } print(area(S.Circle(2)), area(S.Square(3)), area(S.Empty));
+"#,
+        "3 inner outer\n12 9 0",
+    );
+    assert_prints(
+        r#"fn f(l) { try { match l { Some(x) => { if (x < 0) { throw "neg"; } return x; }, None => { return "none"; } } } catch (e) { return "caught"; } } print(f(Some(1)), f(Some(-1)), f(None)); fn g(s: string): i64 { match s { "a" => { return 1; }, "b" => { return 2; }, _ => { return 3; } } } print(g("a"), g("b"), g("c"));
+"#,
+        "1 caught none\n1 2 3",
+    );
+    assert_prints(
+        r#"fn f(a) { match a { Some(l) => { l.push(4); let k = l.length; return [k, l]; }, None => {} } return []; } print(f(Some([1, 2])), f(None)); fn h(o) { match o { Some(v) => { let g = fn() { return v; }; return g; }, None => {} } return fn() { return "no"; }; } print(h(Some("yes"))(), h(None)());
+"#,
+        "[3, [1, 2, 4]] []\nyes no",
+    );
+    assert_prints(
+        r#"fn g(v): f64 { return v; } print(g(1.5));
+"#,
+        "1.5",
+    );
+    assert_prints(
+        r#"fn g(v): i64 { return v; } print(g(4));
+"#,
+        "4",
+    );
+    assert_prints(
+        r#"fn g(v): f64 { let x = v; return x; } print(g(1.5));
+"#,
+        "1.5",
+    );
+}
+
+/// A variable of an inner block does not touch the one that it hides.
+#[test]
+fn inner_variables_are_not_the_outer_ones() {
+    assert_prints(
+        r#"let v = 1; { let v = "in"; print(v); { let v = [2]; print(v); } print(v); } print(v); fn f(a) { let r = 0.5; for (let i = 0; i < 2; i++) { let a = i * 1.5; r += a; } for (let i = 5; i < 7; i++) { print(i); } if (r > 0) { let r = "text"; print(r); } return [a, r]; } print(f("arg"));
+"#,
+        "in\n[2]\nin\n1\n5\n6\ntext\n[\"arg\", 2.0]",
+    );
+    assert_prints(
+        r#"fn f() { let i = 9; for (i in [1, 2]) { print(i); } print(i); let e = "outer"; try { throw "x"; } catch (e) { print("caught"); } print(e); let t = 1; { let (t, u) = (2, 3); print(t, u); } print(t); } f();
+"#,
+        "1\n2\n2\ncaught\nouter\n2 3\n1",
+    );
+    assert_prints(
+        r#"fn f(n) { let s = fn(x) { if (x > 1) { let x = "big"; return x; } return x; }; let n2 = n; { let n = n2 + 1; let g = fn() { return n * 2; }; print(g(), n); } print(n, s(1), s(2)); } f(10); let k = 3; fn g() { { let k = 4; print(k); } print(k); k += 1; } g(); print(k);
+"#,
+        "22 11\n10 1 big\n4\n3\n4",
+    );
+    assert_prints(
+        r#"fn f(b) { let l = [1]; if (b) { let l = [5, 6]; l.push(7); print(l); while (l.length > 2) { let l2 = l.length; l.pop(); let l = l2; print(l); } } else { let l = 2.5; print(l); } return l; } print(f(true), f(false)); class C { let v = 1; fn m(v) { { let v = v + 1; print(v); } return v + this.v; } } print(new C().m(5));
+"#,
+        "[5, 6, 7]\n3\n2.5\n[1] [1]\n6\n6",
+    );
+    assert_prints(
+        r#"let v = 5; let r = 0; match Some(8) { Some(v) => { let v = 2; v += 1; print(v); for (let v = 0; v < 1; v++) { print(v); } }, None => {} } print(v); fn f(v) { match v { Some(v) => { v += 1; print(v); for (let v = 0; v < 1; v++) { print(v); } }, None => {} } print(v); } f(Some(3));
+"#,
+        "3\n0\n5\n4\n0\n{tag: \"Some\", value: 3, __enum: \"Option\"}",
+    );
+}
+
+/// A list of `Some` and `None` is an array of options.
+#[test]
+fn arrays_of_options_can_be_declared() {
+    assert_prints(
+        r#"let l: [Option<i64>] = [Some(1), None]; print(l, l.length); fn f(l: [Option<i64>]): i64 { let t: i64 = 0; for (x in l) { match x { Some(v) => { t += v; }, None => { return t; } } } return t * 10; } print(f([Some(1), Some(4)]), f([None, Some(4)]), f([Some(3), None, Some(4)]), f([]));
+"#,
+        "[{tag: \"Some\", value: 1, __enum: \"Option\"}, {tag: \"None\", __enum: \"Option\"}] 2\n50 0 3 0",
+    );
+}
+
+/// Mistakes in the arms of a `match` that is a statement are found.
+#[test]
+fn arms_of_a_match_statement_are_checked() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let program = dir.path().join("program.adesh");
+    for (source, message) in [
+        (
+            "match Some(1) { Some(v) => { break; }, None => {} }",
+            "'break' used outside of loop",
+        ),
+        (
+            "fn f(o: Option<i64>): string { match o { Some(v) => { return v; }, None => { return \"a\"; } } }",
+            "return type mismatch",
+        ),
+        (
+            "let l: [Option<i64>] = [None, Some(\"a\")];",
+            "type mismatch for 'l'",
+        ),
+    ] {
+        std::fs::write(&program, source).expect("write the program");
+        let output = Command::new(env!("CARGO_BIN_EXE_adesh"))
+            .arg("run")
+            .arg(&program)
+            .output()
+            .expect("run adesh");
+        assert!(!output.status.success(), "{source} was accepted");
+        let all = format!("{}{}", text(&output.stdout), text(&output.stderr));
+        assert!(all.contains(message), "{source} lacks `{message}`:\n{all}");
+    }
+}

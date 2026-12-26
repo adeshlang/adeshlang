@@ -6286,6 +6286,10 @@ impl Interpreter {
                 self.exec_thread_local_let_stmt(s, env, loader, module_id)
             }
             StmtKind::Let { .. } => self.exec_let_stmt(s, env, loader, module_id),
+            StmtKind::ExprStmt(Expr {
+                kind: ExprKind::Match(value, arms),
+                ..
+            }) => self.exec_match_stmt(value, arms, env, loader, module_id),
             StmtKind::ExprStmt(e) => {
                 self.eval_expr(e, env, loader)?;
                 Ok(Flow::Next)
@@ -12165,6 +12169,46 @@ impl Interpreter {
         // control-flow values (Break/Continue/Jump/Return) to the
         // caller so loops can handle them.
         let be = self.acquire_scope(Some(env));
+        self.exec_in_scope(b, be, loader, module_id)
+    }
+
+    /// Executes a `match` that is a statement. The block of an arm belongs to
+    /// the function around it.
+    #[inline(never)]
+    fn exec_match_stmt(
+        &mut self,
+        value: &Expr,
+        arms: &[(Pattern, Expr)],
+        env: usize,
+        loader: &mut ModuleLoader,
+        module_id: &str,
+    ) -> Result<Flow, RunErr> {
+        let value = self.eval_expr(value, env, loader)?;
+        for (pattern, arm) in arms {
+            let Some(bindings) = self.match_pattern(&value, pattern) else {
+                continue;
+            };
+            let scope = self.acquire_scope(Some(env));
+            self.envs[scope].values = bindings;
+            if let Some(body) = arm.arm_block() {
+                return self.exec_in_scope(body, scope, loader, module_id);
+            }
+            let result = self.eval_expr(arm, scope, loader);
+            self.release_scope(scope);
+            result?;
+            break;
+        }
+        Ok(Flow::Next)
+    }
+
+    /// Executes statements in the scope `be`, which ends with them.
+    fn exec_in_scope(
+        &mut self,
+        b: &[Stmt],
+        be: usize,
+        loader: &mut ModuleLoader,
+        module_id: &str,
+    ) -> Result<Flow, RunErr> {
         for s in b {
             match self.exec_stmt(s, be, loader, module_id) {
                 Ok(Flow::Next) => {}
@@ -20110,6 +20154,25 @@ impl ExecLegacy {
                     self.envs[self.current].exports.insert(e.name.clone(), v);
                 }
                 Ok(ExecFlow::Next)
+            }
+            StmtKind::ExprStmt(Expr {
+                kind: ExprKind::Match(value, arms),
+                ..
+            }) => {
+                let v = self.eval_expr(value)?;
+                for (pat, arm) in arms {
+                    if self.match_pattern(pat, &v) {
+                        let prev = self.current;
+                        self.current = push_env(&mut self.envs, Some(prev));
+                        let flow = match arm.arm_block() {
+                            Some(body) => self.exec_block(body),
+                            None => self.eval_expr(arm).map(|_| ExecFlow::Next),
+                        };
+                        self.current = prev;
+                        return flow;
+                    }
+                }
+                Err(err("no pattern matched"))
             }
             StmtKind::ExprStmt(e) => {
                 self.eval_expr(e)?;

@@ -609,6 +609,32 @@ match option {
 // }  // ERROR: non-exhaustive pattern
 ```
 
+An arm can be a block. In a `match` that is a statement, `return`, `break` and
+`continue` act on the function or loop around it, as they do in an `if`:
+
+```adesh
+fn first_even(values: [Option<i64>]): Option<i64> {
+    for (value in values) {
+        match value {
+            Some(v) => { if (v % 2 == 0) { return Some(v); } },
+            None => { break; }
+        }
+    }
+    return None;
+}
+```
+
+In a `match` that gives a value, `return` is how a block gives the arm its
+value. It does not leave the function, and `break` and `continue` cannot be
+used to leave the block:
+
+```adesh
+let size = match option {
+    Some(x) => { let twice = x * 2; return twice; },
+    None => 0
+};
+```
+
 ### Loops
 
 Deterministic loop behavior:
