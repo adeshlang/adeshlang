@@ -1129,6 +1129,18 @@ impl NativeJitCompiler {
         mixed: &MixedValues,
     ) -> Result<(), String> {
         // Try arithmetic instructions
+        if let LirInst::Not(dst, src) = inst {
+            let value = value_map
+                .get(src)
+                .copied()
+                .ok_or_else(|| format!("Value {src} not found"))?;
+            let truth = Self::truth_of(builder, module, value, value_types.get(src).cloned())?;
+            let result = builder.ins().icmp_imm(IntCC::Equal, truth, 0);
+            value_map.insert(*dst, result);
+            value_types.insert(*dst, AotValueType::Bool);
+            return Ok(());
+        }
+
         if arithmetic::lower_arithmetic_instruction(builder, value_map, value_types, inst)? {
             return Ok(());
         }
@@ -1501,29 +1513,9 @@ impl NativeJitCompiler {
                     .get(cond_id)
                     .copied()
                     .ok_or_else(|| format!("Condition value {} not found", cond_id))?;
-                let cond_val = if matches!(value_types.get(cond_id), Some(AotValueType::Handle)) {
-                    Self::call_runtime_fn_1(builder, module, "jit_is_truthy", cond)?
-                } else if matches!(value_types.get(cond_id), Some(AotValueType::Int) | None)
-                    && builder.func.dfg.value_type(cond) == types::I64
-                {
-                    Self::untyped_word_is_truthy(builder, module, cond)?
-                } else if builder.func.dfg.value_type(cond).is_float() {
-                    let zero = builder.ins().f64const(0.0);
-                    let value = Self::to_f64(builder, cond);
-                    builder.ins().fcmp(FloatCC::NotEqual, value, zero)
-                } else if matches!(value_types.get(cond_id), Some(AotValueType::String)) {
-                    let handle = Self::call_wrap_str(builder, module, cond)?;
-                    Self::call_runtime_fn_1(builder, module, "jit_is_truthy", handle)?
-                } else {
-                    cond
-                };
-                let cond_ty = builder.func.dfg.value_type(cond_val);
-                let cond_b1 = if cond_ty.is_int() {
-                    builder.ins().icmp_imm(IntCC::NotEqual, cond_val, 0)
-                } else {
-                    // Fallback: treat non-bool values as truthy if non-zero.
-                    builder.ins().icmp_imm(IntCC::NotEqual, cond_val, 0)
-                };
+                let ty = value_types.get(cond_id).cloned();
+                let truth = Self::truth_of(builder, module, cond, ty)?;
+                let cond_b1 = builder.ins().icmp_imm(IntCC::NotEqual, truth, 0);
                 let then_block = block_map
                     .get(true_block)
                     .copied()
@@ -6998,6 +6990,35 @@ impl NativeJitCompiler {
             }
             _ => Self::call_wrap_i64(builder, module, val),
         }
+    }
+
+    /// Whether a value of type `ty` counts as true, as zero or not zero.
+    fn truth_of(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        value: Value,
+        ty: Option<AotValueType>,
+    ) -> Result<Value, String> {
+        let class = builder.func.dfg.value_type(value);
+        Ok(match ty {
+            Some(AotValueType::Handle) => {
+                Self::call_runtime_fn_1(builder, module, "jit_is_truthy", value)?
+            }
+            Some(AotValueType::Int) | None if class == types::I64 => {
+                Self::untyped_word_is_truthy(builder, module, value)?
+            }
+            _ if class.is_float() => {
+                // NaN is false.
+                let zero = builder.ins().f64const(0.0);
+                let number = Self::to_f64(builder, value);
+                builder.ins().fcmp(FloatCC::OrderedNotEqual, number, zero)
+            }
+            Some(AotValueType::String) => {
+                let handle = Self::call_wrap_str(builder, module, value)?;
+                Self::call_runtime_fn_1(builder, module, "jit_is_truthy", handle)?
+            }
+            _ => value,
+        })
     }
 
     /// Condition on a word of unknown type: an integer or a runtime handle.

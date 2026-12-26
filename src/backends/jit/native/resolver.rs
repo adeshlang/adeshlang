@@ -600,6 +600,18 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_declared_word as *const u8,
         );
         symbols.insert(
+            "aot_operand_to_float".to_string(),
+            crate::backends::aot::runtime_bridge::aot_operand_to_float as *const u8,
+        );
+        symbols.insert(
+            "aot_operand_to_int".to_string(),
+            crate::backends::aot::runtime_bridge::aot_operand_to_int as *const u8,
+        );
+        symbols.insert(
+            "aot_value_bitwise".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_bitwise as *const u8,
+        );
+        symbols.insert(
             "aot_word_of_kind".to_string(),
             crate::backends::aot::runtime_bridge::aot_word_of_kind as *const u8,
         );

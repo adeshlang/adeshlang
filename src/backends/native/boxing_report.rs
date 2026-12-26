@@ -13,9 +13,13 @@ fn reason(function: &str) -> Option<&'static str> {
     Some(match function {
         "aot_wrap_ptr" | "aot_word_of_kind" => "a value without static type",
         "aot_unbox"
+        | "aot_unbox_untyped"
         | "aot_unbox_int"
         | "aot_to_int"
         | "aot_to_float"
+        | "aot_operand_to_float"
+        | "aot_operand_to_int"
+        | "aot_value_bitwise"
         | "aot_to_bool"
         | "aot_word_to_declared" => "a value without static type is used as a number",
         "aot_make_enum" | "aot_enum_is" | "aot_enum_load" => "an enum value",
@@ -36,6 +40,7 @@ fn reason(function: &str) -> Option<&'static str> {
             "a call of an unknown function"
         }
         _ if function.starts_with("aot_make_") => "a value without static type",
+        "aot_words_arith" => "an operator on values without static type",
         _ if function.starts_with("aot_value_") => "an operator on values without static type",
         _ if function.contains("field") => "a field of an object",
         _ if function.contains("index") || function.starts_with("aot_array_") => {

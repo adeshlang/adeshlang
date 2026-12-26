@@ -802,7 +802,7 @@ pub(crate) fn store_instance(
 /// [`crate::aot_get_field_str`] gives. `None` if the general code has to read
 /// it. A literal of the program has one address, so no text is compared.
 #[inline]
-pub(crate) fn load_word(handle: u64, name: u64) -> Option<u64> {
+pub(crate) fn load_word(handle: u64, name: u64, form: u64) -> Option<u64> {
     if !may_be_in_slot(handle) {
         return None;
     }
@@ -816,7 +816,11 @@ pub(crate) fn load_word(handle: u64, name: u64) -> Option<u64> {
         .position(|field| field.as_ptr() as u64 == name)?;
     match slot.fields[at] {
         Field::Null => Some(crate::immediate::NULL_WORD),
-        Field::Int(value) | Field::I64(value) => Some(value as u64),
+        Field::Int(value) | Field::I64(value) => {
+            let word = value as u64;
+            // The general code boxes it.
+            (form != crate::words::form::UNTYPED || !crate::looks_like_handle(word)).then_some(word)
+        }
         Field::Instance { handle: child, .. } => slots.add_owner(child).then_some(child),
         _ => None,
     }
@@ -1164,10 +1168,10 @@ mod tests {
         // The first write of a name goes through the general code.
         assert!(!store_word(object, name(c"a"), 5, kind::INT));
         assert!(store(object, text(c"a"), RuntimeValue::Int(1)).is_ok());
-        assert_eq!(load_word(object, name(c"a")), Some(1));
+        assert_eq!(load_word(object, name(c"a"), 0), Some(1));
         assert!(store_word(object, name(c"a"), 5, kind::INT));
-        assert_eq!(load_word(object, name(c"a")), Some(5));
-        assert_eq!(load_word(object, name(c"b")), None);
+        assert_eq!(load_word(object, name(c"a"), 0), Some(5));
+        assert_eq!(load_word(object, name(c"b"), 0), None);
 
         let child = instance("SlotsWordsChild").unwrap();
         assert!(store_word(object, name(c"a"), child, kind::BORROWED));
@@ -1176,7 +1180,7 @@ mod tests {
         let null = crate::immediate::NULL_WORD;
         assert!(store_word(object, name(c"a"), null, kind::BORROWED));
         assert!(!contains(child));
-        assert_eq!(load_word(object, name(c"a")), Some(null));
+        assert_eq!(load_word(object, name(c"a"), 0), Some(null));
         assert!(!store_word(object, name(c"a"), child, kind::OWNED));
         assert!(release(object));
         assert!(!store_word(object, name(c"a"), 1, kind::INT));

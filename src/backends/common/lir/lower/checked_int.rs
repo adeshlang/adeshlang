@@ -225,6 +225,49 @@ pub(super) fn check_division(
     Ok(())
 }
 
+/// Raise the errors of `left << right` and `left >> right`: the count has to be
+/// less than the width of the left operand. The machine instruction would trap.
+pub(super) fn check_shift(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    left: (&HirExpr, ValueId),
+    right: (&HirExpr, ValueId),
+) -> Result<(), String> {
+    let width = match operand_type(ctx, left) {
+        LirType::I8 | LirType::U8 => 8,
+        LirType::I16 | LirType::U16 => 16,
+        LirType::I32 | LirType::U32 => 32,
+        _ => 64,
+    };
+    if constant(right.0).is_some_and(|n| (0..width).contains(&n)) {
+        return Ok(());
+    }
+    let largest = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::ConstI64(largest, width as i64 - 1),
+    );
+    let too_large = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CmpGtI64(too_large, right.1, largest),
+    );
+    let zero = func.alloc_value();
+    func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+    let negative = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CmpLtI64(negative, right.1, zero),
+    );
+    for failed in [too_large, negative] {
+        ctx.value_types.insert(failed, LirType::Bool);
+        let message = adesh_runtime::native_abi::shift_error(width as u32);
+        raise_if(lir, func, ctx, failed, message.to_string())?;
+    }
+    Ok(())
+}
+
 /// `left / right` or `left % right` if that is unsigned 64-bit arithmetic,
 /// which differs from signed. `check_division` has checked the divisor.
 pub(super) fn emit_unsigned_division(

@@ -1633,6 +1633,12 @@ pub unsafe extern "C" fn aot_call_method(
     args_ptr: *const u64,
     arg_count: usize,
 ) -> u64 {
+    if obj_handle == adesh_runtime::immediate::NULL_WORD
+        && let Some(method) = get_string_val(method_name_ptr_or_handle)
+        && method != "toString"
+    {
+        return raise_index_error(&format!("Unknown method: '{method}'"));
+    }
     if adesh_runtime::is_adesh_runtime_handle(obj_handle) {
         return unsafe {
             adesh_runtime::aot_call_method(
@@ -3940,6 +3946,68 @@ pub extern "C" fn aot_word_of_kind(value: u64, _kind: u64) -> u64 {
     }
 }
 
+/// What [`adesh_runtime::native_abi::aot_operand_to_float`] is to executables.
+pub extern "C" fn aot_operand_to_float(value: u64, _owned: u64) -> u64 {
+    let held = unpack_aot_arg(value);
+    match element_as_f64(&held) {
+        Some(number) if !matches!(held, RuntimeValue::Bool(_) | RuntimeValue::Char(_)) => {
+            number.to_bits()
+        }
+        _ => expected_number(&held),
+    }
+}
+
+/// `value` for the integer operations of the runtime library, which take null
+/// for anything that is no integer of up to 64 bits.
+fn integer_for_runtime(value: &RuntimeValue) -> adesh_runtime::RuntimeValue {
+    use adesh_runtime::RuntimeValue as Value;
+    match *value {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Value::Int(n),
+        RuntimeValue::I32(n) => Value::I32(n),
+        RuntimeValue::I16(n) => Value::I16(n),
+        RuntimeValue::I8(n) => Value::I8(n),
+        RuntimeValue::U64(n) => Value::U64(n),
+        RuntimeValue::U32(n) => Value::U32(n),
+        RuntimeValue::U16(n) => Value::U16(n),
+        RuntimeValue::U8(n) => Value::U8(n),
+        _ => Value::Null,
+    }
+}
+
+fn integer_from_runtime(value: adesh_runtime::RuntimeValue) -> RuntimeValue {
+    use adesh_runtime::RuntimeValue as Value;
+    match value {
+        Value::Int(n) => RuntimeValue::Int(n),
+        Value::I32(n) => RuntimeValue::I32(n),
+        Value::I16(n) => RuntimeValue::I16(n),
+        Value::I8(n) => RuntimeValue::I8(n),
+        Value::U64(n) => RuntimeValue::U64(n),
+        Value::U32(n) => RuntimeValue::U32(n),
+        Value::U16(n) => RuntimeValue::U16(n),
+        Value::U8(n) => RuntimeValue::U8(n),
+        _ => RuntimeValue::Null,
+    }
+}
+
+/// What [`adesh_runtime::native_abi::aot_operand_to_int`] is to executables.
+pub extern "C" fn aot_operand_to_int(value: u64, kind: u64, _owned: u64) -> u64 {
+    adesh_runtime::native_abi::integer_operand(&integer_for_runtime(&unpack_aot_arg(value)), kind)
+        .unwrap_or_else(raise_index_error)
+}
+
+/// A bit operation of [`adesh_runtime::words::arith`] on handles.
+pub extern "C" fn aot_value_bitwise(left: u64, right: u64, op: u64) -> u64 {
+    let (left, right) = (unpack_aot_arg(left), unpack_aot_arg(right));
+    adesh_runtime::native_abi::bitwise(
+        op,
+        &integer_for_runtime(&left),
+        &integer_for_runtime(&right),
+    )
+    .map_or_else(raise_index_error, |value| {
+        aot_store_value(integer_from_runtime(value))
+    })
+}
+
 /// What [`adesh_runtime::words::aot_declared_word`] is to executables, for the
 /// values of the Adesh JIT.
 pub extern "C" fn aot_declared_word(value: u64, kind: u64, _owned: u64) -> u64 {
@@ -4074,17 +4142,14 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
     };
     let res = match (&left, &right) {
         // Interpreter parity: `arr + arr` concatenates, it does not stringify.
-        _ if is_arrayish(&left) || is_arrayish(&right) => {
+        _ if is_arrayish(&left) && is_arrayish(&right) => {
             crate::backends::common::builtins::arrays::runtime_array_concat(&[left, right])
         }
         (RuntimeValue::String(a), _) => {
             RuntimeValue::String(format!("{}{}", a, val_to_str(&right)))
         }
         (_, RuntimeValue::String(b)) => RuntimeValue::String(format!("{}{}", val_to_str(&left), b)),
-        _ if element_as_f64(&left).is_some() && element_as_f64(&right).is_some() => {
-            return numeric_binop(&left, &right, i128::checked_add, |a, b| a + b);
-        }
-        _ => RuntimeValue::String(format!("{}{}", val_to_str(&left), val_to_str(&right))),
+        _ => return numeric_binop(&left, &right, i128::checked_add, |a, b| a + b),
     };
     aot_store_value(res)
 }
@@ -4099,7 +4164,8 @@ fn numeric_binop(
 ) -> u64 {
     use crate::backends::common::builtins::comparison::whole_number;
     for value in [left, right] {
-        if element_as_f64(value).is_none() {
+        let is_word = matches!(value, RuntimeValue::Bool(_) | RuntimeValue::Char(_));
+        if is_word || element_as_f64(value).is_none() {
             return expected_number(value);
         }
     }

@@ -763,3 +763,21 @@ fn fails(s: Holder) { s.x = 1; throw "x"; }
         ],
     );
 }
+
+/// Operands and results without static type.
+#[test]
+fn untyped_operators_release_their_operands() {
+    assert_flat_with(
+        "fn id(x) { return x; }",
+        &[
+            r#"let b = id("abcdefghi") || id("abcdefghi"); let c = id(0) && id("abcdefghi"); let e = id("abcdefghi") && id("abcdefghij");"#,
+            r#"let f = 0.1 * i; let u = id("abcdefghi"); let a = u || f; let b = f && u; let c = i > 5 ? f : u; if (id("abcdefghi") && f) { let k = 1; } id(f) || u;"#,
+            r#"let b = !id("abcdefghi"); let c = id("abcdefghi") ? 1 : 2; while (id("abcdefghi") && i > 1000) { }"#,
+            r#"let q = id(8070450532247928839) + 0.0; let r = id(0.1) * 2.5; let s = id(0.3) < 1.5; let t = 0.1 + id(0.2); let v = id(0.1) == 0.1;"#,
+            r#"let u = id("abcdefghi"); try { let k = u * 2.5; } catch (e) {} try { let k = id("abcdefghi") - 2.5; } catch (e) {}"#,
+            r#"let a = id(0.1) + id(0.2); let k = -id(0.1); -id(0.2); let m = -(id(0.3) + 1);"#,
+            r#"let d: i64 = 5764607523034234885; let x = id(d) & id(d); let y = id(d) | 1; let z = ~id(d); let q = id(d) & 255; let r = id(i) + id(2305843009213693952);"#,
+            r#"try { let m = id("abcdefgh") & 3; } catch (e) {} try { let m = id("abcdefgh") | 3; } catch (e) {} try { let m = 1 << id("abcdefgh"); } catch (e) {}"#,
+        ],
+    );
+}

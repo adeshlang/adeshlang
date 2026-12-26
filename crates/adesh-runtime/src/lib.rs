@@ -50,6 +50,7 @@ pub mod interp_callbacks;
 pub mod native_abi;
 pub mod native_output;
 pub mod net;
+pub mod number_methods;
 pub mod object_lifetime;
 pub mod panic;
 pub mod platform;
@@ -856,9 +857,11 @@ impl RuntimeValue {
             | RuntimeValue::U8(_)
             | RuntimeValue::Float(_)
             | RuntimeValue::F64(_)
-            | RuntimeValue::F32(_) => self.as_f64() != Some(0.0),
+            // As in JavaScript, NaN is false.
+            | RuntimeValue::F32(_) => self.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
             RuntimeValue::String(s) => !s.is_empty(),
-            RuntimeValue::Array(a) => !a.is_empty(),
+            RuntimeValue::Array(a) | RuntimeValue::Tuple(a) => !a.is_empty(),
+            RuntimeValue::Set(a) => !a.is_empty(),
             _ => true,
         }
     }
@@ -2659,6 +2662,15 @@ fn write_field(handle: u64, field: impl Into<Name>, value: RuntimeValue) -> u64 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -> u64 {
+    read_field(obj_handle, field_ptr, field_word)
+}
+
+/// The field, whose value `to_word` turns into a word.
+pub(crate) fn read_field(
+    obj_handle: u64,
+    field_ptr: *const c_char,
+    to_word: fn(RuntimeValue) -> u64,
+) -> u64 {
     ffi_guard(|| {
         let Some(field_name) = field_name(field_ptr) else {
             return aot_store_value(RuntimeValue::Null);
@@ -2666,7 +2678,7 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
 
         match instance_slots::load(obj_handle, field_name) {
             Some(instance_slots::Loaded::Instance(handle)) => return handle,
-            Some(instance_slots::Loaded::Value(value)) => return field_word(value),
+            Some(instance_slots::Loaded::Value(value)) => return to_word(value),
             None => {}
         }
 
@@ -2694,7 +2706,7 @@ pub extern "C" fn aot_get_field_str(obj_handle: u64, field_ptr: *const c_char) -
             None
         }
         .unwrap_or(RuntimeValue::Null);
-        field_word(value)
+        to_word(value)
     })
 }
 
@@ -2709,6 +2721,31 @@ fn field_word(value: RuntimeValue) -> u64 {
         | RuntimeValue::F64(_)
         | RuntimeValue::F32(_) => aot_store_value(value),
         value => runtime_value_to_raw_or_handle(value),
+    }
+}
+
+/// Whether the word of an integer looks like a handle. Code without static
+/// types takes every such word for one.
+pub const fn looks_like_handle(word: u64) -> bool {
+    word >> 62 == HANDLE_TAG >> 62
+}
+
+/// Whether an integer has no word in a place without a static type: the word
+/// [`looks_like_handle`], or stands for a negative number there.
+pub(crate) fn has_no_untyped_word(value: &RuntimeValue) -> bool {
+    match value {
+        RuntimeValue::U64(n) => *n > i64::MAX as u64 || looks_like_handle(*n),
+        value => scalar_word(value).is_some_and(looks_like_handle),
+    }
+}
+
+/// [`field_word`] for a place without a static type, where an integer that
+/// [`has_no_untyped_word`] stays boxed.
+pub(crate) fn untyped_word(value: RuntimeValue) -> u64 {
+    if has_no_untyped_word(&value) {
+        aot_store_value(value)
+    } else {
+        field_word(value)
     }
 }
 
@@ -2738,6 +2775,20 @@ pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
         Some(None) => handle,
         None if is_handle_tagged(handle) => 0,
         None => handle, // already raw
+    }
+}
+
+/// [`aot_unbox`] for a place without a static type; see [`untyped_word`].
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_unbox_untyped(handle: u64) -> u64 {
+    // SAFETY: any word is allowed.
+    let word = unsafe { aot_unbox(handle) };
+    let is_large =
+        |value: &RuntimeValue| matches!(value, RuntimeValue::U64(n) if *n > i64::MAX as u64);
+    if looks_like_handle(word) || word >> 63 != 0 && with_arg(handle, is_large) {
+        handle
+    } else {
+        word
     }
 }
 
@@ -5687,7 +5738,7 @@ fn callback_arguments(array: u64) -> impl Iterator<Item = (i64, RuntimeValue)> {
     };
     items
         .into_iter()
-        .map(|item| (field_word(item.clone()) as i64, item))
+        .map(|item| (untyped_word(item.clone()) as i64, item))
 }
 
 /// `arr.forEach(cb)`. Like the three below, it stops at the first exception,
@@ -5781,9 +5832,9 @@ pub extern "C" fn aot_array_reduce(array: u64, callback: u64, init: u64) -> u64 
 }
 
 fn reduce(callback: usize, items: impl Iterator<Item = RuntimeValue>, init: RuntimeValue) -> u64 {
-    let mut acc = field_word(init);
+    let mut acc = untyped_word(init);
     for item in items {
-        let word = field_word(item);
+        let word = untyped_word(item);
         let Some(result) = native_abi::try_call_callable(callback, &[acc as i64, word as i64])
         else {
             return INDEX_ERROR_WORD;
@@ -5791,7 +5842,7 @@ fn reduce(callback: usize, items: impl Iterator<Item = RuntimeValue>, init: Runt
         let value = words::take_owned(result);
         native_abi::aot_release_handle(acc);
         native_abi::aot_release_handle(word);
-        acc = field_word(value);
+        acc = untyped_word(value);
     }
     aot_store_value(words::take_owned(acc))
 }
@@ -6664,10 +6715,13 @@ fn call_named_method(
             {
                 return aot_store_value(result);
             }
-            if method_name == "toString" {
-                aot_store_value(RuntimeValue::String(other.as_string()))
-            } else {
-                aot_store_value(RuntimeValue::Null)
+            match number_methods::call(&other, method_name, &args) {
+                Some(Ok(value)) => aot_store_value(value),
+                Some(Err(message)) => fail_invalid_index(&message),
+                None if method_name == "toString" => {
+                    aot_store_value(RuntimeValue::String(other.as_string()))
+                }
+                None => fail_unknown_method(method_name),
             }
         }
     }

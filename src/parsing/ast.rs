@@ -1254,7 +1254,8 @@ impl Value {
         match self {
             Value::Bool(b) => *b,
             Value::Null => false,
-            Value::Number(n) => *n != 0.0,
+            // As in JavaScript, NaN is false.
+            Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::BigInt(bi) => *bi != BigInt::from(0),
             Value::Char(_c) => true,
             Value::Str(s) => !s.is_empty(),
@@ -1275,8 +1276,8 @@ impl Value {
             Value::I64(n) => *n != 0,
             Value::I128(n) => *n != 0,
             // Fixed-width float types
-            Value::F32(n) => *n != 0.0,
-            Value::F64(n) => *n != 0.0,
+            Value::F32(n) => *n != 0.0 && !n.is_nan(),
+            Value::F64(n) => *n != 0.0 && !n.is_nan(),
             _ => true,
         }
     }

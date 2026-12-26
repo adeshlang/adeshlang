@@ -43,6 +43,8 @@ pub(super) struct Guard {
     /// Something else mostly owns the value too, so that the release at the
     /// end is only a count.
     pub(super) is_shared: bool,
+    /// An integer, which is a handle only if its word would look like one.
+    pub(super) is_integer: bool,
 }
 
 /// Operands of a runtime call that nothing holds afterwards.
@@ -66,7 +68,7 @@ pub(super) fn unbox_symbol(ty: Option<&HirType>) -> &'static str {
 
 impl<'a> FunctionLoweringContext<'a> {
     /// Whether this function counts owners; see the module documentation.
-    pub(super) fn counts_owners(&self) -> bool {
+    pub(in crate::backends::native) fn counts_owners(&self) -> bool {
         self.scope.enable_native_unwind
             && self.scalar_slot_size() == 8
             && self
@@ -153,6 +155,28 @@ impl<'a> FunctionLoweringContext<'a> {
                 Owned
             }
             // Reading a part copies it.
+            HirExpr::BinaryOp(
+                _,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod,
+                _,
+            ) if self.checks_overflow()
+                && matches!(self.infer_expr_type(expr), None | Some(HirType::Any)) =>
+            {
+                Owned
+            }
+            HirExpr::BinaryOp(lhs, op, rhs)
+                if crate::backends::native::checked_int::is_bitwise(op)
+                    && (self.is_untyped_value(lhs) || self.is_untyped_value(rhs))
+                    && self.infer_expr_type(expr).is_none() =>
+            {
+                Owned
+            }
+            // Lowered as an operation with -1.
+            HirExpr::UnaryOp(UnaryOp::Neg | UnaryOp::BitNot, inner)
+                if self.is_untyped_value(inner) =>
+            {
+                Owned
+            }
             HirExpr::Index(target, index) if !self.is_raw_pointer_expr(target) => {
                 match self.infer_expr_type(target) {
                     Some(HirType::Array(..) | HirType::String | HirType::Tuple(_)) => Owned,
@@ -167,18 +191,27 @@ impl<'a> FunctionLoweringContext<'a> {
             {
                 Owned
             }
-            HirExpr::Conditional(_, a, b) => self.either_ownership(&[&**a, &**b]),
+            HirExpr::Conditional(_, a, b) | HirExpr::BinaryOp(a, BinOp::And | BinOp::Or, b) => {
+                let is_mixed = self.infer_expr_type(expr).is_none();
+                self.common_ownership(
+                    [a, b]
+                        .into_iter()
+                        .map(|arm| self.arm_ownership(is_mixed, arm)),
+                )
+            }
             HirExpr::BinaryOp(a, BinOp::NullCoalesce, b) => {
                 match self.either_ownership(&[&**a, &**b]) {
                     // A new handle for the number.
-                    Borrowed if self.needs_handle(b) => Owned,
+                    Borrowed if self.needs_handle(b) || self.may_be_ambiguous(b) => Owned,
                     either => either,
                 }
             }
-            HirExpr::Match(_, arms) => self
-                .common_ownership(arms.iter().map(|(pattern, arm)| {
-                    self.with_arm_names(pattern, |this| this.ownership(arm))
-                })),
+            HirExpr::Match(_, arms) => {
+                let is_mixed = self.infer_expr_type(expr).is_none();
+                self.common_ownership(arms.iter().map(|(pattern, arm)| {
+                    self.with_arm_names(pattern, |this| this.arm_ownership(is_mixed, arm))
+                }))
+            }
             HirExpr::Call(callee, args, _)
                 if super::super::struct_params::copied_argument(callee, args).is_some() =>
             {
@@ -299,6 +332,16 @@ impl<'a> FunctionLoweringContext<'a> {
         self.common_ownership(arms.iter().map(|arm| self.ownership(arm)))
     }
 
+    /// Ownership of an arm of an expression, in which numbers become handles if
+    /// it `is_mixed`.
+    fn arm_ownership(&self, is_mixed: bool, arm: &HirExpr) -> Ownership {
+        if is_mixed && (self.needs_handle(arm) || self.may_be_ambiguous(arm)) {
+            Ownership::Owned
+        } else {
+            self.ownership(arm)
+        }
+    }
+
     fn common_ownership(&self, owners: impl Iterator<Item = Ownership>) -> Ownership {
         let owners: Vec<_> = owners.collect();
         if owners.iter().all(|o| *o == Ownership::Borrowed) {
@@ -345,7 +388,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Whether `expr` makes a handle to a value that has no static type.
-    pub(super) fn is_untyped_value(&self, expr: &HirExpr) -> bool {
+    pub(in crate::backends::native) fn is_untyped_value(&self, expr: &HirExpr) -> bool {
         self.counts_owners()
             && matches!(self.infer_expr_type(expr), None | Some(HirType::Any))
             && !self.is_guaranteed_raw_scalar(expr)
@@ -353,7 +396,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// [`Self::is_untyped_value`] for the Adesh JIT.
-    pub(super) fn is_untyped_in_jit(&self, expr: &HirExpr) -> bool {
+    pub(in crate::backends::native) fn is_untyped_in_jit(&self, expr: &HirExpr) -> bool {
         self.uses_jit_values()
             && matches!(self.infer_expr_type(expr), None | Some(HirType::Any))
             && !self.is_guaranteed_raw_scalar(expr)
@@ -374,7 +417,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 Some(word_kind) => word_kind,
                 None => return value,
             },
-            None => kind::INT,
+            None => kind::BORROWED,
         };
         if !self.is_untyped_value(expr) {
             return value;
@@ -695,14 +738,19 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    fn is_temporary(&self, expr: &HirExpr, value: VirtualRegister) -> bool {
+    pub(in crate::backends::native) fn is_temporary(
+        &self,
+        expr: &HirExpr,
+        value: VirtualRegister,
+    ) -> bool {
         self.counts_owners()
             // A coroutine can stop between making and using the value.
             && self.coro_frame_slot.is_none()
             && self.func.vreg_class(value) != RegisterClass::Float
             && !matches!(expr, HirExpr::Literal(lit)
                 if !matches!(lit, HirLiteral::String(_) | HirLiteral::BigInt(_)))
-            && self.may_be_handle(self.infer_expr_type(expr).as_ref())
+            && (self.is_bigint_expr(expr)
+                || self.may_be_handle(self.infer_expr_type(expr).as_ref()))
             && self.ownership(expr) == Ownership::Owned
     }
 
@@ -733,7 +781,16 @@ impl<'a> FunctionLoweringContext<'a> {
         guards.push(Guard {
             name,
             is_shared: false,
+            is_integer: false,
         });
+    }
+
+    /// Hold what [`Self::box_ambiguous`] gave like a temporary.
+    pub(super) fn guard_ambiguous(&mut self, word: VirtualRegister, guards: &mut Vec<Guard>) {
+        self.push_guard(word, guards);
+        if let Some(guard) = guards.last_mut() {
+            guard.is_integer = true;
+        }
     }
 
     /// Hold a handle that was made from the number `expr` like a temporary.
@@ -866,6 +923,7 @@ impl<'a> FunctionLoweringContext<'a> {
         self.end_guards(vec![Guard {
             name,
             is_shared: false,
+            is_integer: false,
         }]);
     }
 
@@ -895,10 +953,11 @@ impl<'a> FunctionLoweringContext<'a> {
         let load_form = match ty {
             Some(HirType::Float | HirType::F64) => form::F64_BITS,
             Some(HirType::F32) => form::F32_BITS,
+            None | Some(HirType::Any) => form::UNTYPED,
             _ => form::WORD,
         };
         let word = self.load_field_word(object, name, load_form, ty);
-        if load_form == form::WORD {
+        if matches!(load_form, form::WORD | form::UNTYPED) {
             word
         } else {
             self.bitcast_gpr_bits_to_fp(word)
@@ -1090,7 +1149,7 @@ impl<'a> FunctionLoweringContext<'a> {
             let Some((slot, _)) = self.undeclare_local(&guard.name) else {
                 continue;
             };
-            if guard.is_shared {
+            if guard.is_shared || guard.is_integer {
                 let value = self.func.alloc_vreg();
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(value)),
@@ -1100,7 +1159,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::StackSlot(slot),
                     src: MachineOperand::Immediate(0),
                 });
-                self.release_field_value(value);
+                if guard.is_integer {
+                    self.release_ambiguous(value);
+                } else {
+                    self.release_field_value(value);
+                }
             } else {
                 self.emit_release_local(Some(&HirType::Any), slot);
             }
@@ -1281,6 +1344,65 @@ impl<'a> FunctionLoweringContext<'a> {
         (handle, if owned { kind::OWNED } else { kind::BORROWED })
     }
 
+    /// The word and kind of the operand `expr`, which was lowered to `value`.
+    /// The call that takes them releases what `expr` made.
+    pub(in crate::backends::native) fn word_of_operand(
+        &mut self,
+        expr: &HirExpr,
+        value: VirtualRegister,
+    ) -> (VirtualRegister, u64) {
+        let is_float = self.func.vreg_class(value) == RegisterClass::Float;
+        let ty = self.infer_expr_type(expr);
+        if is_float {
+            let number = if self.is_expr_f32(expr) {
+                kind::F32
+            } else {
+                kind::F64
+            };
+            return (self.float_bits(value), number);
+        }
+        if !self.is_bigint_expr(expr) {
+            if let Some(word_kind) = ty.as_ref().and_then(word_kind) {
+                return (value, word_kind);
+            }
+            if !matches!(ty, None | Some(HirType::Any)) {
+                let handle = self.wrap_vreg_to_handle(expr, value);
+                let is_new = handle != value || self.is_temporary(expr, value);
+                let word_kind = if is_new { kind::OWNED } else { kind::BORROWED };
+                return (handle, word_kind);
+            }
+        }
+        if self.is_temporary(expr, value) {
+            (value, kind::OWNED)
+        } else {
+            (value, kind::BORROWED)
+        }
+    }
+
+    /// `lhs op rhs` for operands of any type, by the runtime. Releases them.
+    pub(super) fn call_words_arith(
+        &mut self,
+        op: BinOp,
+        lhs: (&HirExpr, VirtualRegister),
+        rhs: (&HirExpr, VirtualRegister),
+    ) -> VirtualRegister {
+        use adesh_runtime::words::arith;
+        let op = match op {
+            BinOp::Add => arith::ADD,
+            BinOp::Sub => arith::SUB,
+            BinOp::Mul => arith::MUL,
+            BinOp::Div => arith::DIV,
+            BinOp::Mod => arith::MOD,
+            _ => crate::backends::native::checked_int::bitwise_code(op, rhs.0),
+        };
+        let (left, left_kind) = self.word_of_operand(lhs.0, lhs.1);
+        let (right, right_kind) = self.word_of_operand(rhs.0, rhs.1);
+        let how = self.emit_imm_vreg(arith::encode(op, left_kind, right_kind) as i64);
+        let word = self.call_for_word("aot_words_arith", &[left, right, how]);
+        self.emit_index_error_check();
+        word
+    }
+
     pub(super) fn float_bits(&mut self, value: VirtualRegister) -> VirtualRegister {
         if self.func.vreg_class(value) != RegisterClass::Float {
             return value;
@@ -1305,7 +1427,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Call a runtime function and return its integer result.
-    pub(super) fn call_for_word(
+    pub(in crate::backends::native) fn call_for_word(
         &mut self,
         symbol: &str,
         args: &[VirtualRegister],
@@ -1420,8 +1542,7 @@ impl<'a> FunctionLoweringContext<'a> {
         Some(equal)
     }
 
-    /// `lhs < rhs` and the like where a side is a string, or a value without
-    /// static type that has to be released afterwards.
+    /// `lhs < rhs` and the like where a side is a string.
     pub(super) fn try_lower_order(
         &mut self,
         lhs: &HirExpr,
@@ -1438,7 +1559,6 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         let needs_words = |expr| match self.infer_expr_type(expr) {
             Some(HirType::String) => true,
-            None | Some(HirType::Any) => self.ownership(expr) == Ownership::Owned,
             _ => false,
         };
         if !needs_words(lhs) && !needs_words(rhs) {
@@ -1810,7 +1930,7 @@ fn narrow_kind(ty: &HirType) -> Option<u64> {
 
 /// How the word of an expression of this type is read. The kinds match what
 /// the boxing functions make of the same types.
-pub(super) fn word_kind(ty: &HirType) -> Option<u64> {
+pub(in crate::backends::native) fn word_kind(ty: &HirType) -> Option<u64> {
     Some(match ty {
         // `aot_make_i64` makes an `Int`.
         HirType::Int | HirType::I64 => kind::INT,
@@ -1842,7 +1962,7 @@ pub(super) fn is_pure(expr: &HirExpr) -> bool {
 }
 
 /// Whether evaluating `expr` can raise an exception.
-fn may_throw(expr: &HirExpr) -> bool {
+pub(super) fn may_throw(expr: &HirExpr) -> bool {
     !matches!(
         expr,
         HirExpr::Literal(_) | HirExpr::LoadVar(_) | HirExpr::This

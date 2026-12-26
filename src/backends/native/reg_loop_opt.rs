@@ -898,6 +898,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             dst: MachineOperand::Register(MachineRegister::Virtual(r)),
                             src: MachineOperand::Immediate(-1),
                         });
+                        let ty = self.ctx.int_result_type(inner, inner);
+                        self.ctx.emit_wrap(r, &ty);
                         r
                     }
                     UnaryOp::Not => {
@@ -947,13 +949,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.ctx.emit_int_arith(*op, l, r_op, &ty);
                     return l;
                 }
+                if matches!(op, BinOp::ShiftLeft | BinOp::ShiftRight) {
+                    let ty = self.ctx.int_result_type(lhs, lhs);
+                    self.ctx.emit_int_shift(op, l, (rhs, r_op), &ty);
+                    return l;
+                }
                 let dst = MachineOperand::Register(MachineRegister::Virtual(l));
                 let inst = match op {
                     BinOp::BitAnd => MachineInstruction::And { dst, src: r_op },
                     BinOp::BitOr => MachineInstruction::Or { dst, src: r_op },
                     BinOp::BitXor => MachineInstruction::Xor { dst, src: r_op },
-                    BinOp::ShiftLeft => MachineInstruction::Shl { dst, src: r_op },
-                    BinOp::ShiftRight => MachineInstruction::Sar { dst, src: r_op },
                     _ => unreachable!("checked binary op"),
                 };
                 self.ctx.emit(inst);
@@ -1167,13 +1172,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.ctx.emit_int_arith(*op, dst, r_op, &ty);
                     return;
                 }
+                if matches!(op, BinOp::ShiftLeft | BinOp::ShiftRight) {
+                    let ty = self.ctx.int_result_type(lhs, lhs);
+                    self.ctx.emit_int_shift(op, dst, (rhs, r_op), &ty);
+                    return;
+                }
                 let d = MachineOperand::Register(MachineRegister::Virtual(dst));
                 let inst = match op {
                     BinOp::BitAnd => MachineInstruction::And { dst: d, src: r_op },
                     BinOp::BitOr => MachineInstruction::Or { dst: d, src: r_op },
                     BinOp::BitXor => MachineInstruction::Xor { dst: d, src: r_op },
-                    BinOp::ShiftLeft => MachineInstruction::Shl { dst: d, src: r_op },
-                    BinOp::ShiftRight => MachineInstruction::Sar { dst: d, src: r_op },
                     _ => unreachable!(),
                 };
                 self.ctx.emit(inst);

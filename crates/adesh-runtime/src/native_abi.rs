@@ -256,7 +256,7 @@ fn runtime_as_f64(value: &RuntimeValue) -> Option<f64> {
 /// The number that an untyped word is, without looking anywhere else. `None`
 /// leaves it to the general code.
 #[inline]
-fn plain_number(word: u64) -> Option<Number> {
+pub(crate) fn plain_number(word: u64) -> Option<Number> {
     if is_handle_tagged(word) {
         crate::immediate::number(word)
     } else if word == 0
@@ -299,12 +299,23 @@ fn numeric_binop(
     int_op: fn(i128, i128) -> Option<i128>,
     float_op: fn(f64, f64) -> f64,
 ) -> u64 {
+    numeric_result(left, right, int_op, float_op).map_or(crate::INDEX_ERROR_WORD, aot_store_value)
+}
+
+/// The value of [`numeric_binop`], or `None` with a pending exception.
+fn numeric_result(
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+    int_op: fn(i128, i128) -> Option<i128>,
+    float_op: fn(f64, f64) -> f64,
+) -> Option<RuntimeValue> {
     for value in [left, right] {
         if runtime_as_f64(value).is_none() {
-            return expected_number(value);
+            expected_number(value);
+            return None;
         }
     }
-    let result = match (whole_number(left), whole_number(right)) {
+    Some(match (whole_number(left), whole_number(right)) {
         (Some(a), Some(b)) => match int_op(a, b) {
             Some(n) if i64::try_from(n).is_ok() => RuntimeValue::Int(n as i64),
             // Only a value of an unsigned type may leave the signed range.
@@ -316,14 +327,209 @@ fn numeric_binop(
             {
                 RuntimeValue::U64(n as u64)
             }
-            _ => return crate::fail_invalid_index("integer overflow"),
+            _ => {
+                crate::fail_invalid_index("integer overflow");
+                return None;
+            }
         },
         _ => match (runtime_as_f64(left), runtime_as_f64(right)) {
             (Some(a), Some(b)) => RuntimeValue::F64(float_op(a, b)),
             _ => RuntimeValue::Null,
         },
+    })
+}
+
+/// `left op right` for an [`crate::words::arith`] operation. `None` leaves an
+/// exception pending.
+/// An integer and the type that decides about its bits.
+#[derive(Clone, Copy)]
+struct Bits {
+    value: i128,
+    kind: u64,
+}
+
+impl Bits {
+    fn read(value: &RuntimeValue) -> Result<Self, &'static str> {
+        use crate::words::kind;
+        let kind = match value {
+            RuntimeValue::Int(_) | RuntimeValue::I64(_) => kind::INT,
+            RuntimeValue::I32(_) => kind::I32,
+            RuntimeValue::I16(_) => kind::I16,
+            RuntimeValue::I8(_) => kind::I8,
+            RuntimeValue::U64(_) => kind::U64,
+            RuntimeValue::U32(_) => kind::U32,
+            RuntimeValue::U16(_) => kind::U16,
+            RuntimeValue::U8(_) => kind::U8,
+            _ => return Err(ERR_BITS_OF_NO_INTEGER),
+        };
+        let value = whole_number(value).ok_or(ERR_BITS_OF_NO_INTEGER)?;
+        Ok(Self { value, kind })
+    }
+
+    fn width(kind: u64) -> u32 {
+        use crate::words::kind;
+        match kind {
+            kind::I8 | kind::U8 => 8,
+            kind::I16 | kind::U16 => 16,
+            kind::I32 | kind::U32 => 32,
+            _ => 64,
+        }
+    }
+
+    /// The low bits of `value` as an integer of type `kind`.
+    fn wrap(value: i128, kind: u64) -> Self {
+        use crate::words::kind;
+        let value = match kind {
+            kind::I8 => i128::from(value as i8),
+            kind::I16 => i128::from(value as i16),
+            kind::I32 => i128::from(value as i32),
+            kind::U8 => i128::from(value as u8),
+            kind::U16 => i128::from(value as u16),
+            kind::U32 => i128::from(value as u32),
+            kind::U64 => i128::from(value as u64),
+            _ => i128::from(value as i64),
+        };
+        Self { value, kind }
+    }
+
+    /// This integer as one of type `kind`, which has to hold it.
+    fn fit(self, kind: u64) -> Result<Self, &'static str> {
+        let fitted = Self::wrap(self.value, kind);
+        if fitted.value == self.value {
+            Ok(fitted)
+        } else {
+            Err(ERR_BITS_DIFFER)
+        }
+    }
+
+    fn into_value(self) -> RuntimeValue {
+        use crate::words::kind;
+        let value = self.value;
+        match self.kind {
+            kind::I8 => RuntimeValue::I8(value as i8),
+            kind::I16 => RuntimeValue::I16(value as i16),
+            kind::I32 => RuntimeValue::I32(value as i32),
+            kind::U8 => RuntimeValue::U8(value as u8),
+            kind::U16 => RuntimeValue::U16(value as u16),
+            kind::U32 => RuntimeValue::U32(value as u32),
+            kind::U64 => RuntimeValue::U64(value as u64),
+            _ => RuntimeValue::Int(value as i64),
+        }
+    }
+}
+
+const ERR_BITS_OF_NO_INTEGER: &str = "bitwise operation requires an integer operand (use a typed integer for values beyond the exact number range)";
+const ERR_BITS_DIFFER: &str = "bitwise operands must have compatible integer types";
+
+/// The error for a shift of an integer with `width` bits.
+pub const fn shift_error(width: u32) -> &'static str {
+    match width {
+        8 => "invalid shift amount: expected 0 <= count < 8",
+        16 => "invalid shift amount: expected 0 <= count < 16",
+        32 => "invalid shift amount: expected 0 <= count < 32",
+        _ => "invalid shift amount: expected 0 <= count < 64",
+    }
+}
+
+/// A bit operation of [`crate::words::arith`]. A plain integer takes the type of
+/// the other operand if it fits.
+pub fn bitwise(
+    op: u64,
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+) -> Result<RuntimeValue, &'static str> {
+    use crate::words::{arith, kind};
+    let left = Bits::read(left)?;
+    if op == arith::NOT {
+        return Ok(Bits::wrap(!left.value, left.kind).into_value());
+    }
+    let right = Bits::read(right)?;
+    if matches!(op, arith::SHL | arith::SHR) {
+        let width = Bits::width(left.kind);
+        if !(0..i128::from(width)).contains(&right.value) {
+            return Err(shift_error(width));
+        }
+        let shifted = if op == arith::SHL {
+            left.value << right.value
+        } else {
+            left.value >> right.value
+        };
+        return Ok(Bits::wrap(shifted, left.kind).into_value());
+    }
+    let kind = if left.kind == kind::INT {
+        right.kind
+    } else {
+        left.kind
     };
-    aot_store_value(result)
+    if right.kind != kind && right.kind != kind::INT {
+        return Err(ERR_BITS_DIFFER);
+    }
+    let (a, b) = (left.fit(kind)?.value, right.fit(kind)?.value);
+    let value = match op {
+        arith::AND => a & b,
+        arith::OR => a | b,
+        _ => a ^ b,
+    };
+    Ok(Bits::wrap(value, kind).into_value())
+}
+
+/// The word of the integer `value` as one of type `kind`, or of whatever type
+/// it has for [`crate::words::kind::BORROWED`].
+pub fn integer_operand(value: &RuntimeValue, kind: u64) -> Result<u64, &'static str> {
+    if kind == crate::words::kind::BORROWED {
+        return Ok(Bits::read(value)?.value as u64);
+    }
+    Ok(Bits::read(value)?.fit(kind)?.value as u64)
+}
+
+/// The word of an operand without static type in a bit operation on integers of
+/// type `kind`. Raises an exception if it is no such integer. A nonzero `owned`
+/// gives up the handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_operand_to_int(value: u64, kind: u64, owned: u64) -> u64 {
+    crate::ffi_guard(|| {
+        let held = unpack_numeric_operand(value);
+        if owned != 0 {
+            aot_release_handle(value);
+        }
+        integer_operand(&held, kind).unwrap_or_else(crate::fail_invalid_index)
+    })
+}
+
+pub(crate) fn arithmetic(
+    op: u64,
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+) -> Option<RuntimeValue> {
+    use crate::words::arith;
+    let is_text = |value: &RuntimeValue| matches!(value, RuntimeValue::String(_));
+    match op {
+        arith::AND..=arith::NOT => match bitwise(op, left, right) {
+            Ok(value) => Some(value),
+            Err(message) => {
+                crate::fail_invalid_index(message);
+                None
+            }
+        },
+        arith::ADD => match (left, right) {
+            _ if is_text(left) || is_text(right) => {
+                Some(RuntimeValue::String(left.as_string() + &right.as_string()))
+            }
+            (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
+                let joined: Vec<_> = a.iter().chain(b.iter()).cloned().collect();
+                Some(RuntimeValue::Array(joined.into()))
+            }
+            _ => numeric_result(left, right, i128::checked_add, |a, b| a + b),
+        },
+        arith::SUB => numeric_result(left, right, i128::checked_sub, |a, b| a - b),
+        arith::MUL => numeric_result(left, right, i128::checked_mul, |a, b| a * b),
+        _ if whole_number(left).is_some() && whole_number(right) == Some(0) => {
+            crate::fail_invalid_index(crate::ERR_DIVISION_BY_ZERO);
+            None
+        }
+        arith::DIV => numeric_result(left, right, i128::checked_div, |a, b| a / b),
+        _ => numeric_result(left, right, i128::checked_rem, |a, b| a % b),
+    }
 }
 
 fn aot_value_numeric_binop(
@@ -338,6 +544,26 @@ fn aot_value_numeric_binop(
     let left = unpack_numeric_operand(left_handle);
     let right = unpack_numeric_operand(right_handle);
     numeric_binop(&left, &right, int_op, float_op)
+}
+
+/// The bits of the double that an operand without static type is in a float
+/// operation. Raises an exception if it is no number. A nonzero `owned` gives up
+/// the handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_operand_to_float(value: u64, owned: u64) -> u64 {
+    if let Some(number) = plain_number(value) {
+        return match number {
+            Number::Int(n) => (n as f64).to_bits(),
+            Number::Float(n) => n.to_bits(),
+        };
+    }
+    crate::ffi_guard(|| {
+        let held = unpack_numeric_operand(value);
+        if owned != 0 {
+            aot_release_handle(value);
+        }
+        runtime_as_f64(&held).map_or_else(|| expected_number(&held), f64::to_bits)
+    })
 }
 
 /// Raise the error for `value`, which is not a number.
@@ -1933,5 +2159,45 @@ mod tests {
         assert!(aot_alloc(0).is_null());
         assert!(aot_alloc(-5).is_null());
         aot_free(core::ptr::null_mut());
+    }
+    #[test]
+    fn bit_operations_follow_the_type_of_their_operands() {
+        use crate::words::arith::{AND, NOT, OR, SHL, SHR, XOR};
+        let int = RuntimeValue::Int;
+        let word = |op, a: &RuntimeValue, b: &RuntimeValue| {
+            bitwise(op, a, b).map(|value| {
+                (
+                    Bits::read(&value).unwrap().kind,
+                    whole_number(&value).unwrap(),
+                )
+            })
+        };
+        let (byte, large) = (RuntimeValue::U8(200), RuntimeValue::U64(u64::MAX));
+        let kind_of = |value: &RuntimeValue| Bits::read(value).unwrap().kind;
+        assert_eq!(word(SHL, &byte, &int(1)), Ok((kind_of(&byte), 144)));
+        assert_eq!(word(NOT, &byte, &int(-1)), Ok((kind_of(&byte), 55)));
+        assert_eq!(word(XOR, &int(255), &byte), Ok((kind_of(&byte), 55)));
+        assert_eq!(word(SHR, &large, &int(60)), Ok((kind_of(&large), 15)));
+        assert_eq!(
+            word(OR, &large, &int(0)),
+            Ok((kind_of(&large), u64::MAX.into()))
+        );
+        assert_eq!(
+            word(SHL, &int(1), &int(63)),
+            Ok((kind_of(&int(0)), i64::MIN.into()))
+        );
+        assert_eq!(word(AND, &byte, &int(300)), Err(ERR_BITS_DIFFER));
+        assert_eq!(word(AND, &byte, &large), Err(ERR_BITS_DIFFER));
+        for count in [-1, 8, i64::MAX] {
+            assert_eq!(word(SHL, &byte, &int(count)), Err(shift_error(8)));
+        }
+        for other in [
+            RuntimeValue::F64(4.0),
+            RuntimeValue::Null,
+            RuntimeValue::Bool(true),
+        ] {
+            assert_eq!(word(AND, &other, &int(1)), Err(ERR_BITS_OF_NO_INTEGER));
+            assert_eq!(word(AND, &int(1), &other), Err(ERR_BITS_OF_NO_INTEGER));
+        }
     }
 }

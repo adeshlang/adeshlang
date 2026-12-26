@@ -925,8 +925,10 @@ fn eval_op(op: FastOp, l: i64, r: i64) -> Option<i64> {
         FastOp::BitAnd => l & r,
         FastOp::BitOr => l | r,
         FastOp::BitXor => l ^ r,
-        FastOp::Shl => l.wrapping_shl(r as u32),
-        FastOp::Shr => l.wrapping_shr(r as u32),
+        // Any other count is an error, which the slow path raises.
+        FastOp::Shl if (0..64).contains(&r) => l << r,
+        FastOp::Shr if (0..64).contains(&r) => l >> r,
+        FastOp::Shl | FastOp::Shr => return None,
         FastOp::Eq => i64::from(l == r),
         FastOp::Ne => i64::from(l != r),
         FastOp::Lt => i64::from(l < r),
@@ -985,8 +987,11 @@ fn eval_op_i128(op: FastOp, l: i128, r: i128) -> Option<i128> {
         FastOp::BitAnd => l & r,
         FastOp::BitOr => l | r,
         FastOp::BitXor => l ^ r,
-        FastOp::Shl => l.wrapping_shl(r as u32),
-        FastOp::Shr => l.wrapping_shr(r as u32),
+        // The width of the operand is not known here. These give the same
+        // result in every integer type; the slow path does the rest.
+        FastOp::Shl if (0..8).contains(&r) && (0..=127).contains(&(l << r)) => l << r,
+        FastOp::Shr if (0..8).contains(&r) => l >> r,
+        FastOp::Shl | FastOp::Shr => return None,
         FastOp::Eq => i128::from(l == r),
         FastOp::Ne => i128::from(l != r),
         FastOp::Lt => i128::from(l < r),
@@ -1008,7 +1013,9 @@ fn eval_expr_i128(expr: &FastExpr, regs: &[i128]) -> Option<i128> {
             Some(match op {
                 FastUnaryOp::Neg => v.checked_neg()?,
                 FastUnaryOp::Not => i128::from(v == 0),
-                FastUnaryOp::BitNot => !v,
+                // In an unsigned type the result depends on the width.
+                FastUnaryOp::BitNot if v < 0 => !v,
+                FastUnaryOp::BitNot => return None,
             })
         }
         FastExpr::Binary(op, lhs, rhs) => {

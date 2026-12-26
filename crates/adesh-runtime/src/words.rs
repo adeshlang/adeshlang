@@ -249,6 +249,30 @@ pub mod form {
     pub const F64_BITS: u64 = 1;
     pub const F32_BITS: u64 = 2;
     pub const HANDLE: u64 = 3;
+    /// [`WORD`] for a place without a static type: integers that look like a
+    /// handle are boxed.
+    pub const UNTYPED: u64 = 4;
+}
+
+/// The operations of [`aot_words_arith`].
+pub mod arith {
+    pub const ADD: u64 = 0;
+    pub const SUB: u64 = 1;
+    pub const MUL: u64 = 2;
+    pub const DIV: u64 = 3;
+    pub const MOD: u64 = 4;
+    pub const AND: u64 = 5;
+    pub const OR: u64 = 6;
+    pub const XOR: u64 = 7;
+    pub const SHL: u64 = 8;
+    pub const SHR: u64 = 9;
+    /// All bits of the left operand flipped.
+    pub const NOT: u64 = 10;
+
+    /// The last argument: the operation and the kinds of the operands.
+    pub const fn encode(op: u64, left_kind: u64, right_kind: u64) -> u64 {
+        op | left_kind << 8 | right_kind << 16
+    }
 }
 
 /// What [`read_place`] came to.
@@ -354,6 +378,7 @@ fn loaded(element: RuntimeValue, form: u64) -> u64 {
     match form {
         form::WORD => crate::runtime_value_to_raw_or_handle(element),
         form::HANDLE => aot_store_value(element),
+        form::UNTYPED => crate::untyped_word(element),
         _ => match element.as_f64() {
             Some(value) if form == form::F32_BITS => u64::from((value as f32).to_bits()),
             Some(value) => value.to_bits(),
@@ -505,7 +530,7 @@ pub unsafe extern "C" fn aot_field_store(root: u64, name: u64, word: u64, kind: 
 pub unsafe extern "C" fn aot_field_load(root: u64, name: u64, form: u64) -> u64 {
     if form != form::F64_BITS
         && form != form::F32_BITS
-        && let Some(word) = crate::instance_slots::load_word(root, name)
+        && let Some(word) = crate::instance_slots::load_word(root, name, form)
     {
         return word;
     }
@@ -513,6 +538,9 @@ pub unsafe extern "C" fn aot_field_load(root: u64, name: u64, form: u64) -> u64 
         && let Some(bits) = crate::instance_slots::load_float(root, name)
     {
         return bits;
+    }
+    if form == form::UNTYPED {
+        return crate::read_field(root, name as *const c_char, crate::untyped_word);
     }
     let word = crate::aot_get_field_str(root, name as *const c_char);
     match form {
@@ -612,7 +640,8 @@ pub unsafe extern "C" fn aot_word_to_string(word: u64, kind: u64) -> u64 {
 
 /// The word of the integer that `value` holds, where the program declares one of
 /// `kind`. For [`kind::BOOL`] and [`kind::CHAR`] also that of a boolean or
-/// character. Any other value stays as it is.
+/// character. Any other value stays as it is. For [`kind::BORROWED`], a place
+/// without a static type, so does an integer that looks like a handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_word_of_kind(value: u64, kind: u64) -> u64 {
     // What is in a slot is no number.
@@ -635,7 +664,8 @@ pub extern "C" fn aot_word_of_kind(value: u64, kind: u64) -> u64 {
             | RuntimeValue::U8(_) => true,
             _ => false,
         });
-        if takes_word {
+        let is_untyped = kind == self::kind::BORROWED;
+        if takes_word && !(is_untyped && with_arg(value, crate::has_no_untyped_word)) {
             // SAFETY: a live handle, whatever it holds.
             unsafe { crate::aot_unbox(value) }
         } else {
@@ -830,6 +860,12 @@ pub unsafe extern "C" fn aot_words_equal(
             equals_literal(right, left)
         } else if left_kind == kind::LITERAL && is_handle(right_kind) {
             equals_literal(left, right)
+        } else if [(left, left_kind), (right, right_kind)]
+            .iter()
+            .all(|&(word, kind)| is_handle(kind) && is_handle_tagged(word))
+        {
+            // Instances are compared by identity.
+            crate::native_abi::aot_value_eq(left, right) != 0
         } else {
             // SAFETY: guaranteed by the caller.
             let (left, right) = unsafe { (take(left, left_kind), take(right, right_kind)) };
@@ -874,6 +910,55 @@ pub unsafe extern "C" fn aot_words_compare(
         // SAFETY: guaranteed by the caller.
         let (left, right) = unsafe { (take(left, left_kind), take(right, right_kind)) };
         crate::native_abi::order_values(&left, &right)
+    })
+}
+
+/// `left op right` as the word of a value without static type, which the caller
+/// owns. Operands of kind [`kind::OWNED`] are released, also when this raises an
+/// exception. `how` is what [`arith::encode`] gives.
+///
+/// # Safety
+/// Literals must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_words_arith(left: u64, right: u64, how: u64) -> u64 {
+    let (op, left_kind, right_kind) = (how & 0xff, how >> 8 & 0xff, how >> 16 & 0xff);
+    // Neither of these has owners.
+    let number = |word, kind| match kind {
+        kind::INT | kind::I64 => Some(immediate::Number::Int(word as i64)),
+        kind::F64 => Some(immediate::Number::Float(f64::from_bits(word))),
+        kind::BORROWED | kind::OWNED => crate::native_abi::plain_number(word),
+        _ => None,
+    };
+    if let (Some(a), Some(b)) = (number(left, left_kind), number(right, right_kind)) {
+        use immediate::Number::{Float, Int};
+        let as_float = |number| match number {
+            Int(n) => n as f64,
+            Float(n) => n,
+        };
+        let result = match (a, b) {
+            // Rare, or an error.
+            (Int(_), Int(_)) => None,
+            _ if op > arith::MOD => None,
+            (a, b) => {
+                let (a, b) = (as_float(a), as_float(b));
+                Some(match op {
+                    arith::ADD => a + b,
+                    arith::SUB => a - b,
+                    arith::MUL => a * b,
+                    arith::DIV => a / b,
+                    _ => a % b,
+                })
+            }
+        };
+        if let Some(result) = result {
+            return aot_store_value(RuntimeValue::F64(result));
+        }
+    }
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let (left, right) = unsafe { (take(left, left_kind), take(right, right_kind)) };
+        crate::native_abi::arithmetic(op, &left, &right)
+            .map_or(crate::INDEX_ERROR_WORD, crate::untyped_word)
     })
 }
 
@@ -1018,6 +1103,29 @@ mod tests {
         // SAFETY: as above.
         unsafe { push_text(&mut text, u64::MAX, kind::U64) };
         assert_eq!(text, u64::MAX.to_string());
+    }
+
+    #[test]
+    fn dynamic_arithmetic_gives_up_its_operands() {
+        let store = |text: &str| aot_store_value(RuntimeValue::String(text.into()));
+        let run = |op, left, right, left_kind| {
+            // SAFETY: neither operand is a literal.
+            unsafe { aot_words_arith(left, right, arith::encode(op, left_kind, kind::INT)) }
+        };
+        let before = crate::aot_live_handles();
+        let joined = run(arith::ADD, store("n"), 5, kind::OWNED);
+        assert!(matches!(aot_get_value(joined), Some(RuntimeValue::String(s)) if s == "n5"));
+        aot_release_handle(joined);
+        // Also if it fails.
+        run(arith::SUB, store("n"), 5, kind::OWNED);
+        crate::aot_clear_exception();
+        assert_eq!(crate::aot_live_handles(), before);
+        // A word that looks like a handle stays boxed.
+        let large = run(arith::ADD, 1 << 61, 1 << 61, kind::INT);
+        assert!(matches!(aot_get_value(large), Some(RuntimeValue::Int(n)) if n == 1 << 62));
+        assert_eq!(aot_word_of_kind(large, kind::BORROWED), large);
+        assert_eq!(aot_word_of_kind(large, kind::INT), 1 << 62);
+        aot_release_handle(large);
     }
 
     #[test]

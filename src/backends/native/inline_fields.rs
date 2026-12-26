@@ -296,6 +296,15 @@ impl<'a> FunctionLoweringContext<'a> {
             self.leave_if(reg(either), ConditionCode::NotEqual, integer, otherwise);
         }
         let word = self.load(at(position, layout::WORD), 8);
+        if load_form == adesh_runtime::words::form::UNTYPED {
+            let top = self.copy(word);
+            self.emit(MachineInstruction::Shr {
+                dst: reg(top),
+                src: MachineOperand::Immediate(62),
+            });
+            let handle = MachineOperand::Immediate((adesh_runtime::HANDLE_TAG >> 62) as i64);
+            self.leave_if(reg(top), ConditionCode::Equal, handle, &slow);
+        }
         finish(self, reg(word));
         if matches!(expected, Expected::Any) {
             let null = self.fresh_label("field_null");

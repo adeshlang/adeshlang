@@ -277,7 +277,7 @@ impl RuntimeValue {
         match self {
             RuntimeValue::Bool(b) => Some(*b),
             RuntimeValue::Int(n) => Some(*n != 0),
-            RuntimeValue::Float(n) => Some(*n != 0.0),
+            RuntimeValue::Float(n) => Some(*n != 0.0 && !n.is_nan()),
             RuntimeValue::Char(c) => Some(*c != '\0'),
             RuntimeValue::BigInt(bi) => Some(*bi != BigInt::from(0)),
             // Fixed-width types
@@ -291,8 +291,8 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => Some(*n != 0),
             RuntimeValue::I64(n) => Some(*n != 0),
             RuntimeValue::I128(n) => Some(*n != 0),
-            RuntimeValue::F32(n) => Some(*n != 0.0),
-            RuntimeValue::F64(n) => Some(*n != 0.0),
+            RuntimeValue::F32(n) => Some(*n != 0.0 && !n.is_nan()),
+            RuntimeValue::F64(n) => Some(*n != 0.0 && !n.is_nan()),
             _ => None,
         }
     }

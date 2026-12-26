@@ -5,7 +5,7 @@
 //! For the program a value is the object `{tag, value, __enum}`.
 
 use crate::words::{literal, take};
-use crate::{RuntimeValue, aot_store_value, ffi_guard, field_word, instance_slots, with_arg};
+use crate::{RuntimeValue, aot_store_value, ffi_guard, instance_slots, untyped_word, with_arg};
 use std::ffi::{CStr, c_char};
 use std::sync::Arc;
 
@@ -198,10 +198,10 @@ pub unsafe extern "C" fn aot_enum_is(value: u64, variant: u64, needs_payload: u6
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_enum_load(value: u64) -> u64 {
     if let Some(payload) = instance_slots::payload(value) {
-        return ffi_guard(|| field_word(payload));
+        return ffi_guard(|| untyped_word(payload));
     }
     ffi_guard(|| {
-        field_word(with_arg(value, |value| match value {
+        untyped_word(with_arg(value, |value| match value {
             RuntimeValue::Enum(value) => value.field("value"),
             RuntimeValue::Object(fields) => {
                 fields.get("value").cloned().unwrap_or(RuntimeValue::Null)

@@ -73,6 +73,18 @@ fn sign_extend(builder: &mut FunctionBuilder, v: Value, width: u32) -> Value {
     }
 }
 
+/// The full 64-bit lane of an integer, which can be in a narrower register.
+fn to_lane(builder: &mut FunctionBuilder, v: Value, ty: Option<&AotValueType>) -> Value {
+    let class = builder.func.dfg.value_type(v);
+    if !class.is_int() || class.bits() >= 64 {
+        v
+    } else if native_width(ty).is_some_and(|(_, signed)| signed) {
+        builder.ins().sextend(types::I64, v)
+    } else {
+        builder.ins().uextend(types::I64, v)
+    }
+}
+
 /// Out-of-range shift counts trap instead of producing undefined native shifts.
 fn trap_shift_overflow(builder: &mut FunctionBuilder, count: Value, width: u32) {
     let limit = builder.ins().iconst(types::I64, width as i64);
@@ -518,6 +530,8 @@ pub fn lower_arithmetic_instruction(
                 .get(b)
                 .copied()
                 .ok_or_else(|| format!("Value {} not found", b))?;
+            let va = to_lane(builder, va, value_types.get(a));
+            let vb = to_lane(builder, vb, value_types.get(b));
             let (width, signed) = native_width(value_types.get(a)).unwrap_or((64, true));
             let tag = value_types.get(a).cloned().unwrap_or(AotValueType::I64);
             let v = builder.ins().band(va, vb);
@@ -541,6 +555,8 @@ pub fn lower_arithmetic_instruction(
                 .get(b)
                 .copied()
                 .ok_or_else(|| format!("Value {} not found", b))?;
+            let va = to_lane(builder, va, value_types.get(a));
+            let vb = to_lane(builder, vb, value_types.get(b));
             let (width, signed) = native_width(value_types.get(a)).unwrap_or((64, true));
             let tag = value_types.get(a).cloned().unwrap_or(AotValueType::I64);
             let v = builder.ins().bor(va, vb);
@@ -564,6 +580,8 @@ pub fn lower_arithmetic_instruction(
                 .get(b)
                 .copied()
                 .ok_or_else(|| format!("Value {} not found", b))?;
+            let va = to_lane(builder, va, value_types.get(a));
+            let vb = to_lane(builder, vb, value_types.get(b));
             let (width, signed) = native_width(value_types.get(a)).unwrap_or((64, true));
             let tag = value_types.get(a).cloned().unwrap_or(AotValueType::I64);
             let v = builder.ins().bxor(va, vb);
@@ -587,6 +605,8 @@ pub fn lower_arithmetic_instruction(
                 .get(b)
                 .copied()
                 .ok_or_else(|| format!("Value {} not found", b))?;
+            let va = to_lane(builder, va, value_types.get(a));
+            let vb = to_lane(builder, vb, value_types.get(b));
             let (width, signed) = native_width(value_types.get(a)).unwrap_or((64, true));
             let tag = value_types.get(a).cloned().unwrap_or(AotValueType::I64);
             trap_shift_overflow(builder, vb, width);
@@ -611,6 +631,8 @@ pub fn lower_arithmetic_instruction(
                 .get(b)
                 .copied()
                 .ok_or_else(|| format!("Value {} not found", b))?;
+            let va = to_lane(builder, va, value_types.get(a));
+            let vb = to_lane(builder, vb, value_types.get(b));
             let (width, signed) = native_width(value_types.get(a)).unwrap_or((64, true));
             let tag = value_types.get(a).cloned().unwrap_or(AotValueType::I64);
             trap_shift_overflow(builder, vb, width);

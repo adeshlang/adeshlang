@@ -1207,8 +1207,20 @@ pub(super) fn lower_expr(
                 BinOp::BitAnd => LirInst::BitAnd(result, left_val, right_val),
                 BinOp::BitOr => LirInst::BitOr(result, left_val, right_val),
                 BinOp::BitXor => LirInst::BitXor(result, left_val, right_val),
-                BinOp::ShiftLeft => LirInst::Shl(result, left_val, right_val),
-                BinOp::ShiftRight => LirInst::Shr(result, left_val, right_val),
+                BinOp::ShiftLeft | BinOp::ShiftRight => {
+                    super::checked_int::check_shift(
+                        lir,
+                        func,
+                        ctx,
+                        (left.as_ref(), left_val),
+                        (right.as_ref(), right_val),
+                    )?;
+                    if matches!(op, BinOp::ShiftLeft) {
+                        LirInst::Shl(result, left_val, right_val)
+                    } else {
+                        LirInst::Shr(result, left_val, right_val)
+                    }
+                }
                 BinOp::Pow => {
                     func.push_to_block(
                         ctx.current_block,

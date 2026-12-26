@@ -187,7 +187,11 @@ pub fn binary(op: BitOp, lhs: &Value, rhs: &Value) -> Result<Value, String> {
     }
     let a = Integer::read(lhs)?;
     if matches!(op, BitOp::Shl | BitOp::Shr) {
-        let n = count(rhs)?;
+        let is_negative = !matches!(rhs, Value::BigInt(_)) && {
+            let amount = Integer::read(rhs)?;
+            amount.signed && amount.signed_value() < 0
+        };
+        let n = if is_negative { u128::MAX } else { count(rhs)? };
         if n >= u128::from(a.width) {
             return Err(format!(
                 "invalid shift amount: expected 0 <= count < {}",

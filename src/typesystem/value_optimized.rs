@@ -400,7 +400,7 @@ impl Value {
             Value::Ref(inner, _) => inner.truthy(),
             Value::Bool(b) => *b,
             Value::Null => false,
-            Value::Number(n) => *n != 0.0,
+            Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::BigInt(bi) => **bi != BigInt::from(0),
             Value::Char(_) => true,
             Value::Str(s) => !s.is_empty(),

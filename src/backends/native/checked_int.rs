@@ -12,7 +12,7 @@ use adesh_codegen::machine_ir::{
 use adesh_object::Architecture;
 
 use crate::backends::native::lower::{
-    FunctionLoweringContext, eval_const_expr, is_scalar_number_type,
+    FunctionLoweringContext, eval_const_expr, is_scalar_number_type, is_word_int_type, word_kind,
 };
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirType, UnaryOp};
 use adesh_runtime::explicit_int::{ExplicitIntOp, IntOp};
@@ -82,6 +82,39 @@ fn combine(l: Operand, r: Operand) -> HirType {
             }
         }
         (Operand::Constant(_), Operand::Constant(_)) => HirType::I64,
+    }
+}
+
+/// Whether `op` works on the bits of integers.
+pub fn is_bitwise(op: &BinOp) -> bool {
+    matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor) || is_shift(op)
+}
+
+fn is_shift(op: &BinOp) -> bool {
+    matches!(op, BinOp::ShiftLeft | BinOp::ShiftRight)
+}
+
+/// The code of a bit operation in `adesh_runtime::words::arith`.
+pub fn bitwise_code(op: BinOp, rhs: &HirExpr) -> u64 {
+    use adesh_runtime::words::arith;
+    match op {
+        BinOp::BitAnd => arith::AND,
+        BinOp::BitOr => arith::OR,
+        // How `~x` is lowered.
+        BinOp::BitXor if matches!(rhs, HirExpr::Literal(HirLiteral::Int(-1))) => arith::NOT,
+        BinOp::BitXor => arith::XOR,
+        BinOp::ShiftLeft => arith::SHL,
+        BinOp::ShiftRight => arith::SHR,
+        _ => unreachable!("not a dynamic arithmetic operation"),
+    }
+}
+
+fn int_width(ty: &HirType) -> u32 {
+    match ty {
+        HirType::I8 | HirType::U8 => 8,
+        HirType::I16 | HirType::U16 => 16,
+        HirType::I32 | HirType::U32 => 32,
+        _ => 64,
     }
 }
 
@@ -335,21 +368,240 @@ impl FunctionLoweringContext<'_> {
         let done_lbl = self.fresh_label("arith_done");
         self.emit_handle_tests(untyped, &dynamic_lbl);
         self.emit_int_arith(op, out, reg(rhs.1), &ty);
+        self.emit_untyped_result_test(out, &dynamic_lbl);
         self.emit(MachineInstruction::Branch {
             target: done_lbl.clone(),
         });
 
         let first = self.func.blocks.len();
         self.current_block_id = self.func.create_block(&dynamic_lbl);
-        let l = self.wrap_vreg_to_handle(lhs.0, lhs.1);
-        let r = self.wrap_vreg_to_handle(rhs.0, rhs.1);
-        self.emit_dynamic_arith(op, l, r, out);
+        self.emit_dynamic_arith(op, lhs, rhs, out);
         self.emit(MachineInstruction::Branch {
             target: done_lbl.clone(),
         });
         self.cold_blocks
             .extend(self.func.blocks[first..].iter().map(|b| b.id));
         self.current_block_id = self.func.create_block(&done_lbl);
+    }
+
+    /// The type of a bit operation: `None` if this does not decide, `Some(None)`
+    /// if only the values tell.
+    pub fn bitwise_type(
+        &self,
+        (lhs, l): (&HirExpr, &Option<HirType>),
+        op: &BinOp,
+        (rhs, r): (&HirExpr, &Option<HirType>),
+    ) -> Option<Option<HirType>> {
+        let is_int = |ty: &Option<HirType>| ty.as_ref().is_some_and(is_word_int_type);
+        if !is_bitwise(op) || self.is_bigint_expr(lhs) || self.is_bigint_expr(rhs) {
+            return None;
+        }
+        if is_shift(op) {
+            return if is_int(l) {
+                Some(l.clone())
+            } else {
+                matches!(l, None | Some(HirType::Any)).then_some(None)
+            };
+        }
+        let (typed, ty) = match (l, r) {
+            (None | Some(HirType::Any), None | Some(HirType::Any)) => return Some(None),
+            (None | Some(HirType::Any), ty) => (rhs, ty),
+            (ty, None | Some(HirType::Any)) => (lhs, ty),
+            _ => return None,
+        };
+        if !is_int(ty) {
+            return None;
+        }
+        // The other side can be a `u64`, which only a mask brings into range.
+        let is_mask = matches!(op, BinOp::BitAnd) && eval_const_expr(typed).is_some_and(|n| n >= 0);
+        Some(match ty {
+            Some(HirType::Int | HirType::I64) if !is_mask => None,
+            ty => ty.clone(),
+        })
+    }
+
+    /// `out = lhs op rhs` for a bit operation, where `out` already holds `lhs`.
+    pub fn emit_int_bitwise(
+        &mut self,
+        op: BinOp,
+        lhs: (&HirExpr, VirtualRegister),
+        rhs: (&HirExpr, VirtualRegister),
+        out: VirtualRegister,
+    ) {
+        let (l, r) = (self.infer_expr_type(lhs.0), self.infer_expr_type(rhs.0));
+        let is_untyped = |ty: &Option<HirType>| !ty.as_ref().is_some_and(is_word_int_type);
+        let result = self.bitwise_type((lhs.0, &l), &op, (rhs.0, &r));
+        if !matches!(result, Some(None)) {
+            let ty = match (&result, is_shift(&op)) {
+                (Some(Some(ty)), _) => ty.clone(),
+                (_, true) => self.int_result_type(lhs.0, lhs.0),
+                _ => self.int_result_type(lhs.0, rhs.0),
+            };
+            let mut right = rhs.1;
+            if self.takes_dynamic(rhs.0) && is_untyped(&r) {
+                let ty = if is_shift(&op) { &HirType::I64 } else { &ty };
+                right = self.untyped_to_int(rhs, ty);
+            }
+            if self.takes_dynamic(lhs.0) && is_untyped(&l) {
+                let left = self.untyped_to_int(lhs, &ty);
+                self.emit(MachineInstruction::Move {
+                    dst: reg(out),
+                    src: reg(left),
+                });
+            }
+            if is_shift(&op) {
+                self.emit_int_shift(&op, out, (rhs.0, reg(right)), &ty);
+            } else {
+                self.emit_bits(&op, out, reg(right));
+            }
+            return;
+        }
+        let untyped: Vec<VirtualRegister> = [(lhs.1, &l), (rhs.1, &r)]
+            .into_iter()
+            .filter(|(_, ty)| is_untyped(ty))
+            .map(|(value, _)| value)
+            .collect();
+        let dynamic_lbl = self.fresh_label("bits_dynamic");
+        let done_lbl = self.fresh_label("bits_done");
+        self.emit_handle_tests(untyped, &dynamic_lbl);
+        if is_shift(&op) {
+            let count = eval_const_expr(rhs.0);
+            if !count.is_some_and(|n| (0..64).contains(&n)) {
+                let ok = self.fresh_label("shift_ok");
+                self.emit(MachineInstruction::Compare {
+                    lhs: reg(rhs.1),
+                    rhs: MachineOperand::Immediate(64),
+                });
+                self.emit(MachineInstruction::BranchCc {
+                    cc: ConditionCode::AboveOrEqual,
+                    target: dynamic_lbl.clone(),
+                });
+                self.emit(MachineInstruction::Branch { target: ok.clone() });
+                self.current_block_id = self.func.create_block(&ok);
+            }
+            let (dst, src) = (reg(out), reg(rhs.1));
+            self.emit(match op {
+                BinOp::ShiftLeft => MachineInstruction::Shl { dst, src },
+                _ => MachineInstruction::Sar { dst, src },
+            });
+        } else {
+            self.emit_bits(&op, out, reg(rhs.1));
+        }
+        self.emit_untyped_result_test(out, &dynamic_lbl);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        let first = self.func.blocks.len();
+        self.current_block_id = self.func.create_block(&dynamic_lbl);
+        self.emit_dynamic_arith(op, lhs, rhs, out);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        self.cold_blocks
+            .extend(self.func.blocks[first..].iter().map(|b| b.id));
+        self.current_block_id = self.func.create_block(&done_lbl);
+    }
+
+    /// Whether `expr` can be a handle on this target.
+    fn takes_dynamic(&self, expr: &HirExpr) -> bool {
+        self.is_untyped_value(expr) || self.is_untyped_in_jit(expr)
+    }
+
+    fn emit_bits(&mut self, op: &BinOp, out: VirtualRegister, src: MachineOperand) {
+        let dst = reg(out);
+        self.emit(match op {
+            BinOp::BitAnd => MachineInstruction::And { dst, src },
+            BinOp::BitOr => MachineInstruction::Or { dst, src },
+            _ => MachineInstruction::Xor { dst, src },
+        });
+    }
+
+    /// `value`, which has no static type, for a runtime function. In the Adesh
+    /// JIT a large integer can look like a handle, which this tells apart.
+    pub fn jit_operand(&mut self, expr: &HirExpr, value: VirtualRegister) -> VirtualRegister {
+        if self.counts_owners() {
+            value
+        } else {
+            self.wrap_vreg_to_handle(expr, value)
+        }
+    }
+
+    /// The word of `value`, which has no static type, as an integer of type `ty`.
+    fn untyped_to_int(
+        &mut self,
+        (expr, value): (&HirExpr, VirtualRegister),
+        ty: &HirType,
+    ) -> VirtualRegister {
+        // A 64-bit mask or shift count takes the bits of a `u64` as well.
+        let kind = match ty {
+            HirType::Int | HirType::I64 => adesh_runtime::words::kind::BORROWED,
+            ty => word_kind(ty).unwrap_or(adesh_runtime::words::kind::INT),
+        };
+        let owned = self.is_temporary(expr, value);
+        let value = self.jit_operand(expr, value);
+        let args = [
+            value,
+            self.emit_imm_vreg(kind as i64),
+            self.emit_imm_vreg(i64::from(owned)),
+        ];
+        let word = self.call_for_word("aot_operand_to_int", &args);
+        self.emit_index_error_check();
+        word
+    }
+
+    /// `out = out op count`, where `out` is an integer of type `ty`. A count
+    /// outside its width raises an exception.
+    pub fn emit_int_shift(
+        &mut self,
+        op: &BinOp,
+        out: VirtualRegister,
+        (count, src): (&HirExpr, MachineOperand),
+        ty: &HirType,
+    ) {
+        let width = int_width(ty);
+        let known = eval_const_expr(count);
+        if self.checks_overflow() && !known.is_some_and(|n| (0..i64::from(width)).contains(&n)) {
+            let amount = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: reg(amount),
+                src: src.clone(),
+            });
+            self.emit(MachineInstruction::Compare {
+                lhs: reg(amount),
+                rhs: MachineOperand::Immediate(i64::from(width)),
+            });
+            let message = adesh_runtime::native_abi::shift_error(width);
+            self.emit_error_branch(ConditionCode::AboveOrEqual, message);
+        }
+        let dst = reg(out);
+        let is_unsigned = matches!(ty, HirType::U8 | HirType::U16 | HirType::U32 | HirType::U64);
+        match (op, is_unsigned) {
+            (BinOp::ShiftLeft, _) => {
+                self.emit(MachineInstruction::Shl { dst, src });
+                self.emit_wrap(out, ty);
+            }
+            (_, true) => self.emit(MachineInstruction::Shr { dst, src }),
+            _ => self.emit(MachineInstruction::Sar { dst, src }),
+        }
+    }
+
+    /// Keep the bits of `value` that an integer of type `ty` has.
+    pub fn emit_wrap(&mut self, value: VirtualRegister, ty: &HirType) {
+        let unused = i64::from(64 - int_width(ty));
+        if unused == 0 || !self.checks_overflow() {
+            return;
+        }
+        let (dst, src) = (reg(value), MachineOperand::Immediate(unused));
+        self.emit(MachineInstruction::Shl {
+            dst: dst.clone(),
+            src: src.clone(),
+        });
+        let is_unsigned = matches!(ty, HirType::U8 | HirType::U16 | HirType::U32);
+        self.emit(if is_unsigned {
+            MachineInstruction::Shr { dst, src }
+        } else {
+            MachineInstruction::Sar { dst, src }
+        });
     }
 
     /// `out = lhs / rhs` or `lhs % rhs`, where `out` already holds `lhs`.
@@ -410,14 +662,13 @@ impl FunctionLoweringContext<'_> {
         if !dynamic {
             return;
         }
+        self.emit_untyped_result_test(out, &dynamic_lbl);
         self.emit(MachineInstruction::Branch {
             target: done_lbl.clone(),
         });
         let first = self.func.blocks.len();
         self.current_block_id = self.func.create_block(&dynamic_lbl);
-        let l = self.wrap_vreg_to_handle(lhs.0, lhs.1);
-        let r = self.wrap_vreg_to_handle(rhs.0, rhs.1);
-        self.emit_dynamic_arith(op, l, r, out);
+        self.emit_dynamic_arith(op, lhs, rhs, out);
         self.emit(MachineInstruction::Branch {
             target: done_lbl.clone(),
         });
@@ -618,6 +869,136 @@ impl FunctionLoweringContext<'_> {
         }
     }
 
+    /// Leave a result that looks like a handle to the dynamic operation, which
+    /// boxes it.
+    fn emit_untyped_result_test(&mut self, out: VirtualRegister, dynamic: &str) {
+        if self.counts_owners() {
+            self.emit_handle_tests(vec![out], dynamic);
+        }
+    }
+
+    /// Whether the integer `expr` may have a word that looks like a handle, so
+    /// that a place without a static type needs [`Self::box_ambiguous`].
+    pub fn may_be_ambiguous(&self, expr: &HirExpr) -> bool {
+        self.counts_owners()
+            && matches!(
+                self.infer_expr_type(expr),
+                Some(HirType::Int | HirType::I64)
+            )
+            && !self.is_bigint_expr(expr)
+            && !eval_const_expr(expr).is_some_and(|n| !adesh_runtime::looks_like_handle(n as u64))
+    }
+
+    /// The word of the integer `value` in a place without a static type. The
+    /// result is a new handle if the word looks like one.
+    pub fn box_ambiguous(&mut self, expr: &HirExpr, value: VirtualRegister) -> VirtualRegister {
+        if !self.may_be_ambiguous(expr)
+            || self.func.vreg_class(value) == adesh_codegen::machine_ir::RegisterClass::Float
+        {
+            return value;
+        }
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(value),
+        });
+        let (box_lbl, done_lbl) = (self.fresh_label("box_int"), self.fresh_label("int_boxed"));
+        self.emit_handle_tests(vec![value], &box_lbl);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        let first = self.func.blocks.len();
+        self.current_block_id = self.func.create_block(&box_lbl);
+        let handle = self.call_for_word("aot_make_i64", &[value]);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(handle),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        self.cold_blocks
+            .extend(self.func.blocks[first..].iter().map(|b| b.id));
+        self.current_block_id = self.func.create_block(&done_lbl);
+        out
+    }
+
+    /// The word that a function without result type returns for `value`, which
+    /// the caller gets with its owner: an integer as it is, without the handle.
+    pub fn returned_word(&mut self, value: VirtualRegister) -> VirtualRegister {
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(value),
+        });
+        let (ask_lbl, done_lbl) = (self.fresh_label("unbox"), self.fresh_label("unboxed"));
+        self.emit_handle_tests(vec![value], &ask_lbl);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        self.current_block_id = self.func.create_block(&ask_lbl);
+        let untyped = self.emit_imm_vreg(adesh_runtime::words::kind::BORROWED as i64);
+        let word = self.call_for_word("aot_word_of_kind", &[value, untyped]);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(word),
+        });
+        self.emit_call_with_args("aot_release_replaced", &[value, word]);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        self.current_block_id = self.func.create_block(&done_lbl);
+        out
+    }
+
+    /// Whether a value without static type is true: a word that is not 0. The
+    /// result is zero or not.
+    pub fn truth_of_untyped(&mut self, value: VirtualRegister) -> VirtualRegister {
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(value),
+        });
+        let (ask_lbl, done_lbl) = (self.fresh_label("truth"), self.fresh_label("truth_done"));
+        self.emit_handle_tests(vec![value], &ask_lbl);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        self.current_block_id = self.func.create_block(&ask_lbl);
+        let flag = self.call_for_word("aot_to_bool", &[value]);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(flag),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        self.current_block_id = self.func.create_block(&done_lbl);
+        out
+    }
+
+    /// Release `value`, which is a handle only if [`Self::box_ambiguous`] made
+    /// one.
+    pub fn release_ambiguous(&mut self, value: VirtualRegister) {
+        let (release_lbl, done_lbl) = (
+            self.fresh_label("release_int"),
+            self.fresh_label("int_released"),
+        );
+        self.emit_handle_tests(vec![value], &release_lbl);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        let first = self.func.blocks.len();
+        self.current_block_id = self.func.create_block(&release_lbl);
+        self.emit_call_with_args("aot_release_handle", &[value]);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        self.cold_blocks
+            .extend(self.func.blocks[first..].iter().map(|b| b.id));
+        self.current_block_id = self.func.create_block(&done_lbl);
+    }
+
     /// Whether an operand of an ordering comparison may be something other
     /// than a raw number.
     pub fn compare_may_be_dynamic(&self, lhs: &HirExpr, rhs: &HirExpr) -> bool {
@@ -674,15 +1055,18 @@ impl FunctionLoweringContext<'_> {
 
         let first = self.func.blocks.len();
         self.current_block_id = self.func.create_block(&dynamic_lbl);
-        let l = self.wrap_vreg_to_handle(lhs.0, lhs.1);
-        let r = self.wrap_vreg_to_handle(rhs.0, rhs.1);
-        self.emit_call_with_args("aot_value_compare", &[l, r]);
+        let order = if self.counts_owners() {
+            let (l, l_kind) = self.word_of_operand(lhs.0, lhs.1);
+            let (r, r_kind) = self.word_of_operand(rhs.0, rhs.1);
+            let l_kind = self.emit_imm_vreg(l_kind as i64);
+            let r_kind = self.emit_imm_vreg(r_kind as i64);
+            self.call_for_word("aot_words_compare", &[l, l_kind, r, r_kind])
+        } else {
+            let l = self.wrap_vreg_to_handle(lhs.0, lhs.1);
+            let r = self.wrap_vreg_to_handle(rhs.0, rhs.1);
+            self.call_for_word("aot_value_compare", &[l, r])
+        };
         self.emit_index_error_check();
-        let order = self.func.alloc_vreg();
-        self.emit(MachineInstruction::Move {
-            dst: reg(order),
-            src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
-        });
         self.emit_order_test(op, order, out);
         self.emit(MachineInstruction::Branch {
             target: done_lbl.clone(),
@@ -692,6 +1076,73 @@ impl FunctionLoweringContext<'_> {
                 .extend(self.func.blocks[first..].iter().map(|b| b.id));
         }
         self.current_block_id = self.func.create_block(&done_lbl);
+    }
+
+    /// `out = lhs == rhs` or `lhs != rhs` for values that may be handles. An
+    /// integer is compared inline with a value that turns out to be one too.
+    pub fn emit_dynamic_equality(
+        &mut self,
+        op: &BinOp,
+        lhs: (&HirExpr, VirtualRegister),
+        rhs: (&HirExpr, VirtualRegister),
+        out: VirtualRegister,
+    ) {
+        let is_ne = matches!(op, BinOp::Ne | BinOp::StrictNe);
+        let types = [lhs, rhs].map(|(e, _)| self.infer_expr_type(e));
+        let is_integer = |ty: &Option<HirType>| matches!(ty, Some(HirType::Int | HirType::I64));
+        let is_untyped = |ty: &Option<HirType>| matches!(ty, None | Some(HirType::Any));
+        let untyped = match &types {
+            [l, r] if is_integer(l) && is_untyped(r) => Some(rhs.1),
+            [l, r] if is_integer(r) && is_untyped(l) => Some(lhs.1),
+            _ => None,
+        };
+        let dynamic_lbl = self.fresh_label("eq_dynamic");
+        let done_lbl = self.fresh_label("eq_done");
+        if let Some(untyped) = untyped {
+            self.emit_handle_tests(vec![untyped], &dynamic_lbl);
+            self.emit(MachineInstruction::Compare {
+                lhs: reg(lhs.1),
+                rhs: reg(rhs.1),
+            });
+            self.emit(MachineInstruction::SetCc {
+                dst: reg(out),
+                cc: if is_ne {
+                    ConditionCode::NotEqual
+                } else {
+                    ConditionCode::Equal
+                },
+            });
+            self.emit(MachineInstruction::Branch {
+                target: done_lbl.clone(),
+            });
+        }
+        let first = self.func.blocks.len();
+        if untyped.is_some() {
+            self.current_block_id = self.func.create_block(&dynamic_lbl);
+        }
+        let (l, l_kind) = self.word_of_operand(lhs.0, lhs.1);
+        let (r, r_kind) = self.word_of_operand(rhs.0, rhs.1);
+        let l_kind = self.emit_imm_vreg(l_kind as i64);
+        let r_kind = self.emit_imm_vreg(r_kind as i64);
+        let equal = self.call_for_word("aot_words_equal", &[l, l_kind, r, r_kind]);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(equal),
+        });
+        if is_ne {
+            self.emit(MachineInstruction::Xor {
+                dst: reg(out),
+                src: MachineOperand::Immediate(1),
+            });
+        }
+        if untyped.is_some() {
+            self.emit(MachineInstruction::Branch {
+                target: done_lbl.clone(),
+            });
+            self.cold_blocks
+                .extend(self.func.blocks[first..].iter().map(|b| b.id));
+            self.current_block_id = self.func.create_block(&done_lbl);
+        }
     }
 
     /// `out` says whether `order`, a result of the runtime, satisfies `op`.

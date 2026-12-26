@@ -2794,3 +2794,116 @@ print(c.n);
         "integer overflow\ninteger overflow\ninteger overflow\ninteger overflow\ninteger overflow\n9223372036854775807",
     );
 }
+
+#[test]
+fn bit_operations_keep_the_width_of_their_type() {
+    assert_prints(
+        r#"
+let b: u8 = 200; let w: i32 = 3; let sm: i8 = 100; let k = 3; let u2: u16 = 65535;
+print(b << 1, ~b, sm << 1, b << k, b ^ 255, w << 31, ~w, u2 << 4, ~u2, sm >> 1, b >> 2, k << 62, ~sm);
+for (c in [-1, 0, 7, 8, 31, 32, 63, 64]) {
+  try { print(b << c); } catch (e) { print(c, e); }
+  try { print(w >> c); } catch (e) { print(c, e); }
+  try { print(k << c); } catch (e) { print(c, e); }
+}
+fn narrow(n: i64): u8 { let r: u8 = 200; for (_i in 0..n) { r = (r << 1) ^ 3; r = ~r; } return r; }
+fn signed(n: i64): i32 { let r: i32 = 77; for (_i in 0..n) { r = (r << 5) ^ 3; } return r; }
+fn wide(n: i64): u64 { let r: u64 = 1; for (_i in 0..n) { r = (r << 1) | 1; } return r >> 1; }
+fn sum(n: i64): i64 { let r: i64 = 0; for (i in 60..n) { r = r + (1 << i); } return r; }
+print(narrow(1), narrow(2), narrow(9), signed(9), wide(70), sum(63));
+try { print(sum(66)); } catch (e) { print(e); }
+"#,
+        "144 55 -56 64 55 -2147483648 -4 65520 0 50 50 -4611686018427387904 -101\n-1 invalid shift amount: expected 0 <= count < 8\n-1 invalid shift amount: expected 0 <= count < 32\n-1 invalid shift amount: expected 0 <= count < 64\n200\n3\n3\n0\n0\n384\n8 invalid shift amount: expected 0 <= count < 8\n0\n768\n31 invalid shift amount: expected 0 <= count < 8\n0\n6442450944\n32 invalid shift amount: expected 0 <= count < 8\n32 invalid shift amount: expected 0 <= count < 32\n12884901888\n63 invalid shift amount: expected 0 <= count < 8\n63 invalid shift amount: expected 0 <= count < 32\n-9223372036854775808\n64 invalid shift amount: expected 0 <= count < 8\n64 invalid shift amount: expected 0 <= count < 32\n64 invalid shift amount: expected 0 <= count < 64\n108 36 84 -969831325 9223372036854775807 8070450532247928832\ninvalid shift amount: expected 0 <= count < 64",
+    );
+}
+
+#[test]
+fn truth_of_nan_and_empty_values() {
+    assert_prints(
+        r#"
+let nan = 0.0 / 0.0; let zero = 0.0; let one = 1.5;
+print(nan ? 1 : 2, zero ? 1 : 2, one ? 1 : 2, !nan, !zero, !one, nan || 5, nan && 5);
+let c = 0; while (nan && c < 3) { c = c + 1; } print(c);
+"#,
+        "2 2 1 true true false 5 NaN\n0",
+    );
+}
+
+#[test]
+fn untyped_operands_are_checked_by_every_operator() {
+    assert_prints_except(
+        "--njit",
+        r#"
+fn id(x) { return x; }
+fn add(x, y: f64) { return x + y; }
+print(id("x") + 1.5, 1.5 + id("x"), id(2) + 1.5, add("s", 2.0), add(1, 2.0), id([1]) + id([2]));
+print(id("a") == 0.0, id(null) == 0.0, id(0) == 0.0, 1.5 == id(1.5), id("a") != 1.5);
+print(id(3) * 0.5, id(7) % 2.5, id(6) & 3, id(1) << 62, ~id(5), -id(1.5));
+let d: i64 = 5764607523034234885; let u: u64 = 18446744073709551615;
+print(id(d) & 7, id(d) | 8, id(d) ^ 1, id(d) >> 3, 7 & id(d), ~id(d), id(d) + 0.0);
+print(id(u) & 255, id(u) >> 60, ~id(u), id(u) ^ 1, id(u));
+let bad = [
+  () => { return id("a") * 2.0; }, () => { return id(null) - 2.0; }, () => { return 2.0 / id("3"); },
+  () => { return id(null) + 2.0; }, () => { return id(null) + 1; }, () => { return id(true) + 1; },
+  () => { return id(1.5) & 1; }, () => { return id("a") | 1; }, () => { return ~id(1.5); },
+  () => { return id(4.0) >> 1; }, () => { return id(true) & 1; }, () => { return 1 << id(64); },
+];
+for (f in bad) { try { print(f()); } catch (e) { print(e); } }
+"#,
+        "x1.5 1.5x 3.5 s2.0 3.0 [1, 2]\nfalse false true true true\n1.5 2.0 2 4611686018427387904 -6 -1.5\n5 5764607523034234893 5764607523034234884 720575940379279360 5 -5764607523034234886 5764607523034235000.0\n255 15 0 18446744073709551614 18446744073709551615\nExpected number, got: \"a\"\nExpected number, got: null\nExpected number, got: \"3\"\nExpected number, got: null\nExpected number, got: null\nExpected number, got: true\nbitwise operation requires an integer operand (use a typed integer for values beyond the exact number range)\nbitwise operation requires an integer operand (use a typed integer for values beyond the exact number range)\nbitwise operation requires an integer operand (use a typed integer for values beyond the exact number range)\nbitwise operation requires an integer operand (use a typed integer for values beyond the exact number range)\nbitwise operation requires an integer operand (use a typed integer for values beyond the exact number range)\ninvalid shift amount: expected 0 <= count < 64",
+    );
+}
+
+#[test]
+fn operators_that_choose_an_operand_keep_its_type() {
+    assert_prints_except(
+        "--njit",
+        r#"
+fn id(x) { return x; }
+let f = 1.5; let z = 0.0; let n: i64 = 7; let t = true; let s = "text";
+print(id("x") || f, id(0) || f, f || id("x"), z || id("x"));
+print(f && n, n && f, z || n, t && n, n && t, s || n, t && s, s && t);
+print(id(null) || "lit", id("a") && "lit", !(id(0) || f), id(null) && f);
+print(t ? f : id("x"), t ? id("x") : n, t ? n : f);
+if (id("")) { print("text"); } else { print("empty"); }
+"#,
+        "x 1.5 1.5 x\n7 1.5 7 7 true text text true\nlit lit false null\n1.5 x 7\nempty",
+    );
+}
+
+#[test]
+fn large_integers_without_static_type() {
+    assert_prints_except(
+        "--njit --adesh-njit",
+        r#"
+fn id(x) { return x; }
+class Box { v = 0; }
+let d: i64 = 5764607523034234885; let e: i64 = 8070450532247928839;
+print(id(d), id(e), id(d) == d, id(d) < e, id(d) - 1, id(d) + 0);
+let list = [id(d), e]; print(list, list.map((x) => x - 1));
+let v = id(d); v = v - 3; print(v);
+"#,
+        "5764607523034234885 8070450532247928839 true true 5764607523034234884 5764607523034234885\n[5764607523034234885, 8070450532247928839] [5764607523034234884, 8070450532247928838]\n5764607523034234882",
+    );
+}
+
+#[test]
+fn numbers_have_their_methods() {
+    assert_prints(
+        r#"
+fn id(x) { return x; }
+let f = 1.5; let n = -3; let big: i64 = 9007199254740991; let nan = 0.0 / 0.0;
+print(f.abs(), (f - 3.0).abs(), n.abs(), id(f).abs(), id(n).abs(), big.abs());
+print(f.floor(), f.ceil(), f.round(), f.trunc(), n.floor(), id(f).floor(), id(n).round());
+print(f.sqrt(), (9).sqrt(), (27).cbrt(), f.fract(), f.sign(), n.sign(), id(-2.5).sign());
+print(f.pow(2), n.pow(2), (2).pow(-1), id(2).pow(10), f.clamp(0.0, 1.0), (7).clamp(1, 5));
+print(f.toFixed(1), (5).toFixed(2), id(2.0).toFixed(3), f.toString(), n.toString());
+print((4).isEven(), (4).isOdd(), n.isOdd(), f.isInteger(), nan.isNaN(), f.isFinite(), (1.0 / 0.0).isInfinite());
+let total = 0.0; for (i in 0..5) { total = total + (i * 0.5 - 1.0).abs(); } print(total);
+try { print(id(1.5).foo()); } catch (e) { print("failed"); }
+try { print(id(null).foo()); } catch (e) { print("failed"); }
+try { print((7).clamp(5, 1)); } catch (e) { print("failed"); }
+"#,
+        "1.5 1.5 3 1.5 3 9007199254740991\n1.0 2.0 2.0 1.0 -3 1.0 -3\n1.224744871391589 3.0 3.0 0.5 1.0 -1 -1.0\n2.25 9 0.5 1024 1.0 5\n1.5 5.00 2.000 1.5 -3\ntrue false true false true true true\n3.0\nfailed\nfailed\nfailed",
+    );
+}

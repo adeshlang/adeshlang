@@ -146,6 +146,7 @@ impl<'a> FunctionLoweringContext<'a> {
             held.push(ownership::Guard {
                 name: owner,
                 is_shared: false,
+                is_integer: false,
             });
         }
 
