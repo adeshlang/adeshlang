@@ -15,7 +15,7 @@ mod environment;
 pub mod function_value;
 pub mod instance_ref;
 mod json;
-mod math;
+pub(crate) mod math;
 pub mod net_bridge;
 pub(crate) mod objects;
 mod promises;

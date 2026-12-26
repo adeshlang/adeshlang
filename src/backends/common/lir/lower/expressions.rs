@@ -1101,6 +1101,9 @@ fn lower_expr_parts(
                         LirInst::CallBuiltin(result, bname.to_string(), vec![left_val, right_val]),
                     );
                     ctx.value_types.insert(result, LirType::Bool);
+                    if !matches!(op, BinOp::Eq | BinOp::Ne) {
+                        insert_exception_check(lir, func, ctx)?;
+                    }
                     return Ok(result);
                 }
                 BinOp::Lt => {

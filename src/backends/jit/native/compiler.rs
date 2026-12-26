@@ -3,6 +3,7 @@
 //! This module implements the core Native JIT compiler using cranelift-jit.
 
 use cranelift::prelude::*;
+use cranelift_codegen::ir::InstructionData;
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -4606,6 +4607,25 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, ty);
                         }
                     }
+                    "add" | "sub" | "mul" | "lt" | "le" | "gt" | "ge" | "eq" | "ne"
+                    | "__dynamic_div" | "__dynamic_mod"
+                        if args.len() == 2 =>
+                    {
+                        let mut operands = Vec::with_capacity(2);
+                        for argument in args {
+                            let value = match value_map.get(argument) {
+                                Some(value) => *value,
+                                None => builder.ins().iconst(types::I64, 0),
+                            };
+                            let ty = value_types.get(argument);
+                            let word = Self::bridge_word(builder, module, value, ty)?;
+                            operands.push((Self::to_i64_unsigned(builder, word), ty.cloned()));
+                        }
+                        let (result, ty) =
+                            Self::untyped_operation(builder, module, builtin_name, &operands)?;
+                        value_map.insert(*dst, result);
+                        value_types.insert(*dst, ty);
+                    }
                     "aot_retain_instance" | "aot_release_instance" => {
                         let value = args.first().and_then(|id| value_map.get(id).copied());
                         // A number in a register is no instance.
@@ -7190,6 +7210,101 @@ impl NativeJitCompiler {
     /// Call jit_wrap_bool to wrap a bool value in a RuntimeValue handle
     /// The word that the runtime bridge takes for a value of any type. It reads
     /// other words as integers, so floats and booleans are passed as handles.
+    /// Lower an operator whose operands can hold any value. Small integers are
+    /// computed here; the runtime does the rest.
+    fn untyped_operation(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        operator: &str,
+        operands: &[(Value, Option<AotValueType>)],
+    ) -> Result<(Value, AotValueType), String> {
+        let comparison = match operator {
+            "lt" => Some(IntCC::SignedLessThan),
+            "le" => Some(IntCC::SignedLessThanOrEqual),
+            "gt" => Some(IntCC::SignedGreaterThan),
+            "ge" => Some(IntCC::SignedGreaterThanOrEqual),
+            "eq" => Some(IntCC::Equal),
+            "ne" => Some(IntCC::NotEqual),
+            _ => None,
+        };
+        let ty = match comparison {
+            Some(_) => AotValueType::Bool,
+            None => AotValueType::Handle,
+        };
+        let symbol = format!("jit_untyped_{}", operator.trim_start_matches("__dynamic_"));
+        let (left, right) = (operands[0].0, operands[1].0);
+        let may_be_integer = |ty: &Option<AotValueType>| {
+            matches!(
+                ty,
+                None | Some(
+                    AotValueType::Int
+                        | AotValueType::I64
+                        | AotValueType::Ptr
+                        | AotValueType::Unknown
+                        | AotValueType::Handle
+                )
+            )
+        };
+        let is_inline =
+            !operator.starts_with("__") && operands.iter().all(|o| may_be_integer(&o.1));
+        if !is_inline {
+            let result = Self::call_runtime_fn_2(builder, module, &symbol, left, right)?;
+            return Ok((result, ty));
+        }
+
+        // No system maps pages below this address, so that a smaller word is no
+        // handle and no text. Negative words are neither.
+        const LOWEST_ADDRESS: i64 = 0x1_0000;
+        let mut fits = builder.ins().iconst(types::I8, 1);
+        for (word, _) in operands {
+            // The recorded type is no proof: untyped parameters have `Int`.
+            let constant =
+                builder.func.dfg.value_def(*word).inst().and_then(|inst| {
+                    match builder.func.dfg.insts[inst] {
+                        InstructionData::UnaryImm { imm, .. } => Some(imm.bits()),
+                        _ => None,
+                    }
+                });
+            if constant.is_none_or(|number| number >= LOWEST_ADDRESS) {
+                let is_small =
+                    (builder.ins()).icmp_imm(IntCC::SignedLessThan, *word, LOWEST_ADDRESS);
+                fits = builder.ins().band(fits, is_small);
+            }
+        }
+        let result = match (comparison, operator) {
+            (Some(condition), _) => {
+                let holds = builder.ins().icmp(condition, left, right);
+                builder.ins().uextend(types::I64, holds)
+            }
+            (None, operator) => {
+                let (number, overflows) = match operator {
+                    "add" => builder.ins().sadd_overflow(left, right),
+                    "sub" => builder.ins().ssub_overflow(left, right),
+                    _ => builder.ins().smul_overflow(left, right),
+                };
+                // The largest integers look like handles and need one.
+                let tag = adesh_runtime::HANDLE_TAG as i64;
+                let is_word = builder.ins().icmp_imm(IntCC::SignedLessThan, number, tag);
+                let is_exact = builder.ins().icmp_imm(IntCC::Equal, overflows, 0);
+                fits = builder.ins().band(fits, is_word);
+                fits = builder.ins().band(fits, is_exact);
+                number
+            }
+        };
+        let ask = builder.create_block();
+        let done = builder.create_block();
+        builder.set_cold_block(ask);
+        builder.append_block_param(done, types::I64);
+        builder.ins().brif(fits, done, &[result.into()], ask, &[]);
+        builder.switch_to_block(ask);
+        builder.seal_block(ask);
+        let asked = Self::call_runtime_fn_2(builder, module, &symbol, left, right)?;
+        builder.ins().jump(done, &[asked.into()]);
+        builder.switch_to_block(done);
+        builder.seal_block(done);
+        Ok((builder.block_params(done)[0], ty))
+    }
+
     fn bridge_word(
         builder: &mut FunctionBuilder,
         module: &mut JITModule,

@@ -5236,6 +5236,99 @@ pub extern "C" fn jit_unwrap_f64(handle: u64) -> f64 {
 /// convert, everything else is None.
 /// `/` or `%` on two numbers. Two integers give an integer and reject a zero
 /// divisor; with a float operand IEEE rules apply.
+use crate::backends::common::builtins::{comparison, math};
+
+/// The word for the result of an operator on two values of any type.
+fn untyped_number(
+    left: u64,
+    right: u64,
+    operation: impl FnOnce(&[RuntimeValue; 2]) -> Result<RuntimeValue, String>,
+) -> u64 {
+    match operation(&[unpack_jit_arg(left), unpack_jit_arg(right)]) {
+        // An integer is its own word, unless it looks like a handle.
+        Ok(RuntimeValue::Int(number)) if (number as u64) >> 62 != 1 => number as u64,
+        Ok(value) => store_value(value),
+        Err(error) => {
+            set_pending_exception(error);
+            store_value(RuntimeValue::Null)
+        }
+    }
+}
+
+/// 1 if the comparison of two values of any type holds, else 0.
+fn untyped_comparison(
+    left: u64,
+    right: u64,
+    comparison: fn(&[RuntimeValue]) -> RuntimeValue,
+) -> u64 {
+    let holds = comparison(&[unpack_jit_arg(left), unpack_jit_arg(right)]);
+    matches!(holds, RuntimeValue::Bool(true)) as u64
+}
+
+/// [`untyped_comparison`] for `<`, `<=`, `>` and `>=`, which need two numbers
+/// or two texts.
+fn untyped_order(left: u64, right: u64, comparison: fn(&[RuntimeValue]) -> RuntimeValue) -> u64 {
+    let values = [unpack_jit_arg(left), unpack_jit_arg(right)];
+    let is_text = |v: &RuntimeValue| matches!(v, RuntimeValue::String(_) | RuntimeValue::Char(_));
+    let is_number = |v: &RuntimeValue| {
+        !matches!(v, RuntimeValue::Null) && !is_text(v) && v.as_float().is_some()
+    };
+    if !values.iter().all(is_text) && !values.iter().all(is_number) {
+        let [left, right] = values.each_ref().map(runtime_value_type_name);
+        set_pending_exception(format!("cannot order {left} and {right}"));
+        return 0;
+    }
+    matches!(comparison(&values), RuntimeValue::Bool(true)) as u64
+}
+
+pub extern "C" fn jit_untyped_add(left: u64, right: u64) -> u64 {
+    untyped_number(left, right, |args| Ok(math::runtime_add(args)))
+}
+
+pub extern "C" fn jit_untyped_sub(left: u64, right: u64) -> u64 {
+    untyped_number(left, right, |args| Ok(math::runtime_sub(args)))
+}
+
+pub extern "C" fn jit_untyped_mul(left: u64, right: u64) -> u64 {
+    untyped_number(left, right, |args| Ok(math::runtime_mul(args)))
+}
+
+pub extern "C" fn jit_untyped_div(left: u64, right: u64) -> u64 {
+    untyped_number(left, right, |[left, right]| {
+        divide_dynamic(left, right, false)
+    })
+}
+
+pub extern "C" fn jit_untyped_mod(left: u64, right: u64) -> u64 {
+    untyped_number(left, right, |[left, right]| {
+        divide_dynamic(left, right, true)
+    })
+}
+
+pub extern "C" fn jit_untyped_lt(left: u64, right: u64) -> u64 {
+    untyped_order(left, right, comparison::runtime_lt)
+}
+
+pub extern "C" fn jit_untyped_le(left: u64, right: u64) -> u64 {
+    untyped_order(left, right, comparison::runtime_le)
+}
+
+pub extern "C" fn jit_untyped_gt(left: u64, right: u64) -> u64 {
+    untyped_order(left, right, comparison::runtime_gt)
+}
+
+pub extern "C" fn jit_untyped_ge(left: u64, right: u64) -> u64 {
+    untyped_order(left, right, comparison::runtime_ge)
+}
+
+pub extern "C" fn jit_untyped_eq(left: u64, right: u64) -> u64 {
+    untyped_comparison(left, right, comparison::runtime_eq)
+}
+
+pub extern "C" fn jit_untyped_ne(left: u64, right: u64) -> u64 {
+    untyped_comparison(left, right, comparison::runtime_ne)
+}
+
 fn divide_dynamic(
     left: &RuntimeValue,
     right: &RuntimeValue,
@@ -6271,6 +6364,17 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_retain_instance", jit_retain_instance as *const u8),
         ("jit_release_instance", jit_release_instance as *const u8),
         ("jit_struct_copy", jit_struct_copy as *const u8),
+        ("jit_untyped_add", jit_untyped_add as *const u8),
+        ("jit_untyped_sub", jit_untyped_sub as *const u8),
+        ("jit_untyped_mul", jit_untyped_mul as *const u8),
+        ("jit_untyped_div", jit_untyped_div as *const u8),
+        ("jit_untyped_mod", jit_untyped_mod as *const u8),
+        ("jit_untyped_lt", jit_untyped_lt as *const u8),
+        ("jit_untyped_le", jit_untyped_le as *const u8),
+        ("jit_untyped_gt", jit_untyped_gt as *const u8),
+        ("jit_untyped_ge", jit_untyped_ge as *const u8),
+        ("jit_untyped_eq", jit_untyped_eq as *const u8),
+        ("jit_untyped_ne", jit_untyped_ne as *const u8),
         ("jit_new_class_arg", jit_new_class_arg as *const u8),
         ("jit_get_method", jit_get_method as *const u8),
         ("jit_parse_args", jit_parse_args as *const u8),

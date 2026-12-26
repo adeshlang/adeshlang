@@ -3835,3 +3835,44 @@ fn an_object_has_containers_of_its_own() {
         "[1, 2, 3] [1, 2]\n[1, 2, 4] [1, 2]\n[1, 2, 3] [1, 2, 3, 9]",
     );
 }
+
+/// Small integers are computed in place, and everything else in the runtime.
+#[test]
+fn untyped_operators_agree_at_the_limits_of_small_integers() {
+    assert_prints(
+        r#"fn a(x, y) { return x + y; } fn s(x, y) { return x - y; } fn m(x, y) { return x * y; } print(a(65535, 1), a(65536, 65536), a(-65536, 1), a(4611686018427387903, 1), s(-4611686018427387904, 1), s(0, 65535), m(65535, 65535), m(-3, 65535), m(0, -1)); print(a(4611686018427387904, 1), s(4611686018427387905, 1), m(a(4611686018427387903, 1), 1));
+"#,
+        "65536 131072 -65535 4611686018427387904 -4611686018427387905 -65535 4294836225 -196605 0\n4611686018427387905 4611686018427387904 4611686018427387904",
+    );
+    assert_prints(
+        r#"fn c(x, y) { return [x < y, x <= y, x > y, x >= y, x == y, x != y]; } print(c(65535, 65536)); print(c(65536, 65536)); print(c(-1, 1)); print(c(4611686018427387904, 1)); print(c(-9223372036854775807, 65535)); print(c(1, 1.5)); print(c(2.0, 2)); print(c(1, 1)); fn q(x, y) { return [x == y, x != y]; } print(q("a", "a"), q("a", "b"), q(true, true), q(true, false), q(null, 0), q(null, null), q(70000, 70000));
+"#,
+        "[true, true, false, false, false, true]\n[false, true, false, true, true, false]\n[true, true, false, false, false, true]\n[false, false, true, true, false, true]\n[true, true, false, false, false, true]\n[true, true, false, false, false, true]\n[false, true, false, true, true, false]\n[false, true, false, true, true, false]\n[true, false] [false, true] [true, false] [false, true] [false, true] [true, false] [true, false]",
+    );
+    assert_prints(
+        r#"fn d(x, y) { return [x / y, x % y]; } print(d(7, 2), d(-7, 2), d(7, -2), d(100000, 7), d(7.5, 2), d(1, 4)); fn e(x) { try { return x / 0; } catch (z) { return "caught"; } } fn r(x) { try { return x % 0; } catch (z) { return "caught"; } } print(e(1), r(1)); fn t(x, y) { return x + y; } print(t("a", 1), t(1, "a"), t("a", 1.5), t([1], [2]));
+"#,
+        "[3, 1] [-3, -1] [-3, 1] [14285, 5] [3.75, 1.5] [0, 1]\ncaught caught\na1 1a a1.5 [1, 2]",
+    );
+    assert_prints(
+        r#"fn w(x) { if (x < 3) { return 1; } if (x == 3 || x > 70000) { return 2; } return x >= 5 ? 3 : 4; } print(w(1), w(3), w(80000), w(5), w(4), w(2.5), w(3.0)); fn n(x) { let k = 0; while (k < x) { k += 1; } return k; } print(n(70000), !(n(2) < 1));
+"#,
+        "1 2 2 3 4 1 2\n70000 true",
+    );
+    assert_prints(
+        r#"fn w(x) { return [x < 3, x == 3, x > 70000, 3 > x, x >= 3, x <= 3, x < 3.0]; } print(w(2.5)); print(w(3.5)); print(w(70001));
+"#,
+        "[true, false, false, true, false, true, true]\n[false, false, false, false, true, false, false]\n[false, false, true, false, true, false, false]",
+    );
+}
+
+#[test]
+fn only_numbers_and_texts_have_an_order() {
+    assert_prints(
+        r#"fn l(x, y) { return x < y; }
+fn t(x, y) { try { print(l(x, y)); } catch (e) { print("no order"); } }
+t([1], [2]); t(null, 1); t("a", 1); t("a", "b"); t(1.5, 2);
+"#,
+        "no order\nno order\nno order\ntrue\ntrue",
+    );
+}
