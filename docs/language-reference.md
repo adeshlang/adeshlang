@@ -904,6 +904,22 @@ power(3);     // 9 (3^2)
 power(3, 3);  // 27 (3^3)
 ```
 
+### Default Values
+
+A parameter can have a default value, which a call without that argument uses.
+It is evaluated for each such call, and can use the parameters before it. A
+parameter without a default value is `null` then, which is an error if its type
+has no `null`.
+
+```adesh
+fn area(width, height = width) { return width * height; }
+
+println(area(3));     // 9
+println(area(3, 2));  // 6
+```
+
+Methods work the same way: the default value is the one of the method that runs.
+
 ### Arrays and Dictionaries as Arguments
 
 A function works on the array, set or dictionary that the caller's variable

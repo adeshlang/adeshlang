@@ -5,7 +5,7 @@
 
 use super::super::{BlockId, LirFunction, LirInst, LirModule, LirType, ValueId};
 use crate::parsing::drop_insertion::DropPlan;
-use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirModule, HirStmt};
+use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirMethod, HirModule, HirStmt};
 use crate::parsing::hir_passes::plan_function_drops;
 use crate::utils::collections::FastSet;
 use std::collections::HashSet;
@@ -50,6 +50,13 @@ fn seed_class_metadata(lir: &mut LirModule, class: &HirClass) {
     if let Some(parent) = &class.extends {
         lir.class_parents.insert(class.name.clone(), parent.clone());
         lir.class_names.insert(parent.clone());
+    }
+    let methods = class.methods.iter().chain(&class.static_methods);
+    let methods = methods.map(|method| method.name.clone()).collect();
+    lir.class_methods.insert(class.name.clone(), methods);
+    for method in &class.static_methods {
+        let symbol = format!("{}_{}", class.name, method.name);
+        lir.static_methods.insert(symbol);
     }
     note_float_fields(lir, &class.name, &class.field_types);
     let defaults: Vec<_> = class
@@ -507,6 +514,18 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
         }
     }
 
+    let nested = hir.statements.iter().filter_map(|s| match s {
+        HirStmt::ClassDef(class) => Some(class),
+        _ => None,
+    });
+    for class in hir.classes.iter().chain(nested) {
+        for method in &class.static_methods {
+            let function = static_method_function(class, method);
+            let lir_func = lower_hir_function(&mut lir, &function, None)?;
+            lir.add_function(lir_func);
+        }
+    }
+
     let has_content =
         !hir.statements.is_empty() || !hir.classes.is_empty() || !decorated_functions.is_empty();
     if has_content {
@@ -554,6 +573,29 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     optimizer.optimize_module(&mut lir);
 
     Ok(lir)
+}
+
+/// A static method has no `this`, so it is a function like any other.
+fn static_method_function(class: &HirClass, method: &HirMethod) -> HirFunction {
+    let params = method.params.iter();
+    HirFunction {
+        name: format!("{}_{}", class.name, method.name),
+        params: params
+            .map(|(name, ty)| (name.clone(), ty.clone(), None))
+            .collect(),
+        body: method.body.clone(),
+        ret_type: method.ret_type.clone(),
+        is_async: method.is_async,
+        decorators: Vec::new(),
+        is_exported: false,
+        move_params: Vec::new(),
+        is_test: false,
+        test_ignore: false,
+        test_expect_fail: false,
+        test_timeout: None,
+        is_unsafe: method.is_unsafe,
+        generic: None,
+    }
 }
 
 fn lower_main(

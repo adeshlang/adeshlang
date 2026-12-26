@@ -229,8 +229,9 @@ use super::interpreter::{
     create_user_fn, err, err_styled_type, err_with_span, find_method_in_class_chain,
     find_method_with_visibility, format_input_type_error, get_prop, in_unsafe_context,
     infer_numeric_type, is_copy_value, is_field_accessible, is_method_accessible,
-    language_integer_div, language_integer_rem, new_instance, select_best_overload, set_prop,
-    sizeof_value, store_field, untyped_integer, value_type_name, wrap_foreign_function,
+    language_integer_div, language_integer_rem, new_instance, overloads_of, select_best_overload,
+    set_prop, sizeof_value, store_field, super_class_of, untyped_integer, value_type_name,
+    wrap_foreign_function,
 };
 
 // Import utility functions from interpreter_impl modules
@@ -8883,7 +8884,7 @@ impl Interpreter {
                 match method_val {
                     Value::BoundMethod(func, inst) => {
                         // Use type-based overload resolution if multiple overloads exist
-                        let selected = if let Some(all) = (*inst).class.methods.get(&func.name) {
+                        let selected = if let Some(all) = overloads_of(&func, &inst.class) {
                             if all.len() > 1 {
                                 select_best_overload(all, &av)?
                             } else {
@@ -9214,7 +9215,7 @@ impl Interpreter {
             }
             Value::BoundMethod(u, inst) => {
                 // Use type-based overload resolution if multiple overloads exist
-                let selected = if let Some(all) = (*inst).class.methods.get(&u.name) {
+                let selected = if let Some(all) = overloads_of(&u, &inst.class) {
                     if all.len() > 1 {
                         // Multiple overloads: use type-based selection
                         select_best_overload(all, &av)?
@@ -17973,7 +17974,7 @@ impl Interpreter {
                 interp.envs[fn_env].insert_value("this".into(), this_val.clone());
                 // If class has parent, expose super as in call_user_with_this
                 if let Value::Instance(inst) = this_val {
-                    if let Some(parent_box) = inst.class.parent.clone() {
+                    if let Some(parent_box) = super_class_of(&fun, &inst.class) {
                         interp.envs[fn_env].insert_value(
                             "super".into(),
                             Value::Super(parent_box, Box::new(inst.clone())),
@@ -18767,7 +18768,7 @@ impl Interpreter {
 
             // Bind `super` if class has parent
             if let Value::Instance(ref inst) = this_val {
-                if let Some(parent_box) = inst.class.parent.clone() {
+                if let Some(parent_box) = super_class_of(&u, &inst.class) {
                     self.envs[fn_env].insert_value(
                         "super".into(),
                         Value::Super(parent_box, Box::new(inst.clone())),
@@ -19543,7 +19544,7 @@ pub(crate) fn call_user_with_this(
     // If the instance's class has a parent, expose `super` in the function
     // environment so method bodies can call `super.method(...)` to dispatch
     // to the parent class's implementation bound to the same instance.
-    if let Some(parent_box) = original_this.class.parent.clone() {
+    if let Some(parent_box) = super_class_of(&u, &original_this.class) {
         // Use the original_this clone as the instance to bind to `super`.
         exec.envs[fn_env].insert_value(
             "super".into(),
@@ -21802,7 +21803,7 @@ impl ExecLegacy {
                         self.native_side_effects.clone(),
                     ),
                     Value::BoundMethod(u, inst) => {
-                        let selected = if let Some(all) = (*inst).class.methods.get(&u.name) {
+                        let selected = if let Some(all) = overloads_of(&u, &inst.class) {
                             all.iter()
                                 .find(|f| f.matches_signature(av.len()))
                                 .cloned()

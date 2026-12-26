@@ -42,7 +42,7 @@ pub use visitors::{ExpressionVisitor, StatementVisitor};
 pub(super) use arc_bridge::{UNSAFE_DEPTH, arc_manager, in_unsafe_context};
 pub(super) use class_access::{
     CONSTRUCTOR_SLOT, find_method_in_class_chain, find_method_with_visibility, is_field_accessible,
-    is_method_accessible,
+    is_method_accessible, overloads_of, super_class_of,
 };
 pub(super) use construction_helpers::{
     create_user_class, create_user_fn, err, err_styled_type, err_with_span,

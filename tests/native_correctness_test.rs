@@ -3377,6 +3377,144 @@ main();
     );
 }
 
+/// A missing argument has the default value of the parameter, in functions,
+/// methods of any class of the object, constructors and closures.
+#[test]
+fn missing_arguments_have_their_default_value() {
+    assert_prints(
+        r#"
+class Base { fn hi(a, b = "base") { return "B" + a + b; } }
+class K extends Base { let v = 0; constructor(x = 4, y = "why") { this.v = x; println(y); }
+  fn m(a, b = 3, c = "see") { return "" + a + "," + b + "," + c; }
+  fn t(a: i64, b: i64 = 7): i64 { return a * b; }
+  static fn s(a, b = 9) { return a + b; }
+  fn miss(a, b) { return b == null; }
+}
+class L extends K { fn hi(a, b = "l") { return "L" + a + b; } fn callp() { return this.m(1); } }
+fn dyn(o) { return o.m(5); }
+fn main() {
+  let k = new K(); println(k.v); let k2 = new K(6); println(k2.v);
+  println(k.m(1)); println(k.m(1, 2)); println(k.m(1, 2, "z"));
+  println(k.t(6)); println(k.t(6, 2)); println(K.s(1)); println(K.s(1, 1));
+  println(k.hi("x")); let l = new L(1, "q"); println(l.hi("x")); println(l.callp());
+  println(dyn(k)); println(dyn(l));
+  let f = fn(a, b = 8) { return a + b; }; println(f(1)); println(f(1, 1));
+  println(k.miss(1));
+}
+main();
+"#,
+        r#"why
+4
+why
+6
+1,3,see
+1,2,see
+1,2,z
+42
+12
+10
+2
+Bxbase
+q
+Lxl
+1,3,see
+5,3,see
+5,3,see
+9
+2
+true"#,
+    );
+}
+
+/// A default value can use the parameters before it, and means what it says
+/// where the function is declared. Without one, the argument is `null`.
+#[test]
+fn default_values_can_use_other_parameters() {
+    assert_prints(
+        r#"
+let top = 100;
+fn f(a, b = a + 1, c = b * 2) { return a + b + c; }
+fn g(a, b) { return b == null; }
+fn h(a, b = top) { return a + b; }
+fn t(a: i64, b: i64) { return a + b; }
+class P { fn area(k = 2) { return k; } fn both(a, b = a) { return this.area() + a + b; } }
+class Q extends P { let w = 0; constructor(w, h = w) { this.w = w * h; } fn area(k = 3) { return k * this.w; } fn up() { return super.area(); } }
+class R extends Q { constructor(x = 2) { super(x); } fn add(a, b = 5) { return a + b; } fn miss(a: i64, b: i64): i64 { return a + b; } }
+fn use(p) { return p.area(); }
+fn nested() { fn inner(a, b = 3) { return a * b; } return inner(2); }
+fn local_top() { let top = 1; return h(1) + top; }
+fn main() {
+  println(f(1)); println(f(1, 5)); println(f(1, 5, 1)); println(g(1)); println(h(1)); println(local_top());
+  let q = new Q(3); println(q.w); println(q.area()); println(q.up()); println(q.both(1)); println(use(q)); println(use(new P()));
+  let r = new R(); println(r.w); println(r.add(1)); println(new R(5).add(2)); println(nested());
+   
+  try { println(r.miss(1)); } catch (e) { println("E", e); }
+  try { println(t(1)); } catch (e) { println("E", e); }
+}
+main();
+"#,
+        r#"7
+16
+7
+true
+101
+102
+9
+27
+2
+29
+27
+2
+4
+6
+7
+6
+E argument 2 ('b') expected i64, found null
+E argument 2 ('b') expected i64, found null"#,
+    );
+}
+
+/// `super` is the parent of the class that declares the method, and a class
+/// without a constructor uses the one that it inherits.
+#[test]
+fn constructors_and_super_follow_the_declaring_class() {
+    assert_prints(
+        r#"
+class A { let n = 0; constructor(x) { this.n = x; println("A", x); } fn who(k) { return "A" + k; } fn only() { return "only"; } }
+class B extends A { constructor(x) { super(x + 1); println("B", x); } fn who(k) { return "B" + super.who(k); } }
+class C extends B { constructor(x) { super(x * 2); println("C", x); } fn who(k) { return "C" + super.who(k); } fn deep() { return super.only(); } }
+class D extends C { }
+class E extends D { fn who(k) { return "E" + super.who(k); } }
+fn main() { let c = new C(5); println(c.n, c.who("k"), c.deep()); let e = new E(1); println(e.n, e.who("j"), e.deep()); }
+main();
+"#,
+        r#"A 11
+B 10
+C 5
+11 CBAk only
+A 3
+B 2
+C 1
+3 ECBAj only"#,
+    );
+}
+
+/// Static methods run on every engine, and are inherited.
+#[test]
+fn static_methods_are_inherited() {
+    assert_prints(
+        r#"
+class K { static fn s(a, b) { return a + b; } static fn mk(a: i64): i64 { return a * 2; } }
+class L extends K { }
+fn main() { println(K.s(1, 1)); println(K.mk(4)); println(L.mk(5)); }
+main();
+"#,
+        r#"2
+8
+10"#,
+    );
+}
+
 /// A new variable with the name of a parameter does not share with the caller.
 #[test]
 fn a_variable_that_hides_a_shared_parameter_has_its_own_array() {

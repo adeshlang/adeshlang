@@ -342,7 +342,7 @@ fn add_value_names(expression: &HirExpr, names: &mut Vec<String>) {
     }
 }
 
-fn names_in(expression: &HirExpr, names: &mut HashSet<String>) {
+pub(super) fn names_in(expression: &HirExpr, names: &mut HashSet<String>) {
     if let HirExpr::LoadVar(name) = expression {
         names.insert(name.clone());
     }
@@ -386,7 +386,7 @@ fn declare(statement: &HirStmt, locals: &mut HashSet<String>, closures: &mut Has
 }
 
 /// The statements directly inside `statement`.
-fn statements_of(statement: &HirStmt) -> Vec<&HirStmt> {
+pub(super) fn statements_of(statement: &HirStmt) -> Vec<&HirStmt> {
     match statement {
         HirStmt::If {
             then_branch,
@@ -412,7 +412,7 @@ fn statements_of(statement: &HirStmt) -> Vec<&HirStmt> {
 }
 
 /// The expressions directly inside `statement`.
-fn expressions_of(statement: &HirStmt) -> Vec<&HirExpr> {
+pub(super) fn expressions_of(statement: &HirStmt) -> Vec<&HirExpr> {
     match statement {
         HirStmt::Let { init, .. } | HirStmt::LetTuple { init, .. } => init.iter().collect(),
         HirStmt::Assign { target, value, .. } => vec![target, value],
@@ -427,7 +427,7 @@ fn expressions_of(statement: &HirStmt) -> Vec<&HirExpr> {
 
 /// The expressions directly inside `expression`. The body of a closure is not
 /// among them.
-fn children(expression: &HirExpr) -> Vec<&HirExpr> {
+pub(super) fn children(expression: &HirExpr) -> Vec<&HirExpr> {
     match expression {
         HirExpr::BinaryOp(a, _, b)
         | HirExpr::Index(a, b)

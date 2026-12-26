@@ -19,7 +19,6 @@ use super::hir::{
 thread_local! {
     pub(crate) static KNOWN_STRUCTS: RefCell<HashMap<String, Vec<(String, String)>>> = RefCell::new(HashMap::new());
     pub(crate) static KNOWN_TYPE_ALIASES: RefCell<HashMap<String, (Vec<(String, bool, String)>, Vec<(String, Expr)>)>> = RefCell::new(HashMap::new());
-    pub(crate) static KNOWN_FN_PARAMS: RefCell<HashMap<String, Vec<(String, Option<Expr>)>>> = RefCell::new(HashMap::new());
     /// Annotated parameter types, for typing integer literals at call sites.
     static KNOWN_FN_PARAM_TYPES: RefCell<HashMap<String, Vec<Option<HirType>>>> = RefCell::new(HashMap::new());
 }
@@ -79,7 +78,7 @@ fn big_constant(expr: &HirExpr) -> Option<(num_bigint::BigInt, bool)> {
 /// destination is `i64` or `u64` the value is an ordinary machine integer, and
 /// leaving it boxed would hand compiled code a pointer in place of a number.
 /// Values that do not fit are left alone for the type checker to reject.
-fn literal_of_type(ty: Option<&HirType>, expr: HirExpr) -> HirExpr {
+pub(super) fn literal_of_type(ty: Option<&HirType>, expr: HirExpr) -> HirExpr {
     use num_traits::ToPrimitive;
     let Some((value, true)) = big_constant(&expr) else {
         return expr;
@@ -158,7 +157,6 @@ pub(crate) fn clean_type_name(name: &str) -> &str {
 fn collect_type_alias_and_fn_decls(
     stmts: &[Stmt],
     type_aliases: &mut HashMap<String, (Vec<(String, bool, String)>, Vec<(String, Expr)>)>,
-    fn_params: &mut HashMap<String, Vec<(String, Option<Expr>)>>,
 ) {
     for stmt in stmts {
         match &stmt.kind {
@@ -175,22 +173,16 @@ fn collect_type_alias_and_fn_decls(
                 }
             }
             StmtKind::Function(f, _) => {
-                let params = f
-                    .params
-                    .iter()
-                    .map(|(n, def, _)| (n.clone(), def.clone()))
-                    .collect();
-                fn_params.insert(f.name.clone(), params);
                 let types = f
                     .params
                     .iter()
                     .map(|(_, _, ty)| ty.as_ref().map(|t| type_from_annotation(t)))
                     .collect();
                 KNOWN_FN_PARAM_TYPES.with(|cell| cell.borrow_mut().insert(f.name.clone(), types));
-                collect_type_alias_and_fn_decls(&f.body, type_aliases, fn_params);
+                collect_type_alias_and_fn_decls(&f.body, type_aliases);
             }
             StmtKind::Block(inner) => {
-                collect_type_alias_and_fn_decls(inner, type_aliases, fn_params);
+                collect_type_alias_and_fn_decls(inner, type_aliases);
             }
             _ => {}
         }
@@ -211,14 +203,11 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
 
     KNOWN_FN_PARAM_TYPES.with(|cell| cell.borrow_mut().clear());
     let mut type_aliases = HashMap::new();
-    let mut fn_params = HashMap::new();
-    collect_type_alias_and_fn_decls(stmts, &mut type_aliases, &mut fn_params);
+    collect_type_alias_and_fn_decls(stmts, &mut type_aliases);
     KNOWN_TYPE_ALIASES.with(|cell| {
         *cell.borrow_mut() = type_aliases;
     });
-    KNOWN_FN_PARAMS.with(|cell| {
-        *cell.borrow_mut() = fn_params;
-    });
+    super::missing_arguments::start_module();
 
     let mut module = HirModule::new();
 
@@ -243,6 +232,8 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
     // callable, `__decorated_original_name` is the undecorated body.
     rewrite_runtime_decorators(&mut module);
     validate_extend_stmts(stmts, &mut module);
+    super::inherited_constructors::add(&mut module);
+    super::missing_arguments::complete(&mut module);
     super::user_functions::rename(&mut module);
 
     Ok(module)
@@ -1101,6 +1092,11 @@ fn lower_method(func: &Function, is_static: bool) -> Result<HirMethod, String> {
         .map(|(name, _default, ty)| (name.clone(), ty.as_ref().map(|t| type_from_annotation(t))))
         .collect();
 
+    let defaults = func.params.iter().map(|(_, default, _)| default);
+    let defaults: Result<Vec<_>, _> = defaults
+        .map(|default| default.as_ref().map(lower_expr).transpose())
+        .collect();
+
     let mut body_stmts = Vec::new();
     // For methods, always include all code (not top-level)
     let include_tests = true;
@@ -1142,6 +1138,7 @@ fn lower_method(func: &Function, is_static: bool) -> Result<HirMethod, String> {
     Ok(HirMethod {
         name: func.name.clone(),
         params,
+        defaults: defaults?,
         body: Arc::new(body_stmts),
         ret_type: func.ret_type.as_ref().map(|t| type_from_annotation(t)),
         is_static,
@@ -1655,32 +1652,8 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
                     return Ok(HirExpr::Alloc(Box::new(elem_type), Box::new(count)));
                 }
 
-                // If calling a known function with default parameter values, pad missing arguments
-                let fn_params_opt =
-                    KNOWN_FN_PARAMS.with(|cell| cell.borrow().get(fn_name).cloned());
-                let final_args: Vec<Expr> = if let Some(params) = fn_params_opt {
-                    if args.len() < params.len() {
-                        let mut padded = args.clone();
-                        for i in args.len()..params.len() {
-                            if let Some(ref def_expr) = params[i].1 {
-                                padded.push(def_expr.clone());
-                            } else {
-                                break;
-                            }
-                        }
-                        padded
-                    } else {
-                        args.clone()
-                    }
-                } else {
-                    args.clone()
-                };
-
                 let hir_callee = lower_expr(callee)?;
-                let mut hir_args = final_args
-                    .iter()
-                    .map(lower_expr)
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut hir_args = args.iter().map(lower_expr).collect::<Result<Vec<_>, _>>()?;
                 let types = KNOWN_FN_PARAM_TYPES.with(|cell| cell.borrow().get(fn_name).cloned());
                 for (arg, ty) in hir_args.iter_mut().zip(types.iter().flatten()) {
                     let value = std::mem::replace(arg, HirExpr::Literal(HirLiteral::Null));
@@ -1826,7 +1799,13 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
                     LoweredStmt::Skip => {} // Won't happen in lambda body
                 }
             }
-            Ok(HirExpr::Lambda(hir_params, Arc::new(hir_body), *is_async))
+            let defaults: Result<Vec<_>, _> = params
+                .iter()
+                .map(|(_, default, _)| default.as_ref().map(lower_expr).transpose())
+                .collect();
+            let hir_body = Arc::new(hir_body);
+            super::missing_arguments::note_closure(&hir_body, defaults?);
+            Ok(HirExpr::Lambda(hir_params, hir_body, *is_async))
         }
 
         ExprKind::New(class_expr, args) => {

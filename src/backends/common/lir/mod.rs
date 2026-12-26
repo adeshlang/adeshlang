@@ -385,6 +385,10 @@ pub struct LirModule {
     pub class_ctors: FastSet<String>,
     /// The fields that each class or struct declares as floats.
     pub float_fields: FastMap<String, Vec<String>>,
+    /// The names of the methods that each class declares itself.
+    pub class_methods: FastMap<String, FastSet<String>>,
+    /// The functions that static methods became, like `Point_origin`.
+    pub static_methods: FastSet<String>,
     /// The fields of each class that have a default value.
     pub field_defaults: FastMap<String, Vec<(String, crate::parsing::hir::HirExpr)>>,
     /// Which arguments the functions of the module keep.
@@ -407,6 +411,8 @@ impl LirModule {
             float_fields: FastMap::default(),
             field_defaults: FastMap::default(),
             kept_values: Default::default(),
+            class_methods: FastMap::default(),
+            static_methods: FastSet::default(),
         }
     }
 

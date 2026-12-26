@@ -246,6 +246,8 @@ pub enum HirExpr {
 pub struct HirMethod {
     pub name: String,
     pub params: Vec<(String, Option<HirType>)>,
+    /// The default value of each parameter that has one.
+    pub defaults: Vec<Option<HirExpr>>,
     pub body: Arc<Vec<HirStmt>>,
     pub ret_type: Option<HirType>,
     pub is_static: bool,

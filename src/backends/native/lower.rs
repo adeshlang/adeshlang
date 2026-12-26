@@ -4411,7 +4411,13 @@ impl<'a> FunctionLoweringContext<'a> {
     /// `super(args)` → parent `__ctor__`; `super.m(args)` → parent `m`.
     fn lower_super_call(&mut self, method_name: &str, args: &[HirExpr]) -> Option<VirtualRegister> {
         let cls = self.enclosing_class_name()?;
-        let parent = self.scope.class_parents.get(&cls)?.clone();
+        let mut parent = self.scope.class_parents.get(&cls)?.clone();
+        // The parent can have the method from a class that it extends.
+        if let Some(owners) = self.scope.method_owners.get(method_name) {
+            while !owners.contains(&parent) {
+                parent = self.scope.class_parents.get(&parent)?.clone();
+            }
+        }
         let this_reg = if let Some((slot, _)) = self.local_vars.get("this").cloned() {
             let r = self.func.alloc_vreg();
             self.emit(MachineInstruction::Move {
@@ -4433,7 +4439,7 @@ impl<'a> FunctionLoweringContext<'a> {
             dst: MachineOperand::Register(MachineRegister::Virtual(out)),
             src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
         });
-        if method_name == "__ctor__" {
+        if method_name.starts_with("__ctor__") {
             self.emit_call_with_args("aot_mark_parent_complete", &[this_reg]);
         }
         self.end_guards(guards);

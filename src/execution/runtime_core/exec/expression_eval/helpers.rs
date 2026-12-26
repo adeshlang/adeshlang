@@ -367,7 +367,8 @@ impl Exec {
 
         // Bind `super` if class has parent
         if let Value::Instance(ref inst) = this_val {
-            if let Some(parent_box) = inst.class.parent.clone() {
+            if let Some(parent_box) = crate::execution::runtime_core::super_class_of(u, &inst.class)
+            {
                 self.envs[fn_env].insert_value(
                     "super".into(),
                     Value::Super(parent_box, Box::new(inst.clone())),

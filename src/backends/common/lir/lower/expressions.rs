@@ -63,11 +63,19 @@ fn lower_super_call(
 ) -> Result<ValueId, String> {
     let cls = enclosing_class_name(lir, &func.name)
         .ok_or_else(|| "`super(...)` / `super.method(...)` outside a class method".to_string())?;
-    let parent = lir
-        .class_parents
-        .get(&cls)
-        .cloned()
-        .ok_or_else(|| format!("`super(...)` in class '{cls}' which has no parent"))?;
+    let no_parent = || format!("`super(...)` in class '{cls}' which has no parent");
+    let mut parent = lir.class_parents.get(&cls).ok_or_else(no_parent)?;
+    // The parent can have the method from a class that it extends.
+    let declares = |class: &String| {
+        let methods = lir.class_methods.get(class);
+        methods.is_none_or(|methods| methods.contains(method_name))
+    };
+    while !declares(parent)
+        && let Some(next) = lir.class_parents.get(parent)
+    {
+        parent = next;
+    }
+    let symbol = format!("{parent}_{method_name}");
 
     let this_val = func.alloc_value();
     func.push_to_block(
@@ -81,9 +89,8 @@ fn lower_super_call(
     }
 
     let result = func.alloc_value();
-    let symbol = format!("{parent}_{method_name}");
     func.push_to_block(ctx.current_block, LirInst::Call(result, symbol, call_args));
-    if method_name == "__ctor__" || method_name == "constructor" {
+    if method_name.starts_with("__ctor__") || method_name == "constructor" {
         let mark = func.alloc_value();
         func.push_to_block(
             ctx.current_block,
@@ -2389,6 +2396,12 @@ pub(super) fn lower_expr(
                 return lower_super_call(lir, func, ctx, method, args);
             }
             if let HirExpr::LoadVar(name) = unwrap_hir_expr(obj) {
+                let symbol = format!("{name}_{method}");
+                if lir.static_methods.contains(&symbol) {
+                    let callee = Box::new(HirExpr::LoadVar(symbol));
+                    let call = HirExpr::Call(callee, args.clone(), Vec::new());
+                    return lower_expr(lir, func, ctx, &call);
+                }
                 let qualified = format!("{}::{}", name, method);
                 if let Some((e_name, v_name)) = ctx.enum_variants.get(&qualified).cloned() {
                     return lower_enum_construct(lir, func, ctx, &e_name, &v_name, args);

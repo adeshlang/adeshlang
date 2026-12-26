@@ -268,7 +268,9 @@ impl Exec {
                     }
                 }
                 // Use type-based overload resolution if multiple overloads exist
-                let selected = if let Some(all) = (*inst).class.methods.get(&func.name) {
+                let selected = if let Some(all) =
+                    crate::execution::runtime_core::overloads_of(&func, &inst.class)
+                {
                     if all.len() > 1 {
                         select_best_overload(all, &av)?
                     } else {
@@ -447,7 +449,9 @@ impl Exec {
             Value::UserFunction(u) => self._call_user_fn(&u, av),
             Value::BoundMethod(u, inst) => {
                 // Use type-based overload resolution if multiple overloads exist
-                let selected = if let Some(all) = (*inst).class.methods.get(&u.name) {
+                let selected = if let Some(all) =
+                    crate::execution::runtime_core::overloads_of(&u, &inst.class)
+                {
                     if all.len() > 1 {
                         // Multiple overloads: use type-based selection
                         select_best_overload(all, &av)?
