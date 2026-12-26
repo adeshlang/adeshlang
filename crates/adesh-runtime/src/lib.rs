@@ -936,7 +936,7 @@ impl Entry {
     }
 
     /// The typed storage of an array, converted now if that pays off.
-    fn typed(&mut self, handle: u64, floats: bool) -> Option<&mut typed_array::TypedArray> {
+    fn typed(&mut self, handle: u64, code: u64) -> Option<&mut typed_array::TypedArray> {
         if self.typed.is_none() {
             let RuntimeValue::Array(items) = &self.value else {
                 return None;
@@ -946,13 +946,11 @@ impl Entry {
                 return None;
             }
             self.requests = 0;
-            self.typed = Some(typed_array::TypedArray::from_values(handle, items, floats)?);
+            self.typed = Some(typed_array::TypedArray::from_values(handle, items, code)?);
             // Other holders of the same values keep them.
             self.value = RuntimeValue::Array(Vec::new().into());
         }
-        self.typed
-            .as_mut()
-            .filter(|typed| typed.is_float() == floats)
+        self.typed.as_mut().filter(|typed| typed.holds(code))
     }
 }
 
@@ -1193,11 +1191,11 @@ pub fn with_value_mut<R>(handle: u64, f: impl FnOnce(&mut RuntimeValue) -> R) ->
     lock_shard(handle).get_mut(&handle).map(f)
 }
 
-/// Run `f` on the typed storage of an array of 64-bit integers or doubles. The
-/// rules of [`with_value`] apply.
+/// Run `f` on the typed storage of an array with elements of the kind `code`.
+/// The rules of [`with_value`] apply.
 pub(crate) fn with_typed_array<R>(
     handle: u64,
-    floats: bool,
+    code: u64,
     f: impl FnOnce(&mut typed_array::TypedArray) -> R,
 ) -> Option<R> {
     if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
@@ -1209,7 +1207,7 @@ pub(crate) fn with_typed_array<R>(
         return None;
     }
     let entry = shard.values.get_mut(&handle)?;
-    entry.typed(handle, floats).map(f)
+    entry.typed(handle, code).map(f)
 }
 
 /// Run `f` on the typed storage an array has now.

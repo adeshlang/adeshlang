@@ -1,4 +1,4 @@
-//! Inline access to arrays of 64-bit integers and doubles.
+//! Inline access to arrays of numbers and booleans.
 //!
 //! `adesh_runtime::typed_array` describes the storage. A variable of such a
 //! type gets a second stack slot with the address of the header its array had
@@ -9,6 +9,7 @@
 //! Every path that is not a plain element access inside the bounds goes to the
 //! general runtime call, which also raises the errors.
 
+use super::ownership::word_kind;
 use super::*;
 use adesh_runtime::words::kind;
 
@@ -25,16 +26,22 @@ const NO_HANDLE: i64 = -1;
 pub struct TypedArrays {
     /// Block and position after the parameters are stored.
     start: Option<(u32, usize)>,
-    /// Header slot by the slot of the variable and whether it holds doubles.
-    headers: HashMap<(i32, bool), i32>,
+    /// Header slot by the slot of the variable and the kind of its elements.
+    headers: HashMap<(i32, u64), i32>,
 }
 
 /// A variable whose elements can be accessed inline.
 #[derive(Clone, Copy)]
 pub(super) struct TypedVariable {
     header_slot: i32,
-    pub(super) floats: bool,
+    /// The kind of the elements, as `adesh_rt_array_view` takes it.
+    code: u64,
 }
+
+// 64-bit integers and doubles, which have several types each. The others have
+// the number of their word kind.
+const INTEGERS: u64 = 0;
+const DOUBLES: u64 = 1;
 
 fn reg(v: VirtualRegister) -> MachineOperand {
     MachineOperand::Register(MachineRegister::Virtual(v))
@@ -68,9 +75,35 @@ pub(super) fn omit_unused_declaration(module: &mut NativeModule) {
 }
 
 impl TypedVariable {
-    /// The kind of operand that can be stored as it is.
-    pub(super) fn word_kind(self) -> u64 {
-        if self.floats { kind::F64 } else { kind::INT }
+    /// Whether the word of `value`, of the kind `given`, can be stored as it is.
+    pub(super) fn takes(self, value: &HirExpr, given: u64) -> bool {
+        let is_small_literal =
+            matches!(value, HirExpr::Literal(HirLiteral::Int(number)) if *number >= 0);
+        given == self.word_kind()
+            || (self.code == kind::U64 && given == kind::INT && is_small_literal)
+    }
+
+    /// The kind of operand that has the elements' words.
+    fn word_kind(self) -> u64 {
+        match self.code {
+            INTEGERS => kind::INT,
+            DOUBLES => kind::F64,
+            code => code,
+        }
+    }
+
+    /// Bytes per element.
+    fn size(self) -> u8 {
+        match self.code {
+            kind::U8 | kind::I8 | kind::BOOL => 1,
+            kind::U16 | kind::I16 => 2,
+            kind::U32 | kind::I32 | kind::F32 => 4,
+            _ => 8,
+        }
+    }
+
+    fn is_signed(self) -> bool {
+        matches!(self.code, kind::I8 | kind::I16 | kind::I32)
     }
 }
 
@@ -130,7 +163,7 @@ impl<'a> FunctionLoweringContext<'a> {
         self.func.blocks[index].instructions.extend(rest);
     }
 
-    /// Whether the elements of `container` may be 64-bit numbers side by side.
+    /// Whether the elements of `container` may be numbers side by side.
     pub(super) fn typed_variable(&mut self, container: &HirExpr) -> Option<TypedVariable> {
         self.typed_arrays.start?;
         let HirExpr::LoadVar(name) = container else {
@@ -139,27 +172,26 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.boxed_vars.contains(name) || self.unboxed_raw_arrays.contains_key(name) {
             return None;
         }
-        let floats = match self.infer_expr_type(container) {
-            Some(HirType::Array(element, _)) => match *element {
-                HirType::Int | HirType::I64 => false,
-                HirType::Float | HirType::F64 => true,
-                _ => return None,
-            },
-            _ => return None,
+        let Some(HirType::Array(element, _)) = self.infer_expr_type(container) else {
+            return None;
+        };
+        let code = match *element {
+            HirType::Int | HirType::I64 => INTEGERS,
+            HirType::Float | HirType::F64 => DOUBLES,
+            HirType::F32 => kind::F32,
+            HirType::Char => return None,
+            ref narrow => word_kind(narrow)?,
         };
         let (slot, _) = *self.local_vars.get(name)?;
-        let header_slot = match self.typed_arrays.headers.get(&(slot, floats)) {
+        let header_slot = match self.typed_arrays.headers.get(&(slot, code)) {
             Some(&header) => header,
             None => {
                 let header = -(self.alloc_stack_slot(8) + 8);
-                self.typed_arrays.headers.insert((slot, floats), header);
+                self.typed_arrays.headers.insert((slot, code), header);
                 header
             }
         };
-        Some(TypedVariable {
-            header_slot,
-            floats,
-        })
+        Some(TypedVariable { header_slot, code })
     }
 
     fn load_header(&mut self, variable: TypedVariable) -> VirtualRegister {
@@ -235,8 +267,8 @@ impl<'a> FunctionLoweringContext<'a> {
         array: VirtualRegister,
         header: VirtualRegister,
     ) {
-        let floats = self.emit_imm_vreg(i64::from(variable.floats));
-        let fresh = self.call_for_word(symbol, &[array, floats]);
+        let code = self.emit_imm_vreg(variable.code as i64);
+        let fresh = self.call_for_word(symbol, &[array, code]);
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::StackSlot(variable.header_slot),
             src: reg(fresh),
@@ -272,7 +304,12 @@ impl<'a> FunctionLoweringContext<'a> {
         block.expect("the current block").label.clone()
     }
 
-    fn element(&mut self, header: VirtualRegister, index: VirtualRegister) -> MachineOperand {
+    fn element(
+        &mut self,
+        header: VirtualRegister,
+        index: VirtualRegister,
+        size: u8,
+    ) -> MachineOperand {
         let data = self.load_word(field(header, DATA));
         if self.target.architecture != Architecture::X86_64 {
             // No scaled addressing there yet.
@@ -282,10 +319,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 dst: register(address),
                 src: register(index),
             });
-            self.emit(MachineInstruction::Shl {
-                dst: register(address),
-                src: MachineOperand::Immediate(3),
-            });
+            if size > 1 {
+                self.emit(MachineInstruction::Shl {
+                    dst: register(address),
+                    src: MachineOperand::Immediate(i64::from(size.trailing_zeros())),
+                });
+            }
             self.emit(MachineInstruction::Add {
                 dst: register(address),
                 src: register(data),
@@ -299,7 +338,7 @@ impl<'a> FunctionLoweringContext<'a> {
         MachineOperand::Memory {
             base: MachineRegister::Virtual(data),
             offset: 0,
-            index: Some((MachineRegister::Virtual(index), 8)),
+            index: Some((MachineRegister::Virtual(index), size)),
         }
     }
 
@@ -319,8 +358,25 @@ impl<'a> FunctionLoweringContext<'a> {
         let header = self.current_header(variable, array);
         self.compare(reg(index), field(header, LEN));
         self.unless(ConditionCode::AboveOrEqual, &slow);
-        let element = self.element(header, index);
-        let word = self.load_word(element);
+        let element = self.element(header, index, variable.size());
+        let word = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Load {
+            dst: reg(word),
+            src: element,
+            size: variable.size(),
+        });
+        if variable.is_signed() {
+            // Narrow loads fill the register with zeros.
+            let unused = MachineOperand::Immediate(64 - 8 * i64::from(variable.size()));
+            self.emit(MachineInstruction::Shl {
+                dst: reg(word),
+                src: unused.clone(),
+            });
+            self.emit(MachineInstruction::Sar {
+                dst: reg(word),
+                src: unused,
+            });
+        }
         self.go_to(&done);
         self.start_cold_block(&slow);
         let first = self.func.blocks.len();
@@ -351,11 +407,11 @@ impl<'a> FunctionLoweringContext<'a> {
         let header = self.current_header(variable, array);
         self.compare(reg(index), field(header, LEN));
         self.unless(ConditionCode::AboveOrEqual, &slow);
-        let element = self.element(header, index);
+        let element = self.element(header, index, variable.size());
         self.emit(MachineInstruction::Store {
             dst: element,
             src: reg(word),
-            size: 8,
+            size: variable.size(),
         });
         self.go_to(&done);
         self.start_cold_block(&slow);
@@ -385,7 +441,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let len = self.load_word(field(header, LEN));
         self.compare(reg(len), field(header, CAP));
         self.unless(ConditionCode::AboveOrEqual, &full);
-        self.append(header, len, word);
+        self.append(variable, header, len, word);
         self.go_to(&done);
 
         self.start_cold_block(&full);
@@ -394,7 +450,7 @@ impl<'a> FunctionLoweringContext<'a> {
         self.unless(ConditionCode::NotEqual, &slow);
         self.cold_blocks.insert(self.current_block_id);
         let len = self.load_word(field(header, LEN));
-        self.append(header, len, word);
+        self.append(variable, header, len, word);
         self.go_to(&done);
 
         self.start_cold_block(&slow);
@@ -405,12 +461,18 @@ impl<'a> FunctionLoweringContext<'a> {
         self.current_block_id = self.func.create_block(&done);
     }
 
-    fn append(&mut self, header: VirtualRegister, len: VirtualRegister, word: VirtualRegister) {
-        let element = self.element(header, len);
+    fn append(
+        &mut self,
+        variable: TypedVariable,
+        header: VirtualRegister,
+        len: VirtualRegister,
+        word: VirtualRegister,
+    ) {
+        let element = self.element(header, len, variable.size());
         self.emit(MachineInstruction::Store {
             dst: element,
             src: reg(word),
-            size: 8,
+            size: variable.size(),
         });
         let longer = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {

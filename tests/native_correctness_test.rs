@@ -2907,3 +2907,55 @@ try { print((7).clamp(5, 1)); } catch (e) { print("failed"); }
         "1.5 1.5 3 1.5 3 9007199254740991\n1.0 2.0 2.0 1.0 -3 1.0 -3\n1.224744871391589 3.0 3.0 0.5 1.0 -1 -1.0\n2.25 9 0.5 1024 1.0 5\n1.5 5.00 2.000 1.5 -3\ntrue false true false true true true\n3.0\nfailed\nfailed\nfailed",
     );
 }
+
+#[test]
+fn narrow_arrays_keep_their_elements() {
+    assert_prints(
+        r#"
+fn sieve(n: i64): i64 { let p: [bool] = []; let i = 0; while (i <= n) { p.push(true); i = i + 1; } p[0] = false; p[1] = false; i = 2; while (i * i <= n) { if (p[i]) { let j = i * i; while (j <= n) { p[j] = false; j = j + i; } } i = i + 1; } let c = 0; i = 0; while (i <= n) { if (p[i]) { c = c + 1; } i = i + 1; } return c; }
+fn bytes(n: i64): i64 { let a: [u8] = []; let i = 0; while (i < n) { a.push((i % 256) as u8); i = i + 1; } let s = 0; i = 0; while (i < n) { a[i] = a[i] ^ 85; s = s + (a[i] as i64); i = i + 1; } return s; }
+fn signed(n: i64): i64 { let a: [i8] = []; let b: [i16] = []; let c: [i32] = []; let i = 0; while (i < n) { a.push((i % 200 - 100) as i8); b.push(((i * 37) % 60000 - 30000) as i16); c.push((0 - i) as i32); i = i + 1; } let s = 0; i = 0; while (i < n) { s = s + (a[i] as i64) + (b[i] as i64) * 2 + (c[i] as i64); i = i + 1; } return s; }
+print(sieve(300), bytes(400), signed(300));
+let u: [u8] = [1, 2, 3]; for (let k = 0; k < 20; k++) { u[k % 3] = (u[k % 3] + 1) as u8; } print(u, u[-1], u.length);
+try { u[0] = 300; print(u); } catch (e) { print("range"); }
+try { print(u[3]); } catch (e) { print("bounds"); }
+let v: [i8] = [-1, -128, 127]; let t = 0; for (let k = 0; k < 30; k++) { t = t + (v[k % 3] as i64); } print(t, v); v.push(-5); print(v[3], v);
+let fl: [bool] = [true, false]; for (let k = 0; k < 9; k++) { fl[0] = !fl[0]; } print(fl, fl[0]);
+"#,
+        "62 44216 -14731100\n[8, 9, 9] 9 3\nrange\nbounds\n-20 [-1, -128, 127]\n-5 [-1, -128, 127, -5]\n[false, false] false",
+    );
+}
+
+#[test]
+fn single_precision_fields_and_elements_are_widened() {
+    assert_prints_except(
+        WITHOUT_CRANELIFT_JIT,
+        r#"
+fn wide(n: i64): u64 { let a: [u64] = []; let i = 0; while (i < n) { a.push(9223372036854775808 as u64); i = i + 1; } a[1] = 7; return a[0] + a[1]; }
+fn single(n: i64): f64 { let a: [f32] = []; let i = 0; while (i < n) { a.push((i as f32) * (0.5 as f32)); i = i + 1; } let s = 0.0; i = 0; while (i < n) { s = s + (a[i] as f64); i = i + 1; } return s; }
+print(wide(40), single(100));
+struct P { x: f32, n: i64 }
+class C { v: f32; constructor(v: f32) { this.v = v; } twice(): f32 { return this.v + this.v; } wide(): f64 { return this.v as f64; } }
+fn half(x: f32): f32 { return x * (0.5 as f32); }
+let p = P { x: 1.5, n: 2 }; print(p.x as f64, p.x + p.x, (p.x + p.x) as f64, -p.x, p.x * 2.0);
+p.x = p.x + (0.25 as f32); print(p.x, half(p.x));
+let c = new C(2.5 as f32); print(c.v, c.twice(), c.wide(), c.v * c.v);
+let a: [f32] = [1.5, -2.0]; print(a[0] + a[0], a[0] * 2.0, (a[0] + a[0]) as f64, -a[0], a[0] > a[1]);
+let q = a[0]; print(q as f64, q + a[1], half(a[1])); let s: f64 = a[0]; print(s);
+let t = 0.0; for (let i = 0; i < 20; i++) { a[i % 2] = a[i % 2] + (0.5 as f32); t = t + a[0]; } print(t, a, a[0] as i64);
+print(9223372036854775813 as u64, 9223372036854775813 as f64 > 1.0); let b = 9223372036854775813; let u = b as u64; print(u - 5);
+"#,
+        "9223372036854775815 2475.0\n1.5 3.0 3.0 -1.5 3.0\n1.75 0.875\n2.5 5.0 2.5 6.25\n3.0 3.0 3.0 -1.5 true\n1.5 -0.5 -1.0\n1.5\n85.0 [6.5, 3.0] 6\n9223372036854775813 true\n9223372036854775808",
+    );
+}
+
+#[test]
+fn computed_booleans_stay_booleans_in_containers() {
+    assert_prints(
+        r#"
+let f = [true]; f[0] = !f[0]; f.push(1 > 2); f.push(!f[0]); print(f, f.includes(2 > 1), f.indexOf(1 > 2));
+let o = {"a": 1}; o["b"] = 3 > 2; print(o["b"]);
+"#,
+        "[false, false, true] true 0\ntrue",
+    );
+}

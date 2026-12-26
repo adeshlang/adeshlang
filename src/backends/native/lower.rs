@@ -4131,7 +4131,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     return is_f32_type(Some(&ty));
                 }
             }
-            HirExpr::BinaryOp(..) | HirExpr::Call(..) | HirExpr::MethodCall(..) => {
+            HirExpr::BinaryOp(..)
+            | HirExpr::Call(..)
+            | HirExpr::MethodCall(..)
+            | HirExpr::Index(..)
+            | HirExpr::MemberAccess(..) => {
                 return is_f32_type(self.infer_expr_type(expr).as_ref());
             }
             HirExpr::UnaryOp(_, inner) => {
@@ -18534,6 +18538,12 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirExpr::Cast(inner, target_ty) => {
                 let inner_reg = self.lower_expression(inner);
+                // A BigInt is a handle. It has to fit the type.
+                if self.is_bigint_expr(inner)
+                    && let Some(word) = self.declared_word(inner, inner_reg, Some(target_ty), true)
+                {
+                    return word;
+                }
                 let inner_is_fp = self.is_expr_float(inner, inner_reg);
                 let inner_is_f32 = self.is_expr_f32(inner);
                 if self.target.architecture == Architecture::X86

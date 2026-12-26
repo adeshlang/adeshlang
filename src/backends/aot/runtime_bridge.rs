@@ -2322,6 +2322,7 @@ fn unbox_or_store(val: RuntimeValue) -> u64 {
         RuntimeValue::I16(n) => n as u64,
         RuntimeValue::I32(n) => n as u64,
         RuntimeValue::Char(c) => c as u64,
+        RuntimeValue::U64(n) => n,
         RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
         RuntimeValue::F32(f) => f.to_bits() as u64,
         other => aot_store_value(other),

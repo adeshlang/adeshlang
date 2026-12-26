@@ -1754,7 +1754,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let index = self.lower_expression(index);
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
         if let Some(variable) = typed
-            && word_kind == variable.word_kind()
+            && variable.takes(value, word_kind)
         {
             self.store_typed_element(variable, root, index, word, |ctx| {
                 let word_kind = ctx.emit_imm_vreg(word_kind as i64);
@@ -1801,7 +1801,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
         if let Some(variable) = typed
-            && word_kind == variable.word_kind()
+            && variable.takes(value, word_kind)
         {
             self.push_typed_element(variable, root, word, |ctx| {
                 let word_kind = ctx.emit_imm_vreg(word_kind as i64);

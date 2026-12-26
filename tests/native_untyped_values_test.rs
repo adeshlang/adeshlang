@@ -408,10 +408,26 @@ fn largest<T>(a: [T]): T {
     for (let i = 1; i < a.length; i++) { if (a[i] > m) { m = a[i]; } }
     return m;
 }
+fn mask(a: [u8], n: i64): i64 {
+    let s: i64 = 0;
+    for (i in 0..n) { a[i] = a[i] ^ 85; s = s + (a[i] as i64); }
+    return s;
+}
+fn cross_out(a: [bool], n: i64): bool {
+    for (i in 0..n) { a[i] = !a[i]; }
+    return a[0];
+}
+fn total(a: [i32], n: i64): i64 {
+    let s: i64 = 0;
+    for (i in 0..n) { s = s + (a[i] as i64); }
+    return s;
+}
 fn main() {
     let a = fill(10);
     let f: [f64] = [1.0, 2.0];
     println(sum(a, 10), scale(f, 2), update(5), largest(a), largest(f));
+    let b: [u8] = [1, 2]; let c: [bool] = [true, false]; let d: [i32] = [-1, 5];
+    println(mask(b, 2), cross_out(c, 2), total(d, 2));
 }
 main();
 "#;
@@ -426,7 +442,15 @@ main();
         .unwrap();
     assert!(build.status.success(), "{}", text(&build.stderr));
     let assembly = std::fs::read_to_string(&output).unwrap();
-    let functions = ["fill", "sum", "scale", "update"];
+    let functions = [
+        "fill",
+        "sum",
+        "scale",
+        "update",
+        "mask",
+        "cross_out",
+        "total",
+    ];
     let instances = ["largest__of_i64", "largest__of_f64"];
     for function in functions.into_iter().chain(instances) {
         let round = loop_round(&assembly, function);
