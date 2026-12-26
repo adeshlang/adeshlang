@@ -1755,25 +1755,4 @@ pub(crate) fn infer_array_type(data: &[RuntimeValue]) -> (String, String) {
     ("number".to_string(), "number".to_string())
 }
 
-/// Compare two runtime values for equality
-pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
-    match (a, b) {
-        (RuntimeValue::Int(x), RuntimeValue::Int(y)) => x == y,
-        (RuntimeValue::Float(x), RuntimeValue::Float(y)) => x == y,
-        (RuntimeValue::Int(x), RuntimeValue::Float(y)) => (*x as f64) == *y,
-        (RuntimeValue::Float(x), RuntimeValue::Int(y)) => *x == (*y as f64),
-        (RuntimeValue::Bool(x), RuntimeValue::Bool(y)) => x == y,
-        (RuntimeValue::String(x), RuntimeValue::String(y)) => x == y,
-        (RuntimeValue::Char(x), RuntimeValue::Char(y)) => x == y,
-        (RuntimeValue::Null, RuntimeValue::Null) => true,
-        _ => {
-            if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
-                x == y
-            } else if let (Some(x), Some(y)) = (a.as_float(), b.as_float()) {
-                x == y
-            } else {
-                false
-            }
-        }
-    }
-}
+pub(crate) use super::comparison::runtime_values_equal;
