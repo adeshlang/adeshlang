@@ -47,7 +47,7 @@ pub(super) use class_access::{
 pub(super) use construction_helpers::{
     create_user_class, create_user_fn, err, err_styled_type, err_with_span,
 };
-pub(super) use env::Env;
+pub(super) use env::{Binding, Env};
 pub use globals::INPUT_PLAYBACK;
 pub(super) use globals::{INPUT_RECORD, PROGRAM_ARGS, PROMISE_COUNTER, RUNTIME_ENV};
 pub(super) use helpers::{format_input_type_error, wrap_foreign_function};

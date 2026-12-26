@@ -3,6 +3,7 @@
 
 use super::class_access::CONSTRUCTOR_SLOT;
 use super::construction_helpers::err;
+use crate::execution::runtime_core::flow::SharedArgs;
 use crate::execution::runtime_core::interpreter_core::Interpreter;
 use crate::parsing::ast::{UserClass, UserFn, UserInstance, Value};
 use std::cell::RefCell;
@@ -130,6 +131,7 @@ impl Interpreter {
         &mut self,
         cls: UserClass,
         args: Vec<Value>,
+        shared: SharedArgs,
         env: usize,
         loader: &mut super::module_loader::ModuleLoader,
     ) -> Result<Value, String> {
@@ -172,6 +174,7 @@ impl Interpreter {
                 } else {
                     sel.clone()
                 };
+                self.shared_args = shared;
                 match self.call_user_function_with_this(
                     &selected,
                     args.clone(),

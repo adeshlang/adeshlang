@@ -11,8 +11,9 @@
 
 use super::builtins;
 use super::exec::Exec;
-use super::flow::{ExecFlow, Flow, UserCall};
+use super::flow::{ExecFlow, Flow, SharedArgs, UserCall};
 use super::format::{apply_format_spec, fmt};
+use super::interpreter::Binding;
 use super::interpreter::CONSTRUCTOR_SLOT;
 use super::ops::{
     apply_assign_op, bin_num, cmp_num, equals, is_float, mixed_float_op, num, promote_to_big,
@@ -334,6 +335,11 @@ pub struct Interpreter {
     /// function in tail position, so they need this to stay within a 16MB stack.
     proper_tail_calls: bool,
     tail_callee: Option<UserFn>,
+    /// Which variables the arguments of the next call are, for those it shares.
+    /// Set right before the call, and taken by it.
+    pub(in crate::execution::runtime_core) shared_args: SharedArgs,
+    /// The same for the pending tail call.
+    tail_shared_args: SharedArgs,
     /// The `try` blocks and deferred statements that are pending in the current
     /// function. While there are any, a returned call is not a tail call: the
     /// handler must still be there for it, and the deferred code runs after it.
@@ -2297,6 +2303,8 @@ impl Interpreter {
             tco_args: Vec::new(),
             proper_tail_calls: false,
             tail_callee: None,
+            shared_args: Vec::new(),
+            tail_shared_args: Vec::new(),
             tail_call_blockers: 0,
             recurrences: HashMap::default(),
         };
@@ -4984,9 +4992,108 @@ impl Interpreter {
         statement_helpers::capture_function_env(&self.envs, env)
     }
 
+    /// The arguments that a call shares: arrays and dictionaries held by a
+    /// variable. The callee's parameter then stands for that variable.
+    /// `dying` is a scope that ends before the callee runs.
+    fn shared_args(&self, env: usize, args: &[Expr], dying: Option<usize>) -> SharedArgs {
+        let mut shared = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            match &arg.kind {
+                // The positions of what follows are not known.
+                ExprKind::Spread(_) => return shared,
+                ExprKind::Variable(name) => {
+                    let Some(binding) = statement_helpers::binding_of(&self.envs, env, name) else {
+                        continue;
+                    };
+                    let scope = &self.envs[binding.env];
+                    let is_constant = scope.consts.get(&binding.name).copied().unwrap_or(false);
+                    let is_shareable = scope
+                        .values
+                        .get(&binding.name)
+                        .is_some_and(is_shared_with_callee);
+                    let outlives = dying.is_none_or(|dying| self.outlives(binding.env, dying));
+                    if is_shareable && !is_constant && outlives {
+                        shared.push((i, binding));
+                    }
+                }
+                _ => {}
+            }
+        }
+        shared
+    }
+
+    /// Whether the scope `env` is still there when the call that `inner`
+    /// belongs to has ended.
+    fn outlives(&self, env: usize, inner: usize) -> bool {
+        let mut current = Some(inner);
+        while let Some(id) = current {
+            if id == env {
+                return false;
+            }
+            if self.envs[id].is_call {
+                return true;
+            }
+            current = self.envs[id].enclosing;
+        }
+        true
+    }
+
+    /// Bind a parameter. One that shares its argument stands for the caller's
+    /// variable, so that changes to its elements are seen there.
+    fn bind_parameter(
+        &mut self,
+        fn_env: usize,
+        name: &str,
+        value: Value,
+        converted: bool,
+        shared: Option<Binding>,
+    ) {
+        if let Some(target) = shared
+            && (!converted || self.adopt_converted(&target, &value))
+        {
+            self.envs[fn_env].alias(name.to_string(), target);
+            return;
+        }
+        self.envs[fn_env].insert_value(name.to_string(), value);
+    }
+
+    /// Whether a parameter whose type converted the argument to `value` can
+    /// still stand for the caller's variable: only if that loses nothing. A
+    /// variable without a type of its own gets the converted elements.
+    fn adopt_converted(&mut self, target: &Binding, value: &Value) -> bool {
+        let scope = &mut self.envs[target.env];
+        let is_typed = scope
+            .type_ann
+            .get(&target.name)
+            .is_some_and(Option::is_some);
+        let Some(slot) = scope.values.get_mut(&target.name) else {
+            return false;
+        };
+        if fmt(slot) != fmt(value) {
+            return false;
+        }
+        if !is_typed {
+            *slot = value.clone();
+        }
+        true
+    }
+
+    /// Store a changed array or dictionary in the variable that holds it.
+    /// Other than `assign`, it keeps a parameter sharing with the caller.
+    fn assign_changed(&mut self, env: usize, name: &str, v: Value) -> bool {
+        match statement_helpers::binding_of(&self.envs, env, name) {
+            Some(Binding { env, name }) => self.assign(env, &name, v),
+            None => self.assign(env, name, v),
+        }
+    }
+
     fn assign(&mut self, env: usize, name: &str, mut v: Value) -> bool {
         let mut c = Some(env);
         while let Some(id) = c {
+            if self.envs[id].alias_of(name).is_some() {
+                // The parameter gets another value; the caller keeps its own.
+                self.envs[id].insert_value(name.to_string(), Value::Null);
+            }
             if self.envs[id].values.contains_key(name) {
                 if self.envs[id].consts.get(name).cloned().unwrap_or(false) {
                     LAST_ASSIGN_ERROR.with(|cell| {
@@ -5255,6 +5362,17 @@ fn is_incomplete_input(code: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether a function that is given this value works on the caller's own.
+/// Structs and enum values are copied like numbers and text, and a class
+/// instance is a reference already.
+fn is_shared_with_callee(value: &Value) -> bool {
+    match value {
+        Value::Array(_) | Value::DynArray(_) | Value::RawArray(_, _) | Value::Set(_) => true,
+        Value::Object(fields) => !fields.contains_key("__struct") && !fields.contains_key("__enum"),
+        _ => false,
+    }
 }
 
 impl Interpreter {
@@ -6230,7 +6348,7 @@ impl Interpreter {
                     }
                     return Ok(());
                 }
-                if !self.assign(env, var_name, value) {
+                if !self.assign_changed(env, var_name, value) {
                     return Err(get_assign_error(var_name, true));
                 }
                 Ok(())
@@ -8782,6 +8900,7 @@ impl Interpreter {
                             &mut self.current_class_context,
                             Some(inst.class_name.clone()),
                         );
+                        self.shared_args = self.shared_args(env, args, None);
                         let result = self.call_user_function_with_this(
                             &selected,
                             av.clone(),
@@ -8900,6 +9019,7 @@ impl Interpreter {
             if is_custom_member {
                 match method_val {
                     Value::UserFunction(uf) => {
+                        self.shared_args = self.shared_args(env, args, None);
                         return self.call_user_function(&uf, av);
                     }
                     Value::Function(NativeFn(nf)) => {
@@ -9001,6 +9121,7 @@ impl Interpreter {
                 .get(CONSTRUCTOR_SLOT)
                 .and_then(|fns| fns.first().cloned());
             if let Some(u) = target {
+                self.shared_args = self.shared_args(env, args, None);
                 let (_ret, updated) = self.call_user_function_with_this(
                     &u,
                     av,
@@ -9087,6 +9208,7 @@ impl Interpreter {
                 } else {
                     // Use optimized call_user_function for O(1) performance
                     // This prevents O(n²) when decorators or nested calls stack up
+                    self.shared_args = self.shared_args(env, args, None);
                     self.call_user_function(&u, av)
                 }
             }
@@ -9113,6 +9235,7 @@ impl Interpreter {
                         Some(Value::Instance((*inst).clone())),
                     ))
                 } else {
+                    self.shared_args = self.shared_args(env, args, None);
                     let (v, _) = self.call_user_function_with_this(
                         &selected,
                         av,
@@ -10823,7 +10946,8 @@ impl Interpreter {
             for e in args {
                 args_vec.push(self.eval_expr(e, env, loader)?);
             }
-            self.construct_class_instance(cls, args_vec, env, loader)
+            let shared = self.shared_args(env, args, None);
+            self.construct_class_instance(cls, args_vec, shared, env, loader)
         } else if let Value::Function(NativeFn(f)) = c {
             // Allow `new` with native functions acting as constructors (e.g., Date)
             // Optimize: pre-allocate vectors with capacity
@@ -14027,6 +14151,7 @@ impl Interpreter {
                         for a in call_args {
                             av.push(self.eval_expr(a, env, loader)?);
                         }
+                        self.tail_shared_args = self.shared_args(env, call_args, Some(env));
                         return Ok(Flow::TailCall(av));
                     }
                     if !spread && self.proper_tail_calls && self.tail_call_blockers == 0 {
@@ -14036,6 +14161,7 @@ impl Interpreter {
                                 for a in call_args {
                                     av.push(self.eval_expr(a, env, loader)?);
                                 }
+                                self.tail_shared_args = self.shared_args(env, call_args, Some(env));
                                 self.tail_callee = Some(uf);
                                 return Ok(Flow::TailCall(av));
                             }
@@ -18071,20 +18197,24 @@ impl Interpreter {
     pub fn call_user_function(&mut self, u: &UserFn, args: Vec<Value>) -> Result<Value, String> {
         let mut current = u.clone();
         let mut args = args;
+        let mut shared = std::mem::take(&mut self.shared_args);
+        let outer_tail_shared = std::mem::take(&mut self.tail_shared_args);
         let prev_proper = self.proper_tail_calls;
         self.proper_tail_calls = true;
         let result = loop {
-            match self.call_user_function_once(&current, args) {
+            match self.call_user_function_once(&current, args, shared) {
                 Ok(UserCall::Value(value)) => break Ok(value),
-                Ok(UserCall::Tail(next, next_args)) => {
+                Ok(UserCall::Tail(next, next_args, next_shared)) => {
                     current = next;
                     args = next_args;
+                    shared = next_shared;
                 }
                 Err(err) => break Err(err),
             }
         };
         self.proper_tail_calls = prev_proper;
         self.tail_callee = None;
+        self.tail_shared_args = outer_tail_shared;
         result
     }
 
@@ -18092,6 +18222,7 @@ impl Interpreter {
         &mut self,
         u: &UserFn,
         args: Vec<Value>,
+        mut shared: SharedArgs,
     ) -> Result<UserCall, String> {
         if u.is_unsafe && !in_unsafe_context() {
             return Err(format!(
@@ -18147,6 +18278,7 @@ impl Interpreter {
         // Create function environment enclosing the closure environment or global
         let closure_env = u.closure;
         let fn_env = self.acquire_scope(Some(closure_env));
+        self.envs[fn_env].is_call = true;
 
         #[cfg(debug_assertions)]
         let _call_guard = {
@@ -18183,7 +18315,7 @@ impl Interpreter {
         // TCO trampoline: current_args holds the active argument set.
         // On a tail call, we rebind parameters and restart the loop.
         let mut current_args = args;
-        let mut pending_tail: Option<(UserFn, Vec<Value>)> = None;
+        let mut pending_tail: Option<(UserFn, Vec<Value>, SharedArgs)> = None;
 
         let result = 'tco: loop {
             // Clear and rebind the function environment for each TCO iteration
@@ -18253,6 +18385,7 @@ impl Interpreter {
                         self.envs[fn_env].insert_value(pname.clone(), elem_val);
                     }
                 } else {
+                    let mut is_converted = false;
                     let mut val = if let Some(v) = arg_iter.next() {
                         v
                     } else if let Some(dexpr) = def {
@@ -18278,6 +18411,7 @@ impl Interpreter {
                         ) {
                             Ok(Some(converted)) => {
                                 val = converted;
+                                is_converted = true;
                             }
                             Ok(None) => {}
                             Err(e) => {
@@ -18298,7 +18432,11 @@ impl Interpreter {
                             fmt(&val)
                         )));
                     }
-                    self.envs[fn_env].insert_value(name.clone(), val);
+                    let target = shared
+                        .iter()
+                        .position(|(i, _)| *i + 1 == arg_index)
+                        .map(|at| shared.swap_remove(at).1);
+                    self.bind_parameter(fn_env, name, val, is_converted, target);
                     self.envs[fn_env].type_ann.insert(name.clone(), typ.clone());
                 }
             }
@@ -18373,9 +18511,10 @@ impl Interpreter {
                         // TCO: rebind parameters and restart the function body.
                         // A tail call to a different function returns to the
                         // trampoline so the native stack does not grow.
+                        shared = std::mem::take(&mut self.tail_shared_args);
                         self.exec_defers(fn_env);
                         if let Some(next) = self.tail_callee.take() {
-                            pending_tail = Some((next, new_args));
+                            pending_tail = Some((next, new_args, std::mem::take(&mut shared)));
                             had_flow = true;
                             break;
                         }
@@ -18416,8 +18555,8 @@ impl Interpreter {
         }
         self.release_scope(fn_env);
 
-        if let Some((next, next_args)) = pending_tail {
-            return Ok(UserCall::Tail(next, next_args));
+        if let Some((next, next_args, next_shared)) = pending_tail {
+            return Ok(UserCall::Tail(next, next_args, next_shared));
         }
 
         if should_memoize {
@@ -18438,6 +18577,8 @@ impl Interpreter {
         args: Vec<Value>,
         this_val: Value,
     ) -> Result<(Value, Value), String> {
+        let mut shared = std::mem::take(&mut self.shared_args);
+        let outer_tail_shared = std::mem::take(&mut self.tail_shared_args);
         if u.is_unsafe && !in_unsafe_context() {
             return Err(format!(
                 "call to unsafe function '{}' requires unsafe block",
@@ -18448,6 +18589,7 @@ impl Interpreter {
 
         let closure_env = u.closure;
         let fn_env = self.acquire_scope(Some(closure_env));
+        self.envs[fn_env].is_call = true;
 
         #[cfg(debug_assertions)]
         let _call_guard = {
@@ -18552,6 +18694,7 @@ impl Interpreter {
                         self.envs[fn_env].insert_value(pname.clone(), elem_val);
                     }
                 } else {
+                    let mut is_converted = false;
                     let mut val = if let Some(v) = arg_iter.next() {
                         v
                     } else if let Some(dexpr) = def {
@@ -18577,6 +18720,7 @@ impl Interpreter {
                         ) {
                             Ok(Some(converted)) => {
                                 val = converted;
+                                is_converted = true;
                             }
                             Ok(None) => {}
                             Err(e) => {
@@ -18597,7 +18741,11 @@ impl Interpreter {
                             fmt(&val)
                         )));
                     }
-                    self.envs[fn_env].insert_value(name.clone(), val);
+                    let target = shared
+                        .iter()
+                        .position(|(i, _)| *i + 1 == arg_index)
+                        .map(|at| shared.swap_remove(at).1);
+                    self.bind_parameter(fn_env, name, val, is_converted, target);
                     self.envs[fn_env].type_ann.insert(name.clone(), typ.clone());
                 }
             }
@@ -18682,6 +18830,7 @@ impl Interpreter {
                         break;
                     }
                     Ok(Flow::TailCall(new_args)) => {
+                        shared = std::mem::take(&mut self.tail_shared_args);
                         self.exec_defers(fn_env);
                         current_args = new_args;
                         continue 'tco;
@@ -18712,6 +18861,7 @@ impl Interpreter {
         self.tco_current_fn = prev_tco_fn;
         self.tail_call_blockers = prev_blockers;
         self.proper_tail_calls = prev_proper;
+        self.tail_shared_args = outer_tail_shared;
         self.current_class_context = prev_class_context;
 
         // Retrieve possibly mutated `this` instance

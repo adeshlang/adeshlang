@@ -904,6 +904,33 @@ power(3);     // 9 (3^2)
 power(3, 3);  // 27 (3^3)
 ```
 
+### Arrays and Dictionaries as Arguments
+
+A function works on the array, set or dictionary that the caller's variable
+holds. What it does to the elements is seen by the caller, and nothing is
+copied:
+
+```adesh
+let scores = [1, 2];
+
+fn add(list) {
+    list.push(3);   // changes `scores`
+    list = [9];     // `list` now holds another array; `scores` is unchanged
+}
+
+add(scores);
+```
+
+- Numbers, booleans, characters, strings, structs and enum values are copied:
+  changing the parameter does not change the caller's variable.
+- A class instance is a reference wherever it is stored.
+- An array that the caller reads out of a container or a field
+  (`add(rows[0])`) is a copy. Store the result to keep the change.
+- The ownership rules still apply: after a local array is passed to a plain
+  function, the caller can no longer use its name (`MEM-E001`), so two names
+  never compete for one array. Module variables and arguments of methods stay
+  usable, and show the change.
+
 ### Rest Parameters (Variadic)
 
 ```adesh

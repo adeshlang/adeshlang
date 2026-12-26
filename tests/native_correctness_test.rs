@@ -3212,3 +3212,136 @@ fn long_expressions_compile() {
     let source = format!("fn large() {{ return {large}; }}\nfn main() {{ println(large()); }}\n");
     assert_prints_except(WITHOUT_CRANELIFT_JIT, &source, "4000000000000000000040");
 }
+
+/// A function works on the array or dictionary that a variable of its caller
+/// holds. Giving the parameter another value leaves the caller's alone.
+#[test]
+fn functions_change_the_arrays_and_dictionaries_they_are_given() {
+    assert_prints(
+        r#"
+class R {
+  let last = null;
+  fn add(a) { a.push(2); a[0] = 50; a[1] += 1; }
+  fn sorts(a) { a.push(1); a.sort(); a.pop(); return a.length; }
+  fn dict(d) { d.b = 2; d["c"] = 3; }
+  fn rec(a, n) { if (n == 0) { return 0; } a.push(n); return this.rec(a, n - 1); }
+  fn two(a, b) { a.push(1); b.push(2); println(a); }
+  fn keep(a) { let f = fn() { a.push(5); return a.length; }; a.push(4); return f; }
+  fn each(a) { for (v in [10, 20]) { a.push(v); } }
+  fn typed(a: [i64]) { a.push(4); a[0] = 9; }
+  fn reb(a) { a = [5]; a.push(6); return a; }
+  fn grid(a) { a[0][1] = 8; a[1].push(3); }
+  fn fails(a) { a.push(1); throw "stop"; }
+  fn chars(a: [string], s) { a.push("x"); s = "changed"; }
+  fn swap(a, i, j) { let t = a[i]; a[i] = a[j]; a[j] = t; }
+  fn sort2(a, lo, hi) { if (lo >= hi) { return null; } let p = a[hi]; let i = lo; for (let j = lo; j < hi; j++) { if (a[j] < p) { this.swap(a, i, j); i = i + 1; } } this.swap(a, i, hi); this.sort2(a, lo, i - 1); this.sort2(a, i + 1, hi); }
+}
+fn main() {
+  let r = new R();
+  let a = [1]; r.add(a); println(a);
+  let b = [3, 1, 2]; println(r.sorts(b), b);
+  let c = {"a": 1}; r.dict(c); println(c["a"], c["b"], c["c"]);
+  let d = [0]; r.rec(d, 3); println(d);
+  let e = [0]; r.two(e, e); println(e);
+  let f = [0]; r.keep(f); println(f);
+  let g = [0]; r.each(g); println(g);
+  let i: [i64] = [1]; r.typed(i); println(i);
+  let j = [1]; r.typed(j); println(j);
+  let l = [1]; println(r.reb(l)); println(l);
+  let n = [[1, 2], [3]]; r.grid(n); println(n);
+  let o = [0]; try { r.fails(o); } catch (x) { println(x); } println(o);
+  let p = ["a"]; let q = "q"; r.chars(p, q); println(p, q);
+  let s = [5, 2, 9, 1, 7, 3]; r.sort2(s, 0, 5); println(s);
+}
+main();
+"#,
+        "[50, 3]\n\
+         3 [1, 1, 2]\n\
+         1 2 3\n\
+         [0, 3, 2, 1]\n\
+         [0, 1, 2]\n\
+         [0, 1, 2]\n\
+         [0, 4]\n\
+         [0, 10, 20]\n\
+         [9, 4]\n\
+         [9, 4]\n\
+         [5, 6]\n\
+         [1]\n\
+         [[1, 8], [3, 3]]\n\
+         stop\n\
+         [0, 1]\n\
+         [\"a\", \"x\"] q\n\
+         [1, 2, 3, 5, 7, 9]",
+    );
+}
+
+/// The same for module variables, through nested and tail calls. A struct is
+/// a value and stays as it was.
+#[test]
+fn module_variables_are_shared_with_functions_and_structs_are_not() {
+    assert_prints(
+        r#"
+struct P { x: i64, y: i64 }
+class R { fn mv(p) { p.x = 9; } fn mvt(p: P) { p.x = 9; } fn arr(ps) { ps[0].x = 7; } }
+let g = [1];
+let d = {"k": 1};
+fn add(a) { a.push(2); println(g); g.push(3); println(a); }
+fn addd(m) { m["z"] = 5; println(d["z"]); }
+fn outer(a) { inner(a); a.push(100); }
+fn inner(a) { a.push(50); }
+fn tail(a, n) { if (n == 0) { return 0; } a.push(n); return tail(a, n - 1); }
+fn tail2(a) { a.push(77); return inner(a); }
+fn local() { let t = [1]; return total(t); }
+fn total(t) { let s = 0; for (v in t) { s = s + v; } return s; }
+fn main() {
+  add(g); println(g); addd(d); println(d["z"]);
+  outer(g); println(g); tail(g, 2); println(g); tail2(g); println(g); println(local());
+  let r = new R(); let p = P { x: 1, y: 2 }; r.mv(p); println(p.x); r.mvt(p); println(p.x);
+  let ps = [P { x: 1, y: 2 }]; r.arr(ps); println(ps[0].x);
+}
+main();
+"#,
+        "[1, 2]\n\
+         [1, 2, 3]\n\
+         [1, 2, 3]\n\
+         5\n\
+         5\n\
+         [1, 2, 3, 50, 100]\n\
+         [1, 2, 3, 50, 100, 2, 1]\n\
+         [1, 2, 3, 50, 100, 2, 1, 77, 50]\n\
+         1\n\
+         1\n\
+         1\n\
+         7",
+    );
+}
+
+/// A closure that keeps a parameter outlives the variable it was given.
+#[test]
+fn closures_keep_a_shared_parameter_after_the_call() {
+    assert_prints_except(
+        WITHOUT_JITS,
+        r#"
+class Maker { fn make(a) { a.push(2); return fn() { a.push(5); return a.length; }; } }
+fn local() { let m = new Maker(); let a = [1]; return m.make(a); }
+fn other() { let b = [9, 9, 9, 9, 9, 9]; let c = "text"; return b.length; }
+fn main() { let f = local(); println(other()); println(f()); println(f()); }
+main();
+"#,
+        "6\n3\n4",
+    );
+}
+
+/// A new variable with the name of a parameter does not share with the caller.
+#[test]
+fn a_variable_that_hides_a_shared_parameter_has_its_own_array() {
+    assert_prints_except(
+        WITHOUT_CRANELIFT_JIT,
+        r#"
+class R { fn shadow(a) { { let a = [7]; a.push(8); println(a); } a.push(1); } }
+fn main() { let r = new R(); let m = [1]; r.shadow(m); println(m); }
+main();
+"#,
+        "[7, 8]\n[1, 1]",
+    );
+}
