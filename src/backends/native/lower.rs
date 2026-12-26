@@ -4406,12 +4406,12 @@ impl<'a> FunctionLoweringContext<'a> {
         best
     }
 
-    fn is_super_expr(expr: &HirExpr) -> bool {
+    pub(super) fn is_super_expr(expr: &HirExpr) -> bool {
         matches!(expr, HirExpr::Super) || matches!(expr, HirExpr::LoadVar(n) if n == "super")
     }
 
-    /// `super(args)` → parent `__ctor__`; `super.m(args)` → parent `m`.
-    fn lower_super_call(&mut self, method_name: &str, args: &[HirExpr]) -> Option<VirtualRegister> {
+    /// The class whose method `super.method_name` is.
+    fn super_owner(&self, method_name: &str) -> Option<String> {
         let cls = self.enclosing_class_name()?;
         let mut parent = self.scope.class_parents.get(&cls)?.clone();
         // The parent can have the method from a class that it extends.
@@ -4420,6 +4420,70 @@ impl<'a> FunctionLoweringContext<'a> {
                 parent = self.scope.class_parents.get(&parent)?.clone();
             }
         }
+        Some(parent)
+    }
+
+    fn declared_result(&self, class: &str, method_name: &str) -> Option<HirType> {
+        let (_, result) = self.fn_signatures.get(&format!("{class}_{method_name}"))?;
+        result.clone()
+    }
+
+    /// The type of `target.method_name(..)` if classes have such a method, and
+    /// `None` if it depends on the class at run time or is not declared.
+    fn class_method_result(&self, target: &HirExpr, method_name: &str) -> Option<HirType> {
+        if Self::is_super_expr(target) {
+            return self.declared_result(&self.super_owner(method_name)?, method_name);
+        }
+        let owners = self.scope.method_owners.get(method_name)?;
+        if let Some(owner) = self.static_method_owner(target, owners) {
+            return self.declared_result(&owner, method_name);
+        }
+        let mut results = owners.iter().map(|o| self.declared_result(o, method_name));
+        let first = results.next().flatten()?;
+        results
+            .all(|result| result.as_ref() == Some(&first))
+            .then_some(first)
+    }
+
+    /// The result of a call of a function that returns `ty`, in a register of
+    /// its class.
+    fn take_result(&mut self, ty: Option<&HirType>) -> VirtualRegister {
+        let (out, from) = if is_float_type(ty) {
+            (self.func.alloc_fp_vreg(), self.fp_return_reg())
+        } else {
+            (self.func.alloc_vreg(), self.return_reg())
+        };
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(from)),
+        });
+        out
+    }
+
+    /// The word of `value`, which has the type `ty`, in a place without a
+    /// static type. It is a new handle if the bits do not tell what it is.
+    fn untyped_result(&mut self, value: VirtualRegister, ty: Option<&HirType>) -> VirtualRegister {
+        let make = match ty {
+            Some(HirType::F32) => {
+                self.emit_box_float_call("aot_make_f32", value, true);
+                return self.take_result(None);
+            }
+            Some(HirType::F64 | HirType::Float) => {
+                self.emit_box_float_call("aot_make_f64", value, false);
+                return self.take_result(None);
+            }
+            Some(HirType::Bool) => "aot_make_bool",
+            Some(HirType::Char) => "aot_make_char",
+            Some(HirType::Int | HirType::I64) => self.signed_boxing_fn("aot_make_i64"),
+            Some(HirType::U64) => "aot_make_u64",
+            _ => return value,
+        };
+        self.call_for_word(make, &[value])
+    }
+
+    /// `super(args)` → parent `__ctor__`; `super.m(args)` → parent `m`.
+    fn lower_super_call(&mut self, method_name: &str, args: &[HirExpr]) -> Option<VirtualRegister> {
+        let parent = self.super_owner(method_name)?;
         let this_reg = if let Some((slot, _)) = self.local_vars.get("this").cloned() {
             let r = self.func.alloc_vreg();
             self.emit(MachineInstruction::Move {
@@ -4436,11 +4500,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let values = self.lower_arguments(args, &mut guards);
         arg_regs.extend(self.coerce_arguments(&symbol, args, &values, &mut guards));
         self.emit_call_with_args(&symbol, &arg_regs);
-        let out = self.func.alloc_vreg();
-        self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
-            src: MachineOperand::Register(MachineRegister::Physical(self.return_reg())),
-        });
+        let out = self.take_result(self.declared_result(&parent, method_name).as_ref());
         if method_name.starts_with("__ctor__") {
             self.emit_call_with_args("aot_mark_parent_complete", &[this_reg]);
         }
@@ -4464,38 +4524,25 @@ impl<'a> FunctionLoweringContext<'a> {
         let mut guards = Vec::new();
         self.guard_temporary(target, target_reg, &mut guards);
         let values = self.lower_arguments(args, &mut guards);
-        let ret_of = |this: &Self, owner: &str| {
-            this.fn_signatures
-                .get(&format!("{}_{}", owner, method_name))
-                .and_then(|(_, r)| r.clone())
-        };
-        let all_fp = owners
-            .iter()
-            .all(|o| is_float_type(ret_of(self, o).as_ref()));
-        let out_reg = if all_fp {
-            self.func.alloc_fp_vreg()
-        } else {
-            self.func.alloc_vreg()
-        };
-        let ret_phys = if all_fp {
-            self.fp_return_reg()
-        } else {
-            self.return_reg()
-        };
-
         if let Some(owner) = self.static_method_owner(target, owners) {
             let symbol = format!("{}_{}", owner, method_name);
             let mut arg_regs = vec![target_reg];
             arg_regs.extend(self.coerce_arguments(&symbol, args, &values, &mut guards));
             self.emit_call_with_args(&symbol, &arg_regs);
-            self.emit(MachineInstruction::Move {
-                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
-            });
+            let result = self.take_result(self.declared_result(&owner, method_name).as_ref());
             self.write_back_receiver(target, target_reg);
             self.end_guards(guards);
-            return out_reg;
+            return result;
         }
+
+        // Without a common type, the result has no static type.
+        let common = self.class_method_result(target, method_name);
+        let is_float = is_float_type(common.as_ref());
+        let out_reg = if is_float {
+            self.func.alloc_fp_vreg()
+        } else {
+            self.func.alloc_vreg()
+        };
 
         let end_lbl = self.fresh_label("method_end");
         for owner in owners {
@@ -4520,9 +4567,14 @@ impl<'a> FunctionLoweringContext<'a> {
             let mut boxed = Vec::new();
             arg_regs.extend(self.coerce_arguments(&symbol, args, &values, &mut boxed));
             self.emit_call_with_args(&symbol, &arg_regs);
+            let declared = self.declared_result(owner, method_name);
+            let mut result = self.take_result(declared.as_ref());
+            if common.is_none() {
+                result = self.untyped_result(result, declared.as_ref());
+            }
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                src: MachineOperand::Register(MachineRegister::Physical(ret_phys)),
+                src: MachineOperand::Register(MachineRegister::Virtual(result)),
             });
             self.end_guards(boxed);
             self.emit(MachineInstruction::Branch {
@@ -4532,24 +4584,48 @@ impl<'a> FunctionLoweringContext<'a> {
             self.current_block_id = next_id;
         }
 
-        if all_fp {
+        // An object of none of these classes: the runtime raises an error if it
+        // has no such method either.
+        if self.counts_owners() {
+            let mut boxed = Vec::new();
+            let words = self.coerce_arguments("", args, &values, &mut boxed);
+            let result = self.call_method_by_name(target_reg, method_name, &words, common.as_ref());
+            self.end_guards(boxed);
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                src: MachineOperand::FloatImmediate(0.0),
+                src: MachineOperand::Register(MachineRegister::Virtual(result)),
             });
-        } else {
-            let target_handle = self.wrap_vreg_to_handle(target, target_reg);
-            let handles: Vec<VirtualRegister> = args
-                .iter()
-                .zip(values.iter())
-                .map(|(arg, &r)| self.wrap_vreg_to_handle(arg, r))
-                .collect();
-            let res = self.emit_runtime_method_call(target_handle, method_name, &handles);
-            self.emit(MachineInstruction::Move {
-                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                src: MachineOperand::Register(MachineRegister::Virtual(res)),
+            self.emit(MachineInstruction::Branch {
+                target: end_lbl.clone(),
             });
+            self.current_block_id = self.func.create_block(&end_lbl);
+            self.write_back_receiver(target, target_reg);
+            self.end_guards(guards);
+            return out_reg;
         }
+        let target_handle = self.wrap_vreg_to_handle(target, target_reg);
+        let handles: Vec<VirtualRegister> = args
+            .iter()
+            .zip(values.iter())
+            .map(|(arg, &r)| self.wrap_vreg_to_handle(arg, r))
+            .collect();
+        let result =
+            self.emit_runtime_method_call_ex(target_handle, method_name, &handles, !is_float);
+        let result = match common {
+            Some(HirType::F32) => {
+                let bits = self.call_for_word("aot_unbox_f32_bits", &[result]);
+                self.bitcast_gpr_bits_to_fp(bits)
+            }
+            _ if is_float => {
+                let bits = self.call_for_word("aot_unbox_f64_bits", &[result]);
+                self.bitcast_gpr_bits_to_fp(bits)
+            }
+            _ => result,
+        };
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+            src: MachineOperand::Register(MachineRegister::Virtual(result)),
+        });
         self.emit(MachineInstruction::Branch {
             target: end_lbl.clone(),
         });
@@ -9012,15 +9088,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     _ => Some(HirType::Shared(Box::new(HirType::Any))),
                 }
             }
-            HirExpr::MethodCall(_, method, _) if self.scope.method_owners.contains_key(method) => {
-                let owners = &self.scope.method_owners[method];
-                let mut rets = owners.iter().map(|o| {
-                    self.fn_signatures
-                        .get(&format!("{}_{}", o, method))
-                        .and_then(|(_, r)| r.clone())
-                });
-                let first = rets.next().flatten()?;
-                rets.all(|r| r.as_ref() == Some(&first)).then_some(first)
+            HirExpr::MethodCall(target, method, _)
+                if self.scope.method_owners.contains_key(method) =>
+            {
+                self.class_method_result(target, method)
             }
             HirExpr::Call(callee, args, type_args) => {
                 if let Some(argument) = super::struct_params::copied_argument(callee, args) {

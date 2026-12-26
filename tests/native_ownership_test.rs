@@ -1116,3 +1116,96 @@ a0-1-2-3-4- a0-1-2-3-4-x
         assert!(run.status.success(), "{opt}: {:?}", run.status);
     }
 }
+
+/// Results of `super.method()` and of methods whose class is known only at run
+/// time, and instances that fill several slots.
+#[test]
+fn results_of_methods_and_large_instances_are_released() {
+    assert_flat_with(
+        r#"class A { let q = 1; fn f(): f64 { return 2.5; } fn h(): string { return "a text that is long"; } fn m() { return [1]; } fn g(): i64 { return 4611686018427387905; } }
+class B { let q = 1; fn f(): i64 { return 4611686018427387905; } fn h() { return new A(); } fn m() { return null; } fn g(): bool { return true; } }
+class C extends A { fn f(): f64 { return super.f(); } fn h(): string { super.h(); let t = super.h(); return super.h() + t; } fn m() { let l = super.m(); return super.m(); } }
+class Big { let a = [1]; let b = "a text that is long"; let c = {}; let d1 = 1.5; let e = new A(); let f = null; let g = "another long text here"; let h = [2]; let i = -1; let j = null;
+  constructor(i: int) { this.f = "text " + i; this.j = new C(); this.k = [i]; this.l = "more " + i; } }
+struct Wide { a: string, b: int, c: string, d: f64, e: int, f: int, g: string, h: string }
+fn wide(i: int): Wide { return Wide { a: "text " + i, b: i, c: "c", d: 1.5, e: 1, f: 2, g: "text g " + i, h: "text h " + i }; }
+fn call(o) { let r = o.f(); o.h(); let s = o.h(); o.m(); let t = o.m(); return o.g(); }
+"#,
+        &[
+            "call(new A()); call(new B()); call(new C());",
+            "let c = new C(); let t = c.h(); c.h(); let l = c.m();",
+            "let b = new Big(i); b.b = \"other text \" + i; b.l = [i]; b.a.push(i); b.j = b.e;",
+            "let l = [new Big(i), new Big(i)]; l[0].f = l[1]; let k = l[0].f.k;",
+            "let w = wide(i); w.h = \"changed \" + i; let v = w; let t = v.g + v.h;",
+        ],
+    );
+}
+
+/// The class of a receiver, or whether it is a container, may be known only at
+/// run time, and fields can be read from what has no static type.
+#[test]
+fn untyped_receivers_and_parts_are_released() {
+    assert_flat_with(
+        r#"class A { let q = 1; fn f(): f64 { return 2.5; } fn h(): string { return "a text that is long"; } fn m() { return [1]; } fn g(): i64 { return 4611686018427387905; } fn n(): bool { return true; } }
+class B { let q = 1; fn f(): i64 { return 4611686018427387905; } fn h() { return new A(); } fn m() { return null; } fn g(): bool { return true; } fn n() { return 1; } }
+class Big { let a = [1]; let f = null; let k = null; constructor(i: int) { this.k = [i]; } }
+fn f(o) { let r = o.f(); }
+fn h(o) { let r = o.h(); }
+fn m(o) { let r = o.m(); }
+fn n(o) { let r = o.n(); }
+fn h2(o) { o.h(); }
+fn m2(o) { o.m(); }
+fn g(o) { return o.g(); }
+fn mb(): Big { return new Big(3); }
+class G { let q = 1; fn get(k): f64 { return 1.5; } fn push(k) { return "x" + k; } fn slice(a, b) { return "x"; } fn length(): i64 { return 1; } }
+class F { let q = 1; fn h() { return "x"; } fn sum(): f64 { return 1.0; } }
+fn gt(o, k) { let r = o.get(k); return r; }
+fn ps(o, k) { let r = o.push(k); return 1; }
+fn sl(o) { let r = o.slice(0, 1); return r; }
+fn sm(o) { let r = o.sum(); return r; }
+fn un(x) { return x; }
+"#,
+        &[
+            r#"f(new A());"#,
+            r#"f(new B());"#,
+            r#"h(new A());"#,
+            r#"h(new B());"#,
+            r#"m(new A());"#,
+            r#"m(new B());"#,
+            r#"n(new A());"#,
+            r#"h2(new A());"#,
+            r#"h2(new B());"#,
+            r#"m2(new A());"#,
+            r#"g(new A());"#,
+            r#"g(new B());"#,
+            r#"let r = g(new A());"#,
+            r#"let l = [new Big(i), new Big(i)]; let k = l[0].k;"#,
+            r#"let l = [new Big(i), new Big(i)]; l[0].f = l[1];"#,
+            r#"let l = [new Big(i), new Big(i)]; l[0].f = l[1]; let k = l[0].f.k;"#,
+            r#"let b = new Big(i); b.f = [i]; let k = b.f;"#,
+            r#"let b = new Big(i); b.f = new Big(i); let k = b.f.k;"#,
+            r#"let b = new Big(i); let c = new Big(i); b.f = c; let k = b.f; let m = k.k;"#,
+            r#"let k = mb().k;"#,
+            r#"let k = new Big(i).k;"#,
+            r#"let r = gt({"k": 2.5}, "k"); let q = gt(new G(), "k");"#,
+            r#"ps([1], i); ps([1], "a longer text " + i); ps(["a longer text"], [i]); ps(new G(), "text text " + i);"#,
+            r#"sl([1, 2, i]); sl("a text that is long" + i); sl(new G());"#,
+            r#"sm([1.5, 2.5]); sm(new F());"#,
+            r#"ps([1.5], i * 1.5); ps([1], 4611686018427387904 + i);"#,
+            r#"let d = {"k": [1]}; d.k.push(i); let l = [[1]]; l[0].push(i);"#,
+            r#"let l = [new A(), new B()]; for (o in l) { let t = o.h(); } let z = l[1].h(); l[0].h();"#,
+            r#"let l = [new Big(i), new Big(i)]; let k = l[0].f;"#,
+            r#"let l = [new Big(i), new Big(i)]; let k = l[0].k.length;"#,
+            r#"let l = [new Big(i)]; l[0].f = [i]; let k = l[0].f;"#,
+            r#"let l = [new Big(i)]; l[0].f = new Big(i); let k = l[0].f;"#,
+            r#"let l = [new Big(i)]; l[0].f = new Big(i); let k = l[0].f.a;"#,
+            r#"let l = [new Big(i)]; let b = l[0]; b.f = new Big(i); let k = b.f.a;"#,
+            r#"let l = [i]; let d = {"b": new Big(i)}; let k = d["b"].k; let m = d.b.k; let n = d["b"].f;"#,
+            r#"let l = [[new Big(i)]]; let k = l[0][0].k; l[0][0].k = [2]; let j = l[0][0].k[0];"#,
+            r#"let l = [new Big(i)]; l[0].f = new Big(i); l[0].f.f = new Big(i); let k = l[0].f.f.k; let j = l[0].f.f.k[0];"#,
+            r#"let k = un(new Big(i)).k; let j = un(new Big(i)).a[0]; let d = {"b": new Big(i)}; let m = un(d).b.k; let q = d["b"].a;"#,
+            r#"let d = {"b": {"c": [i, "text " + i]}}; let k = d["b"].c; let j = d.b.c[1]; let m = un(d)["b"].c;"#,
+            r#"let b = new Big(i); b.f = new Big(i); b.f.f = [i]; let k = un(b).f.f; let j = b.f.f[0]; let q = b.f.k.length;"#,
+        ],
+    );
+}

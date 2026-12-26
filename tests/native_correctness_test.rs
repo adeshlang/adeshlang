@@ -3560,3 +3560,145 @@ for i in 0..2 { let x = [7]; x[0] = i; print(i, x); }
     let check = adesh().arg("check").arg(&program).output().unwrap();
     assert!(!check.status.success(), "a moved string was used");
 }
+
+/// Instances with more fields than one slot has, inherited and added ones too.
+#[test]
+fn objects_with_many_fields_keep_them_apart() {
+    let source = r#"
+class Animal { let name = ""; let age = 0; let w = 1.5; let h = 2.5; let alive = true; constructor(n: string, a: int) { this.name = n; this.age = a; } fn older() { this.age = this.age + 1; return this.age; } }
+class Dog extends Animal { let tricks = [1]; let owner = null; let score = 0; let x = 1; let y = 2; let z = 3; let q = 4; let r = 5; let last = "end";
+  constructor(n: string, a: int, o) { super(n, a); this.owner = o; this.extra = "x" + a; } fn total() { return this.x + this.y + this.z + this.q + this.r + this.age; } }
+struct Big { a: int, b: f64, c: string, d: int, e: int, f: int, g: int, h: f64, i: int, j: string }
+fn mk(n: int): Big { return Big { a: n, b: 1.5, c: "c" + n, d: 4, e: 5, f: 6, g: 7, h: 8.5, i: n * 2, j: "j" }; }
+fn change(b: Big) { b.i = 99; b.j = "changed"; return b.i; }
+class Late { constructor(n: int) { this.a = n; this.b = n; this.c = n; this.d = n; this.e = n; this.f = n; this.g = n + 1; this.last = n + 2; } }
+fn main() {
+  let boss = new Animal("Ann", 40);
+  let d = new Dog("Rex", 3, boss);
+  print(d.older(), d.total(), d.name, d.w + d.h, d.alive, d.tricks, d.last, d.extra);
+  d.owner.age = 50; d.tricks.push(2); d.last = "new " + d.last; d.score += 5; d.r = 50;
+  print(boss.age, d.tricks, d.last, d.score, d.total());
+  let list = []; for (let i = 0; i < 5; i++) { list.push(new Dog("d" + i, i, d)); }
+  let sum = 0; for (x in list) { x.r = x.r + x.age; sum += x.total(); } print(sum, list[4].owner.name, list[3].extra);
+  let b = mk(7); let c = mk(8); print(change(b), b.i, b.j, c.c, b.b + b.h);
+  b.i = 5; b.c = "new"; print(b.i, b.c, c.i, b.j);
+  let ls = []; for (let i = 0; i < 4; i++) { ls.push(new Late(i)); } print(ls[0].g, ls[3].last, ls[2].a);
+}
+main();
+"#;
+    assert_prints(
+        source,
+        "4 19 Rex 4.0 true [1] end x3\n50 [1, 2] new end 5 64\n95 Rex x3\n99 14 j c8 10.0\n5 new 16 j\n1 5 2",
+    );
+}
+
+/// Fields that always hold floats are compiled as such, and others are not.
+#[test]
+fn a_field_that_starts_as_a_float_can_change_its_type() {
+    let source = r#"
+class P { let x = 0.0; let y = 1.5; let w = 2.0; let k = 0.0; let q = 0.0; let r = 0.0; let u = 0.0; let mi = 0.0; let ok = 0.5; let n = 3;
+  fn go(d: f64) { this.x += d; this.ok = this.ok * 2.0 + this.n; this.y = this.x * this.n - 1; }
+  fn any(v) { this.w = v; }
+  fn both(c: bool) { this.k = c ? 1.0 : 2.5; }
+  fn loopy() { let f = 1.0; for (let i = 0; i < 2; i++) { this.u = f; f = 7; } }
+}
+class C extends P { let own = 1.0; fn set() { this.q = "sub"; this.own = this.ok; } }
+fn put(p, v) { p.r = v; return p; }
+fn put2(p: P, v: f64): P { p.mi = v; return p; }
+fn main() {
+  let p1 = new P(); let c1 = new C();
+  p1.go(0.5); c1.go(2); c1.set(); p1.any("s"); p1.both(false); c1.both(true); p1.loopy();
+  let c = put2(c1, 3); let p = put2(p1, 2.5);
+  print(p.x, p.y, p.w, p.k, p.q, p.r, p.mi, p.ok, p.n);
+  print(c.x, c.y, c.w, c.k, c.q, c.r, c.mi, c.ok, c.n, c.own);
+  p.x++; p.ok -= 0.25; print(p.x, p.ok, p.x > p.ok, p.x == 1.5, p.x + 1);
+  let z = put(p, null); print(z.r, z.x);
+}
+main();
+"#;
+    assert_prints(
+        source,
+        "0.5 0.5 s 2.5 0.0 0.0 2.5 4.0 3\n2.0 5.0 2.0 1.0 sub 0.0 3.0 4.0 3 4.0\n1.5 3.75 false true 2.5\nnull 1.5",
+    );
+}
+
+/// A default value can be any expression, not only one that starts with a name
+/// or a plain literal.
+#[test]
+fn field_defaults_are_expressions() {
+    let source = r#"
+let count = 0;
+fn next() { count += 1; return count; }
+class D { let a = 1; let b = null; let c = "text that is longer than a word"; let e = true; let f = [1.5, 2.5]; let g = {}; let h = [1, 2]; let i = next(); let j: i32 = 7; let k: f64 = 3; let l = -4; let m: u8 = 200; let n = [[1], [2]]; let o = fn(x) { return x + 1; }; let p: string = "s"; let q = 12345678901; let nt = !true; let neg = -1.5; let r; }
+class E extends D { let a2 = "own"; let ss = new D(); }
+fn main() {
+  let x = new D(); let y = new E();
+  x.f.push(3.5); x.h.push(3); y.n[0].push(9); x.g["k"] = 1;
+  print(x.a, x.b, x.c, x.e, x.f, x.g, x.h, x.i, x.j, x.k, x.l, x.m, x.n, x.p, x.q, x.r, x.nt, x.neg);
+  print(y.a, y.b, y.c, y.e, y.f, y.g, y.h, y.i, y.j, y.k, y.l, y.m, y.n, y.p, y.q, y.a2, y.ss.c);
+  print(typeof(x.a), typeof(x.q));
+  let f = x.o; print(f(2), y.ss.i + y.i);
+}
+main();
+"#;
+    assert_prints(
+        source,
+        "1 null text that is longer than a word true [1.5, 2.5, 3.5] {k: 1} [1, 2, 3] 1 7 3.0 -4 200 [[1], [2]] s 12345678901 null false -1.5\n1 null text that is longer than a word true [1.5, 2.5] {} [1, 2] 2 7 3.0 -4 200 [[1, 9], [2]] s 12345678901 own text that is longer than a word\nu8 u64\n3 5",
+    );
+}
+
+/// `--njit` took a `false` that a method or a function value gets for true, and
+/// dropped the arguments of a method after the fourth.
+#[test]
+fn methods_get_all_arguments_with_their_types() {
+    let source = r#"
+class P {
+    let q = 1;
+    fn pick(c: bool): f64 { return c ? 1.0 : 2.5; }
+    fn five(a: i64, b: i64, c: i64, d: i64, e: i64): i64 { return a + b * 10 + c * 100 + d * 1000 + e * 10000; }
+    fn mixed(a: bool, b: f64, c: string, d: i64, e: f64, f: bool, g: i32, h: string) { print(a, b, c, d, e, f, g, h); }
+}
+class R extends P { fn pick(c: bool): f64 { return super.pick(c) + 10.0; } }
+fn choose(c: bool) { return c ? 1 : 2; }
+fn main() {
+    let p = new P(); let r = new R(); let f = choose;
+    print(p.pick(false), p.pick(true), r.pick(false), f(false), f(true));
+    print(p.five(1, 2, 3, 4, 5));
+    p.mixed(true, 1.5, "c", 4, 5.5, false, 7, "h");
+}
+main();
+"#;
+    assert_prints(
+        source,
+        "2.5 1.0 12.5 2 1\n54321\ntrue 1.5 c 4 5.5 false 7 h",
+    );
+}
+
+/// Which method runs, and so the type of its result, can depend on the class at
+/// run time. `super.method()` has the type that the parent declares.
+#[test]
+fn methods_of_the_same_name_can_return_different_types() {
+    let source = r#"
+class A { let q = 1; fn f(): f64 { return 2.5; } fn g(): f32 { return 0.5; } fn h(): bool { return false; } fn k(): u64 { return 5; } }
+class B { let q = 1; fn f(): i64 { return 7; } fn g(): f64 { return 0.1; } fn h(): string { return "text of the second"; } fn k() { return null; } }
+class C extends A { fn f() { return "third " + super.f(); } fn g(): f32 { return super.g() * 3.0; } fn h(): bool { return !super.h(); } fn k(): u64 { return super.k() + 1; } }
+fn show(o) { print(o.f(), o.g(), o.h(), o.k()); }
+class G { let q = 1; fn get(k): f64 { return 1.5; } fn slice(a, b) { return "x"; } }
+fn get(o, k) { return o.get(k); }
+fn cut(o) { return o.slice(0, 1); }
+fn make(c: bool): A { return c ? new A() : new C(); }
+fn main() {
+    show(new A()); show(new B()); show(new C());
+    let a = new A(); let b = new B(); let c = make(false);
+    print(a.f() + 1, b.f() + 1, c.f(), b.h() + "!", !a.h());
+    let d = {"k": 2.5}; let g = new G();
+    print(get(d, "k"), get(g, "k"), cut([1, 2]), cut("abc"), cut(g));
+    try { show(5); } catch (e) { print("no method"); }
+}
+main();
+"#;
+    assert_prints(
+        source,
+        "2.5 0.5 false 5\n7 0.1 text of the second null\nthird 2.5 1.5 true 6\n3.5 8 third 2.5 text of the second! true\n2.5 1.5 [1] a x\nno method",
+    );
+}

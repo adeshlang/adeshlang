@@ -242,6 +242,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 HirExpr::Lambda(..) | HirExpr::Call(..) => Owned,
                 _ => Unknown,
             },
+            // Returns like any other compiled function.
+            HirExpr::MethodCall(target, method, _)
+                if Self::is_super_expr(target) || self.finds_method_by_class(target, method) =>
+            {
+                Owned
+            }
             HirExpr::MethodCall(target, method, _) => match self.infer_expr_type(target) {
                 Some(
                     HirType::String
@@ -304,7 +310,14 @@ impl<'a> FunctionLoweringContext<'a> {
                         Some(HirType::Class(kind)) if self.pod_layouts.contains_key(&kind)
                     )
             }
-            HirExpr::MemberAccess(owner, inner) => self.reads_field(owner, inner),
+            HirExpr::MemberAccess(owner, inner) => {
+                self.is_instance(owner) || self.reads_field(owner, inner)
+            }
+            // A part of a container, or what a function of the program returns.
+            HirExpr::Index(..) | HirExpr::Call(..) | HirExpr::MethodCall(..) => {
+                matches!(self.infer_expr_type(target), None | Some(HirType::Any))
+                    && self.ownership(target) == Ownership::Owned
+            }
             _ => false,
         };
         is_value
@@ -1168,6 +1181,63 @@ impl<'a> FunctionLoweringContext<'a> {
         let word = self.call_for_word(unbox, &[boxed]);
         self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
         Some(word)
+    }
+
+    /// Call a method that no class of the program has declared for `receiver`.
+    /// The caller owns the result, which is of type `ty`.
+    pub(super) fn call_method_by_name(
+        &mut self,
+        receiver: VirtualRegister,
+        method: &str,
+        args: &[VirtualRegister],
+        ty: Option<&HirType>,
+    ) -> VirtualRegister {
+        let [words, count] = self.store_words(args);
+        let name = self.literal_address(method);
+        let want_result = self.emit_imm_vreg(1);
+        let boxed = self.call_for_word(
+            "aot_call_named",
+            &[receiver, name, words, count, want_result],
+        );
+        self.emit_index_error_check_of(boxed);
+        let unbox = match ty {
+            Some(HirType::F32) => "aot_unbox_f32_bits",
+            Some(HirType::F64 | HirType::Float) => "aot_unbox_f64_bits",
+            ty => unbox_symbol(ty),
+        };
+        let word = self.call_for_word(unbox, &[boxed]);
+        self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
+        if matches!(ty, Some(HirType::F32 | HirType::F64 | HirType::Float)) {
+            return self.bitcast_gpr_bits_to_fp(word);
+        }
+        word
+    }
+
+    /// Whether `target.method()` goes to the class of `target` at run time.
+    /// Every function that it can reach makes the caller an owner.
+    fn finds_method_by_class(&self, target: &HirExpr, method: &str) -> bool {
+        let is_special = matches!(
+            method,
+            "mock"
+                | "play"
+                | "forEach"
+                | "strong_count"
+                | "weak_count"
+                | "is_alive"
+                | "upgrade"
+                | "join"
+        );
+        let is_value = match target {
+            HirExpr::LoadVar(name) => self.is_variable(name) && !self.thread_handles.contains(name),
+            // Not a class or function in a module.
+            HirExpr::MemberAccess(..) => self.ownership(target) == Ownership::Owned,
+            _ => true,
+        };
+        !is_special
+            && is_value
+            && self.counts_owners()
+            && self.scope.method_owners.contains_key(method)
+            && matches!(self.infer_expr_type(target), None | Some(HirType::Any))
     }
 
     /// Whether `expr` has no static type but can only be a value of the runtime
