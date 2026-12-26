@@ -359,9 +359,7 @@ impl NativeJitCompiler {
 
         let mut word_entries = Vec::new();
         for func in &lir_module.functions {
-            if let Some(entry) = self.define_word_entry(func)? {
-                word_entries.push((func.name.clone(), entry));
-            }
+            word_entries.push((func.name.clone(), self.define_word_entry(func)?));
         }
 
         // Phase 3: Finalize the module
@@ -392,28 +390,13 @@ impl NativeJitCompiler {
         }
 
         // Register compiled functions with runtime bridge
-        for func in &lir_module.functions {
-            if func.ret_type == crate::backends::common::lir::LirType::Bool {
-                super::runtime_bridge::register_jit_bool_function(func.name.clone());
-            } else if func.ret_type == crate::backends::common::lir::LirType::F64 {
-                super::runtime_bridge::register_jit_f64_function(func.name.clone());
-            } else if func.ret_type == crate::backends::common::lir::LirType::F32 {
-                super::runtime_bridge::register_jit_f32_function(func.name.clone());
-            } else if func.ret_type == crate::backends::common::lir::LirType::Void {
-                let has_val_ret = func.blocks.iter().any(|b| {
-                    b.instructions
-                        .iter()
-                        .any(|i| matches!(i, LirInst::Return(Some(_))))
-                });
-                if !has_val_ret {
-                    super::runtime_bridge::register_jit_void_function(func.name.clone());
-                }
-            }
-        }
-        let entries = word_entries.iter().map(|(name, id)| (name, id));
-        for (name, func_id) in self.functions.iter().chain(entries) {
-            let ptr = self.module.get_finalized_function(*func_id);
-            super::runtime_bridge::register_jit_function(name.clone(), ptr as usize);
+        for (name, entry) in word_entries {
+            let code = self.module.get_finalized_function(self.functions[&name]);
+            let function = super::runtime_bridge::JitFunction {
+                code: code as usize,
+                words: self.module.get_finalized_function(entry) as usize,
+            };
+            super::runtime_bridge::register_jit_function(name, function);
         }
 
         // Create execution context
@@ -423,24 +406,18 @@ impl NativeJitCompiler {
         Ok(context)
     }
 
-    /// The runtime calls a function that it finds by name with one word for
-    /// each argument, an integer or a handle. A function with float parameters
-    /// expects those in other registers, so it gets an entry that converts them.
+    /// The runtime calls a function that it finds by name through an entry of
+    /// the type `WordEntry`, which gives the function its arguments in the
+    /// registers and with the types that it expects.
     fn define_word_entry(
         &mut self,
         func: &LirFunction,
-    ) -> Result<Option<cranelift_module::FuncId>, String> {
+    ) -> Result<cranelift_module::FuncId, String> {
         use crate::backends::common::lir::LirType;
-        let is_float = |ty: &LirType| matches!(ty, LirType::F64 | LirType::F32);
-        if !func.params.iter().any(|(_, ty)| is_float(ty)) {
-            return Ok(None);
-        }
         let target = self.functions[&func.name];
-        let declared = self.module.declarations().get_function_decl(target);
-        let mut sig = declared.signature.clone();
-        for param in &mut sig.params {
-            *param = AbiParam::new(types::I64);
-        }
+        let mut sig = self.module.make_signature();
+        sig.params = vec![AbiParam::new(types::I64); 2];
+        sig.returns = vec![AbiParam::new(types::I64)];
         let entry = self
             .module
             .declare_anonymous_function(&sig)
@@ -452,34 +429,77 @@ impl NativeJitCompiler {
         let block = builder.create_block();
         builder.append_block_params_for_function_params(block);
         builder.switch_to_block(block);
-        builder.seal_block(block);
-        let mut args = builder.block_params(block).to_vec();
-        for (arg, (_, ty)) in args.iter_mut().zip(&func.params) {
-            if !is_float(ty) {
-                continue;
-            }
-            let number = Self::call_runtime_fn_1_ret_f64(
-                &mut builder,
-                &mut self.module,
-                "jit_unwrap_f64",
-                *arg,
-            )?;
-            *arg = if *ty == LirType::F32 {
-                builder.ins().fdemote(types::F32, number)
+        let [words, count] = builder.block_params(block)[..] else {
+            unreachable!("the entry has two parameters");
+        };
+        let mut args = Vec::with_capacity(func.params.len());
+        for (at, (_, ty)) in func.params.iter().enumerate() {
+            let given = builder.create_block();
+            let missing = builder.create_block();
+            let next = builder.create_block();
+            let word = builder.append_block_param(next, types::I64);
+            let at = at as i64;
+            let is_given = builder
+                .ins()
+                .icmp_imm(IntCC::UnsignedGreaterThan, count, at);
+            builder.ins().brif(is_given, given, &[], missing, &[]);
+            builder.switch_to_block(given);
+            let argument = builder
+                .ins()
+                .load(types::I64, MemFlags::new(), words, at as i32 * 8);
+            builder.ins().jump(next, &[argument.into()]);
+            builder.switch_to_block(missing);
+            let nothing = if matches!(ty, LirType::Void | LirType::Ptr) {
+                Self::call_wrap_null(&mut builder, &mut self.module)?
             } else {
-                number
+                builder.ins().iconst(types::I64, 0)
             };
+            builder.ins().jump(next, &[nothing.into()]);
+            builder.switch_to_block(next);
+            let module = &mut self.module;
+            args.push(match ty {
+                LirType::F64 | LirType::F32 => {
+                    let number = Self::call_runtime_fn_1_ret_f64(
+                        &mut builder,
+                        module,
+                        "jit_unwrap_f64",
+                        word,
+                    )?;
+                    if *ty == LirType::F32 {
+                        builder.ins().fdemote(types::F32, number)
+                    } else {
+                        number
+                    }
+                }
+                LirType::Bool => {
+                    Self::call_runtime_fn_1(&mut builder, module, "jit_is_truthy", word)?
+                }
+                LirType::Void | LirType::Ptr => word,
+                _ => Self::call_runtime_fn_1(&mut builder, module, "jit_unwrap_if_int", word)?,
+            });
         }
         let callee = self.module.declare_func_in_func(target, builder.func);
         let call = builder.ins().call(callee, &args);
-        let results = builder.inst_results(call).to_vec();
-        builder.ins().return_(&results);
+        let result = builder.inst_results(call).first().copied();
+        let result = match (result, func.ret_type) {
+            (None, _) => Self::call_wrap_null(&mut builder, &mut self.module)?,
+            // Every float is returned as an `f64`.
+            (Some(number), LirType::F64 | LirType::F32) => {
+                Self::call_wrap_f64(&mut builder, &mut self.module, number)?
+            }
+            (Some(value), LirType::Bool) => {
+                Self::call_wrap_bool(&mut builder, &mut self.module, value)?
+            }
+            (Some(word), _) => word,
+        };
+        builder.ins().return_(&[result]);
+        builder.seal_all_blocks();
         builder.finalize();
         self.module
             .define_function(entry, &mut self.ctx)
             .map_err(|e| format!("Failed to define the entry of {}: {e}", func.name))?;
         self.module.clear_context(&mut self.ctx);
-        Ok(Some(entry))
+        Ok(entry)
     }
 
     /// Collect all strings from the LIR module and declare them as data objects
@@ -2127,121 +2147,9 @@ impl NativeJitCompiler {
                                 )?;
                                 value_map.insert(*dst, value_handle);
 
-                                let mut field_ty = AotValueType::Handle;
-                                if let Some(field_name) = const_strings.get(&field_id) {
-                                    crate::parsing::hir_lower::KNOWN_STRUCTS.with(|cell| {
-                                        let structs = cell.borrow();
-                                        for fields in structs.values() {
-                                            if let Some((_, ty_str)) =
-                                                fields.iter().find(|(name, _)| name == field_name)
-                                            {
-                                                let ty_lower = ty_str.to_ascii_lowercase();
-                                                field_ty = match ty_lower.as_str() {
-                                                    "f64" | "float" => AotValueType::F64,
-                                                    "f32" => AotValueType::F32,
-                                                    "bool" => AotValueType::Bool,
-                                                    "i32" | "i16" | "i8" | "u32" | "u16" | "u8"
-                                                    | "i64" | "u64" | "int" => AotValueType::Int,
-                                                    "string" => AotValueType::String,
-                                                    _ => AotValueType::Handle,
-                                                };
-                                                break;
-                                            }
-                                        }
-                                    });
-                                    if field_ty == AotValueType::Handle {
-                                        crate::parsing::hir_lower::KNOWN_TYPE_ALIASES.with(
-                                            |cell| {
-                                                let aliases = cell.borrow();
-                                                for (fields, _) in aliases.values() {
-                                                    if let Some((_, optional, ty_str)) = fields
-                                                        .iter()
-                                                        .find(|(name, _, _)| name == field_name)
-                                                    {
-                                                        // Optional fields can hold Null even with a scalar annotation.
-                                                        if *optional {
-                                                            break;
-                                                        }
-                                                        let ty_lower = ty_str.to_ascii_lowercase();
-                                                        field_ty = match ty_lower.as_str() {
-                                                            "f64" | "float" => AotValueType::F64,
-                                                            "f32" => AotValueType::F32,
-                                                            "bool" => AotValueType::Bool,
-                                                            "i32" | "i16" | "i8" | "u32"
-                                                            | "u16" | "u8" | "i64" | "u64"
-                                                            | "int" => AotValueType::Int,
-                                                            "string" => AotValueType::String,
-                                                            _ => {
-                                                                let mut resolved = ty_str.as_str();
-                                                                while let Some((next_fields, _)) =
-                                                                    aliases.get(resolved)
-                                                                {
-                                                                    if next_fields.len() == 1
-                                                                        && (next_fields[0].0
-                                                                            == "__alias_target__"
-                                                                            || next_fields[0]
-                                                                                .0
-                                                                                .is_empty())
-                                                                    {
-                                                                        resolved =
-                                                                            &next_fields[0].2;
-                                                                    } else {
-                                                                        break;
-                                                                    }
-                                                                }
-                                                                match resolved
-                                                                    .to_ascii_lowercase()
-                                                                    .as_str()
-                                                                {
-                                                                    "f64" | "float" => {
-                                                                        AotValueType::F64
-                                                                    }
-                                                                    "f32" => AotValueType::F32,
-                                                                    "bool" => AotValueType::Bool,
-                                                                    "i32" | "i16" | "i8"
-                                                                    | "u32" | "u16" | "u8"
-                                                                    | "i64" | "u64" | "int" => {
-                                                                        AotValueType::Int
-                                                                    }
-                                                                    "string" => {
-                                                                        AotValueType::String
-                                                                    }
-                                                                    _ => AotValueType::Handle,
-                                                                }
-                                                            }
-                                                        };
-                                                        break;
-                                                    }
-                                                }
-                                            },
-                                        );
-                                    }
-                                }
-                                if field_ty == AotValueType::Bool {
-                                    // The field getter retains Boolean values as tagged handles.
-                                    let boolean = Self::call_runtime_fn_1(
-                                        builder,
-                                        module,
-                                        "jit_is_truthy",
-                                        value_handle,
-                                    )?;
-                                    value_map.insert(*dst, boolean);
-                                }
-                                if field_ty == AotValueType::F64 || field_ty == AotValueType::F32 {
-                                    let f64_val = Self::call_runtime_fn_1_f64(
-                                        builder,
-                                        module,
-                                        "jit_unbox_f64",
-                                        value_handle,
-                                    )?;
-                                    let final_float = if field_ty == AotValueType::F32 {
-                                        builder.ins().fdemote(types::F32, f64_val)
-                                    } else {
-                                        f64_val
-                                    };
-                                    value_map.insert(*dst, final_float);
-                                }
-                                value_types.insert(*dst, field_ty);
+                                // The receiver has no static type here: another type
+                                // can have a field of the same name.
+                                value_types.insert(*dst, AotValueType::Handle);
                             } else {
                                 let zero = builder.ins().iconst(types::I64, 0);
                                 value_map.insert(*dst, zero);
@@ -2813,22 +2721,22 @@ impl NativeJitCompiler {
                             value_map.insert(*dst, zero);
                             value_types.insert(*dst, AotValueType::Handle);
                         } else {
-                            const MOST: usize = super::runtime_bridge::MAX_METHOD_ARGS;
-                            if args.len() > 2 + MOST {
-                                return Err(format!(
-                                    "a method call has {} arguments; this backend supports {MOST}",
-                                    args.len() - 2
-                                ));
+                            let mut words = Vec::with_capacity(args.len().max(6));
+                            for id in args {
+                                words.push(match value_map.get(id) {
+                                    Some(&value) => {
+                                        let ty = value_types.get(id);
+                                        Self::bridge_word(builder, module, value, ty)?
+                                    }
+                                    None => builder.ins().iconst(types::I64, 0),
+                                });
                             }
-                            let mut words = [builder.ins().iconst(types::I64, 0); 2 + MOST];
-                            for (word, id) in words.iter_mut().zip(args) {
-                                let Some(&value) = value_map.get(id) else {
-                                    continue;
-                                };
-                                *word =
-                                    Self::bridge_word(builder, module, value, value_types.get(id))?;
+                            while words.len() < 6 {
+                                words.push(builder.ins().iconst(types::I64, 0));
                             }
-                            let [obj, method_name, a0, a1, a2, a3, ..] = words;
+                            let [obj, method_name, a0, a1, a2, a3] = words[..6] else {
+                                unreachable!("there are six words at least");
+                            };
                             let argc = builder
                                 .ins()
                                 .iconst(types::I64, (args.len().saturating_sub(2)) as i64);
@@ -2836,7 +2744,7 @@ impl NativeJitCompiler {
                             let res = if args.len() > 6 {
                                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                                     StackSlotKind::ExplicitSlot,
-                                    (MOST * 8) as u32,
+                                    ((args.len() - 2) * 8) as u32,
                                     3,
                                 ));
                                 for (at, &word) in words[2..args.len()].iter().enumerate() {
@@ -4635,16 +4543,14 @@ impl NativeJitCompiler {
                                     .copied()
                                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
                                 let packed = match value_types.get(id) {
-                                    Some(AotValueType::F64 | AotValueType::Float) => {
-                                        Self::call_wrap_f64(builder, module, raw)?
+                                    // The address of a text looks like a number.
+                                    Some(AotValueType::String) => {
+                                        Self::call_wrap_str(builder, module, raw)?
                                     }
-                                    Some(AotValueType::F32) => {
-                                        Self::call_wrap_f32(builder, module, raw)?
+                                    ty => {
+                                        let word = Self::bridge_word(builder, module, raw, ty)?;
+                                        Self::to_i64_unsigned(builder, word)
                                     }
-                                    Some(AotValueType::Bool) => {
-                                        Self::call_wrap_bool(builder, module, raw)?
-                                    }
-                                    _ => Self::to_i64_unsigned(builder, raw),
                                 };
                                 packed_args.push(packed);
                             }
@@ -5366,8 +5272,10 @@ impl NativeJitCompiler {
                 let func_ptr =
                     Self::get_or_create_string_ptr(module, format_strings, builder, func_name)?;
                 if captured.is_empty() {
-                    value_map.insert(*dst, func_ptr);
-                    value_types.insert(*dst, AotValueType::Ptr);
+                    let closure =
+                        Self::call_runtime_fn_1(builder, module, "jit_function_value", func_ptr)?;
+                    value_map.insert(*dst, closure);
+                    value_types.insert(*dst, AotValueType::Handle);
                 } else {
                     let mut cap_vals: Vec<Value> = Vec::with_capacity(captured.len());
                     for cap_name in captured {

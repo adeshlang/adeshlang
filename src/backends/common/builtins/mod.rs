@@ -12,6 +12,7 @@ mod collections;
 pub(crate) mod comparison;
 mod datetime;
 mod environment;
+pub mod function_value;
 pub mod instance_ref;
 mod json;
 mod math;
@@ -499,7 +500,7 @@ impl RuntimeValue {
                 format!("{{{}}}", entries.join(", "))
             }
             RuntimeValue::Promise(id) => format!("Promise({})", id),
-            RuntimeValue::Function(f) => format!("Function({})", f.name),
+            RuntimeValue::Function(_) => "<fn>".to_string(),
             RuntimeValue::RawArray(_elem_type, values) => {
                 let items: Vec<String> = values
                     .iter()

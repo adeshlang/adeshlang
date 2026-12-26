@@ -60,6 +60,12 @@ pub(super) fn hir_type_to_lir_type(hir_type: &HirType) -> LirType {
     }
 }
 
+/// Whether a variable of the declared type `ty` can hold any value. Its word is
+/// an integer or a handle then.
+pub(super) fn is_untyped(ty: Option<&HirType>) -> bool {
+    matches!(ty, None | Some(HirType::Any | HirType::Unknown))
+}
+
 pub(super) fn hir_type_to_lir(ty: Option<&HirType>) -> LirType {
     match ty {
         Some(HirType::Int) => LirType::I64,

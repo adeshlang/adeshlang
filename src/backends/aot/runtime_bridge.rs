@@ -27,6 +27,7 @@
 //! invariants maintained by AOT codegen and its lowering.
 
 use crate::backends::common::builtins::RuntimeValue;
+use crate::backends::common::builtins::function_value::{function_value, function_word};
 use crate::backends::common::builtins::instance_ref::{InstanceRef, InstanceTable, Owners};
 use crate::parsing::ast::Value;
 use crate::utils::collections::FastMap;
@@ -422,18 +423,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
         }
         // Preserve native JIT closures as a tagged object so thread.spawn /
         // callbacks can rehydrate them into Value::Function(NativeFn).
-        adesh_runtime::RuntimeValue::Function(fp) => {
-            let mut m = FastMap::default();
-            m.insert(
-                "__native_closure".to_string(),
-                RuntimeValue::Int(*fp as i64),
-            );
-            m.insert(
-                "__class__".to_string(),
-                RuntimeValue::String("NativeClosure".to_string()),
-            );
-            RuntimeValue::Object(m)
-        }
+        adesh_runtime::RuntimeValue::Function(fp) => function_value(*fp as u64),
         adesh_runtime::RuntimeValue::U8(n) => RuntimeValue::U8(*n),
         adesh_runtime::RuntimeValue::U16(n) => RuntimeValue::U16(*n),
         adesh_runtime::RuntimeValue::U32(n) => RuntimeValue::U32(*n),
@@ -638,6 +628,9 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     if raw == 0 {
         return RuntimeValue::Int(0);
     }
+    if adesh_runtime::native_abi::is_native_closure(raw) {
+        return function_value(raw);
+    }
     if let Some(enum_obj) = try_unpack_packed_enum(raw) {
         return enum_obj;
     }
@@ -800,17 +793,10 @@ fn handle_to_ast_arg(arg_handle: u64) -> Value {
     if let Some(col) = with_aot_collection_instances(|map| map.get(&arg_handle).cloned()) {
         return col;
     }
-    if let Some(RuntimeValue::Object(map)) = aot_get_value(arg_handle) {
-        if matches!(
-            map.get("__class__"),
-            Some(RuntimeValue::String(s)) if s == "NativeClosure"
-        ) {
-            if let Some(RuntimeValue::Int(fp)) = map.get("__native_closure") {
-                return native_closure_ast_value(*fp as u64);
-            }
-        }
-    }
     let rv = unpack_aot_arg(arg_handle);
+    if let Some(closure) = function_word(&rv) {
+        return native_closure_ast_value(closure);
+    }
     runtime_value_to_ast_value(&rv)
 }
 
@@ -906,11 +892,6 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
                     _ => "Object".to_string(),
                 };
 
-                if class_name == "NativeClosure" {
-                    if let Some(RuntimeValue::Int(fp)) = obj.get("__native_closure") {
-                        return native_closure_ast_value(*fp as u64);
-                    }
-                }
                 if class_name == "UserError"
                     || class_name == "Error"
                     || class_name.ends_with("Error")
@@ -938,6 +919,9 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
                 );
             }
             Value::Object(Arc::new(map))
+        }
+        RuntimeValue::Function(_) => {
+            crate::backends::common::builtins::function_value::shown_function()
         }
         _ => Value::Null,
     }
@@ -1030,7 +1014,6 @@ pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
         // Keep Bool/Float boxed so field loads print correctly (raw 0 looks
         // like null; float bit-patterns are not valid decimal prints).
         RuntimeValue::Bool(_) => aot_store_value(val),
-        RuntimeValue::Char(c) => c as u64,
         RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
             aot_store_value(val)
         }
@@ -1066,6 +1049,14 @@ pub extern "C" fn aot_set_field_str(
     });
     note_bridge_field(obj_handle, &field_name);
     if is_container_runtime_value(&value) {
+        // An object has containers of its own; only class instances are shared.
+        let key = (obj_handle, field_name.clone());
+        let is_held = with_aot_field_handles(|handles| handles.get(&key) == Some(&val_handle));
+        let val_handle = if is_held || is_class_instance(&value) {
+            val_handle
+        } else {
+            aot_store_value(value.clone())
+        };
         if adesh_runtime::is_handle_tagged(val_handle) && aot_get_value(val_handle).is_some() {
             let key = (obj_handle, field_name.clone());
             with_aot_field_handles(|fh| {
@@ -1089,6 +1080,16 @@ pub extern "C" fn aot_set_field_str(
         });
     }
     obj_handle
+}
+
+/// What a variable gets that is declared with the value of a field: a copy of a
+/// container, and anything else as it is.
+pub extern "C" fn aot_copy_of_field(value: u64) -> u64 {
+    let copy = aot_with_value_ref(value, |held| {
+        let is_copied = is_container_runtime_value(held) && !is_class_instance(held);
+        is_copied.then(|| held.clone())
+    });
+    copy.flatten().map_or(value, aot_store_value)
 }
 
 /// Store a container back into the field it was read from, after compiled code
@@ -1768,6 +1769,25 @@ pub unsafe extern "C" fn aot_call_method(
     }
 
     let mut obj = unpack_aot_arg(obj_handle);
+    // `object.f(x)` calls the function that the object holds as `f`.
+    if let RuntimeValue::Object(fields) = &obj
+        && let Some(closure) = fields.get(&method_name).and_then(function_word)
+    {
+        if raw_args.len() > 3 {
+            return raise_index_error("a function in an object takes three arguments at most");
+        }
+        // Closures take integers as words.
+        let argument = |at: usize| {
+            let &word = raw_args.get(at)?;
+            match aot_get_value(word) {
+                Some(RuntimeValue::Int(number) | RuntimeValue::I64(number)) => Some(number as u64),
+                _ => Some(word),
+            }
+        };
+        let words = std::array::from_fn(|at| argument(at).unwrap_or(0));
+        // SAFETY: only closures of the program become function values.
+        return unsafe { invoke_closure(closure, words) };
+    }
     // A thread is an integer.
     if method_name == "join"
         && raw_args.is_empty()
@@ -2125,13 +2145,7 @@ fn closure_cell(callee: u64) -> Option<u64> {
         // Nothing is mapped at the lowest addresses.
         return (callee >= 0x10000).then_some(callee);
     }
-    match aot_get_value(callee)? {
-        RuntimeValue::Object(fields) => match fields.get("__native_closure") {
-            Some(RuntimeValue::Int(cell)) => Some(*cell as u64),
-            _ => None,
-        },
-        _ => None,
-    }
+    function_word(&aot_get_value(callee)?)
 }
 
 /// The closure that `callee` is, for compiled code that calls it directly. An
@@ -2378,7 +2392,6 @@ fn unbox_or_store(val: RuntimeValue) -> u64 {
         RuntimeValue::I8(n) => n as u64,
         RuntimeValue::I16(n) => n as u64,
         RuntimeValue::I32(n) => n as u64,
-        RuntimeValue::Char(c) => c as u64,
         RuntimeValue::U64(n) => n,
         RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.to_bits(),
         RuntimeValue::F32(f) => f.to_bits() as u64,
@@ -4592,7 +4605,6 @@ pub extern "C" fn aot_unbox(handle: u64) -> u64 {
             // `aot_to_bool` for conditions / `!`. Float/Null stay boxed too.
             RuntimeValue::Bool(_) => handle,
             RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => handle,
-            RuntimeValue::Char(c) => c as u64,
             RuntimeValue::Null => handle,
             _ => handle,
         }
@@ -4946,7 +4958,10 @@ pub unsafe extern "C" fn aot_call_indirect(
     argc: u64,
 ) -> u64 {
     let count = (argc as usize).min(3);
-    if let Some(RuntimeValue::Function(_)) = aot_get_value(callee) {
+    let value = aot_get_value(callee);
+    if matches!(&value, Some(RuntimeValue::Function(_)))
+        && value.as_ref().and_then(function_word).is_none()
+    {
         let mut args = Vec::with_capacity(1 + count);
         args.push(unpack_aot_arg(callee));
         let raw = [a0, a1, a2];

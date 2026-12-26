@@ -353,6 +353,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
         );
         symbols.insert(
+            "aot_copy_of_field".to_string(),
+            crate::backends::aot::runtime_bridge::aot_copy_of_field as *const u8,
+        );
+        symbols.insert(
             "aot_retain_instance".to_string(),
             crate::backends::aot::runtime_bridge::aot_retain_instance as *const u8,
         );

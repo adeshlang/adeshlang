@@ -3740,3 +3740,98 @@ fn containers_decide_when_their_instances_are_destroyed() {
         assert!(output.status.success(), "{engine}: {:?}", output.status);
     }
 }
+
+/// Functions can be called wherever a value can be read, with arguments and
+/// results of every type.
+#[test]
+fn function_values_can_be_stored_and_called() {
+    assert_prints(
+        r#"fn k(x) { return x + 1; } fn j(x) { return x * 10; } let l = [k, j]; print(l[0](2)); for f in l { print(f(2)); } let d = {"k": k, "in": {"j": j}}; print(d["k"](2), d.k(4), d["in"]["j"](7)); let g = d["k"]; print(g(3)); let m = l.pop(); print(m(1));
+"#,
+        "3\n3\n20\n3 5 70\n4\n10",
+    );
+    assert_prints(
+        r#"let f = fn(x) { return x + 1; }; fn g() { return f(4); } print(g()); fn mk(n) { return [fn() { return n; }, fn(x) { return n + x; }]; } let m = mk(5); let z = mk(8); print(m[0](), m[1](6), z[1](1));
+"#,
+        "5\n5 11 9",
+    );
+    assert_prints(
+        r#"fn t(x: f64, y: int, b: bool): bool { return b && x > y; } fn v(x) { print("v", x); } fn s(x: string): string { return x + "!"; } fn h(x: f64): f64 { return x * 2.0; } let l = [t, v, s, h]; print(l[0](2.5, 2, true), l[0](2.5, 2, false)); l[1]("q"); print(l[2]("a"), l[3](1.5)); if (l[0](0.5, 2, true)) { print("yes"); } else { print("no"); }
+"#,
+        "true false\nv q\na! 3.0\nno",
+    );
+    assert_prints(
+        r#"fn main() { let n = 2; print([1, 2].map(fn(x) { return x * n; }), [1.5].map(fn(x) { return x * 2; }), [1, 2].filter(fn(x) { return x > n - 1; })); print([3, 4].reduce(fn(a, b) { return a + b + n; }, 10), [1, 2, 3].some(fn(x: int): bool { return x > n; })); let l = [1]; try { print(l[0](2)); } catch (e) { print("no function"); } } main();
+"#,
+        "[2, 4] [3.0] [2]\n21 true\nno function",
+    );
+    assert_prints(
+        r#"fn k(x) { return x; } let l = [k]; print(k, typeof(k), typeof(l[0]), l); class A { let f = null; let n = 3; } let a = new A(); a.f = k; let g = a.f; print(g(4));
+"#,
+        "<fn> function function [<fn>]\n4",
+    );
+}
+
+#[test]
+fn methods_take_any_number_of_arguments() {
+    assert_prints(
+        r#"class M { let n = 1; fn ten(a, b, c, d, e, g, h, i, j, k) { return a + b + c + d + e + g + h + i * 10 + j * 100 + k + this.n; } fn mix(x: f64, y: int, z: f32, b: bool): f64 { return b ? x + y : z; } } let m = new M(); print(m.ten(1, 1, 1, 1, 1, 1, 1, 2, 3, 0.5)); print(m.mix(1.5, 2, 0.5, true), m.mix(1.5, 2, 0.5, false));
+"#,
+        "328.5\n3.5 0.5",
+    );
+}
+
+#[test]
+fn untyped_parameters_take_every_number() {
+    assert_prints(
+        r#"fn d(x) { return x * 2; } print(d(1.5), d(2)); let l = [1.5]; let y = l[0]; print(y * 2, 2 * y, y - 1, y / 2, y > 1); print([1.5].map(fn(x) { return x - 1; }), [1.5].map(fn(x) { return x > 1; }), [1.5].map(fn(x) { return -x; }), [4.5].map(fn(x) { return x / 2; }));
+"#,
+        "3.0 4\n3.0 3.0 0.5 0.75 true\n[0.5] [true] [-1.5] [2.25]",
+    );
+    assert_prints(
+        r#"fn t(lo, hi) { for (let j = lo; j < hi; j++) { print(j); } let q = lo; q++; q += 1; q--; print(q, q++, ++q, -q, q % 2); } fn u(x) { t(x + 1, 5); } u(2); fn v(x) { x++; x += 0.5; x--; print(x); } v(1.5);
+"#,
+        "3\n4\n4 4 6 -6 0\n2.0",
+    );
+}
+
+/// Another type with a field of the same name does not matter.
+#[test]
+fn a_field_has_the_type_of_its_own_class() {
+    assert_prints(
+        r#"struct P { h: f64, k: int } class L { constructor(n: int) { this.h = n; this.k = n + 0.5; } } let l = new L(3); let p = P { h: 1.5, k: 2 }; print(l.h, l.k, p.h * 2, p.k * 2); let o = {"h": 3, "k": "text"}; print(o.h, o.k);
+"#,
+        "3 3.5 3.0 4\n3 text",
+    );
+    assert_prints(
+        r#"class A { let c = 'x'; let n = 1; } let a = new A(); print(a.c, typeof(a.c)); a.c = 'y'; print(a.c, a.c == 'y'); fn f(o) { return o.c; } print(f(a));
+"#,
+        "x char\ny true\ny",
+    );
+}
+
+/// Storing an array, dictionary or struct in a field copies it, and so does
+/// declaring a variable with the value of the field.
+#[test]
+fn an_object_has_containers_of_its_own() {
+    assert_prints(
+        r#"let s = [1]; class A { let h = s; let d = {}; } fn main() { let a = new A(); let b = new A(); a.h.push(2); b.h.push(3); print(a.h, b.h, s); let z = a.h; z.push(7); print(a.h, z); a.h = z; z.push(8); print(a.h, z); a.d["x"] = 1; let e = a.d; e["y"] = 2; print(a.d, e); a.h = a.h; a.h.push(5); print(a.h); a.h[0] = 9; print(a.h[0]); let l = [a.h]; l[0].push(1); print(a.h, l); } main();
+"#,
+        "[1, 2] [1, 3] [1]\n[1, 2] [1, 2, 7]\n[1, 2, 7] [1, 2, 7, 8]\n{x: 1} {x: 1, y: 2}\n[1, 2, 7, 5]\n9\n[9, 2, 7, 5] [[9, 2, 7, 5, 1]]",
+    );
+    assert_prints(
+        r#"struct P { x: int, y: int } class C { let p = null; let l = [[1], [2]]; } fn main() { let p = P { x: 1, y: 2 }; let c = new C(); c.p = p; p.x = 5; print(c.p.x, p.x); let q = c.p; q.y = 7; print(c.p.y, q.y); c.p.x = 8; print(c.p.x, p.x); c.l[0].push(4); c.l[1][0] = 6; print(c.l); let m = c.l; m[0].push(1); print(c.l, m); } main();
+"#,
+        "1 5\n2 7\n8 5\n[[1, 4], [6]]\n[[1, 4], [6]] [[1, 4, 1], [6]]",
+    );
+    assert_prints(
+        r#"class N { let v = 0; let kids = []; let up = null; } fn main() { let n = new N(); let k = new N(); k.up = n; n.kids.push(k); n.v = 3; print(k.up.v, n.kids[0].up.v); let u = k.up; u.v = 4; print(n.v); u.kids.push(n); print(n.kids.length); for (c in n.kids) { c.v = 1; } print(k.v, n.v); } main();
+"#,
+        "3 3\n4\n2\n1 1",
+    );
+    assert_prints(
+        r#"let shared = [1, 2]; class A { let h = shared; } let a = new A(); a.h.push(3); print(a.h, shared); class B { constructor(v) { this.v = v; } } let b = new B(shared); b.v.push(4); print(b.v, shared); let z = a.h; z.push(9); print(a.h, z);
+"#,
+        "[1, 2, 3] [1, 2]\n[1, 2, 4] [1, 2]\n[1, 2, 3] [1, 2, 3, 9]",
+    );
+}

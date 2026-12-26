@@ -60,7 +60,7 @@ impl PartialEq for ClosureRef {
 
 impl std::fmt::Debug for ClosureRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<function@0x{:x}>", self.0.address)
+        f.write_str("<fn>")
     }
 }
 

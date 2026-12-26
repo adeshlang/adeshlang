@@ -8,7 +8,7 @@ use super::checked_int::{check_store, emit_checked, emit_int_binary, spread_bigi
 use super::core::{LowerCtx, has_return, is_builtin, is_namespace, next_lambda_name};
 use super::functions::{collect_free_vars, insert_exception_check};
 use super::statements::lower_stmt;
-use super::types::{elem_size_from_hir_type, join_types};
+use super::types::{elem_size_from_hir_type, hir_type_to_lir, is_untyped, join_types};
 use crate::backends::common::instance_readers::{self, Method};
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirPattern, HirStmt, HirType, UnaryOp};
 use crate::parsing::hir_lower::clean_type_name;
@@ -1540,6 +1540,7 @@ fn lower_expr_parts(
                             big_values: std::collections::HashSet::new(),
                             big_vars: std::collections::HashSet::new(),
                             readers: Default::default(),
+                            loop_vars: Default::default(),
                             int_values: std::collections::HashMap::new(),
                         };
 
@@ -1714,7 +1715,9 @@ fn lower_expr_parts(
                 let is_var = ctx.decorated_fn_names.contains(name)
                     || func.params.iter().any(|(p, _)| p == name)
                     || func.get_var(name).is_some()
-                    || ctx.var_types.contains_key(name);
+                    || ctx.var_types.contains_key(name)
+                    || ctx.loop_vars.contains(name)
+                    || lir.globals.contains_key(name) && !lir.class_names.contains(name);
 
                 if is_var {
                     let callee_val = func.alloc_value();
@@ -2369,6 +2372,7 @@ fn lower_expr_parts(
                 big_values: std::collections::HashSet::new(),
                 big_vars: std::collections::HashSet::new(),
                 readers: Default::default(),
+                loop_vars: Default::default(),
                 int_values: std::collections::HashMap::new(),
             };
             for (name, value, ty) in capture_types {
@@ -2381,7 +2385,12 @@ fn lower_expr_parts(
                     lambda_ctx.var_types.insert(name, *ty);
                 }
             }
-            for (name, _) in params.iter() {
+            for (name, ty) in params.iter() {
+                let ty = match ty.as_ref() {
+                    ty if is_untyped(ty) => LirType::Ptr,
+                    ty => hir_type_to_lir(ty),
+                };
+                lambda_ctx.var_types.insert(name.clone(), ty);
                 super::functions::share_parameter(
                     &mut lambda_func,
                     &lambda_ctx,
@@ -3051,6 +3060,17 @@ fn lower_expr_parts(
                     },
                 );
                 ctx.value_types.insert(result, LirType::F64);
+                result
+            } else if ctx.value_types.get(&target_val) == Some(&LirType::Ptr) {
+                // Any value, as in `x + 1`.
+                let result = func.alloc_value();
+                let name = if *is_increment { "add" } else { "sub" };
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(result, name.to_string(), vec![target_val, one_val]),
+                );
+                ctx.value_types.insert(result, LirType::Ptr);
+                insert_exception_check(lir, func, ctx)?;
                 result
             } else {
                 let ty = ctx

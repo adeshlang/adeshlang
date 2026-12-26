@@ -23,6 +23,7 @@
 //! user-supplied pointers or recycled handles. They are safe only under the
 //! invariants maintained by the native JIT codegen and its lowering.
 
+use crate::backends::common::builtins::function_value::{function_value, function_word};
 use crate::backends::common::builtins::instance_ref::{InstanceRef, InstanceTable, Owners};
 use crate::backends::common::builtins::{CURRENT_EXCEPTION, RuntimeValue};
 use crate::parsing::hir_lower::clean_type_name;
@@ -203,14 +204,12 @@ mod handle_slab_tests {
 thread_local! {
     static RUNTIME_VALUES: RefCell<HandleSlab> = RefCell::new(HandleSlab::new());
     static JIT_OWNERS: RefCell<Owners> = RefCell::new(Owners::default());
-    static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
-    static JIT_BOOL_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static JIT_FUNCTIONS: RefCell<FastMap<String, JitFunction>> = RefCell::new(FastMap::default());
     /// The fields that each class or struct declares as floats, inherited ones
     /// included.
     static JIT_FLOAT_FIELDS: RefCell<FastMap<String, Vec<String>>> = RefCell::new(FastMap::default());
-    static JIT_F64_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
-    static JIT_F32_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
-    static JIT_VOID_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    /// The closures of functions that capture nothing, by name.
+    static JIT_FUNCTION_VALUES: RefCell<FastMap<String, u64>> = RefCell::new(FastMap::default());
     static JIT_CLOSURES: RefCell<FastMap<u64, (String, Vec<u64>)>> = RefCell::new(FastMap::default());
     /// Imported stdlib/native module objects (`Value::Object` containing `NativeFn`s)
     /// that cannot be losslessly converted to `RuntimeValue`.
@@ -357,15 +356,36 @@ pub extern "C" fn jit_get_stdlib_module(name_ptr: u64) -> u64 {
     handle
 }
 
-pub fn register_jit_function(name: String, ptr: usize) {
-    JIT_FUNCTIONS.with(|funcs| {
-        funcs.borrow_mut().insert(name, ptr);
-    });
+/// A compiled function that the runtime finds by its name.
+#[derive(Clone, Copy)]
+pub struct JitFunction {
+    /// The function itself, whose parameters and result have their own types.
+    pub code: usize,
+    /// An entry of the type [`WordEntry`].
+    pub words: usize,
 }
 
-pub fn register_jit_bool_function(name: String) {
-    JIT_BOOL_FUNCTIONS.with(|funcs| {
-        funcs.borrow_mut().insert(name);
+/// Calls a function with the arguments at an address, of which there are so
+/// many. Each argument and the result is an integer or a handle.
+type WordEntry = unsafe extern "C" fn(*const u64, u64) -> u64;
+
+impl JitFunction {
+    fn call(self, args: &[u64]) -> u64 {
+        // SAFETY: the compiler registers an entry of this type for each
+        // function, and code of the JIT is never freed while it can run.
+        let entry = unsafe { std::mem::transmute::<usize, WordEntry>(self.words) };
+        // SAFETY: the entry reads the arguments of the slice at most.
+        unsafe { entry(args.as_ptr(), args.len() as u64) }
+    }
+}
+
+fn jit_function(name: &str) -> Option<JitFunction> {
+    JIT_FUNCTIONS.with(|functions| functions.borrow().get(name).copied())
+}
+
+pub fn register_jit_function(name: String, function: JitFunction) {
+    JIT_FUNCTIONS.with(|funcs| {
+        funcs.borrow_mut().insert(name, function);
     });
 }
 
@@ -408,24 +428,6 @@ fn field_value(
     }
 }
 
-pub fn register_jit_f64_function(name: String) {
-    JIT_F64_FUNCTIONS.with(|funcs| {
-        funcs.borrow_mut().insert(name);
-    });
-}
-
-pub fn register_jit_f32_function(name: String) {
-    JIT_F32_FUNCTIONS.with(|funcs| {
-        funcs.borrow_mut().insert(name);
-    });
-}
-
-pub fn register_jit_void_function(name: String) {
-    JIT_VOID_FUNCTIONS.with(|funcs| {
-        funcs.borrow_mut().insert(name);
-    });
-}
-
 pub const HANDLE_TAG: u64 = adesh_runtime::HANDLE_TAG;
 
 #[inline]
@@ -433,6 +435,9 @@ pub fn store_value(value: RuntimeValue) -> u64 {
     if let RuntimeValue::Instance(instance) = value {
         // Whoever gets the handle is an owner now.
         return instance.into_handle();
+    }
+    if let Some(closure) = function_word(&value) {
+        return closure;
     }
     RUNTIME_VALUES.with(|values| values.borrow_mut().insert(value))
 }
@@ -485,7 +490,12 @@ fn element_word(word: u64) -> RuntimeValue {
 
 #[inline]
 fn get_value(handle: u64) -> Option<RuntimeValue> {
-    with_value_ref(handle, |v| v.clone())
+    if let Some(value) = with_value_ref(handle, |v| v.clone()) {
+        return Some(value);
+    }
+    let is_closure = adesh_runtime::is_handle_tagged(handle)
+        && JIT_CLOSURES.with(|closures| closures.borrow().contains_key(&handle));
+    is_closure.then(|| function_value(handle))
 }
 
 pub fn get_runtime_value(handle: u64) -> Option<RuntimeValue> {
@@ -520,7 +530,6 @@ pub fn runtime_value_to_raw_or_handle(val: RuntimeValue) -> u64 {
         // `vec[i] + vec[j]` stay correct. Unboxing floats to raw IEEE bits made
         // Cranelift treat `1.0` as the integer `4607182418800017408`.
         // Integer unboxing is what dict/array index arithmetic needs.
-        RuntimeValue::Char(c) => c as u64,
         other => store_value(other),
     }
 }
@@ -537,28 +546,36 @@ fn get_string_val(handle_or_ptr: u64) -> Option<String> {
     }
 }
 
-/// Resolve a Cranelift lambda/closure argument to a JIT function pointer.
-/// `ConstFunc` with no captures is a C-string name pointer; captured lambdas
-/// are `jit_make_closure` handles. Both must not go through `unpack_jit_arg`
-/// (name pointers become `RuntimeValue::String` and break `call_fn`).
-fn resolve_jit_callback_ptr(raw: u64) -> Option<usize> {
-    if adesh_runtime::is_handle_tagged(raw) {
-        if let Some((name, _)) = JIT_CLOSURES.with(|c| c.borrow().get(&raw).cloned()) {
-            return JIT_FUNCTIONS
-                .with(|funcs| funcs.borrow().get(&name).copied())
-                .filter(|p| *p != 0);
+/// A function that the program passes to the runtime, with what it captured.
+struct JitCallback {
+    function: JitFunction,
+    captures: Vec<u64>,
+}
+
+impl JitCallback {
+    fn call(&self, args: &[u64]) -> u64 {
+        if self.captures.is_empty() {
+            return self.function.call(args);
         }
+        self.function.call(&[&self.captures, args].concat())
     }
-    let name = get_string_val(raw)?;
-    JIT_FUNCTIONS
-        .with(|funcs| funcs.borrow().get(&name).copied())
-        .filter(|p| *p != 0)
+}
+
+/// The function that `raw` is: a closure, or the address of a function's name.
+fn jit_callback(raw: u64) -> Option<JitCallback> {
+    let (name, captures) = if adesh_runtime::is_handle_tagged(raw) {
+        JIT_CLOSURES.with(|closures| closures.borrow().get(&raw).cloned())?
+    } else {
+        (adesh_runtime::try_cstr_abi_string(raw)?, Vec::new())
+    };
+    let function = jit_function(&name)?;
+    Some(JitCallback { function, captures })
 }
 
 #[derive(Clone)]
 struct JitCallbackState {
     values: HandleSlab,
-    functions: FastMap<String, usize>,
+    functions: FastMap<String, JitFunction>,
     closures: FastMap<u64, (String, Vec<u64>)>,
     modules: FastMap<u64, crate::parsing::ast::Value>,
     module_handles: FastMap<String, u64>,
@@ -606,7 +623,7 @@ impl Drop for JitCallbackGuard {
 
 fn jit_handle_to_ast_arg(raw: u64) -> crate::parsing::ast::Value {
     use crate::parsing::ast::{NativeFn, Value};
-    if resolve_jit_callback_ptr(raw).is_some() {
+    if jit_callback(raw).is_some() {
         let owner = std::thread::current().id();
         let state = JitCallbackState::capture();
         let function_name = get_string_val(raw).and_then(|name| std::ffi::CString::new(name).ok());
@@ -1906,7 +1923,7 @@ fn pretty_format(value: &RuntimeValue, mode: i64, depth: usize) -> String {
             s
         }
         RuntimeValue::Promise(id) => format!("{}Promise({}){}", type_hint_color, id, reset),
-        RuntimeValue::Function(f) => format!("{}⟨function {}⟩{}", type_hint_color, f.name, reset),
+        RuntimeValue::Function(_) => "<fn>".to_string(),
     }
 }
 
@@ -2065,7 +2082,7 @@ fn infer_int_value_type(n: i64) -> crate::parsing::ast::Value {
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
     use crate::execution::runtime::pretty_print::{PrettyPrintOptions, pretty_print};
-    use crate::parsing::ast::{ArrayElementType, DynamicArray, NativeFn, Value};
+    use crate::parsing::ast::{ArrayElementType, DynamicArray, Value};
     use std::io::Write;
     use std::sync::Arc;
 
@@ -2110,7 +2127,7 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
             }
             RuntimeValue::Promise(id) => Value::Promise(*id),
             RuntimeValue::Function(_) => {
-                Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Null))))
+                crate::backends::common::builtins::function_value::shown_function()
             }
             RuntimeValue::RawArray(elem_ty, values) => Value::RawArray(
                 elem_ty.clone(),
@@ -2812,7 +2829,7 @@ pub extern "C" fn jit_value_pretty_string(handle: u64, mode: i64) -> *const c_ch
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_print_value_pretty(handle: u64, mode_ptr: i64) -> u64 {
     use crate::execution::runtime::pretty_print::{PrettyPrintOptions, pretty_print};
-    use crate::parsing::ast::{ArrayElementType, DynamicArray, NativeFn, Value};
+    use crate::parsing::ast::{ArrayElementType, DynamicArray, Value};
     use std::io::Write;
     use std::sync::Arc;
 
@@ -2857,7 +2874,7 @@ pub extern "C" fn jit_print_value_pretty(handle: u64, mode_ptr: i64) -> u64 {
             }
             RuntimeValue::Promise(id) => Value::Promise(*id),
             RuntimeValue::Function(_) => {
-                Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Null))))
+                crate::backends::common::builtins::function_value::shown_function()
             }
             RuntimeValue::RawArray(elem_ty, values) => Value::RawArray(
                 elem_ty.clone(),
@@ -3335,14 +3352,9 @@ fn note_jit_field(handle: u64, field: &str, value_handle: u64) {
 
 fn invoke_jit_drop(handle: u64, class_name: &str) {
     let mangled = format!("{class_name}_drop");
-    let Some(func_ptr) = JIT_FUNCTIONS.with(|funcs| funcs.borrow().get(&mangled).copied()) else {
-        return;
-    };
-    if func_ptr == 0 {
-        return;
+    if let Some(destructor) = jit_function(&mangled) {
+        destructor.call(&[handle]);
     }
-    let drop_fn: extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(func_ptr) };
-    let _ = drop_fn(handle);
 }
 
 fn class_object_named(handle: u64, class_name: &str) -> Option<RuntimeValue> {
@@ -3649,7 +3661,7 @@ pub extern "C" fn jit_get_method(obj_handle: u64, method_name_handle: u64) -> u6
 
     if let Some(mangled) = find_method_name(&obj_val, &method_name) {
         // Look up address
-        JIT_FUNCTIONS.with(|funcs| *funcs.borrow().get(&mangled).unwrap_or(&0) as u64)
+        jit_function(&mangled).map_or(0, |function| function.code as u64)
     } else {
         0
     }
@@ -4282,7 +4294,9 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
         // For other types, convert to string representation
         RuntimeValue::BigInt(bi) => Value::Str(bi.to_string()),
         RuntimeValue::Promise(id) => Value::Str(format!("Promise({})", id)),
-        RuntimeValue::Function(f) => Value::Str(format!("Function({})", f.name)),
+        RuntimeValue::Function(_) => {
+            crate::backends::common::builtins::function_value::shown_function()
+        }
         RuntimeValue::RawArray(_, values) | RuntimeValue::DynArray { data: values, .. } => {
             let converted: Vec<Value> = values.iter().map(runtime_value_to_ast_value).collect();
             Value::Array(converted)
@@ -5475,12 +5489,6 @@ pub extern "C" fn jit_call_method(
     call_method(obj_handle, method_name_ptr_or_handle, &args[..count])
 }
 
-/// A method: the receiver and [`MAX_METHOD_ARGS`] arguments.
-type MethodFunction<R> = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64) -> R;
-
-/// A method call can have this many arguments at most.
-pub const MAX_METHOD_ARGS: usize = 8;
-
 /// [`jit_call_method`] with the `argc` arguments in memory at `args`.
 ///
 /// # Safety
@@ -5589,52 +5597,25 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
         }
 
         if let Some(mangled) = find_method_name(&obj, &method_name) {
-            let func_ptr = JIT_FUNCTIONS.with(|funcs| *funcs.borrow().get(&mangled).unwrap_or(&0));
-            if func_ptr != 0 {
-                // A function ignores the arguments after its last parameter, in
-                // every calling convention that the JIT has.
-                let w: [u64; MAX_METHOD_ARGS] =
-                    std::array::from_fn(|at| bigint_argument(argument(at)));
-                let is_void = JIT_VOID_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
-                if is_void {
-                    let f_void: MethodFunction<()> = unsafe { std::mem::transmute(func_ptr) };
-                    f_void(obj_handle, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-                    return store_value(RuntimeValue::Null);
+            if let Some(function) = jit_function(&mangled) {
+                let mut words = Vec::with_capacity(1 + argc);
+                words.push(obj_handle);
+                words.extend(args.iter().copied().map(bigint_argument));
+                let result = function.call(&words);
+                if with_value_ref(result, is_class_instance) == Some(true) {
+                    return result;
                 }
-                let is_f64 = JIT_F64_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
-                if is_f64 {
-                    let f_f64: MethodFunction<f64> = unsafe { std::mem::transmute(func_ptr) };
-                    let ret = f_f64(obj_handle, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-                    return store_value(RuntimeValue::Float(ret));
-                }
-                let is_f32 = JIT_F32_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
-                if is_f32 {
-                    // Every float is returned as an `f64`.
-                    let f_f32: MethodFunction<f64> = unsafe { std::mem::transmute(func_ptr) };
-                    let ret = f_f32(obj_handle, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-                    return store_value(RuntimeValue::Float(ret));
-                }
-                let f: MethodFunction<u64> = unsafe { std::mem::transmute(func_ptr) };
-                let raw_ret = f(obj_handle, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-                // A closure is no value of the table; its word is all there is.
-                if JIT_CLOSURES.with(|closures| closures.borrow().contains_key(&raw_ret)) {
-                    return raw_ret;
-                }
-                // Wrap the raw return value (which may be a string pointer,
-                // raw integer, or handle) into a proper RuntimeValue handle so
-                // that `typeof`, comparisons, and downstream operations work
-                // identically to NativeFn methods.
-                let is_bool = JIT_BOOL_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
-                let rv = if is_bool && !adesh_runtime::is_handle_tagged(raw_ret) {
-                    RuntimeValue::Bool(raw_ret != 0)
-                } else if with_value_ref(raw_ret, is_class_instance) == Some(true) {
-                    return raw_ret;
-                } else {
-                    unpack_jit_arg(raw_ret)
-                };
-                return store_value(rv);
+                // The result can be the address of a text or an integer.
+                return store_value(unpack_jit_arg(result));
             }
         }
+    }
+
+    // `object.f(x)` calls the function that the object holds as `f`.
+    if let RuntimeValue::Object(fields) = &obj
+        && let Some(closure) = fields.get(&method_name).and_then(function_word)
+    {
+        return jit_call_closure(closure, args.as_ptr(), args.len());
     }
 
     // Native JIT lambdas are represented by their function-name string
@@ -5644,7 +5625,7 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
         method_name.as_str(),
         "map" | "filter" | "reduce" | "forEach" | "some" | "every" | "find" | "findIndex"
     ) {
-        let callback_ptr = resolve_jit_callback_ptr(a0);
+        let callback = jit_callback(a0);
         let items = match &obj {
             RuntimeValue::Array(values)
             | RuntimeValue::Set(values)
@@ -5653,10 +5634,8 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
             RuntimeValue::DynArray { data, .. } => Some(data.clone()),
             _ => None,
         };
-        if let (Some(func_ptr), Some(items)) = (callback_ptr, items) {
+        if let (Some(callback), Some(items)) = (callback, items) {
             if method_name == "reduce" {
-                type BinaryJitFunction = extern "C" fn(u64, u64) -> u64;
-                let callback = unsafe { std::mem::transmute::<usize, BinaryJitFunction>(func_ptr) };
                 let (mut acc, start_idx) = if argc >= 2 {
                     (a1, 0usize)
                 } else if let Some(first) = items.first() {
@@ -5666,7 +5645,7 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
                 };
                 for item in items.into_iter().skip(start_idx) {
                     let elem = runtime_value_to_raw_or_handle(item);
-                    acc = callback(acc, elem);
+                    acc = callback.call(&[acc, elem]);
                     if jit_has_exception() != 0 {
                         return store_value(RuntimeValue::Null);
                     }
@@ -5678,12 +5657,10 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
                     store_value(RuntimeValue::Int(acc as i64))
                 };
             }
-            type UnaryJitFunction = extern "C" fn(u64) -> u64;
-            let callback = unsafe { std::mem::transmute::<usize, UnaryJitFunction>(func_ptr) };
             if method_name == "forEach" {
                 for item in items {
                     let raw = runtime_value_to_raw_or_handle(item);
-                    let _ = callback(raw);
+                    callback.call(&[raw]);
                     if jit_has_exception() != 0 {
                         break;
                     }
@@ -5697,7 +5674,7 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
                 let every = method_name == "every";
                 let mut found = None;
                 for (index, item) in items.into_iter().enumerate() {
-                    let result = callback(runtime_value_to_raw_or_handle(item.clone()));
+                    let result = callback.call(&[runtime_value_to_raw_or_handle(item.clone())]);
                     if jit_has_exception() != 0 {
                         return store_value(RuntimeValue::Null);
                     }
@@ -5714,7 +5691,7 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
             }
             let mut results = Vec::with_capacity(items.len());
             for item in items {
-                let result = callback(runtime_value_to_raw_or_handle(item.clone()));
+                let result = callback.call(&[runtime_value_to_raw_or_handle(item.clone())]);
                 if jit_has_exception() != 0 {
                     return store_value(RuntimeValue::Null);
                 }
@@ -5824,10 +5801,7 @@ pub extern "C" fn jit_lookup_func(name_ptr: *const c_char) -> *mut u8 {
         Some(s) => s,
         None => return std::ptr::null_mut(),
     };
-    JIT_FUNCTIONS
-        .with(|funcs| funcs.borrow().get(&name).copied())
-        .map(|ptr| ptr as *mut u8)
-        .unwrap_or(std::ptr::null_mut())
+    jit_function(&name).map_or(std::ptr::null_mut(), |function| function.code as *mut u8)
 }
 
 /// Allocate a runtime closure handle holding a function name and captured values.
@@ -5861,6 +5835,21 @@ pub extern "C" fn jit_make_closure(
         closures.borrow_mut().insert(handle, (name, captures));
     });
     handle
+}
+
+/// The closure of the function `name`, which captures nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_function_value(name_ptr: *const c_char) -> u64 {
+    let known = adesh_runtime::try_cstr_abi_string(name_ptr as u64)
+        .and_then(|name| JIT_FUNCTION_VALUES.with(|values| values.borrow().get(&name).copied()));
+    if let Some(closure) = known {
+        return closure;
+    }
+    let closure = jit_make_closure(name_ptr, std::ptr::null(), 0);
+    if let Some(name) = adesh_runtime::try_cstr_abi_string(name_ptr as u64) {
+        JIT_FUNCTION_VALUES.with(|values| values.borrow_mut().insert(name, closure));
+    }
+    closure
 }
 
 /// Drop a JIT closure and release owned capture handles (Shared → arc_drop,
@@ -5903,7 +5892,7 @@ pub extern "C" fn jit_call_closure(callee_val: u64, args_ptr: *const u64, arg_co
     // (`__resolve` / `__reject`), not JIT_CLOSURES entries. Route them through
     // `runtime_call_indirect` so `resolve(42)` settles the promise.
     if adesh_runtime::is_handle_tagged(callee_val)
-        && matches!(get_value(callee_val), Some(RuntimeValue::Function(_)))
+        && with_value_ref(callee_val, |v| matches!(v, RuntimeValue::Function(_))) == Some(true)
     {
         let mut call_vals = Vec::with_capacity(1 + raw_call_args.len());
         call_vals.push(unpack_jit_arg(callee_val));
@@ -5942,119 +5931,11 @@ pub extern "C" fn jit_call_closure(callee_val: u64, args_ptr: *const u64, arg_co
         }
     };
 
-    let func_ptr = match JIT_FUNCTIONS.with(|funcs| funcs.borrow().get(&func_name).copied()) {
-        Some(ptr) if ptr != 0 => ptr,
-        _ => {
-            set_bridge_error(format!(
-                "jit_call_closure could not resolve `{}`",
-                func_name
-            ));
-            return 0;
-        }
+    let Some(function) = jit_function(&func_name) else {
+        set_bridge_error(format!("jit_call_closure could not resolve `{func_name}`"));
+        return 0;
     };
-
-    let mut all_args = Vec::with_capacity(captures.len() + raw_call_args.len());
-    all_args.extend_from_slice(&captures);
-    all_args.extend_from_slice(raw_call_args);
-
-    unsafe {
-        match all_args.len() {
-            0 => std::mem::transmute::<usize, extern "C" fn() -> u64>(func_ptr)(),
-            1 => std::mem::transmute::<usize, extern "C" fn(u64) -> u64>(func_ptr)(all_args[0]),
-            2 => std::mem::transmute::<usize, extern "C" fn(u64, u64) -> u64>(func_ptr)(
-                all_args[0],
-                all_args[1],
-            ),
-            3 => std::mem::transmute::<usize, extern "C" fn(u64, u64, u64) -> u64>(func_ptr)(
-                all_args[0],
-                all_args[1],
-                all_args[2],
-            ),
-            4 => std::mem::transmute::<usize, extern "C" fn(u64, u64, u64, u64) -> u64>(func_ptr)(
-                all_args[0],
-                all_args[1],
-                all_args[2],
-                all_args[3],
-            ),
-            5 => std::mem::transmute::<usize, extern "C" fn(u64, u64, u64, u64, u64) -> u64>(
-                func_ptr,
-            )(
-                all_args[0],
-                all_args[1],
-                all_args[2],
-                all_args[3],
-                all_args[4],
-            ),
-            6 => std::mem::transmute::<usize, extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64>(
-                func_ptr,
-            )(
-                all_args[0],
-                all_args[1],
-                all_args[2],
-                all_args[3],
-                all_args[4],
-                all_args[5],
-            ),
-            7 => std::mem::transmute::<
-                usize,
-                extern "C" fn(u64, u64, u64, u64, u64, u64, u64) -> u64,
-            >(func_ptr)(
-                all_args[0],
-                all_args[1],
-                all_args[2],
-                all_args[3],
-                all_args[4],
-                all_args[5],
-                all_args[6],
-            ),
-            8 => std::mem::transmute::<
-                usize,
-                extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64,
-            >(func_ptr)(
-                all_args[0],
-                all_args[1],
-                all_args[2],
-                all_args[3],
-                all_args[4],
-                all_args[5],
-                all_args[6],
-                all_args[7],
-            ),
-            9 => std::mem::transmute::<
-                usize,
-                extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64) -> u64,
-            >(func_ptr)(
-                all_args[0],
-                all_args[1],
-                all_args[2],
-                all_args[3],
-                all_args[4],
-                all_args[5],
-                all_args[6],
-                all_args[7],
-                all_args[8],
-            ),
-            10 => std::mem::transmute::<
-                usize,
-                extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) -> u64,
-            >(func_ptr)(
-                all_args[0],
-                all_args[1],
-                all_args[2],
-                all_args[3],
-                all_args[4],
-                all_args[5],
-                all_args[6],
-                all_args[7],
-                all_args[8],
-                all_args[9],
-            ),
-            n => {
-                set_bridge_error(format!("jit_call_closure unsupported arity {} (max 10)", n));
-                0
-            }
-        }
-    }
+    JitCallback { function, captures }.call(raw_call_args)
 }
 
 #[unsafe(no_mangle)]
@@ -6119,20 +6000,9 @@ pub extern "C" fn jit_call_builtin(
             }
             _ => {
                 // Check JIT_FUNCTIONS for user-defined functions (used by call_indirect).
-                if let Some(func_ptr) =
-                    JIT_FUNCTIONS.with(|funcs| funcs.borrow().get(&name).copied())
-                {
-                    type AdeshFunc = extern "C" fn(u64, u64, u64, u64, u64) -> u64;
-                    let func = unsafe { std::mem::transmute::<usize, AdeshFunc>(func_ptr) };
-                    let result = match argc {
-                        0 => func(0, 0, 0, 0, 0),
-                        1 => func(a0, 0, 0, 0, 0),
-                        2 => func(a0, a1, 0, 0, 0),
-                        3 => func(a0, a1, a2, 0, 0),
-                        4 => func(a0, a1, a2, a3, 0),
-                        _ => func(a0, a1, a2, a3, a4),
-                    };
-                    return store_value(RuntimeValue::I64(result as i64));
+                if let Some(function) = jit_function(&name) {
+                    let result = function.call(&raw_args[..count]);
+                    return store_value(unpack_jit_arg(result));
                 }
                 if let Some(stdlib_fn) = with_stdlib_registry(|reg| reg.get(&name)) {
                     let ast_args: Vec<crate::parsing::ast::Value> = raw_args[..count]
@@ -6154,17 +6024,14 @@ pub extern "C" fn jit_call_builtin(
                 // the interpreter stdlib bridge (which sees them as strings).
                 if name == "Parallel.forEach" {
                     if count >= 3 {
-                        if let (Some(start), Some(end), Some(func_ptr)) = (
+                        if let (Some(start), Some(end), Some(callback)) = (
                             jit_as_i64(&args[0]),
                             jit_as_i64(&args[1]),
-                            resolve_jit_callback_ptr(raw_args[2]),
+                            jit_callback(raw_args[2]),
                         ) {
-                            type UnaryJitFunction = extern "C" fn(u64) -> u64;
-                            let callback =
-                                unsafe { std::mem::transmute::<usize, UnaryJitFunction>(func_ptr) };
                             if start < end {
                                 for i in start..end {
-                                    let _ = callback(i as u64);
+                                    callback.call(&[i as u64]);
                                 }
                             }
                             return store_value(RuntimeValue::Null);
@@ -6179,15 +6046,10 @@ pub extern "C" fn jit_call_builtin(
                             RuntimeValue::DynArray { data, .. } => Some(data.clone()),
                             _ => None,
                         };
-                        if let (Some(items), Some(func_ptr)) =
-                            (items, resolve_jit_callback_ptr(raw_args[1]))
-                        {
-                            type UnaryJitFunction = extern "C" fn(u64) -> u64;
-                            let callback =
-                                unsafe { std::mem::transmute::<usize, UnaryJitFunction>(func_ptr) };
+                        if let (Some(items), Some(callback)) = (items, jit_callback(raw_args[1])) {
                             for item in items {
                                 let raw = runtime_value_to_raw_or_handle(item);
-                                let _ = callback(raw);
+                                callback.call(&[raw]);
                             }
                             return store_value(RuntimeValue::Null);
                         }
@@ -6286,6 +6148,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_lookup_func", jit_lookup_func as *const u8),
         ("jit_make_closure", jit_make_closure as *const u8),
         ("jit_drop_closure", jit_drop_closure as *const u8),
+        ("jit_function_value", jit_function_value as *const u8),
         ("jit_call_closure", jit_call_closure as *const u8),
         ("jit_typeof", jit_typeof as *const u8),
         ("jit_sizeof_handle", jit_sizeof_handle as *const u8),

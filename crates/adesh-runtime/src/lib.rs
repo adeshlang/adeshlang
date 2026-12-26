@@ -611,7 +611,7 @@ impl RuntimeValue {
                 out
             }
             RuntimeValue::Ref(inner) => inner.as_string(),
-            RuntimeValue::Function(ptr) => format!("<function@0x{:x}>", ptr),
+            RuntimeValue::Function(_) => "<fn>".to_string(),
             RuntimeValue::Closure(closure) => format!("{closure:?}"),
             RuntimeValue::VecDeque(d) => {
                 let mut out = String::from("VecDeque([");
@@ -6543,6 +6543,27 @@ fn call_named_method(
     want_result: bool,
 ) -> u64 {
     let args: Vec<RuntimeValue> = raw_args.iter().map(|&h| stored_value(h)).collect();
+    // `object.f(x)` calls the function that the object holds as `f`.
+    let held = with_value(target_handle, |target| match target {
+        RuntimeValue::Object(fields) => match fields.get(method_name) {
+            Some(value @ (RuntimeValue::Closure(_) | RuntimeValue::Function(_))) => {
+                Callable::from_value(value)
+            }
+            _ => None,
+        },
+        _ => None,
+    });
+    if let Some(function) = held.flatten() {
+        // Closures take integers as words.
+        let words = raw_args
+            .iter()
+            .zip(&args)
+            .map(|(&word, value)| match value {
+                RuntimeValue::Int(number) | RuntimeValue::I64(number) => *number,
+                _ => word as i64,
+            });
+        return function.call(&words.collect::<Vec<_>>());
+    }
     // Destructors run after the lock is released.
     let mut dropped = Vec::new();
     let in_place = |target: &mut RuntimeValue| {

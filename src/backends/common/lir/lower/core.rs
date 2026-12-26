@@ -126,6 +126,8 @@ pub(super) struct LowerCtx {
     pub(super) big_vars: HashSet<String>,
     /// Instances that the expressions being compiled own only while they run.
     pub(super) readers: Readers<ValueId>,
+    /// The variables of loops over containers.
+    pub(super) loop_vars: HashSet<String>,
 }
 
 pub(super) fn default_enum_variants() -> std::collections::HashMap<String, (String, String)> {
@@ -647,6 +649,7 @@ fn lower_main(
         big_values: std::collections::HashSet::new(),
         big_vars: std::collections::HashSet::new(),
         readers: Readers::default(),
+        loop_vars: HashSet::new(),
         int_values: std::collections::HashMap::new(),
     };
 

@@ -17,7 +17,7 @@ use super::memory::{
     emit_all_defers, emit_defers_until_depth, emit_drops_for_location,
     emit_drops_for_location_except, emit_scope_defers, record_var_kind,
 };
-use super::types::{apply_type_conversion, hir_type_to_lir};
+use super::types::{apply_type_conversion, hir_type_to_lir, is_untyped};
 use crate::backends::common::instance_readers;
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirStmt, HirType};
@@ -1172,6 +1172,7 @@ fn lower_stmt_parts(
                     ),
                 );
                 func.push_to_block(ctx.current_block, LirInst::StoreVar(var.clone(), elem_val));
+                ctx.loop_vars.insert(var.clone());
 
                 let saved_loop = ctx.loop_exit;
                 let saved_loop_cond = ctx.loop_cond;
@@ -1334,10 +1335,14 @@ fn lower_stmt_parts(
                 big_values: std::collections::HashSet::new(),
                 big_vars: std::collections::HashSet::new(),
                 readers: Default::default(),
+                loop_vars: Default::default(),
                 int_values: std::collections::HashMap::new(),
             };
 
-            for (pname, _ty, default) in params {
+            for (pname, ty, default) in params {
+                if is_untyped(ty.as_ref()) {
+                    nested_ctx.var_types.insert(pname.clone(), LirType::Ptr);
+                }
                 if let Some(default_expr) = default {
                     // Generate: if param == null { param = default }
                     let param_val = nested_func

@@ -5298,6 +5298,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_weak_clone"
                 | "adesh_rt_weak_drop"
                 | "aot_release_handle"
+                | "aot_copy_of_field"
                 | "aot_release_instance"
                 | "aot_retain_instance"
                 | "adesh_rt_array_view"
@@ -8254,7 +8255,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 .allocation;
         let differs = |ty: Option<&HirType>| {
             is_float_type(ty)
-                || self.counts_owners() && matches!(ty, Some(HirType::Bool | HirType::Char))
+                || self.closures_take_values() && matches!(ty, Some(HirType::Bool | HirType::Char))
         };
         if !has_words || !(differs(ret.as_ref()) || params.iter().any(|ty| differs(Some(ty)))) {
             return None;
@@ -10180,7 +10181,7 @@ impl<'a> FunctionLoweringContext<'a> {
     /// that do not know its type.
     fn returns_value_of_closure(&self, expr: &HirExpr) -> bool {
         self.is_lambda_body
-            && self.counts_owners()
+            && self.closures_take_values()
             && matches!(
                 self.infer_expr_type(expr),
                 Some(HirType::Bool | HirType::Char)
@@ -10193,7 +10194,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let Some(ty @ (HirType::Bool | HirType::Char)) = ty else {
             return;
         };
-        if !self.counts_owners() {
+        if !self.closures_take_values() {
             return;
         }
         let result = self.func.alloc_vreg();
@@ -11462,6 +11463,14 @@ impl<'a> FunctionLoweringContext<'a> {
                         && self.ownership(expr) != ownership::Ownership::Unknown
                     {
                         self.emit_call_with_args("aot_release_replaced", &[initial, vreg]);
+                    }
+                    if self.uses_jit_values()
+                        && !is_borrowed.unwrap_or(false)
+                        && matches!(expr, HirExpr::MemberAccess(..))
+                        && self.may_be_handle(inferred_ty.as_ref())
+                        && !matches!(inferred_ty, Some(HirType::Shared(_) | HirType::Weak(_)))
+                    {
+                        vreg = self.call_for_word("aot_copy_of_field", &[vreg]);
                     }
                     if matches!(inferred_ty, Some(HirType::Shared(_)))
                         && matches!(
