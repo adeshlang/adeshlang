@@ -3165,3 +3165,50 @@ fn main() {
         "1314109\n30680\n191814\n1.5 2.5 3.5\n4509\n282\n66.5\n6\n48",
     );
 }
+
+/// A name of a built-in function can also be the name of a variable that holds
+/// a function.
+#[test]
+fn variables_named_like_built_in_functions_are_called() {
+    assert_prints_except(
+        WITHOUT_JITS,
+        r#"
+fn add(f, list) { list.push(f); return list; }
+fn main() {
+    let k = 3;
+    let list = add(fn(x) { return x + k; }, []);
+    let first = list[0];
+    let range = fn(x) { return x * k; };
+    println(first(1));
+    println(range(first(2)));
+}
+"#,
+        "4\n15",
+    );
+}
+
+/// The type of each operand of a long expression was inferred twice, so that
+/// each operator doubled the time to compile it.
+#[test]
+fn long_expressions_compile() {
+    let sum = |odd: &str, even: &str| {
+        let terms: Vec<_> = (0..80)
+            .map(|i| if i % 2 == 1 { odd } else { even })
+            .collect();
+        terms.join(" + ")
+    };
+    let source = format!(
+        "fn typed(a: i64, b: i64): i64 {{ return {}; }}\n\
+         fn mixed(a: i64, b: i32): i64 {{ return {}; }}\n\
+         fn untyped(a, b) {{ return {}; }}\n\
+         fn main() {{ println(typed(1, 2)); println(mixed(3, 4)); println(untyped(5, 6)); }}\n",
+        sum("a", "b"),
+        sum("a", "b"),
+        sum("a", "b"),
+    );
+    assert_prints(&source, "120\n280\n440");
+    // This JIT gives the result the type of the first number.
+    let large = sum("100000000000000000000", "1");
+    let source = format!("fn large() {{ return {large}; }}\nfn main() {{ println(large()); }}\n");
+    assert_prints_except(WITHOUT_CRANELIFT_JIT, &source, "4000000000000000000040");
+}

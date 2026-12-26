@@ -44,7 +44,7 @@ impl<'a> FunctionLoweringContext<'a> {
             && self.coro_frame_slot.is_none()
     }
 
-    fn symbol_address(&mut self, symbol: &str) -> VirtualRegister {
+    pub(super) fn symbol_address(&mut self, symbol: &str) -> VirtualRegister {
         let address = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: reg(address),

@@ -791,3 +791,96 @@ fn typed_storage_is_freed_with_its_array() {
         "let c: [[[i32]]] = [[[1], []], []]; let t = 0; for (let k = 0; k < 9; k++) { t = t + c[0][0][0] + c[1].length; } c[1] = [[5]]; t = t + c[1][0][0];",
     ]);
 }
+
+/// Closures that a conditional, an operator or an index expression passes on
+/// were freed with the scope that made them.
+#[test]
+fn closures_live_as_long_as_what_holds_them() {
+    assert_prints(
+        r#"
+fn pick(k: i64) {
+    let f = fn(x) { return x + k; };
+    let h = fn(x) { return x - k; };
+    let g = k > 3 ? f : h;
+    return g;
+}
+fn either(k: i64) {
+    let f = fn(x) { return x * k; };
+    let g = f ?? null;
+    return g;
+}
+fn matched(k: i64) {
+    let f = fn(x) { return x * 100 + k; };
+    let g = match (k) { 1 => f, _ => f };
+    return g;
+}
+let kept = [];
+fn keep(f): i64 { kept.push(f); return 0; }
+fn index(k: i64): i64 {
+    let f = fn(x) { return x * 10 + k; };
+    let a = [7, 8];
+    return a[keep(f)];
+}
+fn pass(f) { return f; }
+fn main() {
+    let a = pick(5);
+    let b = pick(2);
+    let c = either(6);
+    let d = matched(1);
+    println(index(3));
+    let k = 4;
+    let e = pass(fn(x) { return x - k; });
+    let junk = [];
+    for (let i = 0; i < 50; i++) { junk.push("text " + i); }
+    let f = kept[0];
+    println(a(10));
+    println(b(10));
+    println(c(10));
+    println(d(10));
+    println(e(10));
+    println(f(4));
+}
+"#,
+        "7\n15\n8\n60\n1001\n6\n43",
+    );
+}
+
+/// A function that captures nothing has one closure, and an argument that the
+/// callee does not keep is freed with the scope of the call.
+#[test]
+fn functions_passed_as_arguments_leave_nothing() {
+    let source = r#"
+extern "C" fn adesh_rt_tracked_count() -> i64;
+fn inc(x: i64): i64 { return x + 1; }
+fn apply(f, x: i64): i64 { return f(x); }
+fn twice(f, x: i64): i64 { return apply(f, apply(f, x)); }
+fn fails(f, x: i64): i64 { if (x > 2) { throw "large"; } return f(x); }
+fn main() {
+    let before = 0;
+    let after = 0;
+    unsafe { before = adesh_rt_tracked_count(); }
+    let total = 0;
+    for (let i = 0; i < 100; i++) {
+        let named = fn(x) { return x + i; };
+        total = total + apply(inc, i) + apply(fn(x) { return x * 2; }, i);
+        total = total + apply(named, 1) + twice(named, 1) + twice(fn(x) { return x - i; }, 1);
+        try { total = total + fails(fn(x) { return x * i; }, i % 4); } catch (e) { total = total + 1; }
+    }
+    unsafe { after = adesh_rt_tracked_count(); }
+    println(total);
+    println(after - before);
+}
+"#;
+    // The interpreter cannot call the C function.
+    let dir = tempfile::tempdir().unwrap();
+    for opt in ["-O0", "-O2"] {
+        let run = build_and_run(source, opt, dir.path());
+        assert_eq!(
+            text(&run.stdout),
+            "23950\n0",
+            "{opt}: {}",
+            text(&run.stderr)
+        );
+        assert!(run.status.success(), "{opt}: {:?}", run.status);
+    }
+}

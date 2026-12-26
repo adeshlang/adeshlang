@@ -964,6 +964,85 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Lower a function that is an argument. If the callee does not keep it, it
+    /// `stays` in this scope, which then frees it.
+    pub(super) fn lower_callback(&mut self, callback: &HirExpr, stays: bool) -> VirtualRegister {
+        let stays =
+            stays && matches!(callback, HirExpr::Lambda(..)) && self.coro_frame_slot.is_none();
+        let saved = std::mem::replace(&mut self.current_let_non_escaping, stays);
+        let callback = self.lower_expression(callback);
+        self.current_let_non_escaping = saved;
+        callback
+    }
+
+    /// Whether the function `callee` only uses its argument `index` during the
+    /// call.
+    pub(super) fn is_borrowed(&self, callee: &HirExpr, index: usize) -> bool {
+        let HirExpr::LoadVar(name) = callee else {
+            return false;
+        };
+        let params = self.scope.borrowed_params.get(name);
+        !self.is_variable(name) && params.is_some_and(|params| params.get(index) == Some(&true))
+    }
+
+    /// The closure of a function that captures nothing. There is one for the
+    /// whole program, which its first use registers.
+    pub(super) fn static_closure(&mut self, function: &str) -> VirtualRegister {
+        let symbol = format!("__adesh_closure_{function}");
+        if !self
+            .module
+            .data_sections
+            .iter()
+            .any(|(name, _)| *name == symbol)
+        {
+            self.module
+                .data_sections
+                .push((symbol.clone(), vec![0; 16]));
+        }
+        let closure = self.symbol_address(&symbol);
+        let code = MachineOperand::Memory {
+            base: MachineRegister::Virtual(closure),
+            offset: 0,
+            index: None,
+        };
+        let known = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Load {
+            dst: MachineOperand::Register(MachineRegister::Virtual(known)),
+            src: code.clone(),
+            size: 8,
+        });
+        let (new, done) = (
+            self.fresh_label("closure_new"),
+            self.fresh_label("closure_done"),
+        );
+        self.emit(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Virtual(known)),
+            rhs: MachineOperand::Immediate(0),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::NotEqual,
+            target: done.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: new.clone(),
+        });
+        self.current_block_id = self.func.create_block(&new);
+        self.cold_blocks.insert(self.current_block_id);
+        // Another thread may use the closure once it has the code.
+        self.emit_call_with_args("aot_register_closure", &[closure]);
+        let address = self.symbol_address(function);
+        self.emit(MachineInstruction::Store {
+            dst: code,
+            src: MachineOperand::Register(MachineRegister::Virtual(address)),
+            size: 8,
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        self.current_block_id = self.func.create_block(&done);
+        closure
+    }
+
     /// A runtime function that calls `callback` for the elements of `target`
     /// and does not keep it.
     pub(super) fn lower_callback_method(
@@ -975,10 +1054,7 @@ impl<'a> FunctionLoweringContext<'a> {
     ) -> VirtualRegister {
         let mut held = Held::default();
         let mut args = vec![self.lower_copied(target, &mut held)];
-        let stays = matches!(callback, HirExpr::Lambda(..)) && self.coro_frame_slot.is_none();
-        let saved = std::mem::replace(&mut self.current_let_non_escaping, stays);
-        args.push(self.lower_expression(callback));
-        self.current_let_non_escaping = saved;
+        args.push(self.lower_callback(callback, true));
         match extra {
             Some(literal @ HirExpr::Literal(HirLiteral::Int(_))) if symbol == "aot_array_query" => {
                 args.push(self.lower_expression(literal));

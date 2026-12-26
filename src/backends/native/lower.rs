@@ -495,6 +495,8 @@ pub struct FunctionLoweringContext<'a> {
     /// (returned, captured by a lambda, stored in a global/field/collection,
     /// passed to a call, or thrown).
     pub escaping_vars: HashSet<String>,
+    /// The same for closures, which functions can borrow.
+    escaping_closures: HashSet<String>,
     /// Locals captured by a nested lambda/IIFE and mutated somewhere in the
     /// capture chain. Stored as 1-element heap arrays so assignments inside
     /// the closure are visible to the enclosing frame (and vice versa).
@@ -2478,6 +2480,8 @@ pub struct ModuleScope {
     /// Functions proven never to throw; see `throw_analysis`.
     pub non_throwing_functions: HashSet<String>,
     pub generics: generics::Generics,
+    /// For functions of the module, which arguments the function does not keep.
+    pub borrowed_params: HashMap<String, Vec<bool>>,
 }
 
 pub fn default_variant_tags() -> HashMap<String, (i64, bool)> {
@@ -2949,6 +2953,7 @@ impl<'a> FunctionLoweringContext<'a> {
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
+            escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             owned_slots: HashSet::new(),
@@ -3044,6 +3049,7 @@ impl<'a> FunctionLoweringContext<'a> {
             next_tracked_scope_id: 1,
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
+            escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             owned_slots: HashSet::new(),
@@ -8113,6 +8119,13 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    pub(super) fn is_variable(&self, name: &str) -> bool {
+        self.local_vars.contains_key(name)
+            || self.captured_vars.contains_key(name)
+            || self.param_names.contains(name)
+            || self.global_for(name).is_some()
+    }
+
     /// A closure that calls the function `name`, if the function takes or
     /// returns values that travel differently in closures: floats, and booleans
     /// and characters, which are handles there.
@@ -9120,7 +9133,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 {
                     return Some(self.int_result_type(lhs, rhs));
                 }
-                if self.is_untyped_join(lhs, op, rhs) {
+                if self.is_untyped_join_of((lhs, &l), op, (rhs, &r)) {
                     return None;
                 }
                 if matches!(l, Some(HirType::Float | HirType::F64))
@@ -9290,11 +9303,23 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Literal(HirLiteral::BigInt(_)) => true,
             HirExpr::LoadVar(name) => self.bigint_vars.contains(name),
             HirExpr::BinaryOp(lhs, op, rhs) => {
-                matches!(
+                let is_arithmetic = matches!(
                     op,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
-                ) && (self.is_bigint_expr(lhs) || self.is_bigint_expr(rhs))
-                    && !self.is_text_join(lhs, op, rhs)
+                );
+                if !is_arithmetic {
+                    return false;
+                }
+                // Only the other side of a sum can be text.
+                match (self.is_bigint_expr(lhs), self.is_bigint_expr(rhs)) {
+                    (true, true) => true,
+                    (false, false) => false,
+                    (is_lhs, _) => {
+                        let other = if is_lhs { rhs } else { lhs };
+                        !matches!(op, BinOp::Add)
+                            || !matches!(self.infer_expr_type(other), Some(HirType::String))
+                    }
+                }
             }
             HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.is_bigint_expr(inner),
             _ => false,
@@ -9582,12 +9607,30 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Whether `lhs + rhs` may join text, or `lhs == rhs` compare values of
     /// different types, because nothing is known about one side.
     fn is_untyped_join(&self, lhs: &HirExpr, op: &BinOp, rhs: &HirExpr) -> bool {
+        let (l, r) = (self.infer_expr_type(lhs), self.infer_expr_type(rhs));
+        self.is_untyped_join_of((lhs, &l), op, (rhs, &r))
+    }
+
+    /// [`Self::is_untyped_join`] for operands whose types are known. Finding
+    /// them again on each level of a long sum would take exponential time.
+    fn is_untyped_join_of(
+        &self,
+        lhs: (&HirExpr, &Option<HirType>),
+        op: &BinOp,
+        rhs: (&HirExpr, &Option<HirType>),
+    ) -> bool {
         let is_open = matches!(
             op,
             BinOp::Add | BinOp::Eq | BinOp::StrictEq | BinOp::Ne | BinOp::StrictNe
         );
-        let is_untyped = |expr| self.is_untyped_value(expr) || self.is_untyped_in_jit(expr);
-        is_open && (is_untyped(lhs) || is_untyped(rhs))
+        let is_untyped = |(expr, ty): (&HirExpr, &Option<HirType>)| {
+            matches!(ty, None | Some(HirType::Any))
+                && !self.is_always_raw_scalar(expr)
+                && !self.is_bigint_expr(expr)
+        };
+        is_open
+            && (self.counts_owners() || self.uses_jit_values())
+            && (is_untyped(lhs) || is_untyped(rhs))
     }
 
     /// The operand `expr` of a float operation. A value without a static type
@@ -9723,6 +9766,26 @@ impl<'a> FunctionLoweringContext<'a> {
     /// True when `expr` is guaranteed to lower to a raw unboxed integer/bool
     /// scalar word rather than a tagged runtime handle.
     fn is_guaranteed_raw_scalar(&self, expr: &HirExpr) -> bool {
+        self.is_always_raw_scalar(expr)
+            || matches!(
+                self.infer_expr_type(expr),
+                Some(
+                    HirType::Int
+                        | HirType::I64
+                        | HirType::I32
+                        | HirType::I16
+                        | HirType::I8
+                        | HirType::U64
+                        | HirType::U32
+                        | HirType::U16
+                        | HirType::U8
+                        | HirType::Char
+                )
+            )
+    }
+
+    /// The part of [`Self::is_guaranteed_raw_scalar`] that needs no type.
+    fn is_always_raw_scalar(&self, expr: &HirExpr) -> bool {
         if !self
             .target
             .arch_descriptor()
@@ -9753,21 +9816,7 @@ impl<'a> FunctionLoweringContext<'a> {
             {
                 true
             }
-            _ => matches!(
-                self.infer_expr_type(expr),
-                Some(
-                    HirType::Int
-                        | HirType::I64
-                        | HirType::I32
-                        | HirType::I16
-                        | HirType::I8
-                        | HirType::U64
-                        | HirType::U32
-                        | HirType::U16
-                        | HirType::U8
-                        | HirType::Char
-                )
-            ),
+            _ => false,
         }
     }
 
@@ -11029,7 +11078,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                 }
                 if let Some(expr) = init {
-                    self.current_let_non_escaping = !self.escaping_vars.contains(name)
+                    let escaping = match expr {
+                        HirExpr::Lambda(..) => &self.escaping_closures,
+                        _ => &self.escaping_vars,
+                    };
+                    self.current_let_non_escaping = !escaping.contains(name)
                         && !self.tracked_scope_stack.is_empty()
                         && self
                             .target
@@ -13056,6 +13109,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 } else if let Some(adapter) = self.function_as_closure(name) {
                     return self.lower_expression(&adapter);
                 } else if self.module.functions.iter().any(|f| f.name == *name) {
+                    if self.counts_owners() {
+                        self.current_let_non_escaping = false;
+                        return self.static_closure(name);
+                    }
                     // Function referenced as a value: allocate 16-byte closure [fn_ptr, 0]
                     let non_esc = std::mem::take(&mut self.current_let_non_escaping);
                     let use_tracked_rt = self
@@ -14958,6 +15015,10 @@ impl<'a> FunctionLoweringContext<'a> {
                         lambda_ctx.declare_local(p_name, slot, p_ty.clone());
                     }
                     lambda_ctx.escaping_vars = compute_escaping_vars(body);
+                    let names = params.iter().map(|(name, _)| name).chain(&captured);
+                    let names: Vec<_> = names.cloned().collect();
+                    lambda_ctx.escaping_closures =
+                        compute_escaping_closures(body, &names, &self.scope.borrowed_params);
                     // Captured cells keep box/unbox semantics inside the lambda;
                     // also box any locals this lambda itself nests further.
                     let mut lambda_boxed = compute_boxed_vars(body);
@@ -14987,6 +15048,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     lambda_ctx.finalize_eh_landing_pads();
                 }
                 self.module.add_function(lambda_func);
+
+                if captured.is_empty() && self.counts_owners() {
+                    self.current_let_non_escaping = false;
+                    return self.static_closure(&lambda_name);
+                }
 
                 // Allocate closure on the heap: size is at least 16, or 8 * (1 + captured.len())
                 let non_esc = std::mem::take(&mut self.current_let_non_escaping);
@@ -16593,7 +16659,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                 }
 
-                if let HirExpr::LoadVar(fn_name) = &**callee {
+                // A variable may have the name of a built-in function.
+                if let HirExpr::LoadVar(fn_name) = &**callee
+                    && !self.is_variable(fn_name)
+                {
                     if let Some((stdlib_mod, method_name)) =
                         self.scope.stdlib_named_fns.get(fn_name).cloned()
                     {
@@ -17881,6 +17950,9 @@ impl<'a> FunctionLoweringContext<'a> {
                                 let r =
                                     if matches!(self.infer_expr_type(arg), Some(HirType::String)) {
                                         self.lower_to_handle(arg)
+                                    } else if matches!(arg, HirExpr::Lambda(..)) {
+                                        let stays = self.is_borrowed(callee, arg_idx);
+                                        self.lower_callback(arg, stays)
                                     } else {
                                         self.lower_expression(arg)
                                     };
@@ -19959,6 +20031,7 @@ fn lower_async_hir_function(
             for (var_name, _) in &plan.frame_slots {
                 ctx.escaping_vars.insert(var_name.clone());
             }
+            ctx.escaping_closures = ctx.escaping_vars.clone();
 
             let dispatch_lbl = "coro_dispatch".to_string();
             let entry0_lbl = "coro_entry_0".to_string();
@@ -20565,6 +20638,9 @@ fn lower_hir_function_inner(
         // associates with this frame (or a nested block scope) and is freed
         // on return / fallthrough even if RAII free insertion missed a path.
         ctx.escaping_vars = compute_escaping_vars(&hir_func.body);
+        let names: Vec<_> = hir_func.params.iter().map(|p| p.0.clone()).collect();
+        ctx.escaping_closures =
+            compute_escaping_closures(&hir_func.body, &names, &scope.borrowed_params);
         ctx.boxed_vars = compute_boxed_vars(&hir_func.body);
         ctx.share_parameters();
         ctx.own_assigned_parameters(&hir_func.body);
@@ -20678,7 +20754,24 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
             // `x * 2` is a float if the untyped `x` is one.
             return None;
         }
-        infer_hir_expr_type(expr)
+        let ty = infer_hir_expr_type(expr);
+        if makes_bigint(expr) && !matches!(ty, Some(HirType::String)) {
+            // A handle, unlike any static number type.
+            return None;
+        }
+        ty
+    }
+    fn makes_bigint(expr: &HirExpr) -> bool {
+        match expr {
+            HirExpr::Literal(HirLiteral::BigInt(_)) => true,
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) => makes_bigint(inner),
+            HirExpr::BinaryOp(
+                lhs,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod,
+                rhs,
+            ) => makes_bigint(lhs) || makes_bigint(rhs),
+            _ => false,
+        }
     }
     fn walk(
         stmts: &[HirStmt],
@@ -21596,15 +21689,89 @@ fn fixed_allocation_size(expr: &HirExpr) -> Option<i32> {
 /// Variables absent from this set can safely allocate closures/enums under the
 /// active `adesh_rt_scope_enter` token and be reclaimed at block/loop exit.
 fn compute_escaping_vars(stmts: &[HirStmt]) -> HashSet<String> {
-    let mut escaping = HashSet::new();
+    compute_escaping_closures(stmts, &[], &HashMap::new())
+}
+
+/// The variables found so far whose values may leave the scope.
+struct Escaping<'a> {
+    names: HashSet<String>,
+    /// See [`ModuleScope::borrowed_params`].
+    borrowed: &'a HashMap<String, Vec<bool>>,
+    /// Variables that may have the name of a function.
+    locals: HashSet<String>,
+}
+
+impl std::ops::Deref for Escaping<'_> {
+    type Target = HashSet<String>;
+    fn deref(&self) -> &Self::Target {
+        &self.names
+    }
+}
+
+impl std::ops::DerefMut for Escaping<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.names
+    }
+}
+
+impl Escaping<'_> {
+    /// Whether `callee` does not keep its argument `index`.
+    fn is_borrowed(&self, callee: &HirExpr, index: usize) -> bool {
+        let HirExpr::LoadVar(name) = callee else {
+            return false;
+        };
+        let params = self.borrowed.get(name);
+        !self.locals.contains(name) && params.is_some_and(|params| params.get(index) == Some(&true))
+    }
+}
+
+/// Like [`compute_escaping_vars`], but a function in `borrowed` may get the
+/// variable. Only for closures: other values may leave as a part of a result.
+fn compute_escaping_closures(
+    stmts: &[HirStmt],
+    params: &[String],
+    borrowed: &HashMap<String, Vec<bool>>,
+) -> HashSet<String> {
+    let mut escaping = Escaping {
+        names: HashSet::new(),
+        borrowed,
+        locals: params.iter().cloned().collect(),
+    };
     for stmt in stmts {
         collect_escaping_in_stmt(stmt, &mut escaping);
     }
-    escaping
+    escaping.names
+}
+
+/// Which closures that functions get as arguments they do not keep. An async
+/// function may use all of them after the call, and a rest parameter puts them
+/// in an array.
+fn borrowed_params(functions: &[HirFunction]) -> HashMap<String, Vec<bool>> {
+    let mut borrowed: HashMap<String, Vec<bool>> = HashMap::new();
+    // Each round finds functions that pass a closure on to those of the last.
+    loop {
+        let mut next: HashMap<String, Vec<bool>> = HashMap::new();
+        for function in functions {
+            let names: Vec<_> = function.params.iter().map(|p| p.0.clone()).collect();
+            let escaping = compute_escaping_closures(&function.body, &names, &borrowed);
+            let params = names.iter().map(|name| {
+                !function.is_async && !name.starts_with("...") && !escaping.contains(name)
+            });
+            let params: Vec<_> = params.collect();
+            next.entry(function.name.clone())
+                // Two functions of one name: nothing is known.
+                .and_modify(|known| known.clear())
+                .or_insert(params);
+        }
+        if next == borrowed {
+            return borrowed;
+        }
+        borrowed = next;
+    }
 }
 
 /// Variables whose values may be reachable from the value of `expr`.
-fn collect_escaping_value(expr: &HirExpr, out: &mut HashSet<String>) {
+fn collect_escaping_value(expr: &HirExpr, out: &mut Escaping) {
     match expr {
         // The result of arithmetic is a new value.
         HirExpr::BinaryOp(lhs, op, rhs)
@@ -21621,7 +21788,7 @@ fn collect_escaping_value(expr: &HirExpr, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_escaping_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
+fn collect_escaping_in_stmt(stmt: &HirStmt, out: &mut Escaping) {
     match stmt {
         HirStmt::Return(Some(expr)) | HirStmt::Throw(expr) => {
             collect_escaping_value(expr, out);
@@ -21632,6 +21799,11 @@ fn collect_escaping_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
         | HirStmt::LetTuple {
             init: Some(expr), ..
         } => {
+            match stmt {
+                HirStmt::Let { name, .. } => out.locals.extend([name.clone()]),
+                HirStmt::LetTuple { names, .. } => out.locals.extend(names.iter().cloned()),
+                _ => {}
+            }
             // Recurse into sub-expressions without treating an enum/lambda
             // constructor itself as escaping `name`. Only variables referenced
             // inside `expr` (e.g. `let b = a;` or `let c = Some(x);`) escape.
@@ -21657,7 +21829,8 @@ fn collect_escaping_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             collect_escaping_in_expr(cond, out);
             collect_escaping_in_stmt(body, out);
         }
-        HirStmt::ForIn { iter, body, .. } => {
+        HirStmt::ForIn { var, iter, body } => {
+            out.locals.insert(var.clone());
             collect_all_var_refs_expr(iter, out);
             collect_escaping_in_stmt(body, out);
         }
@@ -21674,8 +21847,9 @@ fn collect_escaping_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
         HirStmt::TryCatch {
             try_block,
             catch_block,
-            ..
+            error_name,
         } => {
+            out.locals.insert(error_name.clone());
             collect_escaping_in_stmt(try_block, out);
             collect_escaping_in_stmt(catch_block, out);
         }
@@ -21686,22 +21860,49 @@ fn collect_escaping_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_escaping_in_let_init(expr: &HirExpr, out: &mut HashSet<String>) {
+fn collect_escaping_in_let_init(expr: &HirExpr, out: &mut Escaping) {
     match expr {
         HirExpr::LoadVar(name) => {
             out.insert(name.clone());
         }
+        // The new variable may hold what a part evaluates to.
+        HirExpr::Conditional(cond, then, other) => {
+            collect_escaping_in_expr(cond, out);
+            collect_escaping_in_let_init(then, out);
+            collect_escaping_in_let_init(other, out);
+        }
+        HirExpr::Match(scrutinee, arms) => {
+            collect_escaping_in_let_init(scrutinee, out);
+            for (_, arm) in arms {
+                collect_escaping_in_let_init(arm, out);
+            }
+        }
+        HirExpr::BinaryOp(lhs, BinOp::And | BinOp::Or | BinOp::NullCoalesce, rhs) => {
+            collect_escaping_in_let_init(lhs, out);
+            collect_escaping_in_let_init(rhs, out);
+        }
+        HirExpr::Cast(inner, _)
+        | HirExpr::Move(inner)
+        | HirExpr::NonNull(inner)
+        | HirExpr::Spread(inner)
+        | HirExpr::Deref(inner) => collect_escaping_in_let_init(inner, out),
         other => collect_escaping_in_expr(other, out),
     }
 }
 
-fn collect_escaping_arg(arg: &HirExpr, out: &mut HashSet<String>) {
+fn collect_escaping_args(callee: &HirExpr, args: &[HirExpr], out: &mut Escaping) {
+    for (index, arg) in args.iter().enumerate() {
+        if !matches!(arg, HirExpr::LoadVar(_)) || !out.is_borrowed(callee, index) {
+            collect_escaping_arg(arg, out);
+        }
+    }
+}
+
+fn collect_escaping_arg(arg: &HirExpr, out: &mut Escaping) {
     match arg {
         HirExpr::Call(callee, inner_args, _) => {
             collect_escaping_in_expr(callee, out);
-            for a in inner_args {
-                collect_escaping_arg(a, out);
-            }
+            collect_escaping_args(callee, inner_args, out);
         }
         HirExpr::MethodCall(recv, _, inner_args) => {
             collect_escaping_in_expr(recv, out);
@@ -21709,7 +21910,13 @@ fn collect_escaping_arg(arg: &HirExpr, out: &mut HashSet<String>) {
                 collect_escaping_arg(a, out);
             }
         }
-        HirExpr::BinaryOp(l, _, r) | HirExpr::Range(l, r, _) => {
+        HirExpr::BinaryOp(l, op, r)
+            if !matches!(op, BinOp::And | BinOp::Or | BinOp::NullCoalesce) =>
+        {
+            collect_escaping_in_expr(l, out);
+            collect_escaping_in_expr(r, out);
+        }
+        HirExpr::Range(l, r, _) => {
             collect_escaping_in_expr(l, out);
             collect_escaping_in_expr(r, out);
         }
@@ -21718,7 +21925,7 @@ fn collect_escaping_arg(arg: &HirExpr, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_escaping_in_expr(expr: &HirExpr, out: &mut HashSet<String>) {
+fn collect_escaping_in_expr(expr: &HirExpr, out: &mut Escaping) {
     match expr {
         HirExpr::Lambda(_, body, _) => {
             for s in body.iter() {
@@ -21728,9 +21935,7 @@ fn collect_escaping_in_expr(expr: &HirExpr, out: &mut HashSet<String>) {
         HirExpr::Call(callee, args, _) => {
             // Invoking `f(x)` does not escape `f`, only `args`.
             collect_escaping_in_expr(callee, out);
-            for arg in args {
-                collect_escaping_arg(arg, out);
-            }
+            collect_escaping_args(callee, args, out);
         }
         HirExpr::MethodCall(recv, _, args) => {
             collect_escaping_in_expr(recv, out);
@@ -21777,12 +21982,11 @@ fn collect_escaping_in_expr(expr: &HirExpr, out: &mut HashSet<String>) {
             collect_escaping_in_expr(t, out);
             collect_escaping_in_expr(e, out);
         }
-        HirExpr::BinaryOp(l, _, r) | HirExpr::Range(l, r, _) => {
+        HirExpr::BinaryOp(l, _, r) | HirExpr::Range(l, r, _) | HirExpr::Index(l, r) => {
             collect_escaping_in_expr(l, out);
             collect_escaping_in_expr(r, out);
         }
         HirExpr::UnaryOp(_, x)
-        | HirExpr::Index(x, _)
         | HirExpr::MemberAccess(x, _)
         | HirExpr::OptionalGet(x, _)
         | HirExpr::Format(x, _)
@@ -22761,6 +22965,7 @@ fn lower_hir_module_internal(
         async_functions,
         non_throwing_functions: super::throw_analysis::non_throwing_functions(hir),
         generics: generics::Generics::new(&hir.functions),
+        borrowed_params: borrowed_params(&hir.functions),
     });
 
     // Top-level statements run as prologue of `fn main`. Skip a bare
@@ -22820,6 +23025,8 @@ fn lower_hir_module_internal(
             ctx.pod_layouts = pod_layouts.clone();
             ctx.scope = scope.clone();
             ctx.escaping_vars = compute_escaping_vars(&hir.statements);
+            ctx.escaping_closures =
+                compute_escaping_closures(&hir.statements, &[], &scope.borrowed_params);
             ctx.boxed_vars = compute_boxed_vars(&hir.statements);
             ctx.mark_body_start();
             ctx.enter_tracked_scope();

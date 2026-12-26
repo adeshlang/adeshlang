@@ -319,7 +319,9 @@ fn phase19_3_closures_and_enums_use_tracked_alloc_not_aot_alloc() {
             return Boxed::Val(v);
         }
         fn main(): int {
-            let f = fn(x) { return x + 1; };
+            // Without a captured variable it would need no memory at all.
+            let one = 1;
+            let f = fn(x) { return x + one; };
             let e = Boxed::Val(41);
             let r = match e {
                 Boxed::Val(v) => f(v),
