@@ -2783,24 +2783,13 @@ impl NativeJitCompiler {
                             value_map.insert(*dst, zero);
                             value_types.insert(*dst, AotValueType::Handle);
                         } else {
-                            // A float is passed as a handle: its word would
-                            // be read as an integer.
                             let mut words = [builder.ins().iconst(types::I64, 0); 6];
                             for (word, id) in words.iter_mut().zip(args) {
                                 let Some(&value) = value_map.get(id) else {
                                     continue;
                                 };
-                                let ty = builder.func.dfg.value_type(value);
-                                *word = if ty.is_float() {
-                                    let double = if ty == types::F32 {
-                                        builder.ins().fpromote(types::F64, value)
-                                    } else {
-                                        value
-                                    };
-                                    Self::call_wrap_f64(builder, module, double)?
-                                } else {
-                                    value
-                                };
+                                *word =
+                                    Self::bridge_word(builder, module, value, value_types.get(id))?;
                             }
                             let [obj, method_name, a0, a1, a2, a3] = words;
                             let argc = builder
@@ -4336,12 +4325,8 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                        // The bridge takes integer words; a raw float would be truncated.
-                        let val = match builder.func.dfg.value_type(val) {
-                            types::F64 => Self::call_wrap_f64(builder, module, val)?,
-                            types::F32 => Self::call_wrap_f32(builder, module, val)?,
-                            _ => val,
-                        };
+                        let val_type = args.get(2).and_then(|id| value_types.get(id));
+                        let val = Self::bridge_word(builder, module, val, val_type)?;
                         let handle = Self::call_runtime_fn_3(
                             builder,
                             module,
@@ -4487,6 +4472,8 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let val_type = args.get(1).and_then(|id| value_types.get(id));
+                        let val = Self::bridge_word(builder, module, val, val_type)?;
                         let handle =
                             Self::call_runtime_fn_2(builder, module, "jit_push", arr, val)?;
                         value_map.insert(*dst, handle);
@@ -7194,6 +7181,24 @@ impl NativeJitCompiler {
     }
 
     /// Call jit_wrap_bool to wrap a bool value in a RuntimeValue handle
+    /// The word that the runtime bridge takes for a value of any type. It reads
+    /// other words as integers, so floats and booleans are passed as handles.
+    fn bridge_word(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        value: Value,
+        ty: Option<&AotValueType>,
+    ) -> Result<Value, String> {
+        match builder.func.dfg.value_type(value) {
+            types::F64 => Self::call_wrap_f64(builder, module, value),
+            types::F32 => Self::call_wrap_f32(builder, module, value),
+            _ if matches!(ty, Some(AotValueType::Bool)) => {
+                Self::call_wrap_bool(builder, module, value)
+            }
+            _ => Ok(value),
+        }
+    }
+
     fn call_wrap_bool(
         builder: &mut FunctionBuilder,
         module: &mut JITModule,
