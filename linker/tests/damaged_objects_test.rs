@@ -125,6 +125,14 @@ fn damaged_inputs_do_not_panic() {
         if let Err(error) = link(whole) {
             failures.push((error.to_string(), format!("{name}, undamaged")));
         }
+        if name == "coff" {
+            // This section size overflowed the address of the export table.
+            let mut large = whole.to_vec();
+            large[109..117].copy_from_slice(&[0xF0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+            if !matches!(catch_unwind(AssertUnwindSafe(|| link(&large))), Ok(Err(_))) {
+                failures.push(("no error".into(), format!("{name}, large section")));
+            }
+        }
         let count = std::cell::Cell::new(0);
         check(name, whole, &mut failures, |bytes| {
             count.set(count.get() + 1);
