@@ -107,6 +107,7 @@ pub fn register_class_drop(class_name: String, drop_fn: usize) {
         map.remove(&class_name);
     } else {
         ANY_DROPS.store(true, Ordering::Release);
+        crate::instance_slots::begin_epoch();
         map.insert(class_name, drop_fn);
     }
 }

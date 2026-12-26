@@ -590,6 +590,35 @@ pub unsafe extern "C" fn aot_field_store_at(
     }
 }
 
+/// Note that a constructor wrote the field `name` of `root` as number `number`
+/// of `count`, which it expects at `start` and after it. If they are there, it
+/// can write them all at once.
+///
+/// # Safety
+/// `name` must be a literal of the program, and `cache` the memory of this
+/// access.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_remember_run(
+    root: u64,
+    name: u64,
+    number: u64,
+    count: u64,
+    start: u64,
+    cache: *mut crate::instance_slots::RunCache,
+) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        crate::instance_slots::remember_run(
+            root,
+            name,
+            number as u32,
+            count as u32,
+            start as u32,
+            cache,
+        );
+    }
+}
+
 /// [`aot_call_named`] on a container inside another one, changed where it is.
 /// Only for methods that run no code of the program: while the method runs,
 /// the place is empty.

@@ -255,7 +255,9 @@ pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceO
         owner.release_now();
         return;
     }
-    ANY_OBJECT_OWNERS.store(true, Ordering::Release);
+    if !ANY_OBJECT_OWNERS.swap(true, Ordering::AcqRel) {
+        crate::instance_slots::begin_epoch();
+    }
     let mut table = lock_mutex(object_owners());
     if let Some(prev) = table.insert(object_handle, owner) {
         prev.release_now();

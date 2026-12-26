@@ -1066,6 +1066,7 @@ pub extern "C" fn aot_register_class(name: *const c_char, parent: *const c_char)
     if let (Some(name), Some(parent)) = (cstr_to_string(name), cstr_to_string(parent)) {
         ANY_CLASS_PARENTS.store(true, Ordering::Release);
         CLASS_PARENTS.lock().insert(name, parent);
+        crate::instance_slots::begin_epoch();
     }
     0
 }
@@ -1097,6 +1098,39 @@ pub extern "C" fn aot_new_instance(name: *const c_char, fields: u64) -> u64 {
     let object =
         crate::aot_store_value(RuntimeValue::Object(crate::fields::FieldMap::new().into()));
     aot_set_class_tag(object, name)
+}
+
+/// [`aot_new_instance`] for a `new` that compiled code tried itself. Writes down
+/// in `cache` how to do it the next time.
+///
+/// # Safety
+/// `cache` must be the memory of this `new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_new_instance_at(
+    name: *const c_char,
+    fields: u64,
+    cache: *mut crate::instance_slots::NewCache,
+) -> u64 {
+    let object = aot_new_instance(name, fields);
+    // SAFETY: guaranteed by the caller.
+    unsafe { crate::instance_slots::remember_new(object, cache) };
+    object
+}
+
+/// [`aot_new_struct`], like [`aot_new_instance_at`].
+///
+/// # Safety
+/// As for [`aot_new_instance_at`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_new_struct_at(
+    name: *const c_char,
+    fields: u64,
+    cache: *mut crate::instance_slots::NewCache,
+) -> u64 {
+    let object = aot_new_struct(name, fields);
+    // SAFETY: guaranteed by the caller.
+    unsafe { crate::instance_slots::remember_new(object, cache) };
+    object
 }
 
 /// A new struct without fields, which will get `fields` of them. `name` is a

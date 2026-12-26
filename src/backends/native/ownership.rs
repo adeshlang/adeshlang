@@ -760,22 +760,26 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         let declared = self.scope.struct_fields.get(name).cloned();
         let clean_name = self.literal_address(clean_name);
-        let object = {
-            let count = self.emit_imm_vreg(fields.len() as i64);
-            self.call_for_word("aot_new_struct", &[clean_name, count])
-        };
+        let object = self.new_in_slot("aot_new_struct", clean_name, fields.len());
         // An exception in the value of a field releases the struct.
         let mut guards = Vec::new();
         self.push_guard(object, &mut guards);
         let mut unchecked = Vec::new();
+        let mut run = Vec::new();
+        let is_run = self.can_reach_slots() && fields.iter().all(|(_, value)| self.is_ready(value));
         for (field, value) in fields {
             let ty = declared.as_ref().and_then(|declared| declared.get(field));
             let (word, word_kind) = self.lower_operand(value, ty);
             if ty.and_then(number_kind) != Some(word_kind) {
                 unchecked.push((field.clone(), value.clone()));
             }
-            self.store_field_word(object, field, word, word_kind);
+            if is_run {
+                run.push((field.clone(), word, word_kind));
+            } else {
+                self.store_field_word(object, field, word, word_kind);
+            }
         }
+        self.store_run(object, 0, &run);
         // The caller becomes the owner.
         self.forget_guards(guards);
         self.declare_fields(name, &unchecked, object);
@@ -993,6 +997,151 @@ impl<'a> FunctionLoweringContext<'a> {
             is_shared: false,
             is_integer: false,
         }]);
+    }
+
+    /// Whether `value` is there already, a variable of this function or a
+    /// number, and mostly fits in a slot as it is.
+    fn is_ready(&self, value: &HirExpr) -> bool {
+        match value {
+            HirExpr::LoadVar(name) => {
+                self.local_vars.contains_key(name)
+                    && match self.infer_expr_type(value) {
+                        None | Some(HirType::Any | HirType::Null) => true,
+                        Some(HirType::Class(class) | HirType::Instance(class)) => {
+                            self.scope.class_fields.contains_key(&class)
+                        }
+                        Some(ty) => matches!(number_kind(&ty), Some(kind::INT | kind::F64)),
+                    }
+            }
+            HirExpr::Literal(literal) => matches!(
+                literal,
+                HirLiteral::Int(_) | HirLiteral::Float(_) | HirLiteral::Null
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether `value`, which reads a field of `object`, finds it in an instance
+    /// that a variable of this function has, and may be null.
+    pub(super) fn is_plain_field(&self, object: &HirExpr, value: &HirExpr) -> bool {
+        let is_local = match object {
+            HirExpr::This => self.local_vars.contains_key("this"),
+            HirExpr::LoadVar(name) => self.local_vars.contains_key(name),
+            _ => false,
+        };
+        is_local
+            && self.can_reach_slots()
+            && matches!(self.infer_expr_type(object), Some(HirType::Instance(name) | HirType::Class(name))
+            if self.scope.class_fields.get(&name).is_some_and(|fields| {
+                matches!(value, HirExpr::MemberAccess(_, field)
+                    if fields.iter().any(|(name, _)| name == field))
+            }))
+            && matches!(
+                self.infer_expr_type(value),
+                None | Some(HirType::Any | HirType::Class(_) | HirType::Instance(_))
+            )
+    }
+
+    /// Write new fields whose words are ready, together where that is possible.
+    /// `start` is how many the object probably has before.
+    fn store_run(
+        &mut self,
+        object: VirtualRegister,
+        mut start: usize,
+        fields: &[(String, VirtualRegister, u64)],
+    ) {
+        let together =
+            |a: &(_, _, u64), b: &(_, _, u64)| Self::fits_in_run(a.2) && Self::fits_in_run(b.2);
+        for part in fields.chunk_by(together) {
+            let end = start + part.len();
+            if part.len() > 1 && end <= adesh_runtime::instance_slots::MAX_FIELDS {
+                self.store_fields(object, start, part);
+            } else {
+                for (name, word, word_kind) in part {
+                    self.store_field_word(object, name, *word, *word_kind);
+                }
+            }
+            start = end;
+        }
+    }
+
+    /// Lower the first statements of a constructor if they are all like
+    /// `this.field = parameter`. Gives how many there are.
+    ///
+    /// `written` is how many fields the statements before them wrote, and is
+    /// brought up to date also for a statement that is left to the caller.
+    pub(super) fn lower_field_run(&mut self, statements: &[HirStmt], written: &mut usize) -> usize {
+        let is_constructor = self.func.name.ends_with("___ctor__");
+        if !is_constructor || !self.can_reach_slots() || !self.try_stack.is_empty() {
+            return 0;
+        }
+        let Some(HirType::Instance(class)) = self.var_type("this") else {
+            return 0;
+        };
+        let Some(known) = self.scope.class_fields.get(&class).cloned() else {
+            return 0;
+        };
+        // A field with a default value has one before the constructor runs.
+        let is_new = |field: &str| {
+            let found = known.iter().find(|(name, _)| name == field);
+            found.is_some_and(|(_, default)| default.is_none())
+        };
+        let mut fields: Vec<(&str, &HirExpr, Option<HirType>)> = Vec::new();
+        for statement in statements {
+            let (object, field, value) = match statement {
+                HirStmt::Expr(HirExpr::SetMember(object, field, value)) => {
+                    (object, field, &**value)
+                }
+                HirStmt::Assign {
+                    target: HirExpr::MemberAccess(object, field),
+                    value,
+                    ..
+                } => (object, field, value),
+                _ => break,
+            };
+            let is_this = match &**object {
+                HirExpr::This => true,
+                HirExpr::LoadVar(name) => name == "this",
+                _ => false,
+            };
+            if !is_this || !is_new(field) || fields.iter().any(|(known, ..)| known == field) {
+                break;
+            }
+            let place = HirExpr::MemberAccess(object.clone(), field.clone());
+            let declared = self.infer_expr_type(&place);
+            let is_same_type = match &declared {
+                None | Some(HirType::Any) => true,
+                Some(declared) => self.infer_expr_type(value).as_ref() == Some(declared),
+            };
+            if !self.is_ready(value) || !is_same_type || self.is_bigint_expr(value) {
+                *written += usize::from(fields.is_empty());
+                break;
+            }
+            fields.push((field, value, declared));
+        }
+        if fields.len() < 2 {
+            *written += fields.len();
+            return 0;
+        }
+        let defaults = known.iter().filter(|(_, default)| default.is_some());
+        let parent = self.scope.class_parents.get(&class);
+        let parent = parent.and_then(|parent| self.scope.class_fields.get(parent));
+        let inherited = parent.map_or(0, |fields| {
+            fields
+                .iter()
+                .filter(|(_, default)| default.is_none())
+                .count()
+        });
+        let start = defaults.count() + inherited + *written;
+        let object = self.lower_expression(&HirExpr::This);
+        let mut words = Vec::new();
+        for (field, value, declared) in &fields {
+            let (word, word_kind) = self.lower_operand(value, declared.as_ref());
+            words.push(((*field).to_string(), word, word_kind));
+        }
+        self.store_run(object, start, &words);
+        *written += words.len();
+        words.len()
     }
 
     /// `object.field = value` for an instance or object handle.

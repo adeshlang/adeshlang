@@ -46,10 +46,17 @@ const IN_SLOT: u64 = HANDLE_TAG | 0x1800_0000_0000_0000;
 const _: () = assert!(IN_SLOT >> 60 == crate::OWNER_TAG >> 60);
 const IN_SLOT_MASK: u64 = 0xF800_0000_0000_0000;
 const GENERATION_BITS: u32 = 27;
+/// How many slots are added at a time.
+const MORE_SLOTS: usize = 64;
+const _: () = assert!(MORE_SLOTS >= MAX_SPAN);
 /// The fields in one slot.
-const SLOT_FIELDS: usize = 6;
+// A slot is a line of the cache. Most of a tree or a list is links, so what
+// counts is how many of its nodes are in the cache.
+const SLOT_FIELDS: usize = 2;
 /// An instance has at most this many slots.
-const MAX_SPAN: usize = 8;
+const MAX_SPAN: usize = 24;
+/// How many more slots the instances of a class get that needed more.
+const MORE_SPAN: usize = 3;
 
 /// Instances with more fields are in the handle table.
 pub const MAX_FIELDS: usize = MAX_SPAN * SLOT_FIELDS;
@@ -57,7 +64,8 @@ pub const MAX_FIELDS: usize = MAX_SPAN * SLOT_FIELDS;
 /// The slots that an instance with `fields` fields needs.
 const fn span_for(fields: usize) -> usize {
     let span = fields.div_ceil(SLOT_FIELDS);
-    if span == 0 { 1 } else { span }
+    // Fields that no declaration tells about.
+    if span == 0 { MORE_SPAN } else { span }
 }
 
 /// Whether `handle` can be the handle of a slot.
@@ -75,6 +83,8 @@ pub mod layout {
     pub const TABLE: &str = "adesh_rt_slots";
     pub const TABLE_BASE: i32 = offset_of!(SlotTable, base) as i32;
     pub const TABLE_BYTES: i32 = offset_of!(SlotTable, bytes) as i32;
+    /// Eight bytes that change whenever a [`super::NewCache`] is out of date.
+    pub const TABLE_EPOCH: i32 = offset_of!(SlotTable, epoch) as i32;
 
     pub const SLOT_SHIFT: u32 = size_of::<Slot>().trailing_zeros();
     pub const HANDLE: i32 = offset_of!(Slot, handle) as i32;
@@ -87,8 +97,25 @@ pub mod layout {
     /// Two bytes, which are [`WHOLE`] when the constructor is done.
     pub const COMPLETE: i32 = offset_of!(Slot, complete) as i32;
     pub const WHOLE: i64 = 0x0101;
+    /// Four bytes that are different each time the slot is used.
+    pub const GENERATION: i32 = offset_of!(Slot, generation) as i32;
+    /// The upper bits of each handle of a slot. The generation goes in the
+    /// upper half too, and the number of the slot in the lower one.
+    pub const IN_SLOT: u64 = super::IN_SLOT;
+    /// In a free slot, [`SHAPE`] has the number of the next free one.
+    pub const NEXT: i32 = SHAPE;
+    // Compiled code writes the shape and the owners at once, and what follows
+    // the generation too.
+    const _: () = assert!(SHAPE % 8 == 0 && OWNERS == SHAPE + 4);
+    const _: () = assert!(WRITTEN % 4 == 0 && IS_CLASS == WRITTEN + 1 && COMPLETE == WRITTEN + 2);
     pub(super) const FIELDS: usize = offset_of!(Slot, fields);
     const _: () = assert!(size_of::<Slot>().is_power_of_two());
+
+    /// Where the field at a position is, from the start of the slot.
+    pub const fn offset_of_field(at: usize) -> i32 {
+        let (slot, in_slot) = (at / super::SLOT_FIELDS, at % super::SLOT_FIELDS);
+        ((slot << SLOT_SHIFT) + FIELDS + in_slot * size_of::<Field>()) as i32
+    }
 
     /// In a field, a tag of four bytes and a word.
     pub const TAG: i32 = 0;
@@ -111,6 +138,16 @@ pub mod layout {
     pub const CACHE_OFFSET: i32 = offset_of!(super::FieldCache, offset) as i32;
     pub const CACHE_AT: i32 = offset_of!(super::FieldCache, at) as i32;
     pub const CACHE_BYTES: usize = size_of::<super::FieldCache>();
+
+    pub const NEW_EPOCH: i32 = offset_of!(super::NewCache, epoch) as i32;
+    pub const NEW_UNUSED: i32 = offset_of!(super::NewCache, unused) as i32;
+    pub const NEW_START: i32 = offset_of!(super::NewCache, start) as i32;
+    pub const NEW_STATE: i32 = offset_of!(super::NewCache, state) as i32;
+    pub const NEW_BYTES: usize = size_of::<super::NewCache>();
+
+    pub const RUN_SHAPE: i32 = offset_of!(super::RunCache, shape) as i32;
+    pub const RUN_SPARE: i32 = offset_of!(super::RunCache, spare) as i32;
+    pub const RUN_BYTES: usize = size_of::<super::RunCache>();
 }
 
 /// The value of a field. The common ones need no allocation.
@@ -141,14 +178,53 @@ pub struct SlotTable {
     base: AtomicPtr<Slot>,
     /// Zero as long as compiled code has to leave the slots alone.
     bytes: AtomicU64,
+    epoch: AtomicU64,
+    /// The number of the first free slot of each span, less one, or [`NONE`].
+    unused: [AtomicU64; MAX_SPAN],
 }
+
+/// The number of no slot: it would lie behind the end of any table.
+const NONE: u32 = u32::MAX;
 
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
 pub static adesh_rt_slots: SlotTable = SlotTable {
     base: AtomicPtr::new(std::ptr::null_mut()),
     bytes: AtomicU64::new(0),
+    epoch: AtomicU64::new(1),
+    unused: [const { AtomicU64::new(NONE as u64) }; MAX_SPAN],
 };
+
+/// Something changed that [`NewCache`]s depend on.
+pub(crate) fn begin_epoch() {
+    adesh_rt_slots.epoch.fetch_add(1, Ordering::AcqRel);
+}
+
+/// How one `new` in compiled code starts an instance.
+#[repr(C)]
+pub struct NewCache {
+    /// The epoch this belongs to, or zero.
+    epoch: u64,
+    /// Where the number of the next free slot is.
+    unused: *const AtomicU64,
+    /// The shape, and one owner in the upper half.
+    start: u64,
+    /// No written fields, whether it is a class, and how complete it is.
+    state: u32,
+}
+
+/// What a constructor knows that writes several fields at once.
+#[repr(C)]
+pub struct RunCache {
+    /// The shape that has the names where the constructor expects them.
+    shape: u64,
+    /// How many of them were there so far.
+    found: u32,
+    /// How often the names were looked up.
+    tries: u32,
+    /// Compiled code counts the owners of null here.
+    spare: u32,
+}
 
 /// Where one access in compiled code found its field the last time.
 #[repr(C)]
@@ -207,7 +283,7 @@ struct Shape {
     span: usize,
 }
 
-#[repr(C, align(128))]
+#[repr(C, align(64))]
 pub struct Slot {
     /// The handle of what is here, or zero if the slot is free.
     handle: u64,
@@ -236,14 +312,11 @@ struct Complete {
 
 struct Slots {
     slots: Vec<Slot>,
-    /// The free slots, by their span less one.
-    unused: [Vec<u32>; MAX_SPAN],
     shapes: Vec<Shape>,
 }
 
 static SLOTS: RuntimeMutex<Slots> = RuntimeMutex::new(Slots {
     slots: Vec::new(),
-    unused: [const { Vec::new() }; MAX_SPAN],
     shapes: Vec::new(),
 });
 
@@ -295,6 +368,7 @@ impl Slots {
             .iter()
             .rposition(|shape| shape.kind == kind && same(shape.class, class));
         let shape = known.unwrap_or_else(|| {
+            begin_epoch();
             self.shapes.push(Shape {
                 class,
                 kind,
@@ -306,14 +380,15 @@ impl Slots {
         u32::try_from(shape).ok()
     }
 
-    /// The number of the first one of `span` new slots in a row.
+    /// Make some more free slots, each the first of `span` in a row.
     #[cold]
     #[inline(never)]
-    fn add_slots(&mut self, span: usize) -> Option<u32> {
+    fn add_slots(&mut self, span: usize) -> Option<()> {
         let index = u32::try_from(self.slots.len()).ok()?;
+        let rows = MORE_SLOTS / span;
         // The numbers of all of them have to fit in a handle.
-        index.checked_add(span as u32)?;
-        self.slots.extend((0..span).map(|_| Slot {
+        index.checked_add((rows * span) as u32)?;
+        self.slots.extend((0..rows * span).map(|_| Slot {
             handle: 0,
             generation: 0,
             owners: 0,
@@ -325,6 +400,30 @@ impl Slots {
             fields: Default::default(),
         }));
         self.publish();
+        for row in (0..rows).rev() {
+            self.put_unused(index as usize + row * span);
+        }
+        Some(())
+    }
+
+    /// Put a free slot first in the list of its span.
+    #[inline(always)]
+    fn put_unused(&mut self, index: usize) {
+        let slot = &mut self.slots[index];
+        let first = &adesh_rt_slots.unused[usize::from(slot.more) % MAX_SPAN];
+        slot.shape = first.load(Ordering::Relaxed) as u32;
+        first.store(index as u64, Ordering::Relaxed);
+    }
+
+    /// Take the first free slot of this span.
+    #[inline(always)]
+    fn take_unused(&mut self, span: usize) -> Option<u32> {
+        let first = &adesh_rt_slots.unused[span - 1];
+        if first.load(Ordering::Relaxed) == u64::from(NONE) {
+            self.add_slots(span)?;
+        }
+        let index = first.load(Ordering::Relaxed) as u32;
+        first.store(self.slots[index as usize].shape.into(), Ordering::Relaxed);
         Some(index)
     }
 
@@ -333,10 +432,7 @@ impl Slots {
     fn allocate(&mut self, shape: u32, parent_complete: bool) -> Option<(u64, &mut Slot)> {
         let known = self.shapes.get(shape as usize)?;
         let (is_class, span) = (known.kind == Kind::Class, known.span);
-        let index = match self.unused[span - 1].pop() {
-            Some(index) => index,
-            None => self.add_slots(span)?,
-        };
+        let index = self.take_unused(span)?;
         let slot = &mut self.slots[index as usize];
         slot.owners = 1;
         slot.shape = shape;
@@ -382,7 +478,52 @@ impl Slots {
         // A slot whose generations are used up stays free for ever, so that no
         // handle is given out twice.
         if slot.generation < 1 << GENERATION_BITS {
-            self.unused[usize::from(slot.more) % MAX_SPAN].push(index as u32);
+            self.put_unused(index);
+        }
+    }
+
+    /// Free the slot, whose last owner is gone, and all instances that only it
+    /// owned. What else the fields had goes to `rest`.
+    fn destroy(&mut self, index: usize, rest: &mut Vec<Dropped>) {
+        // The dead form a list through their shapes, which nobody needs any
+        // more. So a long chain of instances takes no memory and no stack.
+        self.slots[index].handle = 0;
+        self.slots[index].shape = NONE;
+        let mut dead = index;
+        loop {
+            let at = dead;
+            let mut next = self.slots[at].shape;
+            for field in 0..usize::from(self.slots[at].written) {
+                // Compiled code takes what is not absent for written.
+                let field = std::mem::replace(self.field_mut(at, field), Field::Absent);
+                match field {
+                    Field::Instance { handle, .. } => {
+                        let Some(child) = self.index(handle) else {
+                            // It moved to the table since it was stored.
+                            rest.push(Dropped(field));
+                            continue;
+                        };
+                        let slot = &mut self.slots[child];
+                        if slot.owners > 1 {
+                            // A count that reached the limit stays there.
+                            if slot.owners != u32::MAX {
+                                slot.owners -= 1;
+                            }
+                        } else {
+                            slot.handle = 0;
+                            slot.shape = next;
+                            next = child as u32;
+                        }
+                    }
+                    Field::Other(_) => rest.push(Dropped(field)),
+                    _ => {}
+                }
+            }
+            self.free(at);
+            if next == NONE {
+                return;
+            }
+            dead = next as usize;
         }
     }
 
@@ -430,6 +571,79 @@ fn create_as(class: *const std::ffi::c_char, kind: Kind, fields: usize) -> Optio
     let parent_complete =
         kind == Kind::Struct || crate::native_abi::class_parent_of(class).is_none();
     Some(slots.allocate(shape, parent_complete)?.0)
+}
+
+/// Note in `cache` how `new` made `handle`, for compiled code to do the same.
+///
+/// # Safety
+/// `cache` must be valid for reads and writes.
+#[cold]
+pub(crate) unsafe fn remember_new(handle: u64, cache: *mut NewCache) {
+    // With several threads, compiled code asks each time, and does not look.
+    if !may_be_in_slot(handle) || !may_use_slots() {
+        return;
+    }
+    let slots = SLOTS.lock();
+    let Some(index) = slots.index(handle) else {
+        return;
+    };
+    let slot = &slots.slots[index];
+    let state = [0, slot.is_class.into(), 0, slot.complete.parent.into()];
+    let new = NewCache {
+        epoch: adesh_rt_slots.epoch.load(Ordering::Acquire),
+        unused: &adesh_rt_slots.unused[usize::from(slot.more) % MAX_SPAN],
+        start: 1 << 32 | u64::from(slot.shape),
+        state: u32::from_le_bytes(state),
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe { cache.write(new) };
+}
+
+/// Check that `name` is at `start + number` in the shape of `handle`. After all
+/// `count` numbers, `cache` has the shape if each of them was in its place.
+///
+/// # Safety
+/// As for [`remember`].
+#[cold]
+pub(crate) unsafe fn remember_run(
+    handle: u64,
+    name: u64,
+    number: u32,
+    count: u32,
+    start: u32,
+    cache: *mut RunCache,
+) {
+    const TRIES: u32 = 8;
+    if !may_be_in_slot(handle) || !crate::typed_array::is_single_threaded() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller. Only one thread runs.
+    let cache = unsafe { &mut *cache };
+    if number == 0 {
+        if cache.tries == TRIES {
+            return;
+        }
+        cache.tries += 1;
+        cache.found = 0;
+        cache.shape = layout::NO_SHAPE;
+    }
+    if cache.found != number {
+        return;
+    }
+    let mut here = FieldCache {
+        shape: layout::NO_SHAPE,
+        offset: 0,
+        at: 0,
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe { remember(handle, name, &mut here) };
+    if here.shape == layout::NO_SHAPE || here.at != u64::from(start) + u64::from(number) {
+        return;
+    }
+    cache.found += 1;
+    if cache.found == count {
+        cache.shape = here.shape;
+    }
 }
 
 /// A copy of the struct `handle`. `None` if there is no struct in a slot.
@@ -606,7 +820,7 @@ pub(crate) fn exists(handle: u64) -> bool {
 
 pub(crate) fn count() -> u64 {
     let slots = SLOTS.lock();
-    slots.slots.iter().filter(|slot| slot.owners != 0).count() as u64
+    slots.slots.iter().filter(|slot| slot.handle != 0).count() as u64
 }
 
 pub(crate) fn class_of(handle: u64) -> Option<&'static str> {
@@ -637,8 +851,8 @@ pub(crate) fn share(handle: u64) -> Option<&'static str> {
     Some(slots.shapes[shape].class)
 }
 
-/// Give up an owner. The last one destroys the fields, the last written first.
-/// False if `handle` is not in a slot.
+/// Give up an owner. The last one destroys the fields. No code of the program
+/// runs then, so it cannot tell in which order. False if `handle` is not in a slot.
 pub(crate) fn release(handle: u64) -> bool {
     if !may_be_in_slot(handle) {
         return false;
@@ -648,62 +862,22 @@ pub(crate) fn release(handle: u64) -> bool {
         return false;
     }
     let mut slots = SLOTS.lock();
-    if slots.index(handle).is_none() {
+    let Some(index) = slots.index(handle) else {
         return false;
-    }
-    // What is left to destroy, in reverse order. A list instead of recursion:
-    // a long chain of instances must not use up the stack.
-    let mut rest: Vec<Dropped> = Vec::new();
-    let mut next = handle;
-    loop {
-        if let Some(index) = slots.index(next) {
-            let slot = &mut slots.slots[index];
-            if slot.owners > 1 {
-                // A count that reached the limit stays there.
-                if slot.owners != u32::MAX {
-                    slot.owners -= 1;
-                }
-            } else {
-                let mut left = usize::from(slot.written);
-                for slot in &mut slots.slots[index..] {
-                    let here = left.min(SLOT_FIELDS);
-                    for field in &mut slot.fields[..here] {
-                        // Compiled code takes what is not absent for written.
-                        if matches!(field, Field::Instance { .. } | Field::Other(_)) {
-                            rest.push(Dropped(std::mem::take(field)));
-                        } else {
-                            // The rest owns nothing.
-                            *field = Field::Absent;
-                        }
-                    }
-                    left -= here;
-                    if left == 0 {
-                        break;
-                    }
-                }
-                slots.free(index);
-            }
-        } else {
-            // It moved to the table since it was stored.
-            drop(slots);
-            crate::release_value(next);
-            slots = SLOTS.lock();
+    };
+    let slot = &mut slots.slots[index];
+    if slot.owners > 1 {
+        // A count that reached the limit stays there.
+        if slot.owners != u32::MAX {
+            slot.owners -= 1;
         }
-        loop {
-            let Some(mut dropped) = rest.pop() else {
-                return true;
-            };
-            if let Field::Instance { handle, .. } = dropped.0 {
-                // Released by the next round instead of by `Dropped`.
-                dropped.0 = Field::Absent;
-                next = handle;
-                break;
-            }
-            drop(slots);
-            drop(dropped);
-            slots = SLOTS.lock();
-        }
+        return true;
     }
+    let mut rest = Vec::new();
+    slots.destroy(index, &mut rest);
+    drop(slots);
+    drop(rest);
+    true
 }
 
 /// Note the progress of a constructor. False if `handle` is not in a slot.
@@ -789,11 +963,12 @@ impl Slots {
         let has_grown = later.any(|later| later.kind == kind && same(later.class, class));
         if span < MAX_SPAN && !has_grown {
             let fields = self.shapes[shape].fields.clone();
+            begin_epoch();
             self.shapes.push(Shape {
                 class,
                 kind,
                 fields,
-                span: span + 1,
+                span: (span + MORE_SPAN).min(MAX_SPAN),
             });
         }
     }
@@ -949,8 +1124,7 @@ pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
     // A variant has no names.
     let known = names.iter().position(|field| field.as_ptr() as u64 == name);
     if let Some(at) = known.filter(|_| !matches!(kind, Kind::Variant(..))) {
-        let (slot, in_slot) = (at / SLOT_FIELDS, at % SLOT_FIELDS);
-        let offset = (slot << layout::SLOT_SHIFT) + layout::FIELDS + in_slot * size_of::<Field>();
+        let offset = layout::offset_of_field(at);
         // SAFETY: guaranteed by the caller. A position in a shape never changes.
         unsafe {
             cache.write(FieldCache {
@@ -1024,8 +1198,12 @@ mod tests {
     /// Slots are off once the process has a destructor or a second thread, so
     /// each test has a process of its own.
     fn instance(class: &'static str) -> u64 {
-        let class = std::ffi::CString::new(class).unwrap();
-        create(Box::leak(class.into_boxed_c_str()).as_ptr(), 2).expect("a new process uses slots")
+        instance_for(class, 2)
+    }
+
+    fn instance_for(class: &'static str, fields: usize) -> u64 {
+        let class = literal(class).as_ptr();
+        create(class, fields).expect("a new process uses slots")
     }
 
     #[test]
@@ -1194,6 +1372,49 @@ mod tests {
         });
     }
 
+    /// Compiled code starts instances from what `remember_new` wrote.
+    #[test]
+    fn what_new_remembers_ends_with_its_epoch() {
+        alone(|| {
+            let nothing = || NewCache {
+                epoch: 0,
+                unused: std::ptr::null(),
+                start: 0,
+                state: 0,
+            };
+            let object = instance("SlotsNew");
+            let mut cache = nothing();
+            // SAFETY: a cache of our own.
+            unsafe { remember_new(object, &mut cache) };
+            let is_current =
+                |cache: &NewCache| cache.epoch == adesh_rt_slots.epoch.load(Ordering::Acquire);
+            assert!(is_current(&cache));
+            assert_eq!(cache.start >> 32, 1);
+            assert_eq!(cache.state.to_le_bytes(), [0, 1, 0, 1]);
+            // The slot is the next one to be used, and says which one follows.
+            let index = object & 0xffff_ffff;
+            // SAFETY: it points into the table, which is static.
+            let next = || unsafe { (*cache.unused).load(Ordering::Relaxed) };
+            let after = next();
+            assert!(release(object));
+            assert_eq!(next(), index);
+            let shape = SLOTS.lock().slots[index as usize].shape;
+            assert_eq!(u64::from(shape), after);
+
+            let another = instance("SlotsNewer");
+            assert!(!is_current(&cache), "a class can have got more room");
+            // SAFETY: as above.
+            unsafe { remember_new(another, &mut cache) };
+            assert!(is_current(&cache));
+            crate::object_lifetime::register_class_drop("SlotsNew".into(), 1);
+            assert!(!is_current(&cache), "instances have to be in the table");
+            let mut cache = nothing();
+            // SAFETY: as above.
+            unsafe { remember_new(another, &mut cache) };
+            assert!(!is_current(&cache));
+        });
+    }
+
     #[test]
     fn the_general_code_finds_the_same_instance() {
         alone(|| {
@@ -1237,7 +1458,7 @@ mod tests {
     #[test]
     fn fields_out_of_order_or_too_many_go_to_the_table() {
         alone(|| {
-            let one = instance("SlotsOrder");
+            let one = instance_for("SlotsOrder", 6);
             assert!(store(one, "a", RuntimeValue::Int(1)).is_ok());
             assert!(store(one, "b", RuntimeValue::Int(2)).is_ok());
             assert!(store(one, "a", RuntimeValue::Int(3)).is_ok());

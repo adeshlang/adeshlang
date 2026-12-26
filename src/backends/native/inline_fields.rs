@@ -127,14 +127,19 @@ impl<'a> FunctionLoweringContext<'a> {
         self.current_block_id = self.func.create_block(block);
     }
 
+    /// Memory of its own for this place in the code.
+    fn site_memory(&mut self, what: &str, start: Vec<u8>) -> String {
+        let symbol = format!("__adesh_{what}_{}", self.module.data_sections.len());
+        self.module.data_sections.push((symbol.clone(), start));
+        symbol
+    }
+
     /// The memory for what one access remembers.
     fn field_cache(&mut self) -> String {
-        let symbol = format!("__adesh_field_{}", self.module.data_sections.len());
         let empty = layout::NO_SHAPE.to_le_bytes();
         let mut bytes = vec![0; layout::CACHE_BYTES];
         bytes[layout::CACHE_SHAPE as usize..][..empty.len()].copy_from_slice(&empty);
-        self.module.data_sections.push((symbol.clone(), bytes));
-        symbol
+        self.site_memory("field", bytes)
     }
 
     /// The address of the slot of `handle`.
@@ -253,6 +258,260 @@ impl<'a> FunctionLoweringContext<'a> {
         let first = self.start_slow(&slow);
         self.emit_call_with_args("aot_release_handle", &[value]);
         self.finish_slow(first, &done);
+    }
+
+    /// A new instance or struct without fields. `runtime` makes it in general,
+    /// from its name and how many fields it will have.
+    pub(super) fn new_in_slot(
+        &mut self,
+        runtime: &str,
+        name: VirtualRegister,
+        fields: usize,
+    ) -> VirtualRegister {
+        let fields = self.emit_imm_vreg(fields as i64);
+        if !self.can_reach_slots() {
+            return self.call_for_word(runtime, &[name, fields]);
+        }
+        let (slow, done) = (self.fresh_label("new_slow"), self.fresh_label("new_done"));
+        let symbol = self.site_memory("new", vec![0; layout::NEW_BYTES]);
+        let table = self.runtime_address(layout::TABLE);
+        let cache = self.symbol_address(&symbol);
+        let epoch = self.load(at(cache, layout::NEW_EPOCH), 8);
+        let current = at(table, layout::TABLE_EPOCH);
+        self.leave_if(reg(epoch), ConditionCode::NotEqual, current, &slow);
+        let unused = self.load(at(cache, layout::NEW_UNUSED), 8);
+        let index = self.load(at(unused, 0), 8);
+        let slot = self.copy(index);
+        self.emit(MachineInstruction::Shl {
+            dst: reg(slot),
+            src: MachineOperand::Immediate(layout::SLOT_SHIFT.into()),
+        });
+        // No free slot looks like one behind the end. The table is empty for
+        // compiled code while there are other threads.
+        self.leave_if(
+            reg(slot),
+            ConditionCode::AboveOrEqual,
+            at(table, layout::TABLE_BYTES),
+            &slow,
+        );
+        let base = self.load(at(table, layout::TABLE_BASE), 8);
+        self.emit(MachineInstruction::Add {
+            dst: reg(slot),
+            src: reg(base),
+        });
+        let store = |ctx: &mut Self, dst: MachineOperand, src: VirtualRegister, size: u8| {
+            ctx.emit(MachineInstruction::Store {
+                dst,
+                src: reg(src),
+                size,
+            });
+        };
+        let next = self.load(at(slot, layout::NEXT), 4);
+        store(self, at(unused, 0), next, 8);
+        let out = self.func.alloc_vreg();
+        let generation = self.load(at(slot, layout::GENERATION), 4);
+        self.emit(MachineInstruction::Shl {
+            dst: reg(generation),
+            src: MachineOperand::Immediate(32),
+        });
+        self.emit(MachineInstruction::Or {
+            dst: reg(generation),
+            src: reg(index),
+        });
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: MachineOperand::Immediate(layout::IN_SLOT as i64),
+        });
+        self.emit(MachineInstruction::Or {
+            dst: reg(out),
+            src: reg(generation),
+        });
+        store(self, at(slot, layout::HANDLE), out, 8);
+        let start = self.load(at(cache, layout::NEW_START), 8);
+        store(self, at(slot, layout::SHAPE), start, 8);
+        let state = self.load(at(cache, layout::NEW_STATE), 4);
+        store(self, at(slot, layout::WRITTEN), state, 4);
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        let first = self.start_slow(&slow);
+        let cache = self.symbol_address(&symbol);
+        let object = self.call_for_word(&format!("{runtime}_at"), &[name, fields, cache]);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(object),
+        });
+        self.finish_slow(first, &done);
+        out
+    }
+
+    /// Whether [`Self::store_fields`] can write a word of this kind.
+    pub(super) fn fits_in_run(word_kind: u64) -> bool {
+        matches!(word_kind, kind::BORROWED | kind::OWNED) || tag_of_kind(word_kind).is_some()
+    }
+
+    /// Write fields that `object` mostly does not have yet, and which mostly
+    /// are its fields from number `start` on. Everything is checked before the
+    /// first write, so the general code can start over.
+    pub(super) fn store_fields(
+        &mut self,
+        object: VirtualRegister,
+        start: usize,
+        fields: &[(String, VirtualRegister, u64)],
+    ) {
+        let (general, done) = (
+            self.fresh_label("fields_general"),
+            self.fresh_label("fields_done"),
+        );
+        const _: () = assert!(layout::RUN_SHAPE == layout::CACHE_SHAPE);
+        let mut empty = vec![0; layout::RUN_BYTES];
+        let no_shape = layout::NO_SHAPE.to_le_bytes();
+        empty[layout::CACHE_SHAPE as usize..][..no_shape.len()].copy_from_slice(&no_shape);
+        let symbol = self.site_memory("fields", empty);
+        let slot = self.slot_of(object, &general);
+        let cache = self.cached_shape(slot, &symbol, &general);
+        // Then none of the fields has a value yet.
+        let written = self.load(at(slot, layout::WRITTEN), 1);
+        let first = MachineOperand::Immediate(start as i64);
+        self.leave_if(reg(written), ConditionCode::NotEqual, first, &general);
+
+        let mut tags = Vec::new();
+        for &(_, word, word_kind) in fields {
+            if let Some(tag) = tag_of_kind(word_kind) {
+                tags.push((MachineOperand::Immediate(tag), None));
+                continue;
+            }
+            // What is null has no owners: they are counted in a spare place.
+            let (tag, owners) = (self.func.alloc_vreg(), self.copy(cache));
+            self.emit(MachineInstruction::Add {
+                dst: reg(owners),
+                src: MachineOperand::Immediate(i64::from(layout::RUN_SPARE - layout::OWNERS)),
+            });
+            self.emit(MachineInstruction::Move {
+                dst: reg(tag),
+                src: MachineOperand::Immediate(layout::NULL),
+            });
+            let known = self.fresh_label("value_known");
+            let null = self.emit_imm_vreg(NULL_WORD as i64);
+            self.leave_if(reg(word), ConditionCode::Equal, reg(null), &known);
+            let child = self.slot_of(word, &general);
+            // A struct or an enum value is copied.
+            let is_class = self.load(at(child, layout::IS_CLASS), 1);
+            let no = MachineOperand::Immediate(0);
+            self.leave_if(reg(is_class), ConditionCode::Equal, no, &general);
+            if word_kind == kind::BORROWED {
+                // Far enough from the limit of the runtime for all fields here.
+                let count = self.load(at(child, layout::OWNERS), 4);
+                let bound = MachineOperand::Immediate(i64::from(i32::MAX));
+                self.leave_if(reg(count), ConditionCode::AboveOrEqual, bound, &general);
+            }
+            let shape = self.load(at(child, layout::SHAPE), 4);
+            self.emit(MachineInstruction::Shl {
+                dst: reg(shape),
+                src: MachineOperand::Immediate(32),
+            });
+            self.emit(MachineInstruction::Or {
+                dst: reg(shape),
+                src: MachineOperand::Immediate(layout::INSTANCE),
+            });
+            self.emit(MachineInstruction::Move {
+                dst: reg(tag),
+                src: reg(shape),
+            });
+            self.emit(MachineInstruction::Move {
+                dst: reg(owners),
+                src: reg(child),
+            });
+            self.enter(&known);
+            let owners = (word_kind == kind::BORROWED).then_some(owners);
+            tags.push((reg(tag), owners));
+        }
+
+        for (i, ((_, word, _), (tag, owners))) in fields.iter().zip(tags).enumerate() {
+            let field = layout::offset_of_field(start + i);
+            if let Some(owners) = owners {
+                let count = self.load(at(owners, layout::OWNERS), 4);
+                self.emit(MachineInstruction::Add {
+                    dst: reg(count),
+                    src: MachineOperand::Immediate(1),
+                });
+                self.emit(MachineInstruction::Store {
+                    dst: at(owners, layout::OWNERS),
+                    src: reg(count),
+                    size: 4,
+                });
+            }
+            for (offset, src) in [(layout::TAG, tag), (layout::WORD, reg(*word))] {
+                self.emit(MachineInstruction::Store {
+                    dst: at(slot, field + offset),
+                    src,
+                    size: 8,
+                });
+            }
+        }
+        self.emit(MachineInstruction::Store {
+            dst: at(slot, layout::WRITTEN),
+            src: MachineOperand::Immediate((start + fields.len()) as i64),
+            size: 1,
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+
+        let first = self.start_slow(&general);
+        for (name, word, word_kind) in fields {
+            self.store_field_word(object, name, *word, *word_kind);
+        }
+        for (i, (name, ..)) in fields.iter().enumerate() {
+            let name = self.literal_address(name);
+            let number = self.emit_imm_vreg(i as i64);
+            let count = self.emit_imm_vreg(fields.len() as i64);
+            let start = self.emit_imm_vreg(start as i64);
+            let cache = self.symbol_address(&symbol);
+            let args = [object, name, number, count, start, cache];
+            self.emit_call_with_args("aot_remember_run", &args);
+        }
+        self.finish_slow(first, &done);
+    }
+
+    /// Whether `object.name` is null, if `cc` is [`ConditionCode::Equal`], or
+    /// is not. To look at the field takes no owner of what is in it.
+    pub(super) fn field_is_null(
+        &mut self,
+        object: VirtualRegister,
+        name: &str,
+        cc: ConditionCode,
+    ) -> VirtualRegister {
+        let (slow, done) = (self.fresh_label("null_slow"), self.fresh_label("null_done"));
+        let symbol = self.field_cache();
+        let position = self.cached_field(object, &symbol, &slow);
+        let tag = self.load(at(position, layout::TAG), 4);
+        // No field, and what is in the heap, are left to the runtime.
+        self.emit(MachineInstruction::Sub {
+            dst: reg(tag),
+            src: MachineOperand::Immediate(layout::NULL),
+        });
+        let others = MachineOperand::Immediate(layout::INSTANCE - layout::NULL);
+        self.leave_if(reg(tag), ConditionCode::Above, others, &slow);
+        let out = self.func.alloc_vreg();
+        let test = |ctx: &mut Self, lhs: VirtualRegister, rhs: MachineOperand| {
+            ctx.emit(MachineInstruction::Compare { lhs: reg(lhs), rhs });
+            ctx.emit(MachineInstruction::SetCc { dst: reg(out), cc });
+        };
+        test(self, tag, MachineOperand::Immediate(0));
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        let first = self.start_slow(&slow);
+        let name = self.literal_address(name);
+        let load_form = self.emit_imm_vreg(adesh_runtime::words::form::UNTYPED as i64);
+        let cache = self.symbol_address(&symbol);
+        let word = self.call_for_word("aot_field_load_at", &[object, name, load_form, cache]);
+        let null = self.emit_imm_vreg(NULL_WORD as i64);
+        test(self, word, reg(null));
+        self.emit_call_with_args("aot_release_handle", &[word]);
+        self.finish_slow(first, &done);
+        out
     }
 
     /// `object.name` as a word of the given [`adesh_runtime::words::form`].

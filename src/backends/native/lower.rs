@@ -9709,6 +9709,12 @@ impl<'a> FunctionLoweringContext<'a> {
         {
             return None;
         }
+        if let HirExpr::MemberAccess(object, field) = value
+            && self.is_plain_field(object, value)
+        {
+            let object = self.lower_expression(object);
+            return Some(self.field_is_null(object, field, cc));
+        }
         let word = self.lower_stored(value);
         let null = self.func.alloc_vreg();
         self.emit_null(null);
@@ -12002,6 +12008,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                     let declared = self.infer_expr_type(target);
                     if self.scalar_slot_size() == 8
+                        && !self.counts_owners()
                         && !self.is_bigint_expr(value)
                         && matches!(self.infer_expr_type(value), Some(HirType::I64))
                         && !is_float_type(declared.as_ref())
@@ -14352,6 +14359,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 let place = HirExpr::MemberAccess(target.clone(), field_name.clone());
                 let declared = self.infer_expr_type(&place);
                 if self.scalar_slot_size() == 8
+                    && !self.counts_owners()
                     && !self.is_bigint_expr(val_expr)
                     && matches!(self.infer_expr_type(val_expr), Some(HirType::I64))
                     && !is_narrow_int(declared.as_ref())
@@ -18702,13 +18710,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 let obj_handle = self.func.alloc_vreg();
                 if self.counts_owners() {
                     let fields = self.scope.class_fields.get(cls_name);
-                    let count = self.emit_imm_vreg(fields.map_or(0, Vec::len) as i64);
-                    self.emit_call_with_args("aot_new_instance", &[cls_reg, count]);
+                    let count = fields.map_or(0, Vec::len);
+                    let object = self.new_in_slot("aot_new_instance", cls_reg, count);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
-                            0,
-                        ))),
+                        src: MachineOperand::Register(MachineRegister::Virtual(object)),
                     });
                 } else {
                     let zero_vreg = self.func.alloc_vreg();
@@ -21007,8 +21013,16 @@ fn lower_hir_function_inner(
             }
         }
 
-        for stmt in hir_func.body.iter() {
-            ctx.lower_statement(stmt);
+        let mut rest = &hir_func.body[..];
+        let mut written = 0;
+        while let Some((stmt, after)) = rest.split_first() {
+            let run = ctx.lower_field_run(rest, &mut written);
+            rest = if run > 0 {
+                &rest[run..]
+            } else {
+                ctx.lower_statement(stmt);
+                after
+            };
         }
 
         // Ensure last instruction is return

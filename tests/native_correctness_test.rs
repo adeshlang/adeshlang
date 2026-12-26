@@ -4495,3 +4495,101 @@ print(total(a, 0, 4, 2)); print(total(a, -2, 3, 1)); print(total(a, 0, 6, 461168
         "3\n[1, 2, 3, 10, 11, 12]\nerror\n2\n[1, 2, 3, 10, 10, 11]\nerror\n0\nerror\n0\n14 11\n11\n14\nerror\n1",
     );
 }
+
+/// A constructor writes several fields at once if they are where it expects
+/// them, and `new` starts an instance the way the last one started.
+#[test]
+fn constructors_write_every_kind_of_field() {
+    assert_prints(
+        r#"class Pair { a; b; constructor(a, b) { this.a = a; this.b = b; } }
+class Base { x; y = 7; z; constructor(x, z) { this.x = x; this.z = z; } fn sum() { return this.x + this.y + this.z; } }
+class Sub extends Base { p; q; constructor(p, q) { super(p, q); this.p = q; this.q = p; } }
+class Typed { n: i64; f: f64; s: string; c: Pair; constructor(n: i64, f: f64, s: string, c: Pair) { this.n = n; this.f = f; this.s = s; this.c = c; } }
+class Loose { constructor(a, b, c, d) { this.a = a; this.b = b; this.c = c; this.d = d; } }
+class Order { a; b; c; constructor(a, b, flip) { if (flip) { this.b = b; this.a = a; } else { this.a = a; this.b = b; } this.c = a; } }
+class Twice { a; b; constructor(a, b) { this.a = a; this.b = b; this.a = b; this.b = a; } }
+class Mixed { a; b; c; d; constructor(a, b) { this.a = a; this.b = a + b; this.c = b; this.d = a; } }
+class Many { a; b; c; d; e; f; g; h; constructor(a, b) { this.a = a; this.b = b; this.c = 3; this.d = null; this.e = b; this.f = 2.5; this.g = a; this.h = 8; } }
+class Own { me; other; constructor(o) { this.me = null; this.other = o; } }
+struct Point { x: f64, y: f64, n: i64 }
+fn point(x: f64, y: f64, n: i64): Point { return Point { x: x, y: y, n: n }; }
+fn show(p) { if (p == null) { return "-"; } return `${p.a}/${p.b}`; }
+fn work(i: i64) {
+    let one = new Pair(i, i + 1);
+    let two = new Pair(one, one);
+    let three = new Pair(two, null);
+    let four = new Pair("text", three);
+    let five = new Pair(null, 2.5);
+    print(two.a.a, two.b.b, three.b == null, three.a == null, three.a.a.b, four.a, four.b.a.b.a, five.a == null, five.b == null, five.a != null, five.b);
+    let s = new Sub(i, 10);
+    print(s.x, s.y, s.z, s.p, s.q, s.sum());
+    let b = new Base(1, i);
+    print(b.sum());
+    let t = new Typed(i, 1.5, "s", one);
+    print(t.n, t.f, t.s, t.c.a);
+    let l = new Loose(i, "b", one, null);
+    print(l.a, l.b, l.c.b, l.d == null, l.a == null);
+    let o = new Order(i, i * 2, i % 2 == 0);
+    print(o.a, o.b, o.c);
+    let w = new Twice(one, i);
+    print(w.a, w.b.a);
+    let m = new Mixed(i, 2);
+    print(m.a, m.b, m.c, m.d);
+    let y = new Many(one, two);
+    print(y.a.a, y.b.a.b, y.c, y.d == null, y.e.b.a, y.f, y.g.b, y.h);
+    let me = new Own(one);
+    me.other = null;
+    print(me.other == null, me.me == null);
+    let p = point(1.0, 2.5, i);
+    let q = Point { x: 0.5, y: 1.5, n: 3 };
+    print(p.x, p.y, p.n, q.x + q.y, q.n);
+}
+fn fails(n) {
+    if (n == 3) { throw "three"; }
+    return new Pair(n, null);
+}
+for (i in 0..3) { work(i); }
+for (i in 0..5) {
+    try { let p = new Pair(fails(i), fails(i + 1)); print(show(p.a), show(p.b)); } catch (e) { print("caught", e); }
+}
+"#,
+        r#"0 1 true false 1 text 0 true false false 2.5
+0 7 10 10 0 17
+8
+0 1.5 s 0
+0 b 1 true false
+0 0 0
+0 0
+0 2 2 0
+0 1 3 true 0 2.5 1 8
+true true
+1.0 2.5 0 2.0 3
+1 2 true false 2 text 1 true false false 2.5
+1 7 10 10 1 18
+9
+1 1.5 s 1
+1 b 2 true false
+1 2 1
+1 1
+1 3 2 1
+1 2 3 true 1 2.5 2 8
+true true
+1.0 2.5 1 2.0 3
+2 3 true false 3 text 2 true false false 2.5
+2 7 10 10 2 19
+10
+2 1.5 s 2
+2 b 3 true false
+2 4 2
+2 2
+2 4 2 2
+2 3 3 true 2 2.5 3 8
+true true
+1.0 2.5 2 2.0 3
+0/null 1/null
+1/null 2/null
+caught three
+caught three
+4/null 5/null"#,
+    );
+}
