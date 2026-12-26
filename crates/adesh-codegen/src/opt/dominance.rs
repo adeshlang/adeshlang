@@ -17,6 +17,8 @@ pub struct DominatorTree {
     pub dominance_frontiers: HashMap<u32, HashSet<u32>>,
     /// Entry block ID.
     pub entry_id: u32,
+    /// Where the blocks that a block dominates are in a walk over the tree.
+    ranges: HashMap<u32, (usize, usize)>,
 }
 
 impl DominatorTree {
@@ -28,60 +30,120 @@ impl DominatorTree {
                 dom_tree_children: HashMap::new(),
                 dominance_frontiers: HashMap::new(),
                 entry_id: 0,
+                ranges: HashMap::new(),
             };
         }
 
         let entry_id = func.blocks[0].id;
-        let mut idom: HashMap<u32, u32> = HashMap::new();
-        idom.insert(entry_id, entry_id);
-
-        let mut block_by_id = HashMap::new();
-        for block in &func.blocks {
-            block_by_id.insert(block.id, block);
+        let places: HashMap<u32, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(place, block)| (block.id, place))
+            .collect();
+        let predecessors: Vec<Vec<usize>> = func
+            .blocks
+            .iter()
+            .map(|block| {
+                let known = block.predecessors.iter();
+                known.filter_map(|id| places.get(id).copied()).collect()
+            })
+            .collect();
+        let mut successors = vec![Vec::new(); func.blocks.len()];
+        for (block, before) in predecessors.iter().enumerate() {
+            for &pred in before {
+                successors[pred].push(block);
+            }
         }
 
-        // Iterative fixed-point algorithm for computing immediate dominators (idom)
+        // Reverse postorder: a block comes after the ones that dominate it.
+        const NONE: usize = usize::MAX;
+        let mut order = Vec::with_capacity(func.blocks.len());
+        let mut seen = vec![false; func.blocks.len()];
+        let mut stack = vec![(0, 0)];
+        seen[0] = true;
+        while let Some((block, next)) = stack.last_mut() {
+            match successors[*block].get(*next) {
+                Some(&successor) => {
+                    *next += 1;
+                    if !std::mem::replace(&mut seen[successor], true) {
+                        stack.push((successor, 0));
+                    }
+                }
+                None => {
+                    order.push(*block);
+                    stack.pop();
+                }
+            }
+        }
+        order.reverse();
+        let mut number = vec![NONE; func.blocks.len()];
+        for (at, &block) in order.iter().enumerate() {
+            number[block] = at;
+        }
+
+        // Cooper, Harvey and Kennedy: go up from both sides until they meet.
+        let mut parents = vec![NONE; order.len()];
+        parents[0] = 0;
         let mut changed = true;
         while changed {
             changed = false;
-
-            for block in &func.blocks {
-                if block.id == entry_id {
-                    continue;
-                }
-
-                // Find first processed predecessor
-                let mut new_idom: Option<u32> = None;
-                for &pred_id in &block.predecessors {
-                    if idom.contains_key(&pred_id) {
-                        new_idom = Some(pred_id);
-                        break;
+            for (at, &block) in order.iter().enumerate().skip(1) {
+                let mut parent = NONE;
+                for &pred in &predecessors[block] {
+                    let mut other = number[pred];
+                    if other == NONE || parents[other] == NONE {
+                        continue;
                     }
-                }
-
-                if let Some(mut current_idom) = new_idom {
-                    for &pred_id in &block.predecessors {
-                        if idom.contains_key(&pred_id) && pred_id != current_idom {
-                            current_idom = Self::intersect(&idom, pred_id, current_idom);
+                    if parent == NONE {
+                        parent = other;
+                        continue;
+                    }
+                    while parent != other {
+                        while parent > other {
+                            parent = parents[parent];
+                        }
+                        while other > parent {
+                            other = parents[other];
                         }
                     }
-
-                    if idom.get(&block.id).copied() != Some(current_idom) {
-                        idom.insert(block.id, current_idom);
-                        changed = true;
-                    }
+                }
+                if parents[at] != parent {
+                    parents[at] = parent;
+                    changed = true;
                 }
             }
         }
 
-        // Build dom_tree_children
+        let id = |at: usize| func.blocks[order[at]].id;
+        let mut idom: HashMap<u32, u32> = HashMap::with_capacity(order.len());
         let mut dom_tree_children: HashMap<u32, Vec<u32>> = HashMap::new();
-        for &block_id in idom.keys() {
-            if block_id != entry_id {
-                let parent = idom[&block_id];
-                dom_tree_children.entry(parent).or_default().push(block_id);
-            }
+        idom.insert(entry_id, entry_id);
+        for (at, &parent) in parents.iter().enumerate().skip(1) {
+            idom.insert(id(at), id(parent));
+            dom_tree_children
+                .entry(id(parent))
+                .or_default()
+                .push(id(at));
         }
+
+        // The blocks that one dominates are a range in a walk over the tree.
+        // Children have higher numbers than their parents.
+        let mut sizes = vec![1; order.len()];
+        for at in (1..order.len()).rev() {
+            sizes[parents[at]] += sizes[at];
+        }
+        let mut starts = vec![0; order.len()];
+        let mut free = vec![1; order.len()];
+        for at in 1..order.len() {
+            let parent = parents[at];
+            starts[at] = free[parent];
+            free[parent] += sizes[at];
+            free[at] = starts[at] + 1;
+        }
+        let ranges = (0..order.len())
+            .map(|at| (id(at), (starts[at], starts[at] + sizes[at])))
+            .collect();
 
         // Compute dominance frontiers
         let mut dominance_frontiers: HashMap<u32, HashSet<u32>> = HashMap::new();
@@ -112,32 +174,8 @@ impl DominatorTree {
             dom_tree_children,
             dominance_frontiers,
             entry_id,
+            ranges,
         }
-    }
-
-    fn intersect(idom: &HashMap<u32, u32>, b1: u32, b2: u32) -> u32 {
-        let mut visited = HashSet::new();
-        let mut curr = b1;
-        while let Some(&parent) = idom.get(&curr) {
-            visited.insert(curr);
-            if parent == curr {
-                break;
-            }
-            curr = parent;
-        }
-
-        curr = b2;
-        while let Some(&parent) = idom.get(&curr) {
-            if visited.contains(&curr) {
-                return curr;
-            }
-            if parent == curr {
-                break;
-            }
-            curr = parent;
-        }
-
-        b1
     }
 
     /// Check if block `a` dominates block `b` (every path to `b` passes through `a`).
@@ -145,21 +183,72 @@ impl DominatorTree {
         if a == b {
             return true;
         }
-        let mut curr = b;
-        while let Some(&parent) = self.idom.get(&curr) {
-            if parent == a {
-                return true;
-            }
-            if parent == curr {
-                break;
-            }
-            curr = parent;
+        match (self.ranges.get(&a), self.ranges.get(&b)) {
+            (Some(&(start, end)), Some(&(at, _))) => (start..end).contains(&at),
+            _ => false,
         }
-        false
     }
 
     /// Check if block `a` strictly dominates block `b` (`a != b && dominates(a, b)`).
     pub fn strictly_dominates(&self, a: u32, b: u32) -> bool {
         a != b && self.dominates(a, b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine_ir::MachineBlock;
+
+    /// A block dominates another one if that cannot be reached without it.
+    #[test]
+    fn dominance_agrees_with_reachability() {
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut random = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for _ in 0..300 {
+            let count = 1 + random(12) as u32;
+            let mut func = MachineFunction::new("graph");
+            func.blocks.clear();
+            for id in 0..count {
+                func.blocks.push(MachineBlock::new(id, format!("b{id}")));
+            }
+            for _ in 0..random(2 * u64::from(count) + 1) {
+                let from = random(u64::from(count)) as u32;
+                let to = random(u64::from(count)) as u32;
+                func.blocks[from as usize].successors.push(to);
+                func.blocks[to as usize].predecessors.push(from);
+            }
+            let reach = |without: Option<u32>| {
+                let mut seen = HashSet::new();
+                let mut open = vec![0];
+                while let Some(id) = open.pop() {
+                    if Some(id) != without && seen.insert(id) {
+                        open.extend(&func.blocks[id as usize].successors);
+                    }
+                }
+                seen
+            };
+            let tree = DominatorTree::compute(&func);
+            let reachable = reach(None);
+            for a in 0..count {
+                let rest = reach(Some(a));
+                for b in 0..count {
+                    let expected = a == b
+                        || reachable.contains(&a) && reachable.contains(&b) && !rest.contains(&b);
+                    assert_eq!(
+                        tree.dominates(a, b),
+                        expected,
+                        "{a} over {b}: {:?}",
+                        func.blocks
+                    );
+                }
+                assert_eq!(tree.idom.contains_key(&a), reachable.contains(&a));
+            }
+        }
     }
 }
