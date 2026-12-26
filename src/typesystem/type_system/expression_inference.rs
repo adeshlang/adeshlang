@@ -1778,6 +1778,10 @@ pub(crate) fn infer_expr_type(
                                         type_params,
                                     )?;
                                 }
+                                // The elements are what the callback returns.
+                                if key == "map" || key == "flatMap" {
+                                    return Ok(Ty::Any);
+                                }
                                 if key == "flat" {
                                     if let Ty::Array(inner) = elem_ty {
                                         return Ok(Ty::Array(inner));
