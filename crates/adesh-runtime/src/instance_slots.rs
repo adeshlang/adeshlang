@@ -1019,7 +1019,8 @@ mod tests {
         drop(slots);
 
         assert!(release(object));
-        assert_eq!(SLOTS.lock().slots[index].handle, 0);
+        // Another test may have the slot by now, but under another handle.
+        assert_ne!(SLOTS.lock().slots[index].handle, object);
         // A handle that is gone teaches nothing.
         cache.shape = layout::NO_SHAPE;
         // SAFETY: as above.
