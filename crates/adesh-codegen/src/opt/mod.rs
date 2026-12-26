@@ -13,6 +13,7 @@ pub mod dce;
 pub mod dominance;
 pub mod frame_opt;
 pub mod gvn;
+pub mod immediates;
 pub mod induction;
 pub mod inline;
 pub mod licm;
@@ -117,6 +118,7 @@ pub enum OptimizationPassKind {
     MoveCoalescing,
     AutoVectorization,
     SlotPromotion,
+    ImmediateOperands,
 }
 
 /// Policy for the shared Machine IR optimization pipeline.
@@ -155,6 +157,7 @@ impl Default for OptimizationPipelineConfig {
                 OptimizationPassKind::MoveCoalescing,
                 OptimizationPassKind::AutoVectorization,
                 OptimizationPassKind::SlotPromotion,
+                OptimizationPassKind::ImmediateOperands,
             ]),
             verify_ir: cfg!(debug_assertions),
             vector_features: CpuFeatures::detect_host(),
@@ -510,6 +513,22 @@ impl OptimizationPipeline {
                 pass_total += 1;
             }
 
+            // Constants in the instructions that take them. Its rules are those
+            // of x86-64, like the frame pointer.
+            if self.config.frame_pointer.is_some()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::ImmediateOperands)
+                && bisect_allows("immediates", func)
+                && run_tracked_pass(
+                    &mut immediates::ImmediateOperandPass,
+                    func,
+                    &mut self.report,
+                )?
+            {
+                pass_total += 1;
+            }
+
             // 2. Sparse Conditional Constant Propagation (SCCP)
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::Sccp)
@@ -525,6 +544,20 @@ impl OptimizationPipeline {
                 .is_enabled(OptimizationPassKind::CopyPropagation)
                 && bisect_allows("copy_prop", func)
                 && run_tracked_pass(&mut self.copy_prop, func, &mut self.report)?
+            {
+                pass_total += 1;
+            }
+
+            if self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::CopyPropagation)
+                && bisect_allows("single_copy_prop", func)
+                && run_tracked_pass(
+                    &mut copy_prop::SingleCopyPropagationPass,
+                    func,
+                    &mut self.report,
+                )?
             {
                 pass_total += 1;
             }

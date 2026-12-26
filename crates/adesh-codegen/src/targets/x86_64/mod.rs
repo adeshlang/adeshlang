@@ -1703,6 +1703,10 @@ impl FunctionEncoding {
                     self.enc.shl_r64_imm8(d, 1);
                     true
                 }
+                MachineOperand::Immediate(v) if imm_fits_i32(*v) => {
+                    self.enc.imul_r64_r64_imm32(d, d, *v as i32);
+                    true
+                }
                 MachineOperand::Immediate(v) => {
                     let tmp = Self::scratch_other_than(d);
                     self.load_int_imm(tmp, *v);
@@ -4922,7 +4926,8 @@ mod tests {
                 .expect("encodes")
                 .0;
             let has = |bytes: [u8; 2]| code.windows(2).any(|w| w == bytes);
-            assert!(has([0x0F, 0xAF]), "imul for factor {factor}: {code:02X?}");
+            let is_imul = has([0x0F, 0xAF]) || has([0x48, 0x6B]);
+            assert!(is_imul, "imul for factor {factor}: {code:02X?}");
             assert!(has([0x0F, 0x80]), "jo for factor {factor}: {code:02X?}");
         }
     }

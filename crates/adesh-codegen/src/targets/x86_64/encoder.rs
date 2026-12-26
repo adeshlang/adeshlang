@@ -446,6 +446,20 @@ impl X86_64Encoder {
         self.emit_modrm(0b11, dst, src);
     }
 
+    /// IMUL dst, src, imm (REX.W 69 /r id, or 6B /r ib)
+    pub fn imul_r64_r64_imm32(&mut self, dst: u8, src: u8, imm: i32) {
+        self.emit_rex(true, dst, src);
+        if let Ok(short) = i8::try_from(imm) {
+            self.emit_u8(0x6B);
+            self.emit_modrm(0b11, dst, src);
+            self.emit_u8(short as u8);
+        } else {
+            self.emit_u8(0x69);
+            self.emit_modrm(0b11, dst, src);
+            self.emit_i32(imm);
+        }
+    }
+
     /// IMUL reg64, [base + index*scale + offset] (0F AF /r with REX.W)
     pub fn imul_r64_mem(&mut self, dst: u8, base: u8, offset: i32, index: Option<(u8, u8)>) {
         let x = index.map(|(r, _)| r).unwrap_or(0);
