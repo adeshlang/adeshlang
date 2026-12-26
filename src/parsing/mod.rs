@@ -26,6 +26,7 @@ pub mod borrow_inference;
 pub mod cfg_borrow;
 pub mod closure_capture;
 pub mod compile_time_memory_safety;
+pub mod copied_assignments;
 pub mod decorator_compile;
 pub mod decorator_pipeline;
 pub mod decorator_registry;

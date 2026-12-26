@@ -235,6 +235,7 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
     super::inherited_constructors::add(&mut module);
     super::missing_arguments::complete(&mut module);
     super::user_functions::rename(&mut module);
+    super::copied_assignments::mark(&mut module);
 
     Ok(module)
 }

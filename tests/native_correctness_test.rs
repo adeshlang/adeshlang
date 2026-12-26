@@ -3528,3 +3528,35 @@ main();
         "[7, 8]\n[1, 1]",
     );
 }
+
+/// Numbers, booleans and characters are copied, so the variable they come from
+/// can still be used.
+#[test]
+fn an_assignment_copies_a_number_and_moves_a_string() {
+    let source = r#"
+fn five(): int { return 5; }
+fn typed(i: int, b: bool) {
+    let x = 1; let c = false; let a = [1, 2]; let d = {"k": 1};
+    x = i; c = b; a[0] = i; d["k"] = i;
+    print(i, b, x, c, a, d["k"]);
+}
+fn inferred() {
+    let i = five() * 2; let f = 2.5; let x = 1; let y = 0.5;
+    x = i; y = f;
+    print(i, f, x, y);
+}
+typed(3, true);
+inferred();
+for i in 0..2 { let x = [7]; x[0] = i; print(i, x); }
+"#;
+    assert_prints(
+        source,
+        "3 true 3 true [3, 2] 3\n10 2.5 10 2.5\n0 [0]\n1 [1]",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("moved.adesh");
+    let source = "fn f(s: string) { let t = \"b\"; t = s; print(s); }\nf(\"a\");\n";
+    std::fs::write(&program, source).unwrap();
+    let check = adesh().arg("check").arg(&program).output().unwrap();
+    assert!(!check.status.success(), "a moved string was used");
+}
