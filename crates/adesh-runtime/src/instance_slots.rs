@@ -619,10 +619,11 @@ pub(crate) fn release(handle: u64) -> bool {
             } else {
                 for field in &mut slot.fields[..usize::from(slot.written)] {
                     // Compiled code takes what is not absent for written.
-                    let old = std::mem::take(field);
-                    // The rest owns nothing.
-                    if matches!(old, Field::Instance { .. } | Field::Other(_)) {
-                        rest.push(Dropped(old));
+                    if matches!(field, Field::Instance { .. } | Field::Other(_)) {
+                        rest.push(Dropped(std::mem::take(field)));
+                    } else {
+                        // The rest owns nothing.
+                        *field = Field::Absent;
                     }
                 }
                 slots.free(index);

@@ -18382,6 +18382,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     src: MachineOperand::Immediate(0),
                 });
                 self.undeclare_local(&ctor_guard);
+                // The new instance mostly keeps what it was given.
+                for guard in &mut guards {
+                    guard.is_shared = true;
+                }
                 self.end_guards(guards);
                 obj_handle
             }

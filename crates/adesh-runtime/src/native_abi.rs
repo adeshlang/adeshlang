@@ -1055,6 +1055,7 @@ pub extern "C" fn aot_register_class(name: *const c_char, parent: *const c_char)
 }
 
 /// Look up the registered parent of `class_name` (for bridge-side instanceof).
+#[inline]
 pub fn class_parent_of(class_name: &str) -> Option<String> {
     if !ANY_CLASS_PARENTS.load(Ordering::Acquire) {
         return None;
