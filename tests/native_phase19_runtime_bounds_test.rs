@@ -156,7 +156,8 @@ fn runtime_boundary_api_provenance_and_bounds_checks() {
     assert!(!is_handle_tagged(0));
 
     // Stale handle cannot be resurrected or unboxed to tag bits.
-    let h = aot_store_value(RuntimeValue::Int(88));
+    // A small integer would be the word itself and could not become stale.
+    let h = aot_store_value(RuntimeValue::Int(i64::MAX - 88));
     assert_eq!(adesh_rt_is_valid_handle(h), 1);
     aot_free_handle(h);
     assert_eq!(adesh_rt_is_valid_handle(h), 0);

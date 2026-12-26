@@ -4,54 +4,97 @@
 //! fields in reverse declaration order, releases nested owned handles exactly
 //! once, and never destroys a field that was never written.
 
-use crate::{CLASS_TAG_KEY, RuntimeValue, is_handle_tagged};
-use std::collections::{HashMap, HashSet};
+use crate::fields::Name;
+use crate::instance::InstanceRef;
+use crate::{CLASS_TAG_KEY, RuntimeValue, is_handle_tagged, with_object_record};
+use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Debug, Clone)]
+/// Kept in the handle table next to the value of an object.
+#[derive(Debug, Default)]
+pub(crate) struct ObjectRecord {
+    /// For class instances.
+    lifetime: Option<ObjectLifetime>,
+}
+
+#[derive(Debug)]
 struct ObjectLifetime {
-    class_name: String,
-    field_order: Vec<String>,
-    initialized: Vec<bool>,
+    class_name: Name,
+    /// The fields written so far, in the order of the first write.
+    initialized: NameList,
     construction_complete: bool,
     parent_complete: bool,
     destroyed: bool,
 }
 
-static OBJECTS: Mutex<Option<HashMap<u64, ObjectLifetime>>> = Mutex::new(None);
+/// How many names a [`NameList`] holds without an allocation.
+const FEW_NAMES: usize = 4;
+
+/// Field names in the order they were added.
+#[derive(Debug)]
+pub(crate) struct NameList {
+    few: [Name; FEW_NAMES],
+    /// How many of `few` are used.
+    used: usize,
+    /// The names after those in `few`.
+    more: Vec<Name>,
+}
+
+impl Default for NameList {
+    fn default() -> Self {
+        Self {
+            few: [const { Name::Static("") }; FEW_NAMES],
+            used: 0,
+            more: Vec::new(),
+        }
+    }
+}
+
+impl NameList {
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &Name> {
+        self.few[..self.used].iter().chain(&self.more)
+    }
+
+    fn push(&mut self, name: Name) {
+        if self.used < FEW_NAMES {
+            self.few[self.used] = name;
+            self.used += 1;
+        } else {
+            self.more.push(name);
+        }
+    }
+
+    fn contains(&self, name: &Name) -> bool {
+        self.iter().any(|known| known == name)
+    }
+}
+
+/// Set before the first entry of [`DROPS`]: many programs have no destructor.
+static ANY_DROPS: AtomicBool = AtomicBool::new(false);
 static DROPS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
-static FIELD_HANDLES: Mutex<Option<HashMap<(u64, String), u64>>> = Mutex::new(None);
 
-/// Remember that `owner.field` uniquely owns `child` so destruction can
-/// release the original handle and run the nested destructor.
-pub fn note_owned_field(owner: u64, field: &str, child: u64) {
-    if field == CLASS_TAG_KEY || !crate::is_handle_tagged(child) || child == owner {
-        return;
+/// A new owner of the class instance `handle`, or `None` for anything else.
+pub(crate) fn share(handle: u64) -> Option<InstanceRef> {
+    if let Some(class) = crate::instance_slots::share(handle) {
+        return Some(InstanceRef::from_owned(handle, class.into()));
     }
-    let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    map.insert((owner, field.to_string()), child);
+    let class_name = crate::share_instance(handle, |record| {
+        let life = record.lifetime.as_ref().filter(|life| !life.destroyed)?;
+        Some(life.class_name.clone())
+    })?;
+    Some(InstanceRef::from_owned(handle, class_name))
 }
 
-fn take_owned_field(owner: u64, field: &str) -> Option<u64> {
-    let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
-    guard.as_mut()?.remove(&(owner, field.to_string()))
-}
-
-/// Release the handle previously owned by `owner.field` when it is replaced.
-pub fn release_replaced_owned_field(owner: u64, field: &str, next: u64) {
-    let previous = {
-        let mut guard = FIELD_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_mut()
-            .and_then(|map| map.get(&(owner, field.to_string())).copied())
-    };
-    if let Some(previous) = previous
-        && previous != next
-    {
-        let _ = take_owned_field(owner, field);
-        crate::aot_release_handle(previous);
+/// The class instance `handle`, whose owner gives it up to the reference.
+pub(crate) fn adopt(handle: u64) -> Option<InstanceRef> {
+    if let Some(class) = crate::instance_slots::class_of(handle) {
+        return Some(InstanceRef::from_owned(handle, class.into()));
     }
+    let class_name = with_lifetime(handle, |life| {
+        (!life.destroyed).then(|| life.class_name.clone())
+    })??;
+    Some(InstanceRef::from_owned(handle, class_name))
 }
 
 type DropFn = extern "C" fn(u64);
@@ -63,8 +106,15 @@ pub fn register_class_drop(class_name: String, drop_fn: usize) {
     if drop_fn == 0 {
         map.remove(&class_name);
     } else {
+        ANY_DROPS.store(true, Ordering::Release);
         map.insert(class_name, drop_fn);
     }
+}
+
+/// Whether any class of the program has a destructor. While this is false,
+/// destroying an instance runs no code of the program.
+pub(crate) fn program_has_destructors() -> bool {
+    ANY_DROPS.load(Ordering::Acquire)
 }
 
 fn drop_fn_of(class_name: &str) -> Option<DropFn> {
@@ -92,79 +142,95 @@ fn run_drop_chain(handle: u64, start: &str) {
     }
 }
 
-fn table() -> std::sync::MutexGuard<'static, Option<HashMap<u64, ObjectLifetime>>> {
-    OBJECTS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn with_table<R>(f: impl FnOnce(&mut HashMap<u64, ObjectLifetime>) -> R) -> R {
-    let mut guard = table();
-    let map = guard.get_or_insert_with(HashMap::new);
-    f(map)
+fn with_lifetime<R>(handle: u64, f: impl FnOnce(&mut ObjectLifetime) -> R) -> Option<R> {
+    with_object_record(handle, |record| record.as_mut()?.lifetime.as_mut().map(f)).flatten()
 }
 
 /// Record a newly tagged class instance. Fields start uninitialized.
-pub fn begin_class_object(handle: u64, class_name: String) {
-    if handle == 0 {
-        return;
-    }
-    let parent_complete = crate::native_abi::class_parent_of(&class_name).is_none();
-    with_table(|map| {
-        map.insert(
-            handle,
-            ObjectLifetime {
-                class_name,
-                field_order: Vec::new(),
-                initialized: Vec::new(),
-                construction_complete: false,
-                parent_complete,
-                destroyed: false,
-            },
-        );
+pub fn begin_class_object(handle: u64, class_name: impl Into<Name>) {
+    let lifetime = ObjectLifetime::new(class_name.into());
+    let previous = with_object_record(handle, |record| {
+        record.get_or_insert_default().lifetime.replace(lifetime)
     });
+    drop(previous);
 }
 
-/// Mark a field initialized after a successful store.
-pub fn note_field_init(handle: u64, field: &str) {
-    if field == CLASS_TAG_KEY {
-        return;
+/// Make the object `handle` a new instance of `class_name`.
+pub(crate) fn begin_instance(handle: u64, class_name: &'static str) {
+    let lifetime = Some(ObjectLifetime::new(class_name.into()));
+    crate::tag_instance(handle, class_name, Box::new(ObjectRecord { lifetime }));
+}
+
+impl ObjectLifetime {
+    fn new(class_name: Name) -> Self {
+        let parent_complete = crate::native_abi::class_parent_of(&class_name).is_none();
+        Self {
+            class_name,
+            initialized: NameList::default(),
+            construction_complete: false,
+            parent_complete,
+            destroyed: false,
+        }
     }
-    with_table(|map| {
-        let Some(life) = map.get_mut(&handle) else {
-            return;
-        };
-        if life.destroyed {
-            return;
+}
+
+impl ObjectRecord {
+    /// The record of an instance whose fields are still to be noted.
+    pub(crate) fn new(
+        class: &'static str,
+        construction_complete: bool,
+        parent_complete: bool,
+    ) -> Self {
+        Self {
+            lifetime: Some(ObjectLifetime {
+                class_name: class.into(),
+                initialized: NameList::default(),
+                construction_complete,
+                parent_complete,
+                destroyed: false,
+            }),
         }
-        if let Some(idx) = life.field_order.iter().position(|name| name == field) {
-            if idx < life.initialized.len() {
-                life.initialized[idx] = true;
-            }
-        } else {
-            life.field_order.push(field.to_string());
-            life.initialized.push(true);
+    }
+
+    /// Mark a class instance as destroyed. The fields to destroy, last one
+    /// first, or `None` if this is no instance or it is being destroyed.
+    pub(crate) fn begin_teardown(&mut self) -> Option<NameList> {
+        let life = self.lifetime.as_mut().filter(|life| !life.destroyed)?;
+        life.destroyed = true;
+        Some(std::mem::take(&mut life.initialized))
+    }
+
+    /// Mark a field initialized by a store.
+    pub(crate) fn note_field(&mut self, field: &Name) {
+        if let Some(life) = &mut self.lifetime
+            && !life.destroyed
+            && *field != CLASS_TAG_KEY
+            && !life.initialized.contains(field)
+        {
+            life.initialized.push(field.clone());
         }
-    });
+    }
 }
 
 pub fn finish_class_object(handle: u64) {
-    with_table(|map| {
-        if let Some(life) = map.get_mut(&handle) {
-            life.construction_complete = true;
-            life.parent_complete = true;
-        }
+    if crate::instance_slots::complete(handle, true) {
+        return;
+    }
+    with_lifetime(handle, |life| {
+        life.construction_complete = true;
+        life.parent_complete = true;
     });
 }
 
 pub fn mark_parent_complete(handle: u64) {
-    with_table(|map| {
-        if let Some(life) = map.get_mut(&handle) {
-            life.parent_complete = true;
-        }
-    });
+    if crate::instance_slots::complete(handle, false) {
+        return;
+    }
+    with_lifetime(handle, |life| life.parent_complete = true);
 }
 
 pub fn is_class_object(handle: u64) -> bool {
-    with_table(|map| map.contains_key(&handle))
+    crate::instance_slots::contains(handle) || with_lifetime(handle, |_| ()).is_some()
 }
 
 /// Tear down a class object: run the language destructor chain, destroy
@@ -172,93 +238,59 @@ pub fn is_class_object(handle: u64) -> bool {
 /// failing class destructor and runs base destructors only after `super`.
 /// Returns the residual object value after nested owned fields have been released.
 pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
-    let life = with_table(|map| {
-        let life = map.get_mut(&handle)?;
+    /// What is left to do for an object.
+    struct Teardown {
+        /// The class whose destructor chain runs.
+        class_name: Name,
+        construction_complete: bool,
+        parent_complete: bool,
+        initialized: NameList,
+    }
+    let life = with_lifetime(handle, |life| {
         if life.destroyed {
             return None;
         }
         life.destroyed = true;
-        Some(life.clone())
-    });
-    if let Some(life) = life.as_ref() {
-        if life.construction_complete {
-            run_drop_chain(handle, &life.class_name);
-        } else if life.parent_complete
-            && let Some(parent) = crate::native_abi::class_parent_of(&life.class_name)
-        {
-            run_drop_chain(handle, &parent);
-        }
+        Some(Teardown {
+            class_name: life.class_name.clone(),
+            construction_complete: life.construction_complete,
+            parent_complete: life.parent_complete,
+            initialized: std::mem::take(&mut life.initialized),
+        })
+    })
+    .flatten();
+    // Without a record this is a copy of the fields, not the instance.
+    let Some(life) = life else {
+        return value;
+    };
+    if life.construction_complete {
+        run_drop_chain(handle, &life.class_name);
+    } else if life.parent_complete
+        && let Some(parent) = crate::native_abi::class_parent_of(&life.class_name)
+    {
+        run_drop_chain(handle, &parent);
     }
-    with_table(|map| {
-        map.remove(&handle);
-    });
+    // The destructors may have changed the fields and what they own.
+    drop(value);
+    let value = crate::with_value_mut(handle, |slot| match slot {
+        RuntimeValue::Object(map) => RuntimeValue::Object(std::mem::take(map)),
+        other => other.clone(),
+    })
+    .unwrap_or(RuntimeValue::Null);
+    let record = with_object_record(handle, Option::take).flatten();
     let RuntimeValue::Object(mut map) = value else {
         return value;
     };
-    let mut names = if let Some(life) = life.as_ref() {
-        life.field_order
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(idx, _)| life.initialized.get(*idx).copied().unwrap_or(false))
-            .map(|(_, name)| name.clone())
-            .collect::<Vec<_>>()
-    } else {
-        let mut keys: Vec<_> = map
-            .keys()
-            .filter(|k| k.as_str() != CLASS_TAG_KEY)
-            .cloned()
-            .collect();
-        keys.sort();
-        keys.reverse();
-        keys
-    };
-    let mut visiting = HashSet::new();
-    visiting.insert(handle);
-    for name in names.drain(..) {
-        let field = map.remove(&name);
-        if let Some(child) = take_owned_field(handle, &name) {
-            if visiting.insert(child) {
-                crate::aot_release_handle(child);
-            }
-        } else if let Some(field) = field {
-            destroy_owned_value(field, &mut visiting);
-        }
+    // The destructors may have written more fields.
+    let written = record
+        .and_then(|record| record.lifetime)
+        .map(|life| life.initialized)
+        .unwrap_or_default();
+    for name in life.initialized.iter().chain(written.iter()).rev() {
+        // Releases the instance that the field refers to.
+        drop(map.remove(name));
     }
     RuntimeValue::Object(map)
-}
-
-fn destroy_owned_value(value: RuntimeValue, visiting: &mut HashSet<u64>) {
-    match value {
-        RuntimeValue::Object(map) => {
-            let mut keys: Vec<_> = map
-                .keys()
-                .filter(|k| k.as_str() != CLASS_TAG_KEY)
-                .cloned()
-                .collect();
-            keys.sort();
-            for key in keys.into_iter().rev() {
-                if let Some(field) = map.get(&key).cloned() {
-                    destroy_owned_value(field, visiting);
-                }
-            }
-        }
-        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) | RuntimeValue::Set(items) => {
-            for item in items.into_iter().rev() {
-                destroy_owned_value(item, visiting);
-            }
-        }
-        RuntimeValue::Int(raw) | RuntimeValue::I64(raw) => {
-            let handle = raw as u64;
-            if is_handle_tagged(handle) && visiting.insert(handle) {
-                crate::aot_release_handle(handle);
-            }
-        }
-        RuntimeValue::U64(raw) if is_handle_tagged(raw) && visiting.insert(raw) => {
-            crate::aot_release_handle(raw);
-        }
-        _ => {}
-    }
 }
 
 /// Release a tagged ABI word if it still names a live handle.
@@ -302,7 +334,10 @@ impl Drop for OwnedAbiWord {
 }
 
 pub fn class_name_of(handle: u64) -> Option<String> {
-    with_table(|map| map.get(&handle).map(|life| life.class_name.clone()))
+    if let Some(class) = crate::instance_slots::class_of(handle) {
+        return Some(class.to_string());
+    }
+    with_lifetime(handle, |life| life.class_name.to_string())
 }
 
 #[cfg(test)]
@@ -311,13 +346,18 @@ mod tests {
 
     #[test]
     fn uninitialized_fields_are_not_destroyed() {
-        begin_class_object(1, "C".into());
-        note_field_init(1, "a");
         let mut map = std::collections::BTreeMap::new();
         map.insert(CLASS_TAG_KEY.to_string(), RuntimeValue::String("C".into()));
         map.insert("a".into(), RuntimeValue::Int(1));
         map.insert("b".into(), RuntimeValue::Int(2));
-        let residual = destroy_class_object(1, RuntimeValue::Object(map));
+        let value = RuntimeValue::Object(map.into());
+        let handle = crate::aot_store_value(value.clone());
+        begin_class_object(handle, "C");
+        with_object_record(handle, |record| {
+            record.as_mut().unwrap().note_field(&"a".into())
+        });
+        let residual = destroy_class_object(handle, value);
+        crate::aot_remove_value(handle);
         match residual {
             RuntimeValue::Object(left) => {
                 assert!(!left.contains_key("a"));

@@ -100,12 +100,16 @@ impl MachinePass for ConstantFoldingPass {
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
+        // Replacing arithmetic with a move removes its flag result, so it is
+        // only legal where no later instruction reads the flags.
+        let flags_live = func.flags_live_after();
 
-        for block in &mut func.blocks {
+        for (block_index, block) in func.blocks.iter_mut().enumerate() {
             let mut const_map: HashMap<VirtualRegister, KnownValue> = HashMap::new();
             let mut rewritten = Vec::with_capacity(block.instructions.len());
 
-            for inst in block.instructions.drain(..) {
+            for (inst_index, inst) in block.instructions.drain(..).enumerate() {
+                let flags_dead = !flags_live[block_index][inst_index];
                 match inst {
                     MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(v)),
@@ -176,8 +180,9 @@ impl MachinePass for ConstantFoldingPass {
                             _ => None,
                         };
 
-                        if let (Some(KnownValue::Int(lhs_n)), Some(rhs_n)) =
-                            (const_map.get(&dst_v).copied(), rhs_val)
+                        if flags_dead
+                            && let (Some(KnownValue::Int(lhs_n)), Some(rhs_n)) =
+                                (const_map.get(&dst_v).copied(), rhs_val)
                             && let Some(folded) = Self::fold_int_binop("add", lhs_n, rhs_n)
                         {
                             const_map.insert(dst_v, KnownValue::Int(folded));
@@ -209,8 +214,9 @@ impl MachinePass for ConstantFoldingPass {
                             _ => None,
                         };
 
-                        if let (Some(KnownValue::Int(lhs_n)), Some(rhs_n)) =
-                            (const_map.get(&dst_v).copied(), rhs_val)
+                        if flags_dead
+                            && let (Some(KnownValue::Int(lhs_n)), Some(rhs_n)) =
+                                (const_map.get(&dst_v).copied(), rhs_val)
                             && let Some(folded) = Self::fold_int_binop("sub", lhs_n, rhs_n)
                         {
                             const_map.insert(dst_v, KnownValue::Int(folded));
@@ -242,8 +248,9 @@ impl MachinePass for ConstantFoldingPass {
                             _ => None,
                         };
 
-                        if let (Some(KnownValue::Int(lhs_n)), Some(rhs_n)) =
-                            (const_map.get(&dst_v).copied(), rhs_val)
+                        if flags_dead
+                            && let (Some(KnownValue::Int(lhs_n)), Some(rhs_n)) =
+                                (const_map.get(&dst_v).copied(), rhs_val)
                             && let Some(folded) = Self::fold_int_binop("mul", lhs_n, rhs_n)
                         {
                             const_map.insert(dst_v, KnownValue::Int(folded));
@@ -276,8 +283,11 @@ impl MachinePass for ConstantFoldingPass {
                             _ => None,
                         };
 
-                        if let (Some(KnownValue::Float(lhs_f)), Some(rhs_f)) =
-                            (const_map.get(&dst_v).copied(), rhs_val)
+                        // Constants are held as f64; a single-precision add
+                        // rounds differently and reads another bit layout.
+                        if size == 8
+                            && let (Some(KnownValue::Float(lhs_f)), Some(rhs_f)) =
+                                (const_map.get(&dst_v).copied(), rhs_val)
                             && let Some(folded) = Self::fold_fp_binop("fadd", lhs_f, rhs_f)
                         {
                             const_map.insert(dst_v, KnownValue::Float(folded));
@@ -297,10 +307,8 @@ impl MachinePass for ConstantFoldingPass {
                     }
                     other => {
                         // Invalidate modified registers
-                        for d in other.defs() {
-                            if let MachineRegister::Virtual(v) = d {
-                                const_map.remove(&v);
-                            }
+                        for v in other.clobbered_vregs() {
+                            const_map.remove(&v);
                         }
                         rewritten.push(other);
                     }

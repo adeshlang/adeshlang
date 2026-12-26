@@ -72,8 +72,9 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
             } else if depth + 1 >= max_depth {
                 "{<...>}".to_string()
             } else {
+                let fields = adesh_runtime::fields::in_print_order(m);
                 let mut parts = Vec::new();
-                for (k, vv) in m.iter() {
+                for (k, vv) in fields {
                     let vstr = fmt_with_depth_inner(vv, max_depth, depth + 1);
                     parts.push(format!("{}: {}", k, vstr));
                 }
@@ -127,8 +128,8 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
         Value::I32(n) => n.to_string(),
         Value::I64(n) => n.to_string(),
         Value::I128(n) => n.to_string(),
-        Value::F32(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F32(n) => adesh_runtime::float_text(*n),
+        Value::F64(n) => adesh_runtime::float_text(*n),
         _ => format!("{:?}", v),
     }
 }
@@ -239,7 +240,7 @@ pub fn fmt(v: &Value) -> String {
                 let int_val = *n as i64;
                 itoa::Buffer::new().format(int_val).to_string()
             } else {
-                ryu::Buffer::new().format(*n).to_string()
+                n.to_string()
             }
         }
         Value::Bool(b) => {
@@ -271,8 +272,8 @@ pub fn fmt(v: &Value) -> String {
         Value::I32(n) => n.to_string(),
         Value::I64(n) => n.to_string(),
         Value::I128(n) => n.to_string(),
-        Value::F32(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F32(n) => adesh_runtime::float_text(*n),
+        Value::F64(n) => adesh_runtime::float_text(*n),
         _ => format!("{:?}", v),
     }
 }
@@ -307,6 +308,8 @@ pub fn ast_value_to_format_value(v: &Value) -> adesh_format::FormatValue {
         Value::Char(c) => FormatValue::Char(*c),
         Value::Bool(b) => FormatValue::Bool(*b),
         Value::Null => FormatValue::Null,
+        // The interpreter keeps untyped integers in this form too.
+        Value::Number(n) if n.fract() == 0.0 && n.abs() < 1e30 => FormatValue::Int(*n as i128),
         Value::Number(n) => FormatValue::Number(*n),
         Value::BigInt(bi) => FormatValue::BigInt(bi.clone()),
         Value::I8(n) => FormatValue::Int(*n as i128),

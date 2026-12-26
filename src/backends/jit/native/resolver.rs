@@ -246,6 +246,10 @@ impl StandardHostSymbolResolver {
         );
         symbols.insert("aot_unbox".to_string(), jit_aot_unbox as *const u8);
         symbols.insert(
+            "aot_float_mod_bits".to_string(),
+            adesh_runtime::native_abi::aot_float_mod_bits as *const u8,
+        );
+        symbols.insert(
             "aot_unbox_int".to_string(),
             crate::backends::aot::runtime_bridge::aot_unbox_int as *const u8,
         );
@@ -276,9 +280,13 @@ impl StandardHostSymbolResolver {
             aot_make_range,
             aot_get_index,
             aot_get_index_i64_unboxed,
+            aot_get_index_f64_bits,
+            aot_get_index_f32_bits,
+            aot_unbox_f32_bits,
             aot_set_index,
             aot_set_index_i64,
             aot_len,
+            aot_length,
             aot_capacity,
             aot_metadata_size,
             aot_first,
@@ -296,8 +304,10 @@ impl StandardHostSymbolResolver {
             aot_array_filter,
             aot_array_map,
             aot_array_reduce,
+            aot_array_query,
             aot_promise_from_executor,
             aot_call_indirect,
+            aot_closure_of,
             aot_register_closure,
             aot_contains,
             aot_has_exception,
@@ -305,6 +315,7 @@ impl StandardHostSymbolResolver {
             aot_clear_exception,
             aot_throw_exception,
             aot_value_eq,
+            aot_value_compare,
             aot_value_strict_eq,
             aot_spread,
             aot_print_i8,
@@ -333,6 +344,10 @@ impl StandardHostSymbolResolver {
         // important to use this bridge (rather than the similarly named
         // function in a separate runtime crate), because all boxing helpers
         // above allocate handles in this bridge's table.
+        symbols.insert(
+            "aot_struct_copy".to_string(),
+            crate::backends::aot::runtime_bridge::aot_struct_copy as *const u8,
+        );
         symbols.insert(
             "aot_release_handle".to_string(),
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
@@ -416,8 +431,8 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_object_spread as *const u8,
         );
         symbols.insert(
-            "aot_make_enum".to_string(),
-            crate::backends::aot::runtime_bridge::aot_make_enum as *const u8,
+            "aot_make_enum_object".to_string(),
+            crate::backends::aot::runtime_bridge::aot_make_enum_object as *const u8,
         );
         symbols.insert(
             "aot_enum_tag_eq".to_string(),
@@ -508,7 +523,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_stdlib_builtin_call as *const u8,
         );
         // Phase 28 / memory-engineering: native lowerer emits direct C ABI calls.
-        symbols.insert("fileOpen".to_string(), adesh_runtime::fileOpen as *const u8);
+        symbols.insert(
+            "fileOpen".to_string(),
+            crate::backends::aot::runtime_bridge::jit_file_open as *const u8,
+        );
         symbols.insert(
             "fileRelease".to_string(),
             adesh_runtime::fileRelease as *const u8,
@@ -562,12 +580,40 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_value_div as *const u8,
         );
         symbols.insert(
+            "aot_explicit_int_op".to_string(),
+            adesh_runtime::explicit_int::aot_explicit_int_op as *const u8,
+        );
+        symbols.insert(
+            "aot_value_mod".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_mod as *const u8,
+        );
+        symbols.insert(
             "aot_register_interface".to_string(),
             crate::backends::aot::runtime_bridge::aot_register_interface as *const u8,
         );
         symbols.insert(
             "aot_iter_items".to_string(),
             crate::backends::aot::runtime_bridge::aot_iter_items as *const u8,
+        );
+        symbols.insert(
+            "aot_declared_word".to_string(),
+            crate::backends::aot::runtime_bridge::aot_declared_word as *const u8,
+        );
+        symbols.insert(
+            "aot_operand_to_float".to_string(),
+            crate::backends::aot::runtime_bridge::aot_operand_to_float as *const u8,
+        );
+        symbols.insert(
+            "aot_operand_to_int".to_string(),
+            crate::backends::aot::runtime_bridge::aot_operand_to_int as *const u8,
+        );
+        symbols.insert(
+            "aot_value_bitwise".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_bitwise as *const u8,
+        );
+        symbols.insert(
+            "aot_word_of_kind".to_string(),
+            crate::backends::aot::runtime_bridge::aot_word_of_kind as *const u8,
         );
         symbols.insert(
             "aot_bigint_from_str".to_string(),
@@ -612,6 +658,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_set_field_i64".to_string(),
             crate::backends::aot::runtime_bridge::aot_set_field_i64 as *const u8,
+        );
+        symbols.insert(
+            "aot_write_back_field".to_string(),
+            crate::backends::aot::runtime_bridge::aot_write_back_field as *const u8,
         );
         symbols.insert(
             "aot_set_field_str".to_string(),
@@ -760,6 +810,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "adesh_rt_enum_check_tag".to_string(),
             adesh_runtime::adesh_rt_enum_check_tag as *const u8,
+        );
+        symbols.insert(
+            "adesh_rt_unwind_throw_pending".to_string(),
+            adesh_runtime::adesh_rt_unwind_throw_pending as *const u8,
         );
         symbols.insert(
             "adesh_rt_unwind_throw".to_string(),
@@ -1109,7 +1163,7 @@ impl StandardHostSymbolResolver {
             }
             symbols.insert(
                 "adesh_thread_spawn".to_string(),
-                adesh_runtime::adesh_thread_spawn as *const u8,
+                crate::backends::aot::runtime_bridge::aot_thread_spawn as *const u8,
             );
             symbols.insert(
                 "adesh_thread_join".to_string(),

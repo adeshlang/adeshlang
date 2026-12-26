@@ -109,11 +109,14 @@ fn phase19_10_sys_io_and_process_ffi_invalid_inputs_never_panic() {
 
 #[test]
 fn phase19_10_stream_io_overflow_and_invalid_type_guards() {
-    let bytes_h = aot_store_value(RuntimeValue::Array(vec![
-        RuntimeValue::U8(1),
-        RuntimeValue::U8(2),
-        RuntimeValue::U8(3),
-    ]));
+    let bytes_h = aot_store_value(RuntimeValue::Array(
+        vec![
+            RuntimeValue::U8(1),
+            RuntimeValue::U8(2),
+            RuntimeValue::U8(3),
+        ]
+        .into(),
+    ));
     // Integer-overflow start + len must saturate safely and return an empty array.
     let sliced = io_slice_bytes(bytes_h, (usize::MAX - 4) as u64, 100);
     match aot_get_value(sliced) {
@@ -184,7 +187,9 @@ fn phase19_11_concurrent_handle_shards_stress() {
             std::thread::spawn(move || {
                 b.wait();
                 for iter in 0..ITERS {
-                    let expected = (tid as i64) * 100_000 + (iter as i64);
+                    // Too large for the handle word itself, so that the value
+                    // has an entry in a shard.
+                    let expected = (1 << 50) + (tid as i64) * 100_000 + (iter as i64);
                     let h = aot_store_value(RuntimeValue::Int(expected));
                     assert!(is_handle_tagged(h), "handle must carry tag");
                     match aot_get_value(h) {

@@ -517,6 +517,23 @@ impl LivenessAnalysis {
         ranges
     }
 
+    /// Whether a landing pad that calls in `block` can leave for needs `vreg`.
+    /// Only memory and callee-saved registers keep a value on that path:
+    /// nothing that follows the call runs.
+    fn is_live_on_unwind(
+        &self,
+        func: &MachineFunction,
+        block: &crate::machine_ir::MachineBlock,
+        vreg: VirtualRegister,
+    ) -> bool {
+        block
+            .eh_landing_pad
+            .as_ref()
+            .and_then(|label| func.blocks.iter().find(|b| b.label == *label))
+            .and_then(|pad| self.live_in.get(&pad.id))
+            .is_some_and(|live| live.contains(&MachineRegister::Virtual(vreg)))
+    }
+
     pub fn live_before_inst(&self, inst_idx: usize) -> Option<&HashSet<MachineRegister>> {
         self.live_before.get(inst_idx)
     }
@@ -662,6 +679,10 @@ pub enum VerificationError {
         alignment: u32,
     },
     CalleeSavedUnpreserved(PhysicalRegister),
+    ExplicitRegisterConflict {
+        reg: PhysicalRegister,
+        vreg: VirtualRegister,
+    },
 }
 
 impl std::fmt::Display for VerificationError {
@@ -726,6 +747,10 @@ impl std::fmt::Display for VerificationError {
                     offset, alignment
                 )
             }
+            VerificationError::ExplicitRegisterConflict { reg, vreg } => write!(
+                f,
+                "AllocationVerifier: {vreg:?} is live in {reg:?} while the code writes that register"
+            ),
             VerificationError::CalleeSavedUnpreserved(reg) => {
                 write!(
                     f,
@@ -735,6 +760,68 @@ impl std::fmt::Display for VerificationError {
             }
         }
     }
+}
+
+/// Physical registers that each virtual register must stay out of, because the
+/// code names them explicitly while the virtual register is live: argument and
+/// result moves, which inlining also leaves behind without their call.
+///
+/// A call's own clobbers are handled separately. So are the argument moves in
+/// front of it, for a value that is not used before the call returns: it is
+/// saved at its definition and reloaded after the call.
+fn explicit_register_conflicts(
+    func: &MachineFunction,
+    liveness: &LivenessAnalysis,
+    reg_file: &dyn RegisterFile,
+) -> HashMap<VirtualRegister, HashSet<PhysicalRegister>> {
+    let allocatable: HashSet<PhysicalRegister> = [RegisterClass::Gpr, RegisterClass::Float]
+        .into_iter()
+        .flat_map(|class| reg_file.allocatable_for_class(class).iter().copied())
+        .collect();
+    let physical = |reg: &MachineRegister| match reg {
+        MachineRegister::Physical(p) if allocatable.contains(p) => Some(*p),
+        _ => None,
+    };
+    let virtual_reg = |reg: &MachineRegister| match reg {
+        MachineRegister::Virtual(v) => Some(*v),
+        MachineRegister::Physical(_) => None,
+    };
+    let mut conflicts: HashMap<VirtualRegister, HashSet<PhysicalRegister>> = HashMap::new();
+    for block in &func.blocks {
+        let (start, _) = liveness.block_ranges[&block.id];
+        for (local, inst) in block.instructions.iter().enumerate() {
+            let live_after = &liveness.live_after[start + local];
+            let defs = inst.defs();
+            for v in defs.iter().filter_map(virtual_reg) {
+                let held = live_after.iter().filter_map(physical);
+                conflicts.entry(v).or_default().extend(held);
+            }
+            let written: Vec<PhysicalRegister> = defs.iter().filter_map(physical).collect();
+            if written.is_empty() || matches!(inst, MachineInstruction::Call { .. }) {
+                continue;
+            }
+            let rest = &block.instructions[local + 1..];
+            let next_call = rest
+                .iter()
+                .position(|i| matches!(i, MachineInstruction::Call { .. }));
+            for v in live_after.iter().filter_map(virtual_reg) {
+                let reg = MachineRegister::Virtual(v);
+                let reloaded = next_call.is_some_and(|call| {
+                    liveness.live_after[start + local + 1 + call].contains(&reg)
+                        && !rest[..=call]
+                            .iter()
+                            .any(|i| i.uses().contains(&reg) || i.defs().contains(&reg))
+                });
+                if !reloaded {
+                    conflicts
+                        .entry(v)
+                        .or_default()
+                        .extend(written.iter().copied());
+                }
+            }
+        }
+    }
+    conflicts
 }
 
 /// Comprehensive Post-Allocation Machine IR Verifier.
@@ -750,6 +837,7 @@ impl AllocationVerifier {
         intervals: &[LiveInterval],
         call_indices: &[usize],
         preserved_calls: &HashSet<(VirtualRegister, usize)>,
+        explicit_conflicts: &HashMap<VirtualRegister, HashSet<PhysicalRegister>>,
         reg_file: &dyn RegisterFile,
     ) -> Result<(), VerificationError> {
         let reserved_gpr: HashSet<PhysicalRegister> = reg_file
@@ -767,6 +855,9 @@ impl AllocationVerifier {
         for (&v, &p) in vreg_map {
             if reserved_gpr.contains(&p) || reserved_fp.contains(&p) {
                 return Err(VerificationError::ReservedRegisterAllocated(p));
+            }
+            if explicit_conflicts.get(&v).is_some_and(|c| c.contains(&p)) {
+                return Err(VerificationError::ExplicitRegisterConflict { reg: p, vreg: v });
             }
             let expected = func.vreg_class(v);
             let found = if reg_file
@@ -873,6 +964,8 @@ pub struct SpillRewriter<'a> {
     vreg_classes: HashMap<VirtualRegister, RegisterClass>,
     frame_pointer: PhysicalRegister,
     scalar_slot_size: u8,
+    /// Whether the instruction being rewritten sits where the flags are in use.
+    flags_in_use: std::cell::Cell<bool>,
 }
 
 impl<'a> SpillRewriter<'a> {
@@ -890,6 +983,7 @@ impl<'a> SpillRewriter<'a> {
             vreg_classes: HashMap::new(),
             frame_pointer: reg_file.frame_pointer(),
             scalar_slot_size: reg_file.scalar_slot_size().min(u8::MAX as u32) as u8,
+            flags_in_use: std::cell::Cell::new(false),
         }
     }
 
@@ -910,15 +1004,20 @@ impl<'a> SpillRewriter<'a> {
             vreg_classes: func.vreg_classes.clone(),
             frame_pointer: self.frame_pointer,
             scalar_slot_size: self.scalar_slot_size,
+            flags_in_use: std::cell::Cell::new(false),
         };
+        let flags_live_after = func.flags_live_after();
         let (gpr_s1, gpr_s2) = self.reg_file.scratch_for_class(RegisterClass::Gpr);
         let (fp_s1, fp_s2) = self.reg_file.scratch_for_class(RegisterClass::Float);
 
-        for block in &mut func.blocks {
+        for (block, flags_live_after) in func.blocks.iter_mut().zip(flags_live_after) {
             let mut rewritten: Vec<MachineInstruction> =
                 Vec::with_capacity(block.instructions.len() * 2);
 
-            for inst in block.instructions.drain(..) {
+            for (inst, live_after) in block.instructions.drain(..).zip(flags_live_after) {
+                rewriter
+                    .flags_in_use
+                    .set(inst.reads_flags() || (live_after && !inst.overwrites_flags()));
                 rewriter.rewrite_instruction(inst, &mut rewritten, gpr_s1, gpr_s2, fp_s1, fp_s2);
             }
 
@@ -1114,6 +1213,17 @@ impl<'a> SpillRewriter<'a> {
             MachineInstruction::Mul { dst, src } => {
                 self.rewrite_gpr_binop(dst, src, out, gpr_s1, gpr_s2, fp_s2, |d, s| {
                     MachineInstruction::Mul { dst: d, src: s }
+                });
+            }
+            // Spill code is made of loads and stores, which keep the flags.
+            MachineInstruction::CMov { dst, src, cc } => {
+                self.rewrite_gpr_binop(dst, src, out, gpr_s1, gpr_s2, fp_s2, |d, s| {
+                    MachineInstruction::CMov { dst: d, src: s, cc }
+                });
+            }
+            MachineInstruction::UMulHigh { dst, src } => {
+                self.rewrite_gpr_binop(dst, src, out, gpr_s1, gpr_s2, fp_s2, |d, s| {
+                    MachineInstruction::UMulHigh { dst: d, src: s }
                 });
             }
             MachineInstruction::Div { dst, src } => {
@@ -1359,7 +1469,8 @@ impl<'a> SpillRewriter<'a> {
                 size,
             } => {
                 if let Some((src_slot, src_size, _)) = self.get_spill(&src) {
-                    self.rewrite_operand_pair(&mut dst, gpr_s1, gpr_s2, fp_s1, out);
+                    // One scratch register for the address, one for the value.
+                    self.rewrite_operand(&mut dst, gpr_s1, fp_s1, out);
                     let src_scratch = if Self::operand_uses_phys(&dst, gpr_s2) {
                         gpr_s1
                     } else {
@@ -1620,8 +1731,17 @@ impl<'a> SpillRewriter<'a> {
                 size,
             } => {
                 self.rewrite_operand(&mut dst, gpr_s1, fp_s1, out);
-                self.rewrite_operand(&mut src, gpr_s2, fp_s2, out);
+                // `src` also receives the old value, and has to be a register.
+                let src_spill = self.get_spill(&src);
+                self.reload_value(&mut src, gpr_s2, fp_s2, out);
                 out.push(MachineInstruction::AtomicFetchAdd { dst, src, size });
+                if let Some((slot, slot_size, _)) = src_spill {
+                    out.push(MachineInstruction::Store {
+                        dst: Self::stack_op(slot),
+                        src: Self::phys_op(gpr_s2),
+                        size: slot_size,
+                    });
+                }
             }
             MachineInstruction::AtomicCompareExchange {
                 mut dst,
@@ -2006,6 +2126,39 @@ impl<'a> SpillRewriter<'a> {
                 }
             }
             MachineOperand::Memory { base, index, .. } => {
+                // Both address registers are spilled and there is one scratch
+                // register for them: add them up in it.
+                if gpr_base_scratch == gpr_idx_scratch
+                    && let MachineRegister::Virtual(b) = base
+                    && let Some(&base_slot) = self.spill_map.get(b)
+                    && let Some((MachineRegister::Virtual(i), scale)) = index
+                    && let Some(&index_slot) = self.spill_map.get(i)
+                {
+                    assert!(
+                        !self.flags_in_use.get(),
+                        "an address with two spilled registers cannot be computed while the \
+                         flags are in use"
+                    );
+                    let address = Self::phys_op(gpr_base_scratch);
+                    out.push(MachineInstruction::Load {
+                        dst: address.clone(),
+                        src: Self::stack_op(index_slot),
+                        size: self.scalar_slot_size,
+                    });
+                    if *scale > 1 {
+                        out.push(MachineInstruction::Shl {
+                            dst: address.clone(),
+                            src: MachineOperand::Immediate(scale.trailing_zeros().into()),
+                        });
+                    }
+                    out.push(MachineInstruction::Add {
+                        dst: address,
+                        src: Self::stack_op(base_slot),
+                    });
+                    *base = MachineRegister::Physical(gpr_base_scratch);
+                    *index = None;
+                    return;
+                }
                 if let MachineRegister::Virtual(v) = base {
                     if let Some(&p) = self.vreg_map.get(v) {
                         *base = MachineRegister::Physical(p);
@@ -2064,6 +2217,7 @@ impl<'a> LinearScanAllocator<'a> {
         &self,
         func: &mut MachineFunction,
     ) -> Result<AllocationResult, VerificationError> {
+        func.split_side_exits();
         let original = func.clone();
         match self.allocate_attempt(func, false) {
             Ok(result) => Ok(result),
@@ -2130,6 +2284,7 @@ impl<'a> LinearScanAllocator<'a> {
             }
         }
 
+        let explicit_conflicts = explicit_register_conflicts(func, &liveness, self.reg_file);
         let mut preserved_calls: HashSet<(VirtualRegister, usize)> = HashSet::new();
         let mut preservation_slots: HashMap<VirtualRegister, i32> = HashMap::new();
 
@@ -2195,11 +2350,22 @@ impl<'a> LinearScanAllocator<'a> {
                         })
                 })
                 .collect();
+            let live_on_unwind = call_sites
+                .iter()
+                .filter(|(call_idx, _, _)| crossed_calls.contains(call_idx))
+                .filter_map(|(_, id, _)| func.blocks.iter().find(|block| block.id == *id))
+                .any(|block| liveness.is_live_on_unwind(func, block, current.vreg));
+            let is_word = class == RegisterClass::Gpr
+                || widths
+                    .get(&current.vreg)
+                    .is_none_or(|width| i32::from(*width) <= scalar_slot_size);
             let can_preserve_in_caller_saved = |reg: PhysicalRegister| {
-                class == RegisterClass::Gpr
+                is_word
+                    && !live_on_unwind
                     && self.reg_file.caller_saved_for_class(class).contains(&reg)
                     && !call_result_registers.contains(&reg)
             };
+            let conflicting = explicit_conflicts.get(&current.vreg);
             let allowed_for_interval = |reg: PhysicalRegister| {
                 let constraint_allows = match current.constraint {
                     RegisterConstraint::Fixed(fixed) if fixed != reg => false,
@@ -2207,6 +2373,7 @@ impl<'a> LinearScanAllocator<'a> {
                     _ => true,
                 };
                 constraint_allows
+                    && !conflicting.is_some_and(|c| c.contains(&reg))
                     && (!crosses_call
                         || callee_set.contains(&reg)
                         || can_preserve_in_caller_saved(reg))
@@ -2238,22 +2405,27 @@ impl<'a> LinearScanAllocator<'a> {
                             callee_saved
                                 .iter()
                                 .copied()
-                                .find(|r| !used_phys.contains(r))
+                                .find(|r| !used_phys.contains(r) && allowed_for_interval(*r))
                                 .or_else(|| {
                                     allocatable.iter().copied().find(|r| {
-                                        !used_phys.contains(r) && can_preserve_in_caller_saved(*r)
+                                        !used_phys.contains(r)
+                                            && allowed_for_interval(*r)
+                                            && can_preserve_in_caller_saved(*r)
                                     })
                                 })
                         } else {
                             allocatable
                                 .iter()
                                 .copied()
-                                .find(|r| !callee_set.contains(r) && !used_phys.contains(r))
+                                .find(|r| {
+                                    !callee_set.contains(r)
+                                        && !used_phys.contains(r)
+                                        && allowed_for_interval(*r)
+                                })
                                 .or_else(|| {
-                                    callee_saved
-                                        .iter()
-                                        .copied()
-                                        .find(|r| !used_phys.contains(r))
+                                    callee_saved.iter().copied().find(|r| {
+                                        !used_phys.contains(r) && allowed_for_interval(*r)
+                                    })
                                 })
                         }
                     }
@@ -2408,20 +2580,62 @@ impl<'a> LinearScanAllocator<'a> {
             }
         }
 
-        // Keep an up-to-date stack copy after every definition for values
-        // assigned to caller-saved registers across calls. This remains valid
-        // even when argument setup overwrites those registers before a call.
+        // Values assigned to caller-saved registers across calls need a stack
+        // copy before argument setup overwrites those registers. It is made
+        // after every definition, or in the blocks with the calls if those
+        // run less often.
         if !preservation_slots.is_empty() {
+            let saved_at_calls = Self::saved_at_calls(
+                func,
+                &liveness,
+                &assigned_intervals,
+                &preserved_calls,
+                &position_weights,
+            );
+            let size_of = |vreg: &VirtualRegister| {
+                widths
+                    .get(vreg)
+                    .copied()
+                    .unwrap_or(scalar_slot_size as u8)
+                    .max(scalar_slot_size as u8)
+            };
             let mut global_idx = 0usize;
             for block in &mut func.blocks {
                 let mut rewritten = Vec::with_capacity(block.instructions.len());
+                // What the calls of this block need saved, sorted for a
+                // reproducible order.
+                let range = global_idx..global_idx + block.instructions.len();
+                let mut needed: Vec<VirtualRegister> = preserved_calls
+                    .iter()
+                    .filter(|(vreg, call)| range.contains(call) && saved_at_calls.contains(vreg))
+                    .map(|(vreg, _)| *vreg)
+                    .collect();
+                needed.sort_unstable();
+                needed.dedup();
+                for vreg in &needed {
+                    let reg = MachineRegister::Virtual(*vreg);
+                    if liveness
+                        .live_in
+                        .get(&block.id)
+                        .is_some_and(|live| live.contains(&reg))
+                    {
+                        rewritten.push(MachineInstruction::Store {
+                            dst: MachineOperand::StackSlot(preservation_slots[vreg]),
+                            src: MachineOperand::Register(reg),
+                            size: size_of(vreg),
+                        });
+                    }
+                }
                 for inst in block.instructions.drain(..) {
                     let is_call = matches!(inst, MachineInstruction::Call { .. });
                     let defined: Vec<VirtualRegister> = inst
                         .defs()
                         .into_iter()
                         .filter_map(|reg| match reg {
-                            MachineRegister::Virtual(v) if preservation_slots.contains_key(&v) => {
+                            MachineRegister::Virtual(v)
+                                if preservation_slots.contains_key(&v)
+                                    && (!saved_at_calls.contains(&v) || needed.contains(&v)) =>
+                            {
                                 Some(v)
                             }
                             _ => None,
@@ -2429,33 +2643,25 @@ impl<'a> LinearScanAllocator<'a> {
                         .collect();
                     rewritten.push(inst);
                     for vreg in defined {
-                        let slot = preservation_slots[&vreg];
-                        let pres_size = widths
-                            .get(&vreg)
-                            .copied()
-                            .unwrap_or(scalar_slot_size as u8)
-                            .max(scalar_slot_size as u8);
                         rewritten.push(MachineInstruction::Store {
-                            dst: MachineOperand::StackSlot(slot),
+                            dst: MachineOperand::StackSlot(preservation_slots[&vreg]),
                             src: MachineOperand::Register(MachineRegister::Virtual(vreg)),
-                            size: pres_size,
+                            size: size_of(&vreg),
                         });
                     }
                     if is_call {
-                        for &(vreg, call_idx) in &preserved_calls {
-                            if call_idx == global_idx {
-                                let slot = preservation_slots[&vreg];
-                                let pres_size = widths
-                                    .get(&vreg)
-                                    .copied()
-                                    .unwrap_or(scalar_slot_size as u8)
-                                    .max(scalar_slot_size as u8);
-                                rewritten.push(MachineInstruction::Load {
-                                    dst: MachineOperand::Register(MachineRegister::Virtual(vreg)),
-                                    src: MachineOperand::StackSlot(slot),
-                                    size: pres_size,
-                                });
-                            }
+                        let mut kept: Vec<VirtualRegister> = preserved_calls
+                            .iter()
+                            .filter(|(_, call)| *call == global_idx)
+                            .map(|(vreg, _)| *vreg)
+                            .collect();
+                        kept.sort_unstable();
+                        for vreg in kept {
+                            rewritten.push(MachineInstruction::Load {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(vreg)),
+                                src: MachineOperand::StackSlot(preservation_slots[&vreg]),
+                                size: size_of(&vreg),
+                            });
                         }
                     }
                     global_idx += 1;
@@ -2488,6 +2694,7 @@ impl<'a> LinearScanAllocator<'a> {
             &assigned_intervals,
             &call_indices,
             &preserved_calls,
+            &explicit_conflicts,
             self.reg_file,
         )?;
 
@@ -2509,6 +2716,51 @@ impl<'a> LinearScanAllocator<'a> {
             scalar_spills,
             used_callee_saved,
         })
+    }
+
+    /// The preserved values that are cheaper to save in the blocks of the
+    /// calls they cross than after each definition.
+    fn saved_at_calls(
+        func: &MachineFunction,
+        liveness: &LivenessAnalysis,
+        intervals: &[LiveInterval],
+        preserved_calls: &HashSet<(VirtualRegister, usize)>,
+        position_weights: &[u32],
+    ) -> HashSet<VirtualRegister> {
+        let weight = |position: usize| -> u64 {
+            position_weights.get(position).copied().unwrap_or(1).into()
+        };
+        let mut at_calls: HashMap<VirtualRegister, HashSet<u32>> = HashMap::new();
+        for (vreg, call) in preserved_calls {
+            let block = func.blocks.iter().find(|block| {
+                let (start, end) = liveness.block_ranges[&block.id];
+                (start..end).contains(call)
+            });
+            if let Some(block) = block {
+                at_calls.entry(*vreg).or_default().insert(block.id);
+            }
+        }
+        intervals
+            .iter()
+            .filter_map(|interval| {
+                let blocks = at_calls.get(&interval.vreg)?;
+                let after_definitions: u64 =
+                    interval.def_positions.iter().map(|at| weight(*at)).sum();
+                let at_calls: u64 = blocks
+                    .iter()
+                    .map(|id| {
+                        let (start, end) = liveness.block_ranges[id];
+                        let defined = interval
+                            .def_positions
+                            .iter()
+                            .filter(|at| (start..end).contains(*at))
+                            .count();
+                        weight(start) * (1 + defined as u64)
+                    })
+                    .sum();
+                (at_calls < after_definitions).then_some(interval.vreg)
+            })
+            .collect()
     }
 
     /// Insert an interval into the expiry-sorted `active` list.
@@ -2604,6 +2856,11 @@ impl<'a> LinearScanAllocator<'a> {
         }
 
         for block in &func.blocks {
+            // Splitting copies the value where it is defined, which is in the
+            // way of the code that normally runs.
+            if block.is_cold {
+                continue;
+            }
             let live_in = liveness.live_in.get(&block.id);
 
             for (local_idx, inst) in block.instructions.iter().enumerate() {
@@ -2621,6 +2878,7 @@ impl<'a> LinearScanAllocator<'a> {
                         continue;
                     };
                     if func.vreg_class(*vreg) != RegisterClass::Gpr
+                        || liveness.is_live_on_unwind(func, block, *vreg)
                         || !(live_in
                             .is_some_and(|regs| regs.contains(&MachineRegister::Virtual(*vreg)))
                             || block.instructions[..local_idx].iter().any(|prior| {
@@ -2954,7 +3212,11 @@ impl<'a> LinearScanAllocator<'a> {
                 continue;
             };
             let depth = loop_depth.get(&block.id).copied().unwrap_or(0).min(9);
-            let multiplier = 10u32.saturating_pow(depth);
+            let multiplier = if block.is_cold {
+                1
+            } else {
+                10u32.saturating_pow(depth + 1)
+            };
             for weight in weights.iter_mut().take(end).skip(start) {
                 *weight = multiplier;
             }
@@ -3010,6 +3272,66 @@ mod tests {
         MachineFunction, MachineInstruction, MachineOperand, MoveLocation, MoveOperation,
     };
     use crate::targets::x86_64::X86_64RegisterFile;
+
+    #[test]
+    fn liveness_sees_every_conditional_exit_of_a_block() {
+        use crate::machine_ir::ConditionCode;
+        // loop: cmp a, 10; jge done; cmp a, 5; je next; inc: ...; done: use k
+        let mut func = MachineFunction::new("f");
+        let (a, k) = (func.alloc_vreg(), func.alloc_vreg());
+        let reg = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+        let set = |v, n| MachineInstruction::Move {
+            dst: reg(v),
+            src: MachineOperand::Immediate(n),
+        };
+        let exit = |n, cc, target: &str| {
+            [
+                MachineInstruction::Compare {
+                    lhs: reg(a),
+                    rhs: MachineOperand::Immediate(n),
+                },
+                MachineInstruction::BranchCc {
+                    cc,
+                    target: target.to_string(),
+                },
+            ]
+        };
+        let jump = |target: &str| MachineInstruction::Branch {
+            target: target.to_string(),
+        };
+        func.blocks[0].instructions = vec![set(a, 0), set(k, 7), jump("loop")];
+        let head = func.create_block("loop") as usize;
+        let mut body = exit(10, ConditionCode::GreaterOrEqual, "done").to_vec();
+        body.extend(exit(5, ConditionCode::Equal, "next"));
+        body.push(jump("next"));
+        func.blocks[head].instructions = body;
+        let next = func.create_block("next") as usize;
+        func.blocks[next].instructions = vec![
+            MachineInstruction::Add {
+                dst: reg(a),
+                src: MachineOperand::Immediate(1),
+            },
+            jump("loop"),
+        ];
+        let done = func.create_block("done") as usize;
+        func.blocks[done].instructions = vec![
+            MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                src: reg(k),
+            },
+            MachineInstruction::Return,
+        ];
+        func.split_side_exits();
+        assert!(func.blocks.iter().all(|b| b.side_exit().is_none()));
+        let liveness = LivenessAnalysis::compute(&mut func);
+        for block in func.blocks.iter().filter(|b| b.label != "entry") {
+            assert!(
+                liveness.live_in[&block.id].contains(&MachineRegister::Virtual(k)),
+                "{} loses the value read after the loop",
+                block.label
+            );
+        }
+    }
 
     #[test]
     fn vector_spills_preserve_width_class_and_copy_chains() {
@@ -3195,6 +3517,7 @@ mod tests {
             &[r0, r1],
             &[],
             &HashSet::new(),
+            &HashMap::new(),
             &reg_file,
         )
         .expect_err("two overlapping ranges in one register must be rejected");
@@ -3340,6 +3663,141 @@ mod tests {
         );
     }
 
+    /// `x = xmm0; loop { x += x; if .. call f }; use x`, where the block with
+    /// the call is cold. Returns the function and its blocks: entry, loop,
+    /// call, latch, exit.
+    fn float_loop_with_rare_call() -> (MachineFunction, VirtualRegister) {
+        let mut func = MachineFunction::new("rare_call");
+        let x = func.alloc_fp_vreg();
+        let n = func.alloc_vreg();
+        let float = MachineOperand::Register(MachineRegister::Virtual(x));
+        let count = MachineOperand::Register(MachineRegister::Virtual(n));
+        let jump = |target: &str| MachineInstruction::Branch {
+            target: target.to_string(),
+        };
+        let test = |target: &str| {
+            [
+                MachineInstruction::Compare {
+                    lhs: count.clone(),
+                    rhs: MachineOperand::Immediate(9),
+                },
+                MachineInstruction::BranchCc {
+                    cc: crate::machine_ir::ConditionCode::Equal,
+                    target: target.to_string(),
+                },
+            ]
+        };
+        let labels = ["loop", "call", "latch", "exit"];
+        let ids = labels.map(|label| func.create_block(label) as usize);
+        let physical = |reg| MachineOperand::Register(MachineRegister::Physical(reg));
+        func.blocks[0].instructions = vec![
+            MachineInstruction::Move {
+                dst: float.clone(),
+                src: physical(PhysicalRegister::xmm(0)),
+            },
+            MachineInstruction::Move {
+                dst: count.clone(),
+                src: MachineOperand::Immediate(0),
+            },
+            jump("loop"),
+        ];
+        let mut body = vec![MachineInstruction::FAdd {
+            dst: float.clone(),
+            src: float.clone(),
+            size: 8,
+        }];
+        body.extend(test("call"));
+        body.push(jump("latch"));
+        func.blocks[ids[0]].instructions = body;
+        func.blocks[ids[1]].is_cold = true;
+        func.blocks[ids[1]].instructions = vec![
+            MachineInstruction::Call {
+                target: MachineOperand::Symbol("f".to_string()),
+                num_args: 0,
+            },
+            jump("latch"),
+        ];
+        let mut latch = vec![MachineInstruction::Add {
+            dst: count.clone(),
+            src: MachineOperand::Immediate(1),
+        }];
+        latch.extend(test("exit"));
+        latch.push(jump("loop"));
+        func.blocks[ids[2]].instructions = latch;
+        func.blocks[ids[3]].instructions = vec![
+            MachineInstruction::Move {
+                dst: physical(PhysicalRegister::xmm(0)),
+                src: float,
+            },
+            MachineInstruction::Return,
+        ];
+        func.rebuild_cfg();
+        (func, x)
+    }
+
+    #[test]
+    fn test_float_crossing_a_rare_call_is_saved_only_there() {
+        let (mut func, x) = float_loop_with_rare_call();
+        let reg_file = X86_64RegisterFile::sysv();
+        let allocation = LinearScanAllocator::new(&reg_file)
+            .allocate(&mut func)
+            .expect("allocates");
+        assert!(allocation.vreg_map.contains_key(&x), "in a register");
+        let touches_memory = |inst: &MachineInstruction| {
+            matches!(
+                inst,
+                MachineInstruction::Store {
+                    dst: MachineOperand::StackSlot(_),
+                    ..
+                } | MachineInstruction::Load {
+                    src: MachineOperand::StackSlot(_),
+                    ..
+                }
+            )
+        };
+        for block in &func.blocks {
+            let instructions = &block.instructions;
+            if block.label != "call" {
+                assert!(!instructions.iter().any(touches_memory), "{block:?}");
+                continue;
+            }
+            let call = instructions
+                .iter()
+                .position(|inst| matches!(inst, MachineInstruction::Call { .. }))
+                .expect("the call");
+            assert!(instructions[..call].iter().any(touches_memory), "saved");
+            assert!(instructions[call..].iter().any(touches_memory), "restored");
+        }
+    }
+
+    #[test]
+    fn test_float_defined_in_the_block_of_the_call_is_saved_again() {
+        // The copy made on entry to the block is out of date by the call.
+        let (mut func, x) = float_loop_with_rare_call();
+        let float = MachineOperand::Register(MachineRegister::Virtual(x));
+        let call = func.blocks.iter_mut().find(|b| b.label == "call").unwrap();
+        call.instructions.insert(
+            0,
+            MachineInstruction::FAdd {
+                dst: float.clone(),
+                src: float,
+                size: 8,
+            },
+        );
+        let reg_file = X86_64RegisterFile::sysv();
+        LinearScanAllocator::new(&reg_file)
+            .allocate(&mut func)
+            .expect("allocates");
+        let call = func.blocks.iter().find(|b| b.label == "call").unwrap();
+        let position = |wanted: fn(&MachineInstruction) -> bool| {
+            call.instructions.iter().rposition(wanted).expect("present")
+        };
+        let last_write = position(|inst| matches!(inst, MachineInstruction::FAdd { .. }));
+        let last_save = position(|inst| matches!(inst, MachineInstruction::Store { .. }));
+        let the_call = position(|inst| matches!(inst, MachineInstruction::Call { .. }));
+        assert!(last_write < last_save && last_save < the_call, "{call:?}");
+    }
+
     #[test]
     fn test_value_dying_at_call_does_not_get_preservation_slot() {
         let mut func = MachineFunction::new("test_call_argument_lifetime");
@@ -3382,6 +3840,40 @@ mod tests {
             )),
             "a value dead after the call should not get a preservation slot"
         );
+    }
+
+    /// Inlining removes a call but keeps the moves into its argument
+    /// registers. A value that is live there must not be in one of them.
+    #[test]
+    fn live_values_avoid_explicitly_written_registers() {
+        let file = X86_64RegisterFile::sysv();
+        for class in [RegisterClass::Gpr, RegisterClass::Float] {
+            for &fixed in file.allocatable_for_class(class) {
+                let mut func = MachineFunction::new("inlined_argument");
+                let mut fresh = || match class {
+                    RegisterClass::Gpr => func.alloc_vreg(),
+                    RegisterClass::Float => func.alloc_fp_vreg(),
+                };
+                let (live, arg) = (fresh(), fresh());
+                let op = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+                let phys = MachineOperand::Register(MachineRegister::Physical(fixed));
+                let slot = MachineOperand::StackSlot;
+                for (dst, src) in [
+                    (op(live), slot(-8)),
+                    (op(arg), slot(-16)),
+                    (phys.clone(), op(arg)),
+                    (slot(-24), phys.clone()),
+                    (slot(-32), op(live)),
+                ] {
+                    func.entry_block_mut()
+                        .push(MachineInstruction::Move { dst, src });
+                }
+                func.entry_block_mut().push(MachineInstruction::Return);
+                func.stack_size = 32;
+                let result = LinearScanAllocator::new(&file).allocate(&mut func).unwrap();
+                assert_ne!(result.vreg_map.get(&live), Some(&fixed), "{fixed:?}");
+            }
+        }
     }
 
     #[test]
@@ -3835,13 +4327,86 @@ mod tests {
         );
     }
 
+    /// When the call throws, nothing after it runs, so what the handler reads
+    /// must be in memory or in a register that the unwinder restores.
     #[test]
-    fn test_pre_call_branch_in_split_block_keeps_general_path() {
+    fn values_of_a_handler_do_not_depend_on_code_after_the_call() {
+        // More values than there are callee-saved registers.
+        for count in [1, 12] {
+            let mut func = MachineFunction::new("guarded");
+            let pad = func.create_block("pad");
+            func.blocks[pad as usize].is_landing_pad = true;
+            func.eh_landing_pads
+                .insert("pad".into(), crate::machine_ir::MachineEhKind::Catch);
+            let values: Vec<_> = (0..count).map(|_| func.alloc_vreg()).collect();
+            let result = func.alloc_vreg();
+            let reg = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+            let entry = func.entry_block_mut();
+            entry.eh_landing_pad = Some("pad".into());
+            for (i, v) in values.iter().enumerate() {
+                entry.push(MachineInstruction::Move {
+                    dst: reg(*v),
+                    src: MachineOperand::Immediate(i as i64),
+                });
+            }
+            entry.push(MachineInstruction::Call {
+                target: MachineOperand::Symbol("may_throw".into()),
+                num_args: 0,
+            });
+            entry.push(MachineInstruction::Move {
+                dst: reg(result),
+                src: MachineOperand::phys(0),
+            });
+            for v in &values {
+                entry.push(MachineInstruction::Add {
+                    dst: reg(result),
+                    src: reg(*v),
+                });
+            }
+            entry.push(MachineInstruction::Return);
+            for v in &values {
+                func.blocks[pad as usize].push(MachineInstruction::Add {
+                    dst: reg(values[0]),
+                    src: reg(*v),
+                });
+            }
+            func.blocks[pad as usize].push(MachineInstruction::Return);
+
+            let reg_file = X86_64RegisterFile::sysv();
+            let allocation = LinearScanAllocator::new(&reg_file)
+                .allocate(&mut func)
+                .expect("allocates");
+            for v in &values {
+                let kept = allocation.spill_map.contains_key(v)
+                    || allocation
+                        .vreg_map
+                        .get(v)
+                        .is_some_and(|r| reg_file.callee_saved().contains(r));
+                assert!(kept, "{v:?} of {count} is lost when the call throws");
+            }
+            let entry = func.entry_block();
+            assert!(
+                matches!(
+                    entry.instructions.last(),
+                    Some(MachineInstruction::Branch { .. })
+                ) && entry
+                    .instructions
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|i| matches!(i, MachineInstruction::Call { .. })),
+                "the guarded block ends with its call"
+            );
+        }
+    }
+
+    #[test]
+    fn test_pre_call_branch_gets_no_copy_of_the_post_call_value() {
         // A `while` loop whose condition test shares the block with the
         // loop body branches *before* the body's call. Copybacks inserted
         // before that first branch would copy an undefined post-call piece
-        // into the loop-carried value on the first (and zero) iteration, so
-        // the split must be rejected in favor of the general stack-copy path.
+        // into the loop-carried value on the first (and zero) iteration. The
+        // body becomes a block of its own, so they go to its end.
         let mut func = MachineFunction::new("test_while_call_split_rejected");
         let loop_id = func.create_block("loop");
         let exit_id = func.create_block("exit");
@@ -3876,10 +4441,7 @@ mod tests {
         let result = allocator
             .allocate(&mut func)
             .expect("loop carried value must survive the call");
-        assert_eq!(
-            func.vreg_count, 1,
-            "a pre-call branch in the split block must reject the local split"
-        );
+        assert!(func.blocks.iter().all(|b| b.side_exit().is_none()));
         assert!(
             result.vreg_map.contains_key(&VirtualRegister(0))
                 || result.spill_map.contains_key(&VirtualRegister(0)),
@@ -3947,5 +4509,51 @@ mod tests {
                 .any(|inst| matches!(inst, MachineInstruction::Store { .. })),
             "the snapshot must precede caller-argument register assignments"
         );
+    }
+
+    /// Both were left with virtual registers, which failed every build that
+    /// used them.
+    #[test]
+    fn conditional_moves_and_high_multiplies_are_allocated() {
+        type Make = fn(MachineOperand, MachineOperand) -> MachineInstruction;
+        let makers: [Make; 2] = [
+            |dst, src| MachineInstruction::UMulHigh { dst, src },
+            |dst, src| MachineInstruction::CMov {
+                dst,
+                src,
+                cc: crate::machine_ir::ConditionCode::Equal,
+            },
+        ];
+        for make in makers {
+            // Enough live values that some operands are spilled.
+            let mut func = MachineFunction::new("two_operand");
+            let regs: Vec<_> = (0..24).map(|_| func.alloc_vreg()).collect();
+            let op = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+            let entry = func.entry_block_mut();
+            for (i, &r) in regs.iter().enumerate() {
+                entry.push(MachineInstruction::Move {
+                    dst: op(r),
+                    src: MachineOperand::Immediate(i as i64),
+                });
+            }
+            for pair in regs.windows(2) {
+                entry.push(MachineInstruction::Compare {
+                    lhs: op(pair[0]),
+                    rhs: MachineOperand::Immediate(0),
+                });
+                entry.push(make(op(pair[0]), op(pair[1])));
+            }
+            for &r in &regs {
+                entry.push(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(-8),
+                    src: op(r),
+                });
+            }
+            entry.push(MachineInstruction::Return);
+            let reg_file = X86_64RegisterFile::sysv();
+            LinearScanAllocator::new(&reg_file)
+                .allocate(&mut func)
+                .expect("allocation must pass verification");
+        }
     }
 }

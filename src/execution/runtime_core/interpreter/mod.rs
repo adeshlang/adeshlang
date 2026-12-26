@@ -42,19 +42,19 @@ pub use visitors::{ExpressionVisitor, StatementVisitor};
 pub(super) use arc_bridge::{UNSAFE_DEPTH, arc_manager, in_unsafe_context};
 pub(super) use class_access::{
     CONSTRUCTOR_SLOT, find_method_in_class_chain, find_method_with_visibility, is_field_accessible,
-    is_method_accessible,
+    is_method_accessible, overloads_of, super_class_of,
 };
 pub(super) use construction_helpers::{
     create_user_class, create_user_fn, err, err_styled_type, err_with_span,
 };
-pub(super) use env::Env;
+pub(super) use env::{Binding, Env};
 pub use globals::INPUT_PLAYBACK;
 pub(super) use globals::{INPUT_RECORD, PROGRAM_ARGS, PROMISE_COUNTER, RUNTIME_ENV};
 pub(super) use helpers::{format_input_type_error, wrap_foreign_function};
 #[allow(unused_imports)]
 pub(super) use io_helpers::{ct_disable_raw, ct_enable_raw, ct_poll, ct_read};
 pub(super) use promises::{PromiseEntry, PromiseState, ThenHandler};
-pub(super) use property_access::{get_prop, new_instance, set_prop};
+pub(super) use property_access::{get_prop, new_instance, set_prop, store_field};
 pub(super) use type_checking::{
     ann_matches_value, coerce_and_apply_defaults, coerce_to_fixed_width, element_matches_type,
     infer_numeric_type, language_integer_div, language_integer_rem, untyped_integer,

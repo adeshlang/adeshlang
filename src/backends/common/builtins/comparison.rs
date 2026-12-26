@@ -148,6 +148,10 @@ pub(crate) fn runtime_in(args: &[RuntimeValue]) -> RuntimeValue {
 /// Used by `runtime_in` for array membership testing.
 /// Handles cross-type numeric comparisons (Int and Float).
 pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
+    // Whole numbers must not go through f64, which merges neighbours above 2^53.
+    if let (Some(x), Some(y)) = (whole_number(a), whole_number(b)) {
+        return x == y;
+    }
     if let (Some(x), Some(y)) = (numeric_f64(a), numeric_f64(b)) {
         return x == y;
     }
@@ -183,7 +187,23 @@ pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
     }
 }
 
-fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
+pub(crate) fn whole_number(v: &RuntimeValue) -> Option<i128> {
+    Some(match v {
+        RuntimeValue::Bool(b) => i128::from(*b),
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => i128::from(*n),
+        RuntimeValue::I8(n) => i128::from(*n),
+        RuntimeValue::I16(n) => i128::from(*n),
+        RuntimeValue::I32(n) => i128::from(*n),
+        RuntimeValue::I128(n) => *n,
+        RuntimeValue::U8(n) => i128::from(*n),
+        RuntimeValue::U16(n) => i128::from(*n),
+        RuntimeValue::U32(n) => i128::from(*n),
+        RuntimeValue::U64(n) => i128::from(*n),
+        _ => return None,
+    })
+}
+
+pub(crate) fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
     Some(match v {
         RuntimeValue::Bool(b) => u8::from(*b) as f64,
         RuntimeValue::Int(n) | RuntimeValue::I64(n) => *n as f64,

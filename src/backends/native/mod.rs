@@ -1,10 +1,16 @@
 //! Self-Contained Native Compiler Backend & Pipeline.
 
+mod boxing_report;
+mod checked_int;
 pub mod coroutine;
 pub mod lower;
 pub mod reg_loop_opt;
+pub(crate) mod scalar_structs;
+pub(crate) mod struct_params;
+mod throw_analysis;
 pub mod vir_lower;
 
+pub use boxing_report::boxing_report;
 pub use lower::{
     FunctionLoweringContext, NativeLoweringError, lower_hir_module, lower_hir_module_with_base,
 };

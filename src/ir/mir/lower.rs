@@ -119,6 +119,7 @@ pub fn lower_hir_to_mir(hir: &HirModule) -> Result<MirModule, String> {
                 test_expect_fail: false,
                 test_timeout: None,
                 is_unsafe: method.is_unsafe,
+                generic: None,
             };
             let mir_func = lower_function(&method_func, &ctx)?;
             mir.functions.push(mir_func);

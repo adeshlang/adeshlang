@@ -6,8 +6,8 @@
 
 use crate::error::CodegenError;
 use crate::machine_ir::{
-    MachineFunction, MachineInstruction, MachineOperand, MachineRegister, MoveLocation,
-    RegisterClass,
+    MachineBlock, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
+    MoveLocation, RegisterClass,
 };
 use crate::opt::VectorType;
 use std::collections::HashSet;
@@ -18,6 +18,18 @@ pub struct MachineIRVerifier;
 impl MachineIRVerifier {
     /// Verify all structural and semantic invariants of a MachineFunction.
     pub fn verify(func: &MachineFunction) -> Result<(), CodegenError> {
+        Self::verify_blocks(func, MachineBlock::side_exit)
+    }
+
+    /// Verify a function whose registers are allocated.
+    pub fn verify_allocated(func: &MachineFunction) -> Result<(), CodegenError> {
+        Self::verify_blocks(func, MachineBlock::allocated_side_exit)
+    }
+
+    fn verify_blocks(
+        func: &MachineFunction,
+        side_exit: fn(&MachineBlock) -> Option<usize>,
+    ) -> Result<(), CodegenError> {
         // 0. Verify vreg metadata tables
         for (&vreg, &width) in &func.vreg_widths {
             if vreg.0 >= func.vreg_count {
@@ -156,6 +168,15 @@ impl MachineIRVerifier {
 
         // 2. Verify instructions in each block
         for block in &func.blocks {
+            if let Some(idx) = side_exit(block) {
+                return Err(CodegenError::new(
+                    "verifier",
+                    format!(
+                        "Instruction {} follows a point where control leaves block '{}' of function '{}'",
+                        idx, block.label, func.name
+                    ),
+                ));
+            }
             let mut saw_terminator = false;
             for (idx, inst) in block.instructions.iter().enumerate() {
                 if saw_terminator {

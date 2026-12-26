@@ -752,7 +752,7 @@ fn format_exception_value(val: &RuntimeValue) -> String {
     match val {
         RuntimeValue::String(s) => s.clone(),
         RuntimeValue::Int(i) => i.to_string(),
-        RuntimeValue::Float(f) => f.to_string(),
+        RuntimeValue::Float(f) => crate::float_text(*f),
         RuntimeValue::Bool(b) => b.to_string(),
         RuntimeValue::Null => "null".to_string(),
         other => format!("{other:?}"),
@@ -781,7 +781,20 @@ pub extern "C" fn adesh_rt_exit_if_uncaught() -> i64 {
     0
 }
 
-fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
+/// Take the pending exception of a thread that it ended, and print it.
+pub(crate) fn report_failed_thread() {
+    if let Some(value) = crate::with_current_exception(|exc| exc.take()) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "[thread {:?} error]: {}",
+            std::thread::current().id(),
+            format_exception_value(&value)
+        );
+    }
+}
+
+/// An exception that starts while another one runs cleanup code is fatal.
+fn abort_in_cleanup() {
     if current_cleanup_depth() > 0 {
         let mut stderr = std::io::stderr();
         let _ = writeln!(
@@ -791,10 +804,22 @@ fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
         let _ = stderr.flush();
         std::process::abort();
     }
+}
 
-    let val = unpack_aot_arg(val_handle);
-    let durable_handle = aot_store_value(val);
+fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
+    abort_in_cleanup();
+    // The exception becomes an owner of the value, which outlives the frames
+    // that are left. A value of another table is copied.
+    let durable_handle = if crate::retain_value(val_handle) {
+        val_handle
+    } else {
+        aot_store_value(crate::thrown_value(val_handle))
+    };
+    raise_owned(durable_handle, rethrown)
+}
 
+/// Raise an exception that owns the value of `durable_handle`.
+fn raise_owned(durable_handle: u64, rethrown: u8) -> ! {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let exc = Box::new(AdeshUnwindException {
@@ -847,6 +872,13 @@ fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
 }
 
 /// Throw an Adesh exception using real native two-phase stack unwinding.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn adesh_rt_unwind_throw_pending() -> ! {
+    abort_in_cleanup();
+    raise_owned(crate::aot_get_exception(), 0)
+}
+
+/// Throw the value of a handle, which the caller keeps.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn adesh_rt_unwind_throw(val_handle: u64) -> ! {
     raise_exception_internal(val_handle, 0)

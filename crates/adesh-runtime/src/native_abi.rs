@@ -11,10 +11,11 @@
 
 use std::collections::BTreeMap;
 use std::os::raw::c_char;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     RuntimeMutex, RuntimeValue, aot_store_value, aot_value_as_string, get_string_val,
-    is_handle_tagged, unpack_aot_arg,
+    immediate::Number, is_handle_tagged, unpack_aot_arg,
 };
 
 static RAW_AOT_ALLOCATIONS: RuntimeMutex<BTreeMap<usize, usize>> =
@@ -111,6 +112,8 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
         13 => x.ceil(),
         14 => x.round(),
         16 => x.powf(y),
+        17 => x.min(y),
+        18 => x.max(y),
         _ => f64::NAN,
     }
 }
@@ -119,14 +122,24 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
 // Strings / ranges / dicts / membership
 // ============================================================================
 
-fn value_as_string(handle: u64) -> String {
+/// The key of an object or a map that a value names.
+fn map_key(handle: u64) -> String {
+    match crate::stored_value(handle) {
+        value @ (RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_)) => {
+            value.key_text()
+        }
+        _ => value_as_string(handle),
+    }
+}
+
+pub(crate) fn value_as_string(handle: u64) -> String {
     if let Some(text) = aot_value_as_string(handle) {
         return text;
     }
     if is_handle_tagged(handle) {
         return "null".to_string();
     }
-    if let Some(text) = crate::try_cstr_abi_string(handle) {
+    if let Some(text) = crate::guess_string(handle) {
         return text;
     }
     if handle == 0 {
@@ -157,15 +170,13 @@ fn allocate_c_string(text: &str) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_to_string_cstr(value: u64) -> *mut c_char {
-    crate::ffi_guard(core::ptr::null_mut(), || {
-        allocate_c_string(&value_as_string(value))
-    })
+    crate::ffi_guard(|| allocate_c_string(&value_as_string(value)))
 }
 
 /// Concatenate two values as strings (the `+` operator on strings).
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_string_concat(a_handle: u64, b_handle: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let a = value_as_string(a_handle);
         let b = value_as_string(b_handle);
         let mut combined = String::with_capacity(a.len().saturating_add(b.len()));
@@ -178,7 +189,11 @@ pub extern "C" fn aot_string_concat(a_handle: u64, b_handle: u64) -> u64 {
 /// Dynamic `+` operator for untyped AOT values (numeric addition or string concatenation).
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
+        let sum = plain_binop(left_handle, right_handle, i128::checked_add, |a, b| a + b);
+        if let Some(sum) = sum {
+            return sum;
+        }
         // Raw 0 is unboxed integer 0 (e.g. `fib(0)`), whereas `aot_get_value(0)`
         // returns `Some(Null)` for null-pointer safety. Boxed `null` always
         // carries `HANDLE_TAG`.
@@ -200,22 +215,9 @@ pub extern "C" fn aot_value_add(left_handle: u64, right_handle: u64) -> u64 {
                 let a = value_as_string(left_handle);
                 RuntimeValue::String(format!("{a}{b}"))
             }
-            (
-                RuntimeValue::Int(a) | RuntimeValue::I64(a),
-                RuntimeValue::Int(b) | RuntimeValue::I64(b),
-            ) => RuntimeValue::Int(a.wrapping_add(*b)),
-            (
-                RuntimeValue::Float(a) | RuntimeValue::F64(a),
-                RuntimeValue::Float(b) | RuntimeValue::F64(b),
-            ) => RuntimeValue::Float(a + b),
-            (
-                RuntimeValue::Int(a) | RuntimeValue::I64(a),
-                RuntimeValue::Float(b) | RuntimeValue::F64(b),
-            ) => RuntimeValue::Float(*a as f64 + b),
-            (
-                RuntimeValue::Float(a) | RuntimeValue::F64(a),
-                RuntimeValue::Int(b) | RuntimeValue::I64(b),
-            ) => RuntimeValue::Float(a + *b as f64),
+            _ if runtime_as_f64(&left).is_some() && runtime_as_f64(&right).is_some() => {
+                return numeric_binop(&left, &right, i128::checked_add, |a, b| a + b);
+            }
             _ => {
                 let a = value_as_string(left_handle);
                 let b = value_as_string(right_handle);
@@ -251,72 +253,419 @@ fn runtime_as_f64(value: &RuntimeValue) -> Option<f64> {
     }
 }
 
-fn runtime_as_i64(value: &RuntimeValue) -> Option<i64> {
-    match value {
-        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some(*n),
-        RuntimeValue::I32(n) => Some(*n as i64),
-        RuntimeValue::I16(n) => Some(*n as i64),
-        RuntimeValue::I8(n) => Some(*n as i64),
-        RuntimeValue::U64(n) => i64::try_from(*n).ok(),
-        RuntimeValue::U32(n) => Some(*n as i64),
-        RuntimeValue::U16(n) => Some(*n as i64),
-        RuntimeValue::U8(n) => Some(*n as i64),
-        _ => None,
+/// The number that an untyped word is, without looking anywhere else. `None`
+/// leaves it to the general code.
+#[inline]
+pub(crate) fn plain_number(word: u64) -> Option<Number> {
+    if is_handle_tagged(word) {
+        crate::immediate::number(word)
+    } else if word == 0
+        // Larger ones can be the address of a function.
+        || word.wrapping_add(0x10_0000) < 0x20_0000 && crate::words_are_values()
+    {
+        Some(Number::Int(word as i64))
+    } else {
+        None
+    }
+}
+
+/// Arithmetic on two words that are plain numbers.
+#[inline]
+fn plain_binop(
+    left: u64,
+    right: u64,
+    int_op: impl Fn(i128, i128) -> Option<i128>,
+    float_op: impl Fn(f64, f64) -> f64,
+) -> Option<u64> {
+    let float = |number| match number {
+        Number::Int(n) => n as f64,
+        Number::Float(n) => n,
+    };
+    let result = match (plain_number(left)?, plain_number(right)?) {
+        (Number::Int(a), Number::Int(b)) => {
+            // The general code knows what to do with any other result.
+            RuntimeValue::Int(i64::try_from(int_op(a.into(), b.into())?).ok()?)
+        }
+        (a, b) => RuntimeValue::F64(float_op(float(a), float(b))),
+    };
+    Some(aot_store_value(result))
+}
+
+/// Arithmetic on two dynamic numbers. Integers are computed exactly; a result
+/// beyond 64 bits raises an error, because a word cannot hold it.
+fn numeric_binop(
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+    int_op: fn(i128, i128) -> Option<i128>,
+    float_op: fn(f64, f64) -> f64,
+) -> u64 {
+    numeric_result(left, right, int_op, float_op).map_or(crate::INDEX_ERROR_WORD, aot_store_value)
+}
+
+/// The value of [`numeric_binop`], or `None` with a pending exception.
+fn numeric_result(
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+    int_op: fn(i128, i128) -> Option<i128>,
+    float_op: fn(f64, f64) -> f64,
+) -> Option<RuntimeValue> {
+    for value in [left, right] {
+        if runtime_as_f64(value).is_none() {
+            expected_number(value);
+            return None;
+        }
+    }
+    Some(match (whole_number(left), whole_number(right)) {
+        (Some(a), Some(b)) => match int_op(a, b) {
+            Some(n) if i64::try_from(n).is_ok() => RuntimeValue::Int(n as i64),
+            // Only a value of an unsigned type may leave the signed range.
+            Some(n)
+                if u64::try_from(n).is_ok()
+                    && [left, right]
+                        .iter()
+                        .any(|v| matches!(v, RuntimeValue::U64(_))) =>
+            {
+                RuntimeValue::U64(n as u64)
+            }
+            _ => {
+                crate::fail_invalid_index("integer overflow");
+                return None;
+            }
+        },
+        _ => match (runtime_as_f64(left), runtime_as_f64(right)) {
+            (Some(a), Some(b)) => RuntimeValue::F64(float_op(a, b)),
+            _ => RuntimeValue::Null,
+        },
+    })
+}
+
+/// `left op right` for an [`crate::words::arith`] operation. `None` leaves an
+/// exception pending.
+/// An integer and the type that decides about its bits.
+#[derive(Clone, Copy)]
+struct Bits {
+    value: i128,
+    kind: u64,
+}
+
+impl Bits {
+    fn read(value: &RuntimeValue) -> Result<Self, &'static str> {
+        use crate::words::kind;
+        let kind = match value {
+            RuntimeValue::Int(_) | RuntimeValue::I64(_) => kind::INT,
+            RuntimeValue::I32(_) => kind::I32,
+            RuntimeValue::I16(_) => kind::I16,
+            RuntimeValue::I8(_) => kind::I8,
+            RuntimeValue::U64(_) => kind::U64,
+            RuntimeValue::U32(_) => kind::U32,
+            RuntimeValue::U16(_) => kind::U16,
+            RuntimeValue::U8(_) => kind::U8,
+            _ => return Err(ERR_BITS_OF_NO_INTEGER),
+        };
+        let value = whole_number(value).ok_or(ERR_BITS_OF_NO_INTEGER)?;
+        Ok(Self { value, kind })
+    }
+
+    fn width(kind: u64) -> u32 {
+        use crate::words::kind;
+        match kind {
+            kind::I8 | kind::U8 => 8,
+            kind::I16 | kind::U16 => 16,
+            kind::I32 | kind::U32 => 32,
+            _ => 64,
+        }
+    }
+
+    /// The low bits of `value` as an integer of type `kind`.
+    fn wrap(value: i128, kind: u64) -> Self {
+        use crate::words::kind;
+        let value = match kind {
+            kind::I8 => i128::from(value as i8),
+            kind::I16 => i128::from(value as i16),
+            kind::I32 => i128::from(value as i32),
+            kind::U8 => i128::from(value as u8),
+            kind::U16 => i128::from(value as u16),
+            kind::U32 => i128::from(value as u32),
+            kind::U64 => i128::from(value as u64),
+            _ => i128::from(value as i64),
+        };
+        Self { value, kind }
+    }
+
+    /// This integer as one of type `kind`, which has to hold it.
+    fn fit(self, kind: u64) -> Result<Self, &'static str> {
+        let fitted = Self::wrap(self.value, kind);
+        if fitted.value == self.value {
+            Ok(fitted)
+        } else {
+            Err(ERR_BITS_DIFFER)
+        }
+    }
+
+    fn into_value(self) -> RuntimeValue {
+        use crate::words::kind;
+        let value = self.value;
+        match self.kind {
+            kind::I8 => RuntimeValue::I8(value as i8),
+            kind::I16 => RuntimeValue::I16(value as i16),
+            kind::I32 => RuntimeValue::I32(value as i32),
+            kind::U8 => RuntimeValue::U8(value as u8),
+            kind::U16 => RuntimeValue::U16(value as u16),
+            kind::U32 => RuntimeValue::U32(value as u32),
+            kind::U64 => RuntimeValue::U64(value as u64),
+            _ => RuntimeValue::Int(value as i64),
+        }
+    }
+}
+
+const ERR_BITS_OF_NO_INTEGER: &str = "bitwise operation requires an integer operand (use a typed integer for values beyond the exact number range)";
+const ERR_BITS_DIFFER: &str = "bitwise operands must have compatible integer types";
+
+/// The error for a shift of an integer with `width` bits.
+pub const fn shift_error(width: u32) -> &'static str {
+    match width {
+        8 => "invalid shift amount: expected 0 <= count < 8",
+        16 => "invalid shift amount: expected 0 <= count < 16",
+        32 => "invalid shift amount: expected 0 <= count < 32",
+        _ => "invalid shift amount: expected 0 <= count < 64",
+    }
+}
+
+/// A bit operation of [`crate::words::arith`]. A plain integer takes the type of
+/// the other operand if it fits.
+pub fn bitwise(
+    op: u64,
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+) -> Result<RuntimeValue, &'static str> {
+    use crate::words::{arith, kind};
+    let left = Bits::read(left)?;
+    if op == arith::NOT {
+        return Ok(Bits::wrap(!left.value, left.kind).into_value());
+    }
+    let right = Bits::read(right)?;
+    if matches!(op, arith::SHL | arith::SHR) {
+        let width = Bits::width(left.kind);
+        if !(0..i128::from(width)).contains(&right.value) {
+            return Err(shift_error(width));
+        }
+        let shifted = if op == arith::SHL {
+            left.value << right.value
+        } else {
+            left.value >> right.value
+        };
+        return Ok(Bits::wrap(shifted, left.kind).into_value());
+    }
+    let kind = if left.kind == kind::INT {
+        right.kind
+    } else {
+        left.kind
+    };
+    if right.kind != kind && right.kind != kind::INT {
+        return Err(ERR_BITS_DIFFER);
+    }
+    let (a, b) = (left.fit(kind)?.value, right.fit(kind)?.value);
+    let value = match op {
+        arith::AND => a & b,
+        arith::OR => a | b,
+        _ => a ^ b,
+    };
+    Ok(Bits::wrap(value, kind).into_value())
+}
+
+/// The word of the integer `value` as one of type `kind`, or of whatever type
+/// it has for [`crate::words::kind::BORROWED`].
+pub fn integer_operand(value: &RuntimeValue, kind: u64) -> Result<u64, &'static str> {
+    if kind == crate::words::kind::BORROWED {
+        return Ok(Bits::read(value)?.value as u64);
+    }
+    Ok(Bits::read(value)?.fit(kind)?.value as u64)
+}
+
+/// The word of an operand without static type in a bit operation on integers of
+/// type `kind`. Raises an exception if it is no such integer. A nonzero `owned`
+/// gives up the handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_operand_to_int(value: u64, kind: u64, owned: u64) -> u64 {
+    crate::ffi_guard(|| {
+        let held = unpack_numeric_operand(value);
+        if owned != 0 {
+            aot_release_handle(value);
+        }
+        integer_operand(&held, kind).unwrap_or_else(crate::fail_invalid_index)
+    })
+}
+
+pub(crate) fn arithmetic(
+    op: u64,
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+) -> Option<RuntimeValue> {
+    use crate::words::arith;
+    let is_text = |value: &RuntimeValue| matches!(value, RuntimeValue::String(_));
+    match op {
+        arith::AND..=arith::NOT => match bitwise(op, left, right) {
+            Ok(value) => Some(value),
+            Err(message) => {
+                crate::fail_invalid_index(message);
+                None
+            }
+        },
+        arith::ADD => match (left, right) {
+            _ if is_text(left) || is_text(right) => {
+                Some(RuntimeValue::String(left.as_string() + &right.as_string()))
+            }
+            (RuntimeValue::Array(a), RuntimeValue::Array(b)) => {
+                let joined: Vec<_> = a.iter().chain(b.iter()).cloned().collect();
+                Some(RuntimeValue::Array(joined.into()))
+            }
+            _ => numeric_result(left, right, i128::checked_add, |a, b| a + b),
+        },
+        arith::SUB => numeric_result(left, right, i128::checked_sub, |a, b| a - b),
+        arith::MUL => numeric_result(left, right, i128::checked_mul, |a, b| a * b),
+        _ if whole_number(left).is_some() && whole_number(right) == Some(0) => {
+            crate::fail_invalid_index(crate::ERR_DIVISION_BY_ZERO);
+            None
+        }
+        arith::DIV => numeric_result(left, right, i128::checked_div, |a, b| a / b),
+        _ => numeric_result(left, right, i128::checked_rem, |a, b| a % b),
     }
 }
 
 fn aot_value_numeric_binop(
     left_handle: u64,
     right_handle: u64,
-    int_op: fn(i64, i64) -> i64,
+    int_op: fn(i128, i128) -> Option<i128>,
     float_op: fn(f64, f64) -> f64,
 ) -> u64 {
+    if let Some(result) = plain_binop(left_handle, right_handle, int_op, float_op) {
+        return result;
+    }
     let left = unpack_numeric_operand(left_handle);
     let right = unpack_numeric_operand(right_handle);
-    let res = match (runtime_as_i64(&left), runtime_as_i64(&right)) {
-        (Some(a), Some(b)) => RuntimeValue::Int(int_op(a, b)),
-        _ => match (runtime_as_f64(&left), runtime_as_f64(&right)) {
-            (Some(a), Some(b)) => RuntimeValue::Float(float_op(a, b)),
-            _ => RuntimeValue::Null,
-        },
+    numeric_binop(&left, &right, int_op, float_op)
+}
+
+/// The bits of the double that an operand without static type is in a float
+/// operation. Raises an exception if it is no number. A nonzero `owned` gives up
+/// the handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_operand_to_float(value: u64, owned: u64) -> u64 {
+    if let Some(number) = plain_number(value) {
+        return match number {
+            Number::Int(n) => (n as f64).to_bits(),
+            Number::Float(n) => n.to_bits(),
+        };
+    }
+    crate::ffi_guard(|| {
+        let held = unpack_numeric_operand(value);
+        if owned != 0 {
+            aot_release_handle(value);
+        }
+        runtime_as_f64(&held).map_or_else(|| expected_number(&held), f64::to_bits)
+    })
+}
+
+/// Raise the error for `value`, which is not a number.
+fn expected_number(value: &RuntimeValue) -> u64 {
+    let shown = match value {
+        RuntimeValue::String(s) => format!("{s:?}"),
+        _ => value.as_string(),
     };
-    aot_store_value(res)
+    crate::fail_invalid_index(&format!("Expected number, got: {shown}"))
+}
+
+/// Order two dynamic numbers or two strings: -1, 0 or 1, or 2 if they are
+/// unordered (NaN). Anything else is an error, as in the interpreter.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_value_compare(left_handle: u64, right_handle: u64) -> i64 {
+    crate::ffi_guard(|| {
+        if let (Some(Number::Int(a)), Some(Number::Int(b))) =
+            (plain_number(left_handle), plain_number(right_handle))
+        {
+            return a.cmp(&b) as i64;
+        }
+        let left = unpack_numeric_operand(left_handle);
+        let right = unpack_numeric_operand(right_handle);
+        order_values(&left, &right)
+    })
+}
+
+/// [`aot_value_compare`] for the values themselves.
+pub(crate) fn order_values(left: &RuntimeValue, right: &RuntimeValue) -> i64 {
+    if let (RuntimeValue::String(a), RuntimeValue::String(b)) = (left, right) {
+        return a.cmp(b) as i64;
+    }
+    for value in [left, right] {
+        if number(value).is_none() {
+            return expected_number(value) as i64;
+        }
+    }
+    let order = match (whole_number(left), whole_number(right)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        _ => number(left).partial_cmp(&number(right)),
+    };
+    order.map_or(2, |o| o as i64)
 }
 
 /// Dynamic `-` for untyped AOT values.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_sub(left_handle: u64, right_handle: u64) -> u64 {
-    crate::ffi_guard(0, || {
-        aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_sub, |a, b| a - b)
+    crate::ffi_guard(|| {
+        aot_value_numeric_binop(left_handle, right_handle, i128::checked_sub, |a, b| a - b)
     })
 }
 
 /// Dynamic `*` for untyped AOT values.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_mul(left_handle: u64, right_handle: u64) -> u64 {
-    crate::ffi_guard(0, || {
-        aot_value_numeric_binop(left_handle, right_handle, i64::wrapping_mul, |a, b| a * b)
+    crate::ffi_guard(|| {
+        aot_value_numeric_binop(left_handle, right_handle, i128::checked_mul, |a, b| a * b)
     })
 }
 
-/// Dynamic `/` for untyped AOT values. Matches the interpreter: division is floating-point.
+/// `/` or `%` on dynamic numbers. Two integers give an integer and reject a
+/// zero divisor; with a float operand IEEE rules apply.
+fn divide_dynamic(
+    left_handle: u64,
+    right_handle: u64,
+    int_op: fn(i128, i128) -> Option<i128>,
+    float_op: fn(f64, f64) -> f64,
+) -> u64 {
+    // `int_op` gives nothing for a zero divisor.
+    if let Some(result) = plain_binop(left_handle, right_handle, int_op, float_op) {
+        return result;
+    }
+    let left = unpack_numeric_operand(left_handle);
+    let right = unpack_numeric_operand(right_handle);
+    if whole_number(&left).is_some() && whole_number(&right) == Some(0) {
+        return crate::fail_invalid_index(crate::ERR_DIVISION_BY_ZERO);
+    }
+    numeric_binop(&left, &right, int_op, float_op)
+}
+
+/// Dynamic `/` for untyped AOT values.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_value_div(left_handle: u64, right_handle: u64) -> u64 {
-    crate::ffi_guard(0, || {
-        let left = unpack_numeric_operand(left_handle);
-        let right = unpack_numeric_operand(right_handle);
-        let res = match (runtime_as_f64(&left), runtime_as_f64(&right)) {
-            (Some(a), Some(b)) if b != 0.0 => RuntimeValue::Float(a / b),
-            _ => RuntimeValue::Null,
-        };
-        aot_store_value(res)
-    })
+    crate::ffi_guard(|| divide_dynamic(left_handle, right_handle, i128::checked_div, |a, b| a / b))
+}
+
+/// `a % b` for two `f64` given and returned as their bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_float_mod_bits(a: u64, b: u64) -> u64 {
+    (f64::from_bits(a) % f64::from_bits(b)).to_bits()
+}
+
+/// Dynamic `%` for untyped AOT values.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_value_mod(left_handle: u64, right_handle: u64) -> u64 {
+    crate::ffi_guard(|| divide_dynamic(left_handle, right_handle, i128::checked_rem, |a, b| a % b))
 }
 
 /// Concatenate two string pointers / handles and return a null-terminated C string pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_string_concat_cstr(left: u64, right: u64) -> *mut std::os::raw::c_char {
-    crate::ffi_guard(core::ptr::null_mut(), || {
+    crate::ffi_guard(|| {
         let left_str = value_as_string(left);
         let right_str = value_as_string(right);
         let mut combined = String::with_capacity(
@@ -357,7 +706,7 @@ fn runtime_value_to_format_value(v: &RuntimeValue) -> adesh_format::FormatValue 
         ),
         RuntimeValue::Object(map) => adesh_format::FormatValue::Object(
             map.iter()
-                .map(|(k, val)| (k.clone(), runtime_value_to_format_value(val)))
+                .map(|(k, val)| (k.to_string(), runtime_value_to_format_value(val)))
                 .collect(),
         ),
         other => adesh_format::FormatValue::Other(other.as_string()),
@@ -433,7 +782,7 @@ pub extern "C" fn aot_format_value_str(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_make_error(msg_handle_or_ptr: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let msg = get_string_val(msg_handle_or_ptr)
             .or_else(|| {
                 if let Some(RuntimeValue::String(s)) = crate::aot_get_value(msg_handle_or_ptr) {
@@ -449,7 +798,7 @@ pub extern "C" fn aot_make_error(msg_handle_or_ptr: u64) -> u64 {
             RuntimeValue::String("Error".to_string()),
         );
         map.insert("message".to_string(), RuntimeValue::String(msg));
-        aot_store_value(RuntimeValue::Object(map))
+        aot_store_value(RuntimeValue::Object(map.into()))
     })
 }
 
@@ -483,7 +832,8 @@ pub fn is_native_closure(ptr: u64) -> bool {
 }
 
 /// Call a function value (native closure or raw function pointer) with up
-/// to four integer-register arguments.
+/// to four integer-register arguments. If the function throws, the exception
+/// becomes the pending one and the result is `INDEX_ERROR_WORD`.
 pub fn call_callable(fp: usize, args: &[i64]) -> u64 {
     if let Some(ret) = crate::interp_callbacks::try_invoke(fp, args) {
         return ret;
@@ -499,7 +849,123 @@ pub fn call_callable(fp: usize, args: &[i64]) -> u64 {
     }
     // SAFETY: a raw function value is the address of a C-ABI function taking
     // integer arguments; extra argument registers are ignored by the callee.
-    let f = unsafe { std::mem::transmute::<usize, extern "C" fn(u64, u64, u64, u64) -> u64>(fp) };
+    unsafe { call_code(fp, a) }
+}
+
+/// [`call_callable`], or `None` if the function threw.
+pub fn try_call_callable(fp: usize, args: &[i64]) -> Option<u64> {
+    let result = call_callable(fp, args);
+    (!crate::with_current_exception(|exc| exc.is_some())).then_some(result)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe extern "C" {
+    /// Call `code(args[0], .., args[3])` with `closure` in R10. An exception
+    /// thrown by the callee ends here: [`adesh_rt_callback_threw`] makes it the
+    /// pending exception and provides the result.
+    ///
+    /// Native unwinding must not reach a Rust frame, which aborts the process,
+    /// so this frame is written in assembly and uses the personality routine
+    /// and the exception table format of compiled Adesh code.
+    fn adesh_rt_call_catching(code: usize, closure: u64, args: *const u64) -> u64;
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+core::arch::global_asm!(
+    ".pushsection .text.adesh_rt_call_catching,\"ax\",@progbits",
+    ".globl adesh_rt_call_catching",
+    ".hidden adesh_rt_call_catching",
+    ".type adesh_rt_call_catching,@function",
+    "adesh_rt_call_catching:",
+    ".cfi_startproc",
+    ".cfi_personality 0x9b, .Ladesh_rt_personality_ref",
+    ".cfi_lsda 0x1b, .Ladesh_rt_call_table",
+    "push rbp",
+    ".cfi_def_cfa_offset 16",
+    ".cfi_offset rbp, -16",
+    "mov rbp, rsp",
+    ".cfi_def_cfa_register rbp",
+    "mov rax, rdi",
+    "mov r10, rsi",
+    "mov r11, rdx",
+    "mov rdi, [r11]",
+    "mov rsi, [r11 + 8]",
+    "mov rdx, [r11 + 16]",
+    "mov rcx, [r11 + 24]",
+    ".Ladesh_rt_call_start:",
+    "call rax",
+    ".Ladesh_rt_call_end:",
+    ".cfi_remember_state",
+    "pop rbp",
+    ".cfi_def_cfa rsp, 8",
+    "ret",
+    ".cfi_restore_state",
+    ".Ladesh_rt_call_landing:",
+    "mov rdi, rax",
+    "call {threw}",
+    "pop rbp",
+    ".cfi_def_cfa rsp, 8",
+    "ret",
+    ".cfi_endproc",
+    ".size adesh_rt_call_catching, .-adesh_rt_call_catching",
+    ".popsection",
+    // One `ALSD` v1 entry, see `unwind_abi::parse_alsd_entries`.
+    ".pushsection .gcc_except_table.adesh_rt_call_catching,\"a\",@progbits",
+    ".balign 4",
+    ".Ladesh_rt_call_table:",
+    ".ascii \"ALSD\"",
+    ".long 1",
+    ".long 1",
+    ".long .Ladesh_rt_call_start - adesh_rt_call_catching",
+    ".long .Ladesh_rt_call_end - .Ladesh_rt_call_start",
+    ".long .Ladesh_rt_call_landing - adesh_rt_call_catching",
+    ".byte {catch}, 0, 0, 0",
+    ".popsection",
+    // Indirect, because a shared library may not refer to an exported symbol
+    // by its distance.
+    ".pushsection .data.rel.ro.adesh_rt_personality_ref,\"aw\",@progbits",
+    ".balign 8",
+    ".Ladesh_rt_personality_ref:",
+    ".quad __adesh_personality_v0",
+    ".popsection",
+    threw = sym adesh_rt_callback_threw,
+    catch = const crate::unwind_abi::ADESH_EH_KIND_CATCH,
+);
+
+/// Landing pad of `adesh_rt_call_catching`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+extern "C" fn adesh_rt_callback_threw(exception: u64) -> u64 {
+    let value = crate::unwind_abi::adesh_rt_unwind_catch_enter(exception);
+    // The pending exception has a copy.
+    crate::aot_throw_exception(value);
+    crate::release_value(value);
+    crate::INDEX_ERROR_WORD
+}
+
+/// # Safety
+/// `code` must be the address of a C-ABI function taking at most four integer
+/// arguments.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe fn call_code(code: usize, args: [u64; 4]) -> u64 {
+    // SAFETY: the caller vouches for `code`, and `args` has four words.
+    unsafe { adesh_rt_call_catching(code, 0, args.as_ptr()) }
+}
+
+/// # Safety
+/// `closure` must be a registered closure: a pointer to its code address.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe fn call_native_closure(closure: u64, args: [u64; 4]) -> u64 {
+    // SAFETY: as above, and the closure's first word is its code address.
+    unsafe { adesh_rt_call_catching(*(closure as *const usize), closure, args.as_ptr()) }
+}
+
+/// # Safety
+/// `code` must be the address of a C-ABI function taking at most four integer
+/// arguments.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+unsafe fn call_code(code: usize, a: [u64; 4]) -> u64 {
+    // SAFETY: the caller vouches for the type of `code`.
+    let f = unsafe { std::mem::transmute::<usize, extern "C" fn(u64, u64, u64, u64) -> u64>(code) };
     f(a[0], a[1], a[2], a[3])
 }
 
@@ -530,7 +996,7 @@ unsafe fn call_native_closure(closure: u64, a: [u64; 4]) -> u64 {
     ret
 }
 
-#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[cfg(all(target_arch = "x86_64", not(any(windows, target_os = "linux"))))]
 unsafe fn call_native_closure(closure: u64, a: [u64; 4]) -> u64 {
     let f = unsafe { *(closure as *const u64) };
     let ret: u64;
@@ -571,6 +1037,9 @@ unsafe fn call_native_closure(closure: u64, a: [u64; 4]) -> u64 {
 static CLASS_PARENTS: crate::RuntimeMutex<std::collections::BTreeMap<String, String>> =
     crate::RuntimeMutex::new(std::collections::BTreeMap::new());
 
+/// Set before the first entry of [`CLASS_PARENTS`]: most programs have none.
+static ANY_CLASS_PARENTS: AtomicBool = AtomicBool::new(false);
+
 fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -582,43 +1051,71 @@ fn cstr_to_string(ptr: *const c_char) -> Option<String> {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_register_class(name: *const c_char, parent: *const c_char) -> i64 {
     if let (Some(name), Some(parent)) = (cstr_to_string(name), cstr_to_string(parent)) {
+        ANY_CLASS_PARENTS.store(true, Ordering::Release);
         CLASS_PARENTS.lock().insert(name, parent);
     }
     0
 }
 
 /// Look up the registered parent of `class_name` (for bridge-side instanceof).
+#[inline]
 pub fn class_parent_of(class_name: &str) -> Option<String> {
+    if !ANY_CLASS_PARENTS.load(Ordering::Acquire) {
+        return None;
+    }
     CLASS_PARENTS.lock().get(class_name).cloned()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
-    if let Some(name) = cstr_to_string(name)
-        && let Some(RuntimeValue::Object(mut map)) = crate::aot_get_value(obj)
-    {
-        map.insert(
-            crate::CLASS_TAG_KEY.to_string(),
-            RuntimeValue::String(name.clone()),
-        );
-        crate::aot_update_value(obj, RuntimeValue::Object(map));
-        crate::object_lifetime::begin_class_object(obj, name);
+    if let Some(name) = crate::field_name(name) {
+        crate::object_lifetime::begin_instance(obj, name);
     }
     obj
+}
+
+/// A new instance of the class `name`, without fields. The caller owns it.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_new_instance(name: *const c_char) -> u64 {
+    if let Some(handle) = crate::instance_slots::create(name) {
+        return handle;
+    }
+    let object =
+        crate::aot_store_value(RuntimeValue::Object(crate::fields::FieldMap::new().into()));
+    aot_set_class_tag(object, name)
+}
+
+/// A new struct without fields. `name` is a literal. The caller owns it.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_new_struct(name: *const c_char) -> u64 {
+    if let Some(handle) = crate::instance_slots::create_struct(name) {
+        return handle;
+    }
+    let mut fields = crate::fields::FieldMap::new();
+    if let Some(name) = crate::field_name(name) {
+        fields.insert(crate::STRUCT_TAG_KEY, RuntimeValue::String(name.into()));
+    }
+    crate::aot_store_value(RuntimeValue::Object(fields.into()))
 }
 
 /// `obj instanceof class`: `class` is a class-name C string or string handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {
-    let RuntimeValue::String(target) = get_runtime_value_or_cstr(class) else {
+    let Some(target) = crate::text_argument(class) else {
         return 0;
     };
-    let mut current = match crate::aot_get_value(obj).or_else(|| crate::arc_get_runtime_value(obj))
+    let in_slot = crate::instance_slots::class_of(obj).map(str::to_string);
+    let mut current = match in_slot
+        .is_none()
+        .then(|| crate::aot_get_value(obj).or_else(|| crate::arc_get_runtime_value(obj)))
+        .flatten()
     {
         Some(RuntimeValue::Object(map)) => match map.get(crate::CLASS_TAG_KEY) {
             Some(RuntimeValue::String(tag)) => Some(tag.clone()),
             _ => None,
         },
+        Some(RuntimeValue::Enum(value)) => return i64::from(value.enum_name() == target),
+        None => in_slot,
         _ => None,
     };
     let parents = CLASS_PARENTS.lock();
@@ -720,9 +1217,65 @@ pub extern "C" fn aot_value_eq(left_handle: u64, right_handle: u64) -> i64 {
     if left_handle == right_handle {
         return 1;
     }
+    // An instance equals neither another one nor a plain value.
+    let plain =
+        |word| crate::immediate::is_immediate(word) || crate::instance_slots::contains(word);
+    if (crate::instance_slots::contains(left_handle) && plain(right_handle))
+        || (crate::instance_slots::contains(right_handle) && plain(left_handle))
+    {
+        return 0;
+    }
     let left = crate::aot_get_value(left_handle).unwrap_or_else(|| unpack_aot_arg(left_handle));
     let right = crate::aot_get_value(right_handle).unwrap_or_else(|| unpack_aot_arg(right_handle));
-    if left == right { 1 } else { 0 }
+    // An instance has one handle, and is equal to itself only.
+    if matches!(
+        (&left, &right),
+        (RuntimeValue::Object(_), RuntimeValue::Object(_))
+    ) && crate::object_lifetime::is_class_object(left_handle)
+        && crate::object_lifetime::is_class_object(right_handle)
+    {
+        return 0;
+    }
+    i64::from(values_equal(&left, &right))
+}
+
+/// Language `==`: numbers compare by value across storage widths, and
+/// containers element by element.
+pub(crate) fn values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
+    use RuntimeValue as V;
+    match (a, b) {
+        (V::Array(x), V::Array(y)) | (V::Tuple(x), V::Tuple(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| values_equal(a, b))
+        }
+        (V::Object(x), V::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| values_equal(v, w)))
+        }
+        (V::Enum(x), V::Enum(y)) => x.equals(y, values_equal),
+        _ => match (whole_number(a), whole_number(b)) {
+            // Not through f64, which merges neighbours above 2^53.
+            (Some(x), Some(y)) => x == y,
+            _ => match (number(a), number(b)) {
+                (Some(x), Some(y)) => x == y,
+                _ => a == b,
+            },
+        },
+    }
+}
+
+fn whole_number(v: &RuntimeValue) -> Option<i128> {
+    match v {
+        RuntimeValue::Bool(b) => Some(i128::from(*b)),
+        RuntimeValue::U64(n) => Some(i128::from(*n)),
+        RuntimeValue::I128(n) => Some(*n),
+        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => None,
+        _ => v.as_i64().map(i128::from),
+    }
+}
+
+fn number(v: &RuntimeValue) -> Option<f64> {
+    v.as_f64().or_else(|| whole_number(v).map(|n| n as f64))
 }
 
 const MAX_MATERIALIZED_COLLECTION_LEN: usize = 16_777_216;
@@ -732,7 +1285,7 @@ const MAX_MATERIALIZED_COLLECTION_LEN: usize = 16_777_216;
 /// range semantics. Descending ranges count down.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_make_range(start: i64, end: i64, inclusive: i64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let mut items = Vec::new();
         let is_inc = inclusive != 0;
         let count_u128: u128 = if start <= end {
@@ -753,15 +1306,17 @@ pub extern "C" fn aot_make_range(start: i64, end: i64, inclusive: i64) -> u64 {
                 items.push(RuntimeValue::Int(start.wrapping_sub(offset as i64)));
             }
         }
-        aot_store_value(RuntimeValue::Array(items))
+        aot_store_value(RuntimeValue::Array(items.into()))
     })
 }
 
 /// Create an empty dict; entries are added via `aot_set_index`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_make_dict() -> u64 {
-    crate::ffi_guard(0, || {
-        aot_store_value(RuntimeValue::Object(std::collections::BTreeMap::new()))
+    crate::ffi_guard(|| {
+        aot_store_value(RuntimeValue::Object(
+            std::collections::BTreeMap::new().into(),
+        ))
     })
 }
 
@@ -770,18 +1325,18 @@ pub extern "C" fn aot_make_dict() -> u64 {
 /// containment, objects/dicts test key presence.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_contains(container_handle: u64, item_handle: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let container = crate::aot_get_value(container_handle)
             .unwrap_or_else(|| unpack_aot_arg(container_handle));
-        let item = crate::aot_get_value(item_handle).unwrap_or_else(|| unpack_aot_arg(item_handle));
+        let item = crate::stored_value(item_handle);
         match container {
             RuntimeValue::Array(v) => v.contains(&item) as i64,
             RuntimeValue::Tuple(v) => v.contains(&item) as i64,
             RuntimeValue::Set(v) => v.contains(&item) as i64,
             RuntimeValue::String(s) => s.contains(&item.as_string()) as i64,
-            RuntimeValue::Object(obj) => obj.contains_key(&item.as_string()) as i64,
-            RuntimeValue::BTreeMap(map) => map.contains_key(&item.as_string()) as i64,
-            RuntimeValue::HashSet(set) => set.contains(&item.as_string()) as i64,
+            RuntimeValue::Object(obj) => obj.contains_key(&item.key_text()) as i64,
+            RuntimeValue::BTreeMap(map) => map.contains_key(&item.key_text()) as i64,
+            RuntimeValue::HashSet(set) => set.contains(&item.key_text()) as i64,
             _ => 0,
         }
     })
@@ -802,15 +1357,15 @@ pub extern "C" fn aot_contains(container_handle: u64, item_handle: u64) -> i64 {
 /// Returns a fresh handle to the new array.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_array_init(elem_handle: u64, count: i64) -> u64 {
-    crate::ffi_guard(0, || {
-        let elem = crate::aot_get_value(elem_handle).unwrap_or_else(|| unpack_aot_arg(elem_handle));
+    crate::ffi_guard(|| {
+        let elem = crate::stored_value(elem_handle);
         let count_usize = if count <= 0 {
             0
         } else {
             (count as usize).min(MAX_MATERIALIZED_COLLECTION_LEN)
         };
         let data = vec![elem; count_usize];
-        crate::aot_store_value(RuntimeValue::Array(data))
+        crate::aot_store_value(RuntimeValue::Array(data.into()))
     })
 }
 
@@ -827,7 +1382,7 @@ pub extern "C" fn aot_array_repeat(elem_handle: u64, count: i64) -> u64 {
 /// Raw byte allocation for `alloc<T>(size)`. Returns a heap pointer.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_alloc(size: i64) -> *mut core::ffi::c_void {
-    crate::ffi_guard(core::ptr::null_mut(), || {
+    crate::ffi_guard(|| {
         if size <= 0 {
             return core::ptr::null_mut();
         }
@@ -850,7 +1405,7 @@ pub extern "C" fn aot_alloc(size: i64) -> *mut core::ffi::c_void {
 /// without triggering heap corruption or double-free UB.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_free(ptr: *mut core::ffi::c_void) {
-    crate::ffi_guard((), || {
+    crate::ffi_guard(|| {
         if ptr.is_null() {
             return;
         }
@@ -867,8 +1422,34 @@ pub extern "C" fn aot_free(ptr: *mut core::ffi::c_void) {
 /// Release a runtime handle from the global handle table.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_release_handle(handle: u64) {
-    if handle > 0 {
-        crate::aot_remove_value(handle);
+    crate::release_value(handle);
+}
+
+/// Add an owner to a handle. Any other word is ignored.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_retain_handle(handle: u64) {
+    crate::retain_value(handle);
+}
+
+/// What a function that changes its parameter works on: a copy if the argument
+/// is a struct, else the argument itself. The caller owns the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_struct_copy(value: u64) -> u64 {
+    if let Some(copy) = crate::instance_slots::copy_struct(value) {
+        return copy;
+    }
+    let copy = crate::with_value(value, |value| match value {
+        RuntimeValue::Object(fields) if fields.contains_key(crate::STRUCT_TAG_KEY) => {
+            Some(value.clone())
+        }
+        _ => None,
+    });
+    match copy.flatten() {
+        Some(copy) => crate::aot_store_value(copy),
+        None => {
+            crate::retain_value(value);
+            value
+        }
     }
 }
 
@@ -913,7 +1494,7 @@ pub extern "C" fn aot_std_abi_version() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_eprint_string(value: u64, newline: i64) -> i64 {
     use std::io::Write;
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         let text = if value == 0 {
             if newline != 0 {
                 String::new()
@@ -941,7 +1522,7 @@ pub extern "C" fn aot_eprint_string(value: u64, newline: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_io_flush(stream: i64) -> i64 {
     use std::io::Write;
-    crate::ffi_guard(-1, || match stream {
+    crate::ffi_guard(|| match stream {
         2 => {
             if std::io::stderr().flush().is_ok() {
                 0
@@ -964,7 +1545,7 @@ pub extern "C" fn aot_io_flush(stream: i64) -> i64 {
 /// `start`/`end` are out of bounds or do not fall on UTF-8 char boundaries.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_str_slice_utf8(s_handle: u64, start: i64, end: i64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let s = value_as_string(s_handle);
         if start < 0 || end < start {
             crate::with_current_exception(|exc| {
@@ -997,7 +1578,7 @@ pub extern "C" fn aot_str_slice_utf8(s_handle: u64, start: i64, end: i64) -> u64
 /// Bounds-checked Unicode scalar character access at index `idx`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_str_char_at(s_handle: u64, idx: i64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let s = value_as_string(s_handle);
         if idx < 0 {
             crate::with_current_exception(|exc| {
@@ -1027,13 +1608,13 @@ pub extern "C" fn aot_str_char_at(s_handle: u64, idx: i64) -> u64 {
 /// Byte length of a string value as `i64`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_str_len(s_handle: u64) -> i64 {
-    crate::ffi_guard(0, || value_as_string(s_handle).len() as i64)
+    crate::ffi_guard(|| value_as_string(s_handle).len() as i64)
 }
 
 /// Lexicographical comparison of two strings: returns -1, 0, or 1.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_str_compare(a_handle: u64, b_handle: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let a = value_as_string(a_handle);
         let b = value_as_string(b_handle);
         match a.cmp(&b) {
@@ -1047,7 +1628,7 @@ pub extern "C" fn aot_str_compare(a_handle: u64, b_handle: u64) -> i64 {
 /// Byte offset of first occurrence of `needle` in `haystack`, or -1 if absent.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_str_index_of(haystack: u64, needle: u64) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         let h = value_as_string(haystack);
         let n = value_as_string(needle);
         h.find(&n).map(|idx| idx as i64).unwrap_or(-1)
@@ -1057,14 +1638,14 @@ pub extern "C" fn aot_str_index_of(haystack: u64, needle: u64) -> i64 {
 /// Create an empty vector (`RuntimeValue::Array(Vec::new())`).
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_vec_new() -> u64 {
-    crate::ffi_guard(0, || aot_store_value(RuntimeValue::Array(Vec::new())))
+    crate::ffi_guard(|| aot_store_value(RuntimeValue::Array(Vec::new().into())))
 }
 
 /// Push `val_handle` onto vector `vec_handle`; returns new length or -1 on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_vec_push(vec_handle: u64, val_handle: u64) -> i64 {
-    crate::ffi_guard(-1, || {
-        let elem = crate::aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
+    crate::ffi_guard(|| {
+        let elem = crate::stored_value(val_handle);
         let mut guard = crate::lock_shard(vec_handle);
         match guard.get_mut(&vec_handle) {
             Some(RuntimeValue::Array(items)) => {
@@ -1079,7 +1660,7 @@ pub extern "C" fn aot_col_vec_push(vec_handle: u64, val_handle: u64) -> i64 {
 /// Pop the last element from vector `vec_handle`, or return `Null` handle if empty.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_vec_pop(vec_handle: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let popped = {
             let mut guard = crate::lock_shard(vec_handle);
             match guard.get_mut(&vec_handle) {
@@ -1097,12 +1678,12 @@ pub extern "C" fn aot_col_vec_pop(vec_handle: u64) -> u64 {
 /// Bounds-checked vector element get.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_vec_get(vec_handle: u64, index: i64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         if index < 0 {
             return aot_store_value(RuntimeValue::Null);
         }
         let item = {
-            let guard = crate::lock_shard(vec_handle);
+            let mut guard = crate::lock_shard(vec_handle);
             match guard.get(&vec_handle) {
                 Some(RuntimeValue::Array(items)) => items.get(index as usize).cloned(),
                 _ => None,
@@ -1118,50 +1699,48 @@ pub extern "C" fn aot_col_vec_get(vec_handle: u64, index: i64) -> u64 {
 /// Bounds-checked vector element set; returns 1 on success, 0 on out-of-bounds.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_vec_set(vec_handle: u64, index: i64, val_handle: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         if index < 0 {
             return 0;
         }
-        let elem = crate::aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
-        let mut guard = crate::lock_shard(vec_handle);
-        match guard.get_mut(&vec_handle) {
-            Some(RuntimeValue::Array(items)) => {
-                if let Some(slot) = items.get_mut(index as usize) {
-                    *slot = elem;
-                    1
-                } else {
-                    0
-                }
-            }
-            _ => 0,
-        }
+        let elem = crate::stored_value(val_handle);
+        let replaced = crate::with_value_mut(vec_handle, |held| match held {
+            RuntimeValue::Array(items) => items
+                .get_mut(index as usize)
+                .map(|slot| core::mem::replace(slot, elem.clone())),
+            _ => None,
+        });
+        // The replaced element is dropped after the lock.
+        i64::from(matches!(replaced, Some(Some(_))))
     })
 }
 
 /// Insert `(key, val)` into a dict/map handle; returns 1 if inserted/updated, 0 on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_map_set(map_handle: u64, key_handle: u64, val_handle: u64) -> i64 {
-    crate::ffi_guard(0, || {
-        let key = value_as_string(key_handle);
-        let val = crate::aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
-        let mut guard = crate::lock_shard(map_handle);
-        match guard.get_mut(&map_handle) {
-            Some(RuntimeValue::Object(m)) | Some(RuntimeValue::BTreeMap(m)) => {
-                m.insert(key, val);
-                1
+    crate::ffi_guard(|| {
+        let key = map_key(key_handle);
+        let val = crate::stored_value(val_handle);
+        let mut replaced = None;
+        let stored = crate::with_value_mut(map_handle, |held| match held {
+            RuntimeValue::Object(m) | RuntimeValue::BTreeMap(m) => {
+                replaced = m.insert(key, val.clone());
+                true
             }
-            _ => 0,
-        }
+            _ => false,
+        });
+        drop(replaced);
+        i64::from(stored == Some(true))
     })
 }
 
 /// Get value for `key` from dict/map handle, or `Null` handle if missing.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_map_get(map_handle: u64, key_handle: u64) -> u64 {
-    crate::ffi_guard(0, || {
-        let key = value_as_string(key_handle);
+    crate::ffi_guard(|| {
+        let key = map_key(key_handle);
         let val = {
-            let guard = crate::lock_shard(map_handle);
+            let mut guard = crate::lock_shard(map_handle);
             match guard.get(&map_handle) {
                 Some(RuntimeValue::Object(m)) | Some(RuntimeValue::BTreeMap(m)) => {
                     m.get(&key).cloned()
@@ -1179,29 +1758,28 @@ pub extern "C" fn aot_col_map_get(map_handle: u64, key_handle: u64) -> u64 {
 /// Remove `key` from dict/map handle; returns 1 if present, 0 otherwise.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_map_remove(map_handle: u64, key_handle: u64) -> i64 {
-    crate::ffi_guard(0, || {
-        let key = value_as_string(key_handle);
-        let mut guard = crate::lock_shard(map_handle);
-        match guard.get_mut(&map_handle) {
-            Some(RuntimeValue::Object(m)) | Some(RuntimeValue::BTreeMap(m)) => {
-                if m.remove(&key).is_some() { 1 } else { 0 }
-            }
-            _ => 0,
-        }
+    crate::ffi_guard(|| {
+        let key = map_key(key_handle);
+        let removed = crate::with_value_mut(map_handle, |held| match held {
+            RuntimeValue::Object(m) | RuntimeValue::BTreeMap(m) => m.remove(&key),
+            _ => None,
+        });
+        // The removed value is dropped after the lock.
+        i64::from(matches!(removed, Some(Some(_))))
     })
 }
 
 /// Create an empty set (`RuntimeValue::Set(Vec::new())`).
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_set_new() -> u64 {
-    crate::ffi_guard(0, || aot_store_value(RuntimeValue::Set(Vec::new())))
+    crate::ffi_guard(|| aot_store_value(RuntimeValue::Set(Vec::new().into())))
 }
 
 /// Add `item_handle` to set `set_handle`; returns 1 if newly inserted, 0 if already present.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_set_add(set_handle: u64, item_handle: u64) -> i64 {
-    crate::ffi_guard(0, || {
-        let item = crate::aot_get_value(item_handle).unwrap_or_else(|| unpack_aot_arg(item_handle));
+    crate::ffi_guard(|| {
+        let item = crate::stored_value(item_handle);
         let mut guard = crate::lock_shard(set_handle);
         match guard.get_mut(&set_handle) {
             Some(RuntimeValue::Set(items)) => {
@@ -1213,7 +1791,7 @@ pub extern "C" fn aot_col_set_add(set_handle: u64, item_handle: u64) -> i64 {
                 }
             }
             Some(RuntimeValue::HashSet(items)) => {
-                if items.insert(item.as_string()) {
+                if items.insert(item.key_text()) {
                     1
                 } else {
                     0
@@ -1227,20 +1805,22 @@ pub extern "C" fn aot_col_set_add(set_handle: u64, item_handle: u64) -> i64 {
 /// Remove `item_handle` from set `set_handle`; returns 1 if removed, 0 otherwise.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_col_set_remove(set_handle: u64, item_handle: u64) -> i64 {
-    crate::ffi_guard(0, || {
-        let item = crate::aot_get_value(item_handle).unwrap_or_else(|| unpack_aot_arg(item_handle));
+    crate::ffi_guard(|| {
+        let item = crate::stored_value(item_handle);
+        // Dropped after the lock.
+        let _removed;
         let mut guard = crate::lock_shard(set_handle);
         match guard.get_mut(&set_handle) {
             Some(RuntimeValue::Set(items)) => {
                 if let Some(pos) = items.iter().position(|x| x == &item) {
-                    items.remove(pos);
+                    _removed = items.remove(pos);
                     1
                 } else {
                     0
                 }
             }
             Some(RuntimeValue::HashSet(items)) => {
-                if items.remove(&item.as_string()) {
+                if items.remove(&item.key_text()) {
                     1
                 } else {
                     0
@@ -1254,7 +1834,7 @@ pub extern "C" fn aot_col_set_remove(set_handle: u64, item_handle: u64) -> i64 {
 /// Join two path segments cleanly into a string handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_join2(a_val: u64, b_val: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let a = value_as_string(a_val);
         let b = value_as_string(b_val);
         let mut p = std::path::PathBuf::from(a);
@@ -1266,7 +1846,7 @@ pub extern "C" fn aot_fs_path_join2(a_val: u64, b_val: u64) -> u64 {
 /// Lexically normalize a filesystem path (resolving `.` and `..` components).
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_normalize(path_val: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let raw = value_as_string(path_val);
         let mut out = std::path::PathBuf::new();
         for comp in std::path::Path::new(&raw).components() {
@@ -1292,7 +1872,7 @@ pub extern "C" fn aot_fs_path_normalize(path_val: u64) -> u64 {
 /// Read directory entries (sorted names), returning an `Array` handle or `Null` on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_readdir(path_val: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let path = value_as_string(path_val);
         match std::fs::read_dir(&path) {
             Ok(rd) => {
@@ -1312,7 +1892,7 @@ pub extern "C" fn aot_fs_readdir(path_val: u64) -> u64 {
 /// Return file size in bytes as `i64`, or `-1` on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_metadata_size(path_val: u64) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         let path = value_as_string(path_val);
         match std::fs::metadata(&path) {
             Ok(meta) => i64::try_from(meta.len()).unwrap_or(i64::MAX),
@@ -1324,7 +1904,7 @@ pub extern "C" fn aot_fs_metadata_size(path_val: u64) -> i64 {
 /// Raw boolean (`0` / `1`) filesystem predicates & mutations for native lowering.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_write_bool(path_val: u64, content_val: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let path = value_as_string(path_val);
         let content = value_as_string(content_val);
         if std::fs::write(&path, content).is_ok() {
@@ -1337,7 +1917,7 @@ pub extern "C" fn aot_fs_write_bool(path_val: u64, content_val: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_exists_bool(path_val: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let path = value_as_string(path_val);
         if std::path::Path::new(&path).exists() {
             1
@@ -1349,7 +1929,7 @@ pub extern "C" fn aot_fs_exists_bool(path_val: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_is_file_bool(path_val: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let path = value_as_string(path_val);
         if std::path::Path::new(&path).is_file() {
             1
@@ -1361,7 +1941,7 @@ pub extern "C" fn aot_fs_is_file_bool(path_val: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_is_dir_bool(path_val: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let path = value_as_string(path_val);
         if std::path::Path::new(&path).is_dir() {
             1
@@ -1373,7 +1953,7 @@ pub extern "C" fn aot_fs_is_dir_bool(path_val: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_mkdir_bool(path_val: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let path = value_as_string(path_val);
         if std::fs::create_dir_all(&path).is_ok() {
             1
@@ -1385,7 +1965,7 @@ pub extern "C" fn aot_fs_mkdir_bool(path_val: u64) -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_delete_bool(path_val: u64) -> i64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let path = value_as_string(path_val);
         let p = std::path::Path::new(&path);
         let ok = if p.is_dir() {
@@ -1583,5 +2163,45 @@ mod tests {
         assert!(aot_alloc(0).is_null());
         assert!(aot_alloc(-5).is_null());
         aot_free(core::ptr::null_mut());
+    }
+    #[test]
+    fn bit_operations_follow_the_type_of_their_operands() {
+        use crate::words::arith::{AND, NOT, OR, SHL, SHR, XOR};
+        let int = RuntimeValue::Int;
+        let word = |op, a: &RuntimeValue, b: &RuntimeValue| {
+            bitwise(op, a, b).map(|value| {
+                (
+                    Bits::read(&value).unwrap().kind,
+                    whole_number(&value).unwrap(),
+                )
+            })
+        };
+        let (byte, large) = (RuntimeValue::U8(200), RuntimeValue::U64(u64::MAX));
+        let kind_of = |value: &RuntimeValue| Bits::read(value).unwrap().kind;
+        assert_eq!(word(SHL, &byte, &int(1)), Ok((kind_of(&byte), 144)));
+        assert_eq!(word(NOT, &byte, &int(-1)), Ok((kind_of(&byte), 55)));
+        assert_eq!(word(XOR, &int(255), &byte), Ok((kind_of(&byte), 55)));
+        assert_eq!(word(SHR, &large, &int(60)), Ok((kind_of(&large), 15)));
+        assert_eq!(
+            word(OR, &large, &int(0)),
+            Ok((kind_of(&large), u64::MAX.into()))
+        );
+        assert_eq!(
+            word(SHL, &int(1), &int(63)),
+            Ok((kind_of(&int(0)), i64::MIN.into()))
+        );
+        assert_eq!(word(AND, &byte, &int(300)), Err(ERR_BITS_DIFFER));
+        assert_eq!(word(AND, &byte, &large), Err(ERR_BITS_DIFFER));
+        for count in [-1, 8, i64::MAX] {
+            assert_eq!(word(SHL, &byte, &int(count)), Err(shift_error(8)));
+        }
+        for other in [
+            RuntimeValue::F64(4.0),
+            RuntimeValue::Null,
+            RuntimeValue::Bool(true),
+        ] {
+            assert_eq!(word(AND, &other, &int(1)), Err(ERR_BITS_OF_NO_INTEGER));
+            assert_eq!(word(AND, &int(1), &other), Err(ERR_BITS_OF_NO_INTEGER));
+        }
     }
 }

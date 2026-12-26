@@ -1,0 +1,25 @@
+// Fill an array by push, rewrite it by index, then sum it by index.
+fn fill(n: i64): [i64] {
+    let a: [i64] = [];
+    for (i in 0..n) {
+        a.push(0);
+    }
+    for (i in 0..n) {
+        a[i] = (i * 7) & 1023;
+    }
+    return a;
+}
+
+fn sum(a: [i64], n: i64): i64 {
+    let s = 0;
+    for (i in 0..n) {
+        s = s + a[i];
+    }
+    return s;
+}
+
+fn main() {
+    let n = 1000;
+    let a: [i64] = fill(n);
+    print(sum(a, n));
+}

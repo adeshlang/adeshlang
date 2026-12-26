@@ -32,9 +32,37 @@ pub enum LirType {
     Void,
 }
 
+/// Operation of a [`LirInst::CheckedInt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckedOp {
+    Add,
+    Sub,
+    Mul,
+    /// Unsigned quotient of two `u64`. The divisor is not zero.
+    UDiv,
+    /// Unsigned remainder of two `u64`. The divisor is not zero.
+    URem,
+}
+
 /// LIR Instruction
 #[derive(Debug, Clone)]
 pub enum LirInst {
+    /// Integer arithmetic in type `ty`. `overflow` is true when the exact
+    /// result does not fit `ty`; `dst` then holds an unspecified value.
+    CheckedInt {
+        op: CheckedOp,
+        dst: ValueId,
+        overflow: ValueId,
+        a: ValueId,
+        b: ValueId,
+        ty: LirType,
+    },
+    /// `overflow` is true when the integer `value` does not fit `ty`.
+    IntOutOfRange {
+        overflow: ValueId,
+        value: ValueId,
+        ty: LirType,
+    },
     /// Load integer constant
     ConstI64(ValueId, i64),
     /// Load float constant
@@ -340,6 +368,9 @@ impl ModuleExports {
 pub struct LirModule {
     pub functions: Vec<LirFunction>,
     pub globals: FastMap<String, LirType>,
+    /// The variables of the module without a declared type that only ever hold
+    /// floats. Their storage has the bits of the number.
+    pub float_globals: FastSet<String>,
     pub string_pool: Vec<String>,
     /// Module exports for import resolution
     pub exports: ModuleExports,
@@ -352,6 +383,16 @@ pub struct LirModule {
     pub class_parents: FastMap<String, String>,
     /// Classes that declare a constructor (`__ctor__` / `ClassName(...)`).
     pub class_ctors: FastSet<String>,
+    /// The fields that each class or struct declares as floats.
+    pub float_fields: FastMap<String, Vec<String>>,
+    /// The names of the methods that each class declares itself.
+    pub class_methods: FastMap<String, FastSet<String>>,
+    /// The functions that static methods became, like `Point_origin`.
+    pub static_methods: FastSet<String>,
+    /// The fields of each class that have a default value.
+    pub field_defaults: FastMap<String, Vec<(String, crate::parsing::hir::HirExpr)>>,
+    /// Which arguments the functions of the module keep.
+    pub kept_values: crate::parsing::kept_values::KeptValues,
 }
 
 impl LirModule {
@@ -359,6 +400,7 @@ impl LirModule {
         LirModule {
             functions: Vec::new(),
             globals: FastMap::default(),
+            float_globals: FastSet::default(),
             string_pool: Vec::new(),
             exports: ModuleExports::new(),
             imports: FastMap::default(),
@@ -366,6 +408,11 @@ impl LirModule {
             class_names: FastSet::default(),
             class_parents: FastMap::default(),
             class_ctors: FastSet::default(),
+            float_fields: FastMap::default(),
+            field_defaults: FastMap::default(),
+            kept_values: Default::default(),
+            class_methods: FastMap::default(),
+            static_methods: FastSet::default(),
         }
     }
 

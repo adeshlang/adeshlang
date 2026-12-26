@@ -21,7 +21,7 @@ impl BranchOptimizationPass {
         Self
     }
 
-    fn invert_cc(cc: ConditionCode) -> ConditionCode {
+    pub(crate) fn invert_cc(cc: ConditionCode) -> ConditionCode {
         match cc {
             ConditionCode::Equal => ConditionCode::NotEqual,
             ConditionCode::NotEqual => ConditionCode::Equal,
@@ -37,6 +37,8 @@ impl BranchOptimizationPass {
             ConditionCode::NotZero => ConditionCode::Zero,
             ConditionCode::Parity => ConditionCode::NotParity,
             ConditionCode::NotParity => ConditionCode::Parity,
+            ConditionCode::Overflow => ConditionCode::NoOverflow,
+            ConditionCode::NoOverflow => ConditionCode::Overflow,
         }
     }
 }

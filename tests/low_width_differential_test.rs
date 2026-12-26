@@ -589,13 +589,6 @@ fn main() -> i32 {{
         let expected = f64::from_bits(*bits);
         if expected.is_nan() {
             assert_eq!(*line, "NaN", "case {idx} (bits=0x{bits:016x})");
-        } else if expected == 0.0 {
-            let expected_str = if expected.is_sign_negative() {
-                "-0"
-            } else {
-                "0"
-            };
-            assert_eq!(*line, expected_str, "case {idx} (bits=0x{bits:016x})");
         } else if expected.is_infinite() {
             let expected_str = if expected.is_sign_negative() {
                 "-inf"
@@ -604,6 +597,11 @@ fn main() -> i32 {{
             };
             assert_eq!(*line, expected_str, "case {idx} (bits=0x{bits:016x})");
         } else {
+            assert_eq!(
+                *line,
+                adesh_runtime::float_text(expected),
+                "case {idx} (bits=0x{bits:016x})"
+            );
             let parsed: f64 = line.parse().unwrap_or_else(|e| {
                 panic!("case {idx} failed to parse `{line}` for bits=0x{bits:016x}: {e}")
             });

@@ -54,8 +54,9 @@ pub use promises::{
 use strings::{
     runtime_char_at, runtime_concat, runtime_ends_with, runtime_includes, runtime_index_of,
     runtime_join, runtime_last_index_of, runtime_repeat, runtime_replace, runtime_slice,
-    runtime_split, runtime_starts_with, runtime_strlen, runtime_substr, runtime_to_lower_case,
-    runtime_to_upper_case, runtime_trim, runtime_trim_end, runtime_trim_start,
+    runtime_split, runtime_starts_with, runtime_strlen, runtime_substr, runtime_substring,
+    runtime_to_lower_case, runtime_to_upper_case, runtime_trim, runtime_trim_end,
+    runtime_trim_start,
 };
 
 // Import math builtin functions for registration
@@ -65,8 +66,8 @@ use math::{
     runtime_log, runtime_log2, runtime_log10, runtime_math_e, runtime_math_ln2, runtime_math_ln10,
     runtime_math_pi, runtime_math_random, runtime_math_random_int, runtime_math_random_range,
     runtime_math_seed, runtime_math_sqrt2, runtime_math_tau, runtime_max, runtime_min, runtime_mul,
-    runtime_pow, runtime_round, runtime_sign, runtime_sin, runtime_sqrt, runtime_sub, runtime_tan,
-    runtime_trunc,
+    runtime_pow, runtime_pow_operator, runtime_round, runtime_sign, runtime_sin, runtime_sqrt,
+    runtime_sub, runtime_tan, runtime_trunc,
 };
 
 // Import array builtin functions for registration
@@ -76,8 +77,8 @@ use arrays::{
     runtime_array_min, runtime_capacity, runtime_clear, runtime_count, runtime_distinct,
     runtime_every, runtime_filter, runtime_find, runtime_find_index, runtime_first,
     runtime_for_each, runtime_get_index, runtime_has_key, runtime_insert, runtime_iter_items,
-    runtime_last, runtime_len, runtime_make_array, runtime_make_array_spread, runtime_map,
-    runtime_metadata_size, runtime_pop, runtime_push, runtime_range, runtime_reduce,
+    runtime_last, runtime_len, runtime_length, runtime_make_array, runtime_make_array_spread,
+    runtime_map, runtime_metadata_size, runtime_pop, runtime_push, runtime_range, runtime_reduce,
     runtime_remove, runtime_reverse, runtime_set_index, runtime_shift, runtime_slice_array,
     runtime_some, runtime_sort, runtime_spread, runtime_sum, runtime_to_set, runtime_to_tuple,
     runtime_unshift,
@@ -276,7 +277,7 @@ impl RuntimeValue {
         match self {
             RuntimeValue::Bool(b) => Some(*b),
             RuntimeValue::Int(n) => Some(*n != 0),
-            RuntimeValue::Float(n) => Some(*n != 0.0),
+            RuntimeValue::Float(n) => Some(*n != 0.0 && !n.is_nan()),
             RuntimeValue::Char(c) => Some(*c != '\0'),
             RuntimeValue::BigInt(bi) => Some(*bi != BigInt::from(0)),
             // Fixed-width types
@@ -290,9 +291,24 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => Some(*n != 0),
             RuntimeValue::I64(n) => Some(*n != 0),
             RuntimeValue::I128(n) => Some(*n != 0),
-            RuntimeValue::F32(n) => Some(*n != 0.0),
-            RuntimeValue::F64(n) => Some(*n != 0.0),
+            RuntimeValue::F32(n) => Some(*n != 0.0 && !n.is_nan()),
+            RuntimeValue::F64(n) => Some(*n != 0.0 && !n.is_nan()),
             _ => None,
+        }
+    }
+
+    /// Truth value in a condition; the same rule as `Value::truthy`.
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            RuntimeValue::Null => false,
+            RuntimeValue::Char(_) => true,
+            RuntimeValue::String(s) => !s.is_empty(),
+            RuntimeValue::Array(items)
+            | RuntimeValue::RawArray(_, items)
+            | RuntimeValue::DynArray { data: items, .. }
+            | RuntimeValue::Tuple(items)
+            | RuntimeValue::Set(items) => !items.is_empty(),
+            _ => self.as_bool().unwrap_or(true),
         }
     }
 
@@ -364,6 +380,16 @@ impl RuntimeValue {
         )
     }
 
+    /// The text that names this value as the key of an object or a map. A whole
+    /// float is the same key as the integer, so `m[3.0]` is `m[3]`.
+    pub fn key_text(&self) -> String {
+        match self {
+            RuntimeValue::Float(n) | RuntimeValue::F64(n) => n.to_string(),
+            RuntimeValue::F32(n) => n.to_string(),
+            other => other.as_string(),
+        }
+    }
+
     pub fn as_string(&self) -> String {
         self.as_string_with_depth(0)
     }
@@ -379,7 +405,7 @@ impl RuntimeValue {
                 // Fast path for integers using itoa
                 itoa::Buffer::new().format(*n).to_string()
             }
-            RuntimeValue::Float(n) => n.to_string(),
+            RuntimeValue::Float(n) => adesh_runtime::float_text(*n),
             RuntimeValue::Bool(b) => {
                 // Static strings - no allocation
                 if *b {
@@ -403,9 +429,9 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => itoa::Buffer::new().format(*n).to_string(),
             RuntimeValue::I64(n) => itoa::Buffer::new().format(*n).to_string(),
             RuntimeValue::I128(n) => itoa::Buffer::new().format(*n).to_string(),
-            // Fixed-width float types - use ryu
-            RuntimeValue::F32(n) => n.to_string(),
-            RuntimeValue::F64(n) => n.to_string(),
+            // Fixed-width float types - shared float text
+            RuntimeValue::F32(n) => adesh_runtime::float_text(*n),
+            RuntimeValue::F64(n) => adesh_runtime::float_text(*n),
             RuntimeValue::Array(arr) => {
                 let items: Vec<String> = arr
                     .iter()
@@ -447,8 +473,9 @@ impl RuntimeValue {
                 }
             }
             RuntimeValue::Object(obj) => {
+                let fields = adesh_runtime::fields::in_print_order(obj);
                 let mut entries: Vec<String> = Vec::new();
-                for (k, v) in obj.iter() {
+                for (k, v) in fields {
                     let value_str = match v {
                         RuntimeValue::String(st) => format!("\"{}\"", st),
                         _ => v.as_string_with_depth(depth + 1),
@@ -573,6 +600,7 @@ impl BuiltinRegistry {
 
         // Collections
         self.register("len", runtime_len);
+        self.register("length", runtime_length);
         self.register("capacity", runtime_capacity);
         self.register("metadata_size", runtime_metadata_size);
         self.register("push", runtime_push);
@@ -582,6 +610,7 @@ impl BuiltinRegistry {
         self.register("get_index", runtime_get_index);
         self.register("set_index", runtime_set_index);
         self.register("make_array", runtime_make_array);
+        self.register("make_cell", |args| RuntimeValue::Array(args.to_vec()));
         self.register("make_array_spread", runtime_make_array_spread);
         self.register("__array_init", runtime_array_init);
         self.register("__array_repeat", runtime_array_init);
@@ -657,6 +686,7 @@ impl BuiltinRegistry {
         self.register("Math.sqrt", runtime_sqrt);
         self.register("Math.pow", runtime_pow);
         self.register("pow", runtime_pow);
+        self.register("pow_operator", runtime_pow_operator);
         self.register("Math.min", runtime_min);
         self.register("Math.max", runtime_max);
         self.register("Math.sin", runtime_sin);
@@ -703,8 +733,8 @@ impl BuiltinRegistry {
 
         // String methods (object-oriented style)
         self.register("__method_split", runtime_split);
-        self.register("__method_substr", runtime_substr);
-        self.register("__method_substring", runtime_substr);
+        self.register("__method_substr", runtime_substring);
+        self.register("__method_substring", runtime_substring);
         self.register("__method_slice", runtime_slice);
         self.register("__method_charAt", runtime_char_at);
         self.register("__method_indexOf", runtime_index_of);

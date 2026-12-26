@@ -59,7 +59,7 @@ fn from_runtime(value: R, depth: usize) -> Result<Value, Status> {
         ),
         R::Object(v) => Value::Object(std::sync::Arc::new(
             v.into_iter()
-                .map(|(k, x)| Ok((k, from_runtime(x, depth + 1)?)))
+                .map(|(k, x)| Ok((k.into_string(), from_runtime(x, depth + 1)?)))
                 .collect::<Result<_, Status>>()?,
         )),
         _ => return Err(Status::Unsupported),

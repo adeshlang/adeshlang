@@ -9,7 +9,7 @@ use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, RegisterClass,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct ConditionalMovePass;
 
@@ -36,6 +36,41 @@ impl ConditionalMovePass {
         }
     }
 
+    /// Drop the blocks this pass emptied, and other empty blocks that nothing
+    /// jumps to. An empty block that is a jump target must stay: control
+    /// enters it and falls through to its successor.
+    fn drop_empty_blocks(func: &mut MachineFunction, emptied: &HashSet<u32>) {
+        let mut targets: HashSet<String> = func.eh_landing_pads.keys().cloned().collect();
+        for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+            if let MachineInstruction::Branch { target }
+            | MachineInstruction::BranchCc { target, .. } = inst
+            {
+                targets.insert(target.clone());
+            }
+        }
+        // The entry block may go only if its successor can take over the role:
+        // the entry must not be a jump target.
+        let next_is_target = func
+            .blocks
+            .get(1)
+            .is_none_or(|next| targets.contains(&next.label));
+        let last = func.blocks.len() - 1;
+        let mut position = 0;
+        func.blocks.retain(|b| {
+            let here = position;
+            position += 1;
+            let removable = emptied.contains(&b.id)
+                || (here != last && (here != 0 || !next_is_target) && !targets.contains(&b.label));
+            !(b.instructions.is_empty() && removable)
+        });
+    }
+
+    /// Whether evaluating `op` reads register `reg`, directly or as an address.
+    fn mentions(op: &MachineOperand, reg: &MachineOperand) -> bool {
+        reg.register_def()
+            .is_some_and(|r| op.registers().contains(&r))
+    }
+
     fn is_cmov_src(op: &MachineOperand, func: &MachineFunction) -> bool {
         match op {
             MachineOperand::Immediate(_) => true,
@@ -51,6 +86,8 @@ impl MachinePass for ConditionalMovePass {
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
+        // Blocks emptied here have no predecessors left.
+        let mut emptied: HashSet<u32> = HashSet::new();
 
         loop {
             func.rebuild_cfg();
@@ -129,6 +166,7 @@ impl MachinePass for ConditionalMovePass {
                         .instructions
                         .push(MachineInstruction::Branch { target: else_lbl });
                     func.blocks[t_idx].instructions.clear();
+                    emptied.insert(func.blocks[t_idx].id);
                     applied_any = true;
                     changed = true;
                     break;
@@ -161,8 +199,8 @@ impl MachinePass for ConditionalMovePass {
                     || !Self::is_cmov_src(&e_src, func)
                     // Ensure initializing `dst = e_src` before `Compare` cannot
                     // clobber `lhs`, `rhs`, or `t_src`.
-                    || t_dst == lhs
-                    || t_dst == rhs
+                    || Self::mentions(&lhs, &t_dst)
+                    || Self::mentions(&rhs, &t_dst)
                     || t_dst == t_src
                 {
                     continue;
@@ -190,6 +228,8 @@ impl MachinePass for ConditionalMovePass {
                     .push(MachineInstruction::Branch { target: t_merge });
                 func.blocks[t_idx].instructions.clear();
                 func.blocks[e_idx].instructions.clear();
+                emptied.insert(func.blocks[t_idx].id);
+                emptied.insert(func.blocks[e_idx].id);
                 applied_any = true;
                 changed = true;
                 break;
@@ -201,7 +241,7 @@ impl MachinePass for ConditionalMovePass {
         }
 
         if changed {
-            func.blocks.retain(|b| !b.instructions.is_empty());
+            Self::drop_empty_blocks(func, &emptied);
             func.rebuild_cfg();
         }
 

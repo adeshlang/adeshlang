@@ -1,0 +1,33 @@
+// Allocate, walk and drop complete binary trees.
+class Node {
+    left;
+    right;
+    constructor(l, r) {
+        this.left = l;
+        this.right = r;
+    }
+}
+
+fn build(d: i64) {
+    if (d == 0) {
+        return new Node(null, null);
+    }
+    return new Node(build(d - 1), build(d - 1));
+}
+
+fn count(t: Node): i64 {
+    if (t.left == null) {
+        return 1;
+    }
+    return 1 + count(t.left) + count(t.right);
+}
+
+fn main() {
+    let n = 8;
+    let total = 0;
+    for (i in 0..4) {
+        let t = build(n);
+        total = total + count(t);
+    }
+    print(total);
+}

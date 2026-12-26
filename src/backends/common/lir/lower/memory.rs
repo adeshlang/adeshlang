@@ -33,7 +33,8 @@ pub(super) fn record_var_kind(ctx: &mut LowerCtx, name: &str, hir_type: &HirType
     let lir_type = hir_type_to_lir_type(hir_type);
     ctx.var_types.insert(name.to_string(), lir_type);
     let kind = drop_kind_from_hir_type(hir_type);
-    if !matches!(kind, DropLoweringKind::Unknown) {
+    let is_kept = matches!(kind, DropLoweringKind::Owned) && ctx.kept_locals.contains(name);
+    if !matches!(kind, DropLoweringKind::Unknown) && !is_kept {
         ctx.drop_kinds.insert(name.to_string(), kind);
     }
 }

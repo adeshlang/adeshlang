@@ -4,7 +4,8 @@
 //! `crates/adesh-runtime/src/lib.rs::aot_call_method_impl` and C-ABI entry points in
 //! `c_abi.rs`, sharing 100% of the Phase 21 production networking and pure-Rust URL engines.
 
-use std::collections::{BTreeMap, HashMap};
+use crate::fields::FieldMap;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -353,8 +354,8 @@ fn extract_net_id(v: Option<&RuntimeValue>) -> i64 {
     }
 }
 
-fn make_tagged(kind: &str, id: i64) -> BTreeMap<String, RuntimeValue> {
-    let mut m = BTreeMap::new();
+fn make_tagged(kind: &str, id: i64) -> FieldMap {
+    let mut m = FieldMap::new();
     m.insert(
         "__net_kind".to_string(),
         RuntimeValue::String(kind.to_string()),
@@ -364,18 +365,18 @@ fn make_tagged(kind: &str, id: i64) -> BTreeMap<String, RuntimeValue> {
 }
 
 fn make_callable(name: &str) -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_callable".to_string(),
         RuntimeValue::String(name.to_string()),
     );
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn make_error_obj(kind: NetworkErrorKind, msg: impl Into<String>) -> RuntimeValue {
     let message = msg.into();
     set_last_network_error(NetworkError::new(kind, &message));
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_kind".to_string(),
         RuntimeValue::String("NetError".to_string()),
@@ -387,7 +388,7 @@ fn make_error_obj(kind: NetworkErrorKind, msg: impl Into<String>) -> RuntimeValu
         RuntimeValue::String(kind.code().to_string()),
     );
     m.insert("message".to_string(), RuntimeValue::String(message));
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn is_error_val(v: &RuntimeValue) -> bool {
@@ -421,6 +422,8 @@ fn runtime_value_to_json_string(v: &RuntimeValue) -> String {
             let items: Vec<String> = arr.iter().map(runtime_value_to_json_string).collect();
             format!("[{}]", items.join(","))
         }
+        RuntimeValue::Instance(instance) => runtime_value_to_json_string(&instance.fields()),
+        RuntimeValue::Enum(value) => runtime_value_to_json_string(&value.to_object()),
         RuntimeValue::Object(map) | RuntimeValue::BTreeMap(map) => {
             let entries: Vec<String> = map
                 .iter()
@@ -444,7 +447,7 @@ fn runtime_value_to_json_string(v: &RuntimeValue) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn build_net_module() -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_module".to_string(),
         RuntimeValue::String("Net".to_string()),
@@ -465,23 +468,23 @@ pub fn build_net_module() -> RuntimeValue {
     m.insert("UdpSocket".to_string(), make_callable("Net.UdpSocket"));
     m.insert("interfaces".to_string(), make_callable("Net.interfaces"));
     m.insert("parseIP".to_string(), make_callable("Net.parseIP"));
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 pub fn build_dns_module() -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_module".to_string(),
         RuntimeValue::String("DNS".to_string()),
     );
-    let mut types = BTreeMap::new();
+    let mut types = FieldMap::new();
     for t in [
         "A", "AAAA", "CNAME", "MX", "TXT", "NS", "SOA", "PTR", "SRV", "CAA", "DNSKEY", "DS",
         "RRSIG", "NSEC", "HTTPS", "ANY",
     ] {
         types.insert(t.to_string(), RuntimeValue::String(t.to_string()));
     }
-    m.insert("Type".to_string(), RuntimeValue::Object(types));
+    m.insert("Type".to_string(), RuntimeValue::Object(types.into()));
     m.insert("resolve".to_string(), make_callable("DNS.resolve"));
     m.insert("lookup".to_string(), make_callable("DNS.lookup"));
     m.insert("query".to_string(), make_callable("DNS.query"));
@@ -497,11 +500,11 @@ pub fn build_dns_module() -> RuntimeValue {
         "happyEyeballs".to_string(),
         make_callable("DNS.happyEyeballs"),
     );
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 pub fn build_tls_module() -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_module".to_string(),
         RuntimeValue::String("TLS".to_string()),
@@ -544,16 +547,16 @@ pub fn build_tls_module() -> RuntimeValue {
     ] {
         m.insert(name.to_string(), make_callable(&format!("TLS.{name}")));
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 pub fn build_http_module() -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_module".to_string(),
         RuntimeValue::String("HTTP".to_string()),
     );
-    let mut status = BTreeMap::new();
+    let mut status = FieldMap::new();
     for (k, v) in [
         ("OK", 200),
         ("CREATED", 201),
@@ -574,15 +577,15 @@ pub fn build_http_module() -> RuntimeValue {
     ] {
         status.insert(k.to_string(), RuntimeValue::Int(v));
     }
-    m.insert("Status".to_string(), RuntimeValue::Object(status));
+    m.insert("Status".to_string(), RuntimeValue::Object(status.into()));
 
-    let mut method = BTreeMap::new();
+    let mut method = FieldMap::new();
     for k in ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] {
         method.insert(k.to_string(), RuntimeValue::String(k.to_string()));
     }
-    m.insert("Method".to_string(), RuntimeValue::Object(method));
+    m.insert("Method".to_string(), RuntimeValue::Object(method.into()));
 
-    let mut ver = BTreeMap::new();
+    let mut ver = FieldMap::new();
     ver.insert(
         "HTTP_1_0".to_string(),
         RuntimeValue::String("HTTP/1.0".to_string()),
@@ -599,15 +602,18 @@ pub fn build_http_module() -> RuntimeValue {
         "HTTP_3".to_string(),
         RuntimeValue::String("HTTP/3".to_string()),
     );
-    m.insert("HttpVersion".to_string(), RuntimeValue::Object(ver));
+    m.insert("HttpVersion".to_string(), RuntimeValue::Object(ver.into()));
 
-    let mut prof = BTreeMap::new();
+    let mut prof = FieldMap::new();
     for k in ["Default", "Browser", "Api", "Strict"] {
         prof.insert(k.to_string(), RuntimeValue::String(k.to_string()));
     }
-    m.insert("ClientProfile".to_string(), RuntimeValue::Object(prof));
+    m.insert(
+        "ClientProfile".to_string(),
+        RuntimeValue::Object(prof.into()),
+    );
 
-    let mut caps = BTreeMap::new();
+    let mut caps = FieldMap::new();
     caps.insert("http1".to_string(), RuntimeValue::Bool(true));
     caps.insert("http2".to_string(), RuntimeValue::Bool(true));
     caps.insert("http3".to_string(), RuntimeValue::Bool(true));
@@ -619,9 +625,12 @@ pub fn build_http_module() -> RuntimeValue {
         "http3Alpn".to_string(),
         RuntimeValue::String("h3".to_string()),
     );
-    m.insert("capabilities".to_string(), RuntimeValue::Object(caps));
+    m.insert(
+        "capabilities".to_string(),
+        RuntimeValue::Object(caps.into()),
+    );
 
-    let mut ver_policy = BTreeMap::new();
+    let mut ver_policy = FieldMap::new();
     for k in [
         "auto",
         "http1Only",
@@ -633,7 +642,7 @@ pub fn build_http_module() -> RuntimeValue {
     }
     m.insert(
         "HttpVersionPolicy".to_string(),
-        RuntimeValue::Object(ver_policy),
+        RuntimeValue::Object(ver_policy.into()),
     );
 
     for name in [
@@ -669,20 +678,23 @@ pub fn build_http_module() -> RuntimeValue {
     ] {
         m.insert(name.to_string(), make_callable(&format!("HTTP.{name}")));
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 pub fn build_atp_module() -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_module".to_string(),
         RuntimeValue::String("ATP".to_string()),
     );
-    let mut priority = BTreeMap::new();
+    let mut priority = FieldMap::new();
     for k in ["Critical", "High", "Medium", "Low"] {
         priority.insert(k.to_string(), RuntimeValue::String(k.to_ascii_lowercase()));
     }
-    m.insert("Priority".to_string(), RuntimeValue::Object(priority));
+    m.insert(
+        "Priority".to_string(),
+        RuntimeValue::Object(priority.into()),
+    );
     for name in [
         "listen",
         "connect",
@@ -695,16 +707,16 @@ pub fn build_atp_module() -> RuntimeValue {
     ] {
         m.insert(name.to_string(), make_callable(&format!("ATP.{name}")));
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 pub fn build_ws_module() -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_module".to_string(),
         RuntimeValue::String("WebSocket".to_string()),
     );
-    let mut close_code = BTreeMap::new();
+    let mut close_code = FieldMap::new();
     for (k, v) in [
         ("NORMAL", 1000),
         ("GOING_AWAY", 1001),
@@ -719,7 +731,10 @@ pub fn build_ws_module() -> RuntimeValue {
     ] {
         close_code.insert(k.to_string(), RuntimeValue::Int(v));
     }
-    m.insert("CloseCode".to_string(), RuntimeValue::Object(close_code));
+    m.insert(
+        "CloseCode".to_string(),
+        RuntimeValue::Object(close_code.into()),
+    );
 
     for name in [
         "connect",
@@ -753,26 +768,26 @@ pub fn build_ws_module() -> RuntimeValue {
     m.insert(
         "DTO".to_string(),
         RuntimeValue::Object({
-            let mut d = BTreeMap::new();
+            let mut d = FieldMap::new();
             d.insert(
                 "__net_module".to_string(),
                 RuntimeValue::String("WebSocket.DTO".to_string()),
             );
-            d
+            d.into()
         }),
     );
     m.insert(
         "Schema".to_string(),
         RuntimeValue::Object({
-            let mut d = BTreeMap::new();
+            let mut d = FieldMap::new();
             d.insert(
                 "__net_module".to_string(),
                 RuntimeValue::String("WebSocket.Schema".to_string()),
             );
-            d
+            d.into()
         }),
     );
-    let mut opcode = BTreeMap::new();
+    let mut opcode = FieldMap::new();
     for (k, v) in [
         ("CONTINUATION", 0),
         ("TEXT", 1),
@@ -783,8 +798,8 @@ pub fn build_ws_module() -> RuntimeValue {
     ] {
         opcode.insert(k.to_string(), RuntimeValue::Int(v));
     }
-    m.insert("Opcode".to_string(), RuntimeValue::Object(opcode));
-    let mut state = BTreeMap::new();
+    m.insert("Opcode".to_string(), RuntimeValue::Object(opcode.into()));
+    let mut state = FieldMap::new();
     for (k, v) in [
         ("CONNECTING", 0),
         ("OPEN", 1),
@@ -793,12 +808,12 @@ pub fn build_ws_module() -> RuntimeValue {
     ] {
         state.insert(k.to_string(), RuntimeValue::Int(v));
     }
-    m.insert("State".to_string(), RuntimeValue::Object(state));
-    RuntimeValue::Object(m)
+    m.insert("State".to_string(), RuntimeValue::Object(state.into()));
+    RuntimeValue::Object(m.into())
 }
 
 pub fn build_url_module() -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_module".to_string(),
         RuntimeValue::String("URL".to_string()),
@@ -829,7 +844,7 @@ pub fn build_url_module() -> RuntimeValue {
     ] {
         m.insert(name.to_string(), make_callable(&format!("URL.{name}")));
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 // ---------------------------------------------------------------------------
@@ -889,7 +904,7 @@ fn ip_to_runtime_obj(ip: IpAddress) -> RuntimeValue {
         "classification".to_string(),
         RuntimeValue::String(ip.classification().to_string()),
     );
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn cidr_to_runtime_obj(cidr: CidrBlock) -> RuntimeValue {
@@ -915,7 +930,7 @@ fn cidr_to_runtime_obj(cidr: CidrBlock) -> RuntimeValue {
         "cidr".to_string(),
         RuntimeValue::String(format!("{}/{}", cidr.network, cidr.prefix_len)),
     );
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn socket_addr_to_runtime_obj(sa: SocketAddress) -> RuntimeValue {
@@ -934,7 +949,7 @@ fn socket_addr_to_runtime_obj(sa: SocketAddress) -> RuntimeValue {
         "address".to_string(),
         RuntimeValue::String(sa.to_canonical_string()),
     );
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn url_to_runtime_obj(u: URL) -> RuntimeValue {
@@ -975,16 +990,16 @@ fn url_to_runtime_obj(u: URL) -> RuntimeValue {
     );
     m.insert("origin".to_string(), RuntimeValue::String(u.origin()));
     m.insert("href".to_string(), RuntimeValue::String(u.to_string()));
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn http_response_to_runtime_obj(resp: &HttpResponse, url: &str) -> RuntimeValue {
-    let mut hdr_map = BTreeMap::new();
+    let mut hdr_map = FieldMap::new();
     for (k, v) in resp.headers.iter() {
         hdr_map.insert(k.to_ascii_lowercase(), RuntimeValue::String(v.to_string()));
     }
     let body_str = resp.body_text();
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_kind".to_string(),
         RuntimeValue::String("HttpResponse".to_string()),
@@ -1002,7 +1017,7 @@ fn http_response_to_runtime_obj(resp: &HttpResponse, url: &str) -> RuntimeValue 
         "ok".to_string(),
         RuntimeValue::Bool((200..300).contains(&resp.status)),
     );
-    m.insert("headers".to_string(), RuntimeValue::Object(hdr_map));
+    m.insert("headers".to_string(), RuntimeValue::Object(hdr_map.into()));
     m.insert("body".to_string(), RuntimeValue::String(body_str.clone()));
     m.insert("text_body".to_string(), RuntimeValue::String(body_str));
     m.insert(
@@ -1010,11 +1025,11 @@ fn http_response_to_runtime_obj(resp: &HttpResponse, url: &str) -> RuntimeValue 
         RuntimeValue::String(resp.version.clone()),
     );
     m.insert("url".to_string(), RuntimeValue::String(url.to_string()));
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn dns_record_to_runtime_obj(rec: &DnsRecord) -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert("name".to_string(), RuntimeValue::String(rec.name.clone()));
     m.insert(
         "type".to_string(),
@@ -1094,11 +1109,11 @@ fn dns_record_to_runtime_obj(rec: &DnsRecord) -> RuntimeValue {
             );
         }
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn ws_msg_to_runtime_obj(msg: WsMessage) -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_kind".to_string(),
         RuntimeValue::String("WebSocketMessage".to_string()),
@@ -1149,7 +1164,7 @@ fn ws_msg_to_runtime_obj(msg: WsMessage) -> RuntimeValue {
             m.insert("payload".to_string(), RuntimeValue::String(reason));
         }
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn tls_opts_from_value(v: Option<&RuntimeValue>) -> TlsClientConfig {
@@ -1202,7 +1217,7 @@ fn tls_opts_from_value(v: Option<&RuntimeValue>) -> TlsClientConfig {
     cfg
 }
 
-fn client_config_from_builder_map(map: &BTreeMap<String, RuntimeValue>) -> HttpClientConfig {
+fn client_config_from_builder_map(map: &FieldMap) -> HttpClientConfig {
     let mut cfg = HttpClientConfig::default();
     if let Some(ms) = map.get("timeoutMs").and_then(|v| v.as_i64())
         && ms > 0
@@ -1271,13 +1286,13 @@ fn build_router_dispatch_req(
     method: &str,
     path: &str,
     body: &str,
-    headers: &BTreeMap<String, RuntimeValue>,
+    headers: &FieldMap,
 ) -> RuntimeValue {
     let (clean_path, query) = match path.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (path.to_string(), String::new()),
     };
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_kind".to_string(),
         RuntimeValue::String("HttpIncomingRequest".to_string()),
@@ -1294,20 +1309,26 @@ fn build_router_dispatch_req(
         RuntimeValue::String("HTTP/1.1".to_string()),
     );
     m.insert("body".to_string(), RuntimeValue::String(body.to_string()));
-    m.insert("headers".to_string(), RuntimeValue::Object(headers.clone()));
-    RuntimeValue::Object(m)
+    m.insert(
+        "headers".to_string(),
+        RuntimeValue::Object(headers.clone().into()),
+    );
+    RuntimeValue::Object(m.into())
 }
 
 fn build_router_res_builder() -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     m.insert(
         "__net_kind".to_string(),
         RuntimeValue::String("HttpResponseBuilder".to_string()),
     );
     m.insert("status".to_string(), RuntimeValue::Int(200));
-    m.insert("headers".to_string(), RuntimeValue::Object(BTreeMap::new()));
+    m.insert(
+        "headers".to_string(),
+        RuntimeValue::Object(FieldMap::new().into()),
+    );
     m.insert("body".to_string(), RuntimeValue::String(String::new()));
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn dispatch_router_request(
@@ -1315,7 +1336,7 @@ fn dispatch_router_request(
     method: &str,
     path: &str,
     body: &str,
-    headers: &BTreeMap<String, RuntimeValue>,
+    headers: &FieldMap,
 ) -> HttpResponse {
     let state = router_store()
         .with_ref(router_id, |s| s.lock().ok().map(|g| g.clone()))
@@ -1333,13 +1354,19 @@ fn dispatch_router_request(
 
     let req_h = aot_store_value(build_router_dispatch_req(method, path, body, headers));
     let res_h = aot_store_value(build_router_res_builder());
-    let ret_h = native_abi::call_callable(*fn_ptr, &[req_h as i64, res_h as i64]);
+    let Some(ret_h) = native_abi::try_call_callable(*fn_ptr, &[req_h as i64, res_h as i64]) else {
+        // The handler threw: this request fails, the server goes on.
+        let error = crate::with_current_exception(|exc| exc.take());
+        let message = error.map(|e| e.as_string()).unwrap_or_default();
+        eprintln!("adesh runtime: unhandled exception in route handler: {message}");
+        return HttpResponse::text(500, "Internal Server Error");
+    };
     let ret_val = unpack_aot_arg(ret_h);
     let out_obj = match ret_val {
         RuntimeValue::Object(m) => m,
         _ => match unpack_aot_arg(res_h) {
             RuntimeValue::Object(m) => m,
-            _ => BTreeMap::new(),
+            _ => FieldMap::new().into(),
         },
     };
     let status = out_obj
@@ -1350,7 +1377,7 @@ fn dispatch_router_request(
     let mut resp = HttpResponse::new(status, body_str.into_bytes());
     if let Some(RuntimeValue::Object(hdrs)) = out_obj.get("headers") {
         for (k, v) in hdrs {
-            let _ = resp.headers.insert(k, val_str(v));
+            let _ = resp.headers.insert(k.as_str(), val_str(v));
         }
     }
     resp
@@ -1412,13 +1439,13 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             let mut m = make_tagged("NetworkPolicy", id);
             m.insert("allowLoopback".to_string(), RuntimeValue::Bool(true));
             m.insert("allowPrivate".to_string(), RuntimeValue::Bool(true));
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "Net.interfaces" => {
             let list = list_network_interfaces()
                 .into_iter()
                 .map(|iface| {
-                    let mut m = BTreeMap::new();
+                    let mut m = FieldMap::new();
                     m.insert("name".to_string(), RuntimeValue::String(iface.name));
                     m.insert("isUp".to_string(), RuntimeValue::Bool(iface.is_up));
                     m.insert(
@@ -1439,7 +1466,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                                 .collect(),
                         ),
                     );
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 })
                 .collect();
             RuntimeValue::Array(list)
@@ -1462,7 +1489,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     let id = tcp_srv_store().insert(Arc::new(srv));
                     let mut m = make_tagged("TcpListener", id);
                     m.insert("port".to_string(), RuntimeValue::Int(port));
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1490,7 +1517,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             match res {
                 Ok(conn) => {
                     let id = tcp_conn_store().insert(Arc::new(AsyncMutex::new(conn)));
-                    RuntimeValue::Object(make_tagged("TcpStream", id))
+                    RuntimeValue::Object(make_tagged("TcpStream", id).into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1513,7 +1540,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     let id = udp_ep_store().insert(Arc::new(ep));
                     let mut m = make_tagged("UdpSocket", id);
                     m.insert("port".to_string(), RuntimeValue::Int(port));
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1593,7 +1620,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     .verify_dnssec(&domain, crate::net::dns::DNS_TYPE_A, None)
                     .await
             });
-            let mut m = BTreeMap::new();
+            let mut m = FieldMap::new();
             match res {
                 Ok(status) => {
                     m.insert(
@@ -1610,7 +1637,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     m.insert("status".to_string(), RuntimeValue::String(e.message));
                 }
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "DNS.happyEyeballs" => {
             let host = arg_str(args, 0);
@@ -1626,16 +1653,18 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             match res {
                 Ok(conn) => {
                     let id = tcp_conn_store().insert(Arc::new(AsyncMutex::new(conn)));
-                    RuntimeValue::Object(make_tagged("TcpStream", id))
+                    RuntimeValue::Object(make_tagged("TcpStream", id).into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
         }
 
         // ---- TLS ----
-        "TLS.SecurityPolicy" => RuntimeValue::Object(make_tagged("SecurityPolicyFactory", 1)),
-        "TLS.TrustStore" => RuntimeValue::Object(make_tagged("TrustStoreFactory", 1)),
-        "TLS.Certificate" => RuntimeValue::Object(make_tagged("CertificateFactory", 1)),
+        "TLS.SecurityPolicy" => {
+            RuntimeValue::Object(make_tagged("SecurityPolicyFactory", 1).into())
+        }
+        "TLS.TrustStore" => RuntimeValue::Object(make_tagged("TrustStoreFactory", 1).into()),
+        "TLS.Certificate" => RuntimeValue::Object(make_tagged("CertificateFactory", 1).into()),
         "TLS.connect" | "TLS.connectWithOptions" => {
             let host = arg_str(args, 0);
             let port = if args.len() > 1 {
@@ -1657,7 +1686,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             match res {
                 Ok(stream) => {
                     let id = tls_conn_store().insert(Arc::new(AsyncMutex::new(stream)));
-                    RuntimeValue::Object(make_tagged("TlsSocket", id))
+                    RuntimeValue::Object(make_tagged("TlsSocket", id).into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1689,7 +1718,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             match res {
                 Ok(tls) => {
                     let id = tls_conn_store().insert(Arc::new(AsyncMutex::new(tls)));
-                    RuntimeValue::Object(make_tagged("TlsSocket", id))
+                    RuntimeValue::Object(make_tagged("TlsSocket", id).into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1711,7 +1740,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     let id = tls_srv_store().insert(Arc::new(l));
                     let mut m = make_tagged("TlsListener", id);
                     m.insert("port".to_string(), RuntimeValue::Int(port));
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1734,7 +1763,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     let id = tls_srv_store().insert(Arc::new(l));
                     let mut m = make_tagged("TlsListener", id);
                     m.insert("port".to_string(), RuntimeValue::Int(port));
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1747,7 +1776,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             };
             match generate_self_signed_cert(&cn, &[cn.clone(), "127.0.0.1".to_string()]) {
                 Ok((cert, key)) => {
-                    let mut m = BTreeMap::new();
+                    let mut m = FieldMap::new();
                     m.insert(
                         "certPem".to_string(),
                         RuntimeValue::String(String::from_utf8_lossy(&cert).into_owned()),
@@ -1756,7 +1785,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                         "keyPem".to_string(),
                         RuntimeValue::String(String::from_utf8_lossy(&key).into_owned()),
                     );
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1784,7 +1813,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             match res {
                 Ok(tls) => {
                     let id = tls_conn_store().insert(Arc::new(AsyncMutex::new(tls)));
-                    RuntimeValue::Object(make_tagged("TlsSocket", id))
+                    RuntimeValue::Object(make_tagged("TlsSocket", id).into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -1818,7 +1847,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                             let id = tls_srv_store().insert(Arc::new(l));
                             let mut m = make_tagged("TlsListener", id);
                             m.insert("port".to_string(), RuntimeValue::Int(port));
-                            RuntimeValue::Object(m)
+                            RuntimeValue::Object(m.into())
                         }
                         Err(e) => make_error_obj(e.kind, e.message),
                     };
@@ -1881,20 +1910,20 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 RuntimeValue::String("auto".to_string()),
             );
             m.insert("followRedirects".to_string(), RuntimeValue::Bool(true));
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "HTTP.Client" | "HTTP.AsyncClient" => {
-            let empty_map = BTreeMap::new();
+            let empty_map = FieldMap::new();
             let cfg = client_config_from_builder_map(match args.first() {
                 Some(RuntimeValue::Object(m)) => m,
                 _ => &empty_map,
             });
             let id = http_client_store().insert(Arc::new(HttpClient::new(cfg)));
-            RuntimeValue::Object(make_tagged("HttpClient", id))
+            RuntimeValue::Object(make_tagged("HttpClient", id).into())
         }
         "HTTP.Router" => {
             let id = router_store().insert(Arc::new(Mutex::new(NativeRouterState::default())));
-            RuntimeValue::Object(make_tagged("HttpRouter", id))
+            RuntimeValue::Object(make_tagged("HttpRouter", id).into())
         }
         "HTTP.TestClient" => {
             let router_id = match args.first() {
@@ -1903,29 +1932,29 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 }
                 _ => 0,
             };
-            RuntimeValue::Object(make_tagged("HttpTestClient", router_id))
+            RuntimeValue::Object(make_tagged("HttpTestClient", router_id).into())
         }
         "HTTP.MockClient" => {
             let id =
                 mock_client_store().insert(Arc::new(Mutex::new(NativeMockClientState::default())));
-            RuntimeValue::Object(make_tagged("HttpMockClient", id))
+            RuntimeValue::Object(make_tagged("HttpMockClient", id).into())
         }
         "HTTP.CookieJar" => {
             let id = cookie_jar_store().insert(Arc::new(CookieJar::new()));
-            RuntimeValue::Object(make_tagged("CookieJar", id))
+            RuntimeValue::Object(make_tagged("CookieJar", id).into())
         }
         "HTTP.ResponseCache" => {
             let cap = arg_i64(args, 0).max(64) as usize;
             let ttl = arg_i64(args, 1).max(60) as u64;
             let id =
                 cache_store().insert(Arc::new(ResponseCache::new(cap, Duration::from_secs(ttl))));
-            RuntimeValue::Object(make_tagged("ResponseCache", id))
+            RuntimeValue::Object(make_tagged("ResponseCache", id).into())
         }
         "HTTP.RateLimiter" => {
             let cap = arg_i64(args, 0).max(1) as usize;
             let rps = args.get(1).and_then(|v| v.as_f64()).unwrap_or(10.0);
             let id = rate_limiter_store().insert(Arc::new(RateLimiter::new(cap, rps)));
-            RuntimeValue::Object(make_tagged("RateLimiter", id))
+            RuntimeValue::Object(make_tagged("RateLimiter", id).into())
         }
         "HTTP.CircuitBreaker" => {
             let thresh = arg_i64(args, 0).max(1) as usize;
@@ -1934,7 +1963,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 thresh,
                 Duration::from_millis(ms),
             )));
-            RuntimeValue::Object(make_tagged("CircuitBreaker", id))
+            RuntimeValue::Object(make_tagged("CircuitBreaker", id).into())
         }
         "HTTP.LoadBalancer" => {
             let targets = match args.first() {
@@ -1945,7 +1974,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 targets,
                 LoadBalancerStrategy::RoundRobin,
             )));
-            RuntimeValue::Object(make_tagged("LoadBalancer", id))
+            RuntimeValue::Object(make_tagged("LoadBalancer", id).into())
         }
         "HTTP.Server" | "HTTP.serve" => {
             let mut addr = "127.0.0.1:0".to_string();
@@ -1978,7 +2007,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             };
             let mut router = HttpRouter::new();
             router.any("/*", move |req| {
-                let mut hdrs = BTreeMap::new();
+                let mut hdrs = FieldMap::new();
                 for (k, v) in req.headers.iter() {
                     hdrs.insert(k.to_ascii_lowercase(), RuntimeValue::String(v.to_string()));
                 }
@@ -1997,7 +2026,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     let id = http_srv_store().insert(Arc::new(srv));
                     let mut m = make_tagged("HttpServer", id);
                     m.insert("port".to_string(), RuntimeValue::Int(port));
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -2009,7 +2038,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     m.insert(k.clone(), v.clone());
                 }
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "HTTP.get" | "HTTP.post" | "HTTP.put" | "HTTP.delete" | "HTTP.patch" | "HTTP.head" => {
             let method = name
@@ -2067,7 +2096,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     m.insert(k.clone(), v.clone());
                 }
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "WebSocket.ServerConfig" => {
             let mut m = make_tagged("WsServerConfig", 0);
@@ -2076,12 +2105,12 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     m.insert(k.clone(), v.clone());
                 }
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "WebSocket.isError" => RuntimeValue::Bool(args.first().is_some_and(is_error_val)),
         "WebSocket.RoomRegistry" => {
             let id = ws_room_store().insert(Arc::new(WebSocketRoomRegistry::new()));
-            RuntimeValue::Object(make_tagged("WsRoomRegistry", id))
+            RuntimeValue::Object(make_tagged("WsRoomRegistry", id).into())
         }
         "WebSocket.connect" | "WebSocket.connectWithConfig" | "WebSocket.connectAsync" => {
             let url = arg_str(args, 0);
@@ -2116,7 +2145,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                         "state".to_string(),
                         RuntimeValue::String("OPEN".to_string()),
                     );
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -2132,7 +2161,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 arg_str(args, 0)
             };
             let message = arg_str(args, 1);
-            let mut m = BTreeMap::new();
+            let mut m = FieldMap::new();
             m.insert(
                 "__net_kind".to_string(),
                 RuntimeValue::String("WebSocketError".to_string()),
@@ -2144,10 +2173,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             if let Some(cause) = args.get(2) {
                 m.insert("cause".to_string(), cause.clone());
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "WebSocket.WebSocketMessage" => {
-            let mut m = BTreeMap::new();
+            let mut m = FieldMap::new();
             m.insert(
                 "__net_kind".to_string(),
                 RuntimeValue::String("WebSocketMessage".to_string()),
@@ -2166,10 +2195,10 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 );
                 m.insert("data".to_string(), RuntimeValue::Array(arr.clone()));
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "WebSocket.WebSocketFrame" => {
-            let mut m = BTreeMap::new();
+            let mut m = FieldMap::new();
             m.insert(
                 "__net_kind".to_string(),
                 RuntimeValue::String("WebSocketFrame".to_string()),
@@ -2181,14 +2210,16 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             m.insert("opcode".to_string(), RuntimeValue::Int(arg_i64(args, 1)));
             m.insert(
                 "payload".to_string(),
-                args.get(2).cloned().unwrap_or(RuntimeValue::Array(vec![])),
+                args.get(2)
+                    .cloned()
+                    .unwrap_or(RuntimeValue::Array(vec![].into())),
             );
             if let Some(RuntimeValue::Object(opts)) = args.first() {
                 for (k, v) in opts {
                     m.insert(k.clone(), v.clone());
                 }
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "WebSocket.WebSocketConnection" => {
             // Wrap an existing TCP/TLS socket into a pending WS connection descriptor.
@@ -2207,7 +2238,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             if let Some(cfg) = args.get(2) {
                 m.insert("config".to_string(), cfg.clone());
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "WebSocket.joinRoom" => {
             let room = arg_str(args, 0);
@@ -2338,7 +2369,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     let id = ws_srv_store().insert(Arc::new(Mutex::new(wrapper)));
                     let mut m = make_tagged("WebSocketServer", id);
                     m.insert("port".to_string(), RuntimeValue::Int(actual_port as i64));
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(e.kind, e.message),
             }
@@ -2394,11 +2425,11 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         }
         "URL.parseQuery" => {
             let qp = QueryParams::parse(&arg_str(args, 0));
-            let mut m = BTreeMap::new();
+            let mut m = FieldMap::new();
             for (k, v) in qp.entries() {
                 m.insert(k.to_string(), RuntimeValue::String(v.to_string()));
             }
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "URL.builder" | "URL.URLBuilder" => {
             let b = if let Some(s) = args.first().map(val_str).filter(|s| !s.is_empty()) {
@@ -2407,23 +2438,23 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 URLBuilder::new()
             };
             let id = url_builder_store().insert(b);
-            RuntimeValue::Object(make_tagged("URLBuilder", id))
+            RuntimeValue::Object(make_tagged("URLBuilder", id).into())
         }
         "URL.URLPattern" => match URLPattern::parse(&arg_str(args, 0)) {
             Ok(p) => {
                 let id = url_pattern_store().insert(p);
-                RuntimeValue::Object(make_tagged("URLPattern", id))
+                RuntimeValue::Object(make_tagged("URLPattern", id).into())
             }
             Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e),
         },
         "URL.URLTemplate" => {
             let t = URLTemplate::parse(&arg_str(args, 0));
             let id = url_template_store().insert(t);
-            RuntimeValue::Object(make_tagged("URLTemplate", id))
+            RuntimeValue::Object(make_tagged("URLTemplate", id).into())
         }
         "URL.URLSecurityPolicy" => {
             let id = url_sec_store().insert(URLSecurityPolicy::default());
-            RuntimeValue::Object(make_tagged("URLSecurityPolicy", id))
+            RuntimeValue::Object(make_tagged("URLSecurityPolicy", id).into())
         }
         "URL.DataURL" => match DataURL::parse(&arg_str(args, 0)) {
             Ok(d) => {
@@ -2441,7 +2472,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 let text = d.decode_string().unwrap_or_default();
                 m.insert("data".to_string(), RuntimeValue::String(text.clone()));
                 m.insert("text_data".to_string(), RuntimeValue::String(text));
-                RuntimeValue::Object(m)
+                RuntimeValue::Object(m.into())
             }
             Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e),
         },
@@ -2479,7 +2510,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                         "fragment".to_string(),
                         RuntimeValue::String(v.fragment().unwrap_or("").to_string()),
                     );
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e),
             }
@@ -2491,7 +2522,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 QueryParams::parse(&arg_str(args, 0))
             };
             let id = url_params_store().insert(qp);
-            RuntimeValue::Object(make_tagged("URLSearchParams", id))
+            RuntimeValue::Object(make_tagged("URLSearchParams", id).into())
         }
 
         // ---- HTTP/3 helpers ----
@@ -2539,7 +2570,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                     let id = atp_engine_obj_store().insert(engine);
                     let mut m = make_tagged("AtpServer", id);
                     m.insert("type".to_string(), RuntimeValue::String("AtpServer".into()));
-                    RuntimeValue::Object(m)
+                    RuntimeValue::Object(m.into())
                 }
                 Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
             },
@@ -2560,7 +2591,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                             "connectionId".to_string(),
                             RuntimeValue::Int(conn_id.0 as i64),
                         );
-                        RuntimeValue::Object(m)
+                        RuntimeValue::Object(m.into())
                     }
                     Err(e) => make_error_obj(NetworkErrorKind::ConnectionReset, e.to_string()),
                 },
@@ -2570,7 +2601,7 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         },
         "ATP.generateIdentityKey" => {
             let kp = crate::net::atp::IdentityKeyPair::generate();
-            let mut m = BTreeMap::new();
+            let mut m = FieldMap::new();
             m.insert(
                 "privateKeyHex".to_string(),
                 RuntimeValue::String(hex::encode(kp.seed_bytes())),
@@ -2579,14 +2610,14 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
                 "publicKeyHex".to_string(),
                 RuntimeValue::String(hex::encode(kp.public_bytes())),
             );
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "ATP.defaultConfig" => {
-            let mut m = BTreeMap::new();
+            let mut m = FieldMap::new();
             m.insert("maxPacketSize".to_string(), RuntimeValue::Int(1200));
             m.insert("maxStreams".to_string(), RuntimeValue::Int(256));
             m.insert("idleTimeout".to_string(), RuntimeValue::Int(30));
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
 
         _ => RuntimeValue::Null,
@@ -2641,7 +2672,7 @@ pub fn construct_named_class(cls_name: &str, args: &[RuntimeValue]) -> Option<Ru
 
 pub fn dispatch_method(
     target_handle: u64,
-    map: &mut BTreeMap<String, RuntimeValue>,
+    map: &mut FieldMap,
     method: &str,
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
@@ -2782,25 +2813,19 @@ pub fn dispatch_method(
 }
 
 pub(crate) fn delivery_to_runtime(d: &Delivery) -> RuntimeValue {
-    let mut m = BTreeMap::new();
+    let mut m = FieldMap::new();
     match d {
         Delivery::Connected { connection_id } => {
-            m.insert("type".into(), RuntimeValue::String("connected".into()));
-            m.insert(
-                "connectionId".into(),
-                RuntimeValue::Int(connection_id.0 as i64),
-            );
+            m.insert("type", RuntimeValue::String("connected".into()));
+            m.insert("connectionId", RuntimeValue::Int(connection_id.0 as i64));
         }
         Delivery::Closed {
             connection_id,
             reason,
         } => {
-            m.insert("type".into(), RuntimeValue::String("closed".into()));
-            m.insert(
-                "connectionId".into(),
-                RuntimeValue::Int(connection_id.0 as i64),
-            );
-            m.insert("reason".into(), RuntimeValue::String(reason.clone()));
+            m.insert("type", RuntimeValue::String("closed".into()));
+            m.insert("connectionId", RuntimeValue::Int(connection_id.0 as i64));
+            m.insert("reason", RuntimeValue::String(reason.clone()));
         }
         Delivery::Message {
             connection_id,
@@ -2808,15 +2833,12 @@ pub(crate) fn delivery_to_runtime(d: &Delivery) -> RuntimeValue {
             message_id,
             data,
         } => {
-            m.insert("type".into(), RuntimeValue::String("message".into()));
+            m.insert("type", RuntimeValue::String("message".into()));
+            m.insert("connectionId", RuntimeValue::Int(connection_id.0 as i64));
+            m.insert("streamId", RuntimeValue::Int(*stream_id as i64));
+            m.insert("messageId", RuntimeValue::Int(*message_id as i64));
             m.insert(
-                "connectionId".into(),
-                RuntimeValue::Int(connection_id.0 as i64),
-            );
-            m.insert("streamId".into(), RuntimeValue::Int(*stream_id as i64));
-            m.insert("messageId".into(), RuntimeValue::Int(*message_id as i64));
-            m.insert(
-                "text".into(),
+                "text",
                 RuntimeValue::String(String::from_utf8_lossy(data).into_owned()),
             );
         }
@@ -2824,13 +2846,10 @@ pub(crate) fn delivery_to_runtime(d: &Delivery) -> RuntimeValue {
             connection_id,
             data,
         } => {
-            m.insert("type".into(), RuntimeValue::String("datagram".into()));
+            m.insert("type", RuntimeValue::String("datagram".into()));
+            m.insert("connectionId", RuntimeValue::Int(connection_id.0 as i64));
             m.insert(
-                "connectionId".into(),
-                RuntimeValue::Int(connection_id.0 as i64),
-            );
-            m.insert(
-                "text".into(),
+                "text",
                 RuntimeValue::String(String::from_utf8_lossy(data).into_owned()),
             );
         }
@@ -2838,37 +2857,31 @@ pub(crate) fn delivery_to_runtime(d: &Delivery) -> RuntimeValue {
             connection_id,
             stream_id,
         } => {
-            m.insert("type".into(), RuntimeValue::String("streamOpen".into()));
-            m.insert(
-                "connectionId".into(),
-                RuntimeValue::Int(connection_id.0 as i64),
-            );
-            m.insert("streamId".into(), RuntimeValue::Int(*stream_id as i64));
+            m.insert("type", RuntimeValue::String("streamOpen".into()));
+            m.insert("connectionId", RuntimeValue::Int(connection_id.0 as i64));
+            m.insert("streamId", RuntimeValue::Int(*stream_id as i64));
         }
         Delivery::StreamClose {
             connection_id,
             stream_id,
         } => {
-            m.insert("type".into(), RuntimeValue::String("streamClose".into()));
-            m.insert(
-                "connectionId".into(),
-                RuntimeValue::Int(connection_id.0 as i64),
-            );
-            m.insert("streamId".into(), RuntimeValue::Int(*stream_id as i64));
+            m.insert("type", RuntimeValue::String("streamClose".into()));
+            m.insert("connectionId", RuntimeValue::Int(connection_id.0 as i64));
+            m.insert("streamId", RuntimeValue::Int(*stream_id as i64));
         }
         Delivery::Error {
             connection_id,
             error,
         } => {
-            m.insert("type".into(), RuntimeValue::String("error".into()));
+            m.insert("type", RuntimeValue::String("error".into()));
             m.insert(
-                "connectionId".into(),
+                "connectionId",
                 RuntimeValue::Int(connection_id.map(|c| c.0 as i64).unwrap_or(0)),
             );
-            m.insert("error".into(), RuntimeValue::String(error.to_string()));
+            m.insert("error", RuntimeValue::String(error.to_string()));
         }
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn dispatch_atp_server_method(
@@ -2890,12 +2903,9 @@ fn dispatch_atp_server_method(
                         conn_id: connection_id,
                     });
                     let mut m = make_tagged("AtpConnection", cid);
-                    m.insert("type".into(), RuntimeValue::String("AtpConnection".into()));
-                    m.insert(
-                        "connectionId".into(),
-                        RuntimeValue::Int(connection_id.0 as i64),
-                    );
-                    return Some(RuntimeValue::Object(m));
+                    m.insert("type", RuntimeValue::String("AtpConnection".into()));
+                    m.insert("connectionId", RuntimeValue::Int(connection_id.0 as i64));
+                    return Some(RuntimeValue::Object(m.into()));
                 }
             }
             Some(RuntimeValue::Null)
@@ -2997,7 +3007,7 @@ fn dispatch_static_class_method(sub: &str, args: &[RuntimeValue]) -> RuntimeValu
             let mut m = make_tagged("NetworkPolicy", id);
             m.insert("allowLoopback".to_string(), RuntimeValue::Bool(false));
             m.insert("allowPrivate".to_string(), RuntimeValue::Bool(false));
-            RuntimeValue::Object(m)
+            RuntimeValue::Object(m.into())
         }
         "Net.NetworkPolicy.permissive" => invoke_named_callable("Net.NetworkPolicy", args),
         "Net.TcpListener.bind" => invoke_named_callable("Net.TcpListener", args),
@@ -3019,7 +3029,7 @@ fn dispatch_static_class_method(sub: &str, args: &[RuntimeValue]) -> RuntimeValu
                 .deny_host("localhost")
                 .deny_host("127.0.0.1");
             let id = url_sec_store().insert(pol);
-            RuntimeValue::Object(make_tagged("URLSecurityPolicy", id))
+            RuntimeValue::Object(make_tagged("URLSecurityPolicy", id).into())
         }
         "URL.DataURL.parse" => invoke_named_callable("URL.DataURL", args),
         "URL.URLView.parse" => invoke_named_callable("URL.URLView", args),
@@ -3132,43 +3142,43 @@ fn dispatch_url_builder_method(
     match method {
         "scheme" => {
             url_builder_store().with_mut(id, |b| *b = b.clone().scheme(&arg_str(args, 0)));
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "username" => {
             url_builder_store().with_mut(id, |b| *b = b.clone().username(&arg_str(args, 0)));
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "password" => {
             url_builder_store().with_mut(id, |b| *b = b.clone().password(&arg_str(args, 0)));
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "host" => {
             url_builder_store().with_mut(id, |b| *b = b.clone().host(&arg_str(args, 0)));
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "port" => {
             url_builder_store().with_mut(id, |b| *b = b.clone().port(arg_i64(args, 0) as u16));
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "path" => {
             url_builder_store().with_mut(id, |b| *b = b.clone().path(&arg_str(args, 0)));
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "appendPath" | "appendPathSegment" => {
             url_builder_store().with_mut(id, |b| {
                 *b = b.clone().append_path_segment(&arg_str(args, 0))
             });
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "queryParam" | "query" => {
             url_builder_store().with_mut(id, |b| {
                 *b = b.clone().query_param(&arg_str(args, 0), &arg_str(args, 1))
             });
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "fragment" => {
             url_builder_store().with_mut(id, |b| *b = b.clone().fragment(&arg_str(args, 0)));
-            Some(RuntimeValue::Object(make_tagged("URLBuilder", id)))
+            Some(RuntimeValue::Object(make_tagged("URLBuilder", id).into()))
         }
         "build" => match url_builder_store().with_ref(id, |b| b.clone().build()) {
             Some(Ok(u)) => Some(url_to_runtime_obj(u)),
@@ -3205,15 +3215,18 @@ fn dispatch_url_pattern_method(
                 .flatten();
             match res {
                 Some(m) => {
-                    let mut out = BTreeMap::new();
+                    let mut out = FieldMap::new();
                     out.insert("matched".to_string(), RuntimeValue::Bool(true));
-                    let mut groups = BTreeMap::new();
+                    let mut groups = FieldMap::new();
                     for (k, v) in m.params() {
                         groups.insert(k.clone(), RuntimeValue::String(v.clone()));
                     }
-                    out.insert("groups".to_string(), RuntimeValue::Object(groups.clone()));
-                    out.insert("params".to_string(), RuntimeValue::Object(groups));
-                    Some(RuntimeValue::Object(out))
+                    out.insert(
+                        "groups".to_string(),
+                        RuntimeValue::Object(groups.clone().into()),
+                    );
+                    out.insert("params".to_string(), RuntimeValue::Object(groups.into()));
+                    Some(RuntimeValue::Object(out.into()))
                 }
                 None => Some(RuntimeValue::Null),
             }
@@ -3234,7 +3247,7 @@ fn dispatch_url_template_method(
     if let Some(RuntimeValue::Object(m)) = args.first() {
         for (k, v) in m {
             if !k.starts_with("__") {
-                vars.insert(k.clone(), val_str(v));
+                vars.insert(k.to_string(), val_str(v));
             }
         }
     }
@@ -3255,13 +3268,17 @@ fn dispatch_url_sec_method(id: i64, method: &str, args: &[RuntimeValue]) -> Opti
                     .deny_host("localhost")
                     .deny_host("127.0.0.1");
             });
-            Some(RuntimeValue::Object(make_tagged("URLSecurityPolicy", id)))
+            Some(RuntimeValue::Object(
+                make_tagged("URLSecurityPolicy", id).into(),
+            ))
         }
         "permissive" => {
             url_sec_store().with_mut(id, |p| {
                 *p = URLSecurityPolicy::new();
             });
-            Some(RuntimeValue::Object(make_tagged("URLSecurityPolicy", id)))
+            Some(RuntimeValue::Object(
+                make_tagged("URLSecurityPolicy", id).into(),
+            ))
         }
         "allowPrivateIps" => {
             let allow = arg_bool(args, 0);
@@ -3272,7 +3289,9 @@ fn dispatch_url_sec_method(id: i64, method: &str, args: &[RuntimeValue]) -> Opti
                     *p = URLSecurityPolicy::new();
                 }
             });
-            Some(RuntimeValue::Object(make_tagged("URLSecurityPolicy", id)))
+            Some(RuntimeValue::Object(
+                make_tagged("URLSecurityPolicy", id).into(),
+            ))
         }
         "validate" | "check" | "isAllowed" => {
             let target = arg_str(args, 0);
@@ -3283,7 +3302,7 @@ fn dispatch_url_sec_method(id: i64, method: &str, args: &[RuntimeValue]) -> Opti
             if method == "isAllowed" {
                 Some(RuntimeValue::Bool(allowed))
             } else {
-                let mut m = BTreeMap::new();
+                let mut m = FieldMap::new();
                 m.insert("allowed".to_string(), RuntimeValue::Bool(allowed));
                 m.insert("ok".to_string(), RuntimeValue::Bool(allowed));
                 m.insert(
@@ -3294,7 +3313,7 @@ fn dispatch_url_sec_method(id: i64, method: &str, args: &[RuntimeValue]) -> Opti
                         Some(Ok(())) => String::new(),
                     }),
                 );
-                Some(RuntimeValue::Object(m))
+                Some(RuntimeValue::Object(m.into()))
             }
         }
         _ => None,
@@ -3323,15 +3342,21 @@ fn dispatch_url_params_method(
         )),
         "set" => {
             url_params_store().with_mut(id, |q| q.set(&arg_str(args, 0), &arg_str(args, 1)));
-            Some(RuntimeValue::Object(make_tagged("URLSearchParams", id)))
+            Some(RuntimeValue::Object(
+                make_tagged("URLSearchParams", id).into(),
+            ))
         }
         "append" => {
             url_params_store().with_mut(id, |q| q.append(&arg_str(args, 0), &arg_str(args, 1)));
-            Some(RuntimeValue::Object(make_tagged("URLSearchParams", id)))
+            Some(RuntimeValue::Object(
+                make_tagged("URLSearchParams", id).into(),
+            ))
         }
         "delete" | "remove" => {
             url_params_store().with_mut(id, |q| q.remove(&arg_str(args, 0)));
-            Some(RuntimeValue::Object(make_tagged("URLSearchParams", id)))
+            Some(RuntimeValue::Object(
+                make_tagged("URLSearchParams", id).into(),
+            ))
         }
         "toString" => Some(RuntimeValue::String(
             url_params_store()
@@ -3349,7 +3374,7 @@ fn dispatch_url_params_method(
 
 fn dispatch_network_policy_method(
     id: i64,
-    map: &mut BTreeMap<String, RuntimeValue>,
+    map: &mut FieldMap,
     method: &str,
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
@@ -3358,7 +3383,7 @@ fn dispatch_network_policy_method(
             policy_store().with_mut(id, |p| *p = NetworkPolicy::ssrf_strict());
             map.insert("allowLoopback".to_string(), RuntimeValue::Bool(false));
             map.insert("allowPrivate".to_string(), RuntimeValue::Bool(false));
-            Some(RuntimeValue::Object(map.clone()))
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "check" | "validate" => {
             let host = arg_str(args, 0);
@@ -3408,7 +3433,7 @@ fn dispatch_tcp_listener_method(
             match res {
                 Ok((conn, _)) => {
                     let cid = tcp_conn_store().insert(Arc::new(AsyncMutex::new(conn)));
-                    Some(RuntimeValue::Object(make_tagged("TcpStream", cid)))
+                    Some(RuntimeValue::Object(make_tagged("TcpStream", cid).into()))
                 }
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
             }
@@ -3535,10 +3560,10 @@ fn dispatch_udp_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<R
             });
             match res {
                 Ok((data, peer)) => {
-                    let mut m = BTreeMap::new();
+                    let mut m = FieldMap::new();
                     m.insert("data".to_string(), RuntimeValue::String(data));
                     m.insert("peer".to_string(), RuntimeValue::String(peer));
-                    Some(RuntimeValue::Object(m))
+                    Some(RuntimeValue::Object(m.into()))
                 }
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
             }
@@ -3588,7 +3613,7 @@ fn dispatch_security_policy_method(method: &str, args: &[RuntimeValue]) -> Runti
             );
         }
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn dispatch_trust_store_method(method: &str, args: &[RuntimeValue]) -> RuntimeValue {
@@ -3615,7 +3640,7 @@ fn dispatch_trust_store_method(method: &str, args: &[RuntimeValue]) -> RuntimeVa
             );
         }
     }
-    RuntimeValue::Object(m)
+    RuntimeValue::Object(m.into())
 }
 
 fn dispatch_tls_socket_method(
@@ -3704,30 +3729,30 @@ fn dispatch_tls_socket_method(
             });
             match info {
                 Some(c) => {
-                    let mut m = BTreeMap::new();
+                    let mut m = FieldMap::new();
                     m.insert("subject".to_string(), RuntimeValue::String(c.subject));
                     m.insert("issuer".to_string(), RuntimeValue::String(c.issuer));
                     m.insert("serialHex".to_string(), RuntimeValue::String(c.serial_hex));
                     m.insert("isCa".to_string(), RuntimeValue::Bool(c.is_ca));
-                    let obj = RuntimeValue::Object(m);
+                    let obj = RuntimeValue::Object(m.into());
                     if method == "peerCert" {
                         Some(obj)
                     } else {
-                        Some(RuntimeValue::Array(vec![obj]))
+                        Some(RuntimeValue::Array(vec![obj].into()))
                     }
                 }
                 None => {
                     if method == "peerCert" {
                         Some(RuntimeValue::Null)
                     } else {
-                        Some(RuntimeValue::Array(vec![]))
+                        Some(RuntimeValue::Array(vec![].into()))
                     }
                 }
             }
         }
         "trace" => {
             let snap = crate::net::diagnostics::global_net_metrics().snapshot();
-            let mut m = BTreeMap::new();
+            let mut m = FieldMap::new();
             m.insert(
                 "bytesTransmitted".to_string(),
                 RuntimeValue::Int(snap.bytes_transmitted as i64),
@@ -3740,7 +3765,7 @@ fn dispatch_tls_socket_method(
                 "tlsHandshakes".to_string(),
                 RuntimeValue::Int(snap.tls_handshakes as i64),
             );
-            Some(RuntimeValue::Object(m))
+            Some(RuntimeValue::Object(m.into()))
         }
         "close" | "shutdown" => {
             let _ = global_runtime().block_on(async move {
@@ -3784,7 +3809,7 @@ fn dispatch_tls_listener_method(
             match res {
                 Ok((tls, _)) => {
                     let cid = tls_conn_store().insert(Arc::new(AsyncMutex::new(tls)));
-                    Some(RuntimeValue::Object(make_tagged("TlsSocket", cid)))
+                    Some(RuntimeValue::Object(make_tagged("TlsSocket", cid).into()))
                 }
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
             }
@@ -3801,7 +3826,7 @@ fn dispatch_tls_listener_method(
 
 fn dispatch_http_builder_method(
     target_handle: u64,
-    map: &mut BTreeMap<String, RuntimeValue>,
+    map: &mut FieldMap,
     method: &str,
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
@@ -3811,38 +3836,38 @@ fn dispatch_http_builder_method(
                 "versionPolicy".to_string(),
                 RuntimeValue::String(method.to_string()),
             );
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "timeout" | "connectTimeout" => {
             map.insert("timeoutMs".to_string(), RuntimeValue::Int(arg_i64(args, 0)));
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "followRedirects" => {
             map.insert(
                 "followRedirects".to_string(),
                 RuntimeValue::Bool(arg_bool(args, 0)),
             );
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "withCaPem" => {
             map.insert("caPem".to_string(), RuntimeValue::String(arg_str(args, 0)));
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "withCaFile" => {
             map.insert("caFile".to_string(), RuntimeValue::String(arg_str(args, 0)));
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "build" => {
             let cfg = client_config_from_builder_map(map);
             let id = http_client_store().insert(Arc::new(HttpClient::new(cfg)));
-            Some(RuntimeValue::Object(make_tagged("HttpClient", id)))
+            Some(RuntimeValue::Object(make_tagged("HttpClient", id).into()))
         }
-        _ => Some(RuntimeValue::Object(map.clone())),
+        _ => Some(RuntimeValue::Object(map.clone().into())),
     }
 }
 
@@ -3930,7 +3955,7 @@ fn dispatch_http_router_method(
                 }
             });
         }
-        return Some(RuntimeValue::Object(make_tagged("HttpRouter", id)));
+        return Some(RuntimeValue::Object(make_tagged("HttpRouter", id).into()));
     }
     match method {
         "use" => {
@@ -3941,7 +3966,7 @@ fn dispatch_http_router_method(
                     }
                 });
             }
-            Some(RuntimeValue::Object(make_tagged("HttpRouter", id)))
+            Some(RuntimeValue::Object(make_tagged("HttpRouter", id).into()))
         }
         "dispatch" | "handle" => {
             let (m, p, b) = match args.first() {
@@ -3957,7 +3982,7 @@ fn dispatch_http_router_method(
                 ),
                 _ => ("GET".to_string(), "/".to_string(), String::new()),
             };
-            let resp = dispatch_router_request(id, &m, &p, &b, &BTreeMap::new());
+            let resp = dispatch_router_request(id, &m, &p, &b, &FieldMap::new());
             Some(http_response_to_runtime_obj(&resp, &p))
         }
         _ => None,
@@ -3987,7 +4012,7 @@ fn dispatch_http_test_client_method(
             other => val_str(other),
         })
         .unwrap_or_default();
-    let resp = dispatch_router_request(router_id, &http_method, &path, &body, &BTreeMap::new());
+    let resp = dispatch_router_request(router_id, &http_method, &path, &body, &FieldMap::new());
     Some(http_response_to_runtime_obj(&resp, &path))
 }
 
@@ -4021,7 +4046,9 @@ fn dispatch_http_mock_client_method(
                     });
                 }
             });
-            Some(RuntimeValue::Object(make_tagged("HttpMockClient", id)))
+            Some(RuntimeValue::Object(
+                make_tagged("HttpMockClient", id).into(),
+            ))
         }
         "get" | "post" | "put" | "delete" => {
             let http_m = method.to_ascii_uppercase();
@@ -4077,32 +4104,32 @@ fn dispatch_http_server_method(
 
 fn dispatch_http_res_builder_method(
     target_handle: u64,
-    map: &mut BTreeMap<String, RuntimeValue>,
+    map: &mut FieldMap,
     method: &str,
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
     match method {
         "status" => {
             map.insert("status".to_string(), RuntimeValue::Int(arg_i64(args, 0)));
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "header" => {
             let k = arg_str(args, 0);
             let v = arg_str(args, 1);
             let mut hdrs = match map.get("headers") {
                 Some(RuntimeValue::Object(h)) => h.clone(),
-                _ => BTreeMap::new(),
+                _ => FieldMap::new().into(),
             };
             hdrs.insert(k, RuntimeValue::String(v));
             map.insert("headers".to_string(), RuntimeValue::Object(hdrs));
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "text" | "send" | "html" => {
             map.insert("body".to_string(), RuntimeValue::String(arg_str(args, 0)));
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         "json" => {
             let json_s = match args.first() {
@@ -4113,15 +4140,15 @@ fn dispatch_http_res_builder_method(
             map.insert("body".to_string(), RuntimeValue::String(json_s));
             let mut hdrs = match map.get("headers") {
                 Some(RuntimeValue::Object(h)) => h.clone(),
-                _ => BTreeMap::new(),
+                _ => FieldMap::new().into(),
             };
             hdrs.insert(
                 "content-type".to_string(),
                 RuntimeValue::String("application/json".to_string()),
             );
             map.insert("headers".to_string(), RuntimeValue::Object(hdrs));
-            aot_update_value(target_handle, RuntimeValue::Object(map.clone()));
-            Some(RuntimeValue::Object(map.clone()))
+            aot_update_value(target_handle, RuntimeValue::Object(map.clone().into()));
+            Some(RuntimeValue::Object(map.clone().into()))
         }
         _ => None,
     }
@@ -4214,7 +4241,7 @@ fn dispatch_load_balancer_method(id: i64, method: &str) -> Option<RuntimeValue> 
 
 fn dispatch_ws_conn_method(
     id: i64,
-    map: &mut BTreeMap<String, RuntimeValue>,
+    map: &mut FieldMap,
     method: &str,
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
@@ -4402,7 +4429,7 @@ fn dispatch_ws_server_method(id: i64, method: &str, args: &[RuntimeValue]) -> Op
                         "state".to_string(),
                         RuntimeValue::String("OPEN".to_string()),
                     );
-                    Some(RuntimeValue::Object(m))
+                    Some(RuntimeValue::Object(m.into()))
                 }
                 Err(e) => Some(make_error_obj(e.kind, e.message)),
             }

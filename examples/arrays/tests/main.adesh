@@ -90,7 +90,7 @@ fn main() {
     b1 = b1 + (run_single_test("basics_tests.test_len_and_indexing", basics_tests.test_len_and_indexing) ? 1 : 0);
     b1 = b1 + (run_single_test("basics_tests.test_first_and_last", basics_tests.test_first_and_last) ? 1 : 0);
     b1 = b1 + (run_single_test("basics_tests.test_push_and_append", basics_tests.test_push_and_append) ? 1 : 0);
-    b1 = b1 + (run_single_test("basics_tests.test_pop_returns_reduced_array", basics_tests.test_pop_returns_reduced_array) ? 1 : 0);
+    b1 = b1 + (run_single_test("basics_tests.test_pop_returns_removed_element", basics_tests.test_pop_returns_removed_element) ? 1 : 0);
     b1 = b1 + (run_single_test("basics_tests.test_slice_concat_join", basics_tests.test_slice_concat_join) ? 1 : 0);
     b1 = b1 + (run_single_test("basics_tests.test_indexof_includes_count", basics_tests.test_indexof_includes_count) ? 1 : 0);
     b1 = b1 + (run_single_test("basics_tests.test_element_assignment_and_set_index", basics_tests.test_element_assignment_and_set_index) ? 1 : 0);

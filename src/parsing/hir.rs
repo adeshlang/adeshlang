@@ -246,6 +246,8 @@ pub enum HirExpr {
 pub struct HirMethod {
     pub name: String,
     pub params: Vec<(String, Option<HirType>)>,
+    /// The default value of each parameter that has one.
+    pub defaults: Vec<Option<HirExpr>>,
     pub body: Arc<Vec<HirStmt>>,
     pub ret_type: Option<HirType>,
     pub is_static: bool,
@@ -263,6 +265,8 @@ pub struct HirClass {
     pub decorators: Vec<HirExpr>,
     /// Instance fields: `(name, optional default initializer)`.
     pub fields: Vec<(String, Option<HirExpr>)>,
+    /// Declared types of the instance fields that have one.
+    pub field_types: Vec<(String, HirType)>,
 }
 
 /// HIR Statement
@@ -384,6 +388,18 @@ pub struct HirFunction {
     pub test_expect_fail: bool,
     pub test_timeout: Option<u64>,
     pub is_unsafe: bool,
+    /// The declared signature of a generic function. The other fields say
+    /// `any` where it names a type parameter.
+    pub generic: Option<Arc<HirGeneric>>,
+}
+
+/// The signature of a generic function as it is declared. A type parameter is
+/// the class of its name.
+#[derive(Debug, Clone)]
+pub struct HirGeneric {
+    pub type_params: Vec<String>,
+    pub params: Vec<Option<HirType>>,
+    pub ret: Option<HirType>,
 }
 
 /// HIR Enum definition
@@ -460,6 +476,32 @@ impl HirModule {
 impl Default for HirModule {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl HirExpr {
+    /// `self = self + 1`, or `- 1`: what `++` and `--` do. `None` if evaluating
+    /// `self` twice could have an effect, or if it is no place.
+    pub fn step(&self, is_increment: bool) -> Option<HirStmt> {
+        fn is_pure(expr: &HirExpr) -> bool {
+            match expr {
+                HirExpr::LoadVar(_) | HirExpr::This | HirExpr::Literal(_) => true,
+                HirExpr::MemberAccess(object, _) => is_pure(object),
+                HirExpr::Index(a, b) | HirExpr::BinaryOp(a, _, b) => is_pure(a) && is_pure(b),
+                _ => false,
+            }
+        }
+        let is_place = matches!(
+            self,
+            HirExpr::LoadVar(_) | HirExpr::MemberAccess(..) | HirExpr::Index(..)
+        );
+        let op = if is_increment { BinOp::Add } else { BinOp::Sub };
+        let one = HirExpr::Literal(HirLiteral::Int(1));
+        (is_place && is_pure(self)).then(|| HirStmt::Assign {
+            target: self.clone(),
+            value: HirExpr::BinaryOp(Box::new(self.clone()), op, Box::new(one)),
+            is_move: false,
+        })
     }
 }
 

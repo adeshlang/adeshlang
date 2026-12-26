@@ -271,8 +271,8 @@ pub fn value_to_string(value: &Value) -> String {
         Value::I32(n) => n.to_string(),
         Value::I64(n) => n.to_string(),
         Value::I128(n) => n.to_string(),
-        Value::F32(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F32(n) => adesh_runtime::float_text(*n),
+        Value::F64(n) => adesh_runtime::float_text(*n),
         Value::Array(arr) => {
             let elements: Vec<String> = arr.iter().map(value_to_string).collect();
             format!("[{}]", elements.join(", "))
@@ -299,7 +299,8 @@ pub fn value_to_string(value: &Value) -> String {
             format!("{{{}}}", elements.join(", "))
         }
         Value::Object(obj) => {
-            let pairs: Vec<String> = obj
+            let fields = adesh_runtime::fields::in_print_order(obj);
+            let pairs: Vec<String> = fields
                 .iter()
                 .map(|(k, v)| format!("{}: {}", k, value_to_string(v)))
                 .collect();
@@ -312,7 +313,7 @@ pub fn value_to_string(value: &Value) -> String {
         Value::BoundMethod(f, _) => format!("<method {}>", f.name),
         Value::Promise(id) => format!("<Promise {}>", id),
         Value::Enum(e) => format!("<enum {}>", e.name),
-        Value::EnumCtor(e, v) => format!("<enum ctor {}::{}>", e.name, v),
+        Value::EnumCtor(e, v) => format!("{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
         Value::Super(_, _) => "<super>".to_string(),
         Value::Complex(re, im) => format!("{}+{}i", re, im),
         Value::LazyRange(s, e, step) => format!("range({}, {}, {})", s, e, step),

@@ -8,9 +8,10 @@ use crate::error::CodegenError;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
+use crate::opt::lto::operands_mut;
 use crate::opt::pass::MachinePass;
 use crate::register_alloc::LivenessAnalysis;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct MoveCoalescingPass;
 
@@ -57,66 +58,24 @@ impl MoveCoalescingPass {
         removed
     }
 
-    fn has_unsupported_reference(func: &MachineFunction, vreg: VirtualRegister) -> bool {
+    /// The registers that must keep their number: an instruction names them
+    /// where [`operands_mut`] does not reach, or in a form of its own.
+    fn fixed_registers(func: &MachineFunction) -> HashSet<VirtualRegister> {
         func.blocks
             .iter()
             .flat_map(|block| &block.instructions)
-            .any(|inst| {
-                let references_vreg = inst
-                    .uses()
-                    .into_iter()
-                    .chain(inst.defs())
-                    .any(|reg| reg == MachineRegister::Virtual(vreg));
-                references_vreg && !Self::rewrites_instruction_operands(inst)
+            .filter(|inst| {
+                matches!(
+                    inst,
+                    MachineInstruction::ParallelMove { .. } | MachineInstruction::Custom { .. }
+                )
             })
-    }
-
-    fn rewrites_instruction_operands(inst: &MachineInstruction) -> bool {
-        matches!(
-            inst,
-            MachineInstruction::Move { .. }
-                | MachineInstruction::Add { .. }
-                | MachineInstruction::Sub { .. }
-                | MachineInstruction::Mul { .. }
-                | MachineInstruction::Div { .. }
-                | MachineInstruction::UDiv { .. }
-                | MachineInstruction::Mod { .. }
-                | MachineInstruction::UMod { .. }
-                | MachineInstruction::And { .. }
-                | MachineInstruction::Or { .. }
-                | MachineInstruction::Xor { .. }
-                | MachineInstruction::Shl { .. }
-                | MachineInstruction::Shr { .. }
-                | MachineInstruction::Sar { .. }
-                | MachineInstruction::FAdd { .. }
-                | MachineInstruction::FSub { .. }
-                | MachineInstruction::FMul { .. }
-                | MachineInstruction::FDiv { .. }
-                | MachineInstruction::Compare { .. }
-                | MachineInstruction::Test { .. }
-                | MachineInstruction::FCmp { .. }
-                | MachineInstruction::Neg { .. }
-                | MachineInstruction::Not { .. }
-                | MachineInstruction::FNeg { .. }
-                | MachineInstruction::SetCc { .. }
-                | MachineInstruction::Push { .. }
-                | MachineInstruction::Pop { .. }
-                | MachineInstruction::VectorAdd { .. }
-                | MachineInstruction::VectorSub { .. }
-                | MachineInstruction::VectorMul { .. }
-                | MachineInstruction::VectorDiv { .. }
-                | MachineInstruction::VectorAnd { .. }
-                | MachineInstruction::VectorOr { .. }
-                | MachineInstruction::VectorXor { .. }
-                | MachineInstruction::VectorLoad { .. }
-                | MachineInstruction::VectorStore { .. }
-                | MachineInstruction::VectorBroadcast { .. }
-                | MachineInstruction::VectorReduceAdd { .. }
-                | MachineInstruction::AtomicLoad { .. }
-                | MachineInstruction::AtomicStore { .. }
-                | MachineInstruction::AtomicFetchAdd { .. }
-                | MachineInstruction::AtomicExchange { .. }
-        )
+            .flat_map(|inst| inst.uses().into_iter().chain(inst.defs()))
+            .filter_map(|reg| match reg {
+                MachineRegister::Virtual(v) => Some(v),
+                MachineRegister::Physical(_) => None,
+            })
+            .collect()
     }
 
     fn find_root(
@@ -132,16 +91,18 @@ impl MoveCoalescingPass {
         vreg
     }
 
-    fn overlaps_outside_copy(
+    /// Whether the ranges share a position other than those in `copies`, where
+    /// one of the two values ends as a copy of it becomes the other.
+    fn overlaps_outside_copies(
         left: &crate::register_alloc::LiveRange,
         right: &crate::register_alloc::LiveRange,
-        copy_position: usize,
+        is_copy: impl Fn(usize) -> bool,
     ) -> bool {
         left.segments.iter().any(|left_segment| {
             right.segments.iter().any(|right_segment| {
                 let start = left_segment.start.max(right_segment.start);
                 let end = left_segment.end.min(right_segment.end);
-                start < end && (start < copy_position || end > copy_position + 1)
+                start < end && (end > start + 1 || !is_copy(start))
             })
         })
     }
@@ -166,21 +127,35 @@ impl MachinePass for MoveCoalescingPass {
             parent.insert(interval.vreg, interval.vreg);
             class_ranges.insert(interval.vreg, interval.clone());
         }
+        let fixed = Self::fixed_registers(func);
+        let copies: HashMap<usize, (VirtualRegister, VirtualRegister)> = func
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                let instructions = block.instructions.iter().enumerate();
+                instructions.map(move |(index, inst)| ((block.id, index), inst))
+            })
+            .filter_map(|(place, inst)| match inst {
+                MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(src)),
+                } if func.is_full_copy(*dst, *src) => {
+                    Some((*liveness.inst_index_map.get(&place)?, (*dst, *src)))
+                }
+                _ => None,
+            })
+            .collect();
         let mut coalesced_count = 0;
 
         for block in &func.blocks {
-            for (local_idx, inst) in block.instructions.iter().enumerate() {
+            for inst in &block.instructions {
                 if let MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(dst_v)),
                     src: MachineOperand::Register(MachineRegister::Virtual(src_v)),
                 } = inst
                     && dst_v != src_v
+                    && func.is_full_copy(*dst_v, *src_v)
                 {
-                    let copy_position = liveness
-                        .inst_index_map
-                        .get(&(block.id, local_idx))
-                        .copied()
-                        .unwrap_or(usize::MAX);
                     let dst_root = Self::find_root(&parent, *dst_v);
                     let src_root = Self::find_root(&parent, *src_v);
                     if dst_root == src_root {
@@ -191,12 +166,21 @@ impl MachinePass for MoveCoalescingPass {
                     else {
                         continue;
                     };
+                    // Whether the instruction there copies one class to the other.
+                    let is_copy = |position: usize| {
+                        copies.get(&position).is_some_and(|(dst, src)| {
+                            let roots = (
+                                Self::find_root(&parent, *dst),
+                                Self::find_root(&parent, *src),
+                            );
+                            roots == (dst_root, src_root) || roots == (src_root, dst_root)
+                        })
+                    };
                     if dst_range.class == src_range.class
-                        && !Self::overlaps_outside_copy(dst_range, src_range, copy_position)
-                        && !Self::has_unsupported_reference(func, *dst_v)
-                        && !Self::has_unsupported_reference(func, *src_v)
-                        && !Self::has_unsupported_reference(func, dst_root)
-                        && !Self::has_unsupported_reference(func, src_root)
+                        && !Self::overlaps_outside_copies(dst_range, src_range, is_copy)
+                        // A fixed register never joins a class.
+                        && !fixed.contains(dst_v)
+                        && !fixed.contains(src_v)
                     {
                         parent.insert(dst_root, src_root);
                         if let Some(dst_range) = class_ranges.remove(&dst_root)
@@ -263,82 +247,7 @@ impl MachinePass for MoveCoalescingPass {
                     _ => {}
                 };
 
-                match inst {
-                    MachineInstruction::Move { dst, src } => {
-                        rewrite_op(dst);
-                        rewrite_op(src);
-                    }
-                    MachineInstruction::Load { dst, src, .. }
-                    | MachineInstruction::Store { dst, src, .. }
-                    | MachineInstruction::VectorLoad { dst, src, .. }
-                    | MachineInstruction::VectorStore { dst, src, .. }
-                    | MachineInstruction::VectorBroadcast { dst, src, .. }
-                    | MachineInstruction::VectorReduceAdd { dst, src, .. }
-                    | MachineInstruction::AtomicLoad { dst, src, .. }
-                    | MachineInstruction::AtomicStore { dst, src, .. }
-                    | MachineInstruction::AtomicFetchAdd { dst, src, .. }
-                    | MachineInstruction::AtomicExchange { dst, src, .. } => {
-                        rewrite_op(dst);
-                        rewrite_op(src);
-                    }
-                    MachineInstruction::Add { dst, src }
-                    | MachineInstruction::Sub { dst, src }
-                    | MachineInstruction::Mul { dst, src }
-                    | MachineInstruction::Div { dst, src }
-                    | MachineInstruction::UDiv { dst, src }
-                    | MachineInstruction::Mod { dst, src }
-                    | MachineInstruction::UMod { dst, src }
-                    | MachineInstruction::And { dst, src }
-                    | MachineInstruction::Or { dst, src }
-                    | MachineInstruction::Xor { dst, src }
-                    | MachineInstruction::Shl { dst, src }
-                    | MachineInstruction::Shr { dst, src }
-                    | MachineInstruction::Sar { dst, src }
-                    | MachineInstruction::FAdd { dst, src, .. }
-                    | MachineInstruction::FSub { dst, src, .. }
-                    | MachineInstruction::FMul { dst, src, .. }
-                    | MachineInstruction::FDiv { dst, src, .. } => {
-                        rewrite_op(dst);
-                        rewrite_op(src);
-                    }
-                    MachineInstruction::VectorAdd { dst, src, .. }
-                    | MachineInstruction::VectorSub { dst, src, .. }
-                    | MachineInstruction::VectorMul { dst, src, .. }
-                    | MachineInstruction::VectorDiv { dst, src, .. }
-                    | MachineInstruction::VectorAnd { dst, src, .. }
-                    | MachineInstruction::VectorOr { dst, src, .. }
-                    | MachineInstruction::VectorXor { dst, src, .. }
-                    | MachineInstruction::VectorShuffle { dst, src, .. }
-                    | MachineInstruction::VectorMin { dst, src, .. }
-                    | MachineInstruction::VectorMax { dst, src, .. }
-                    | MachineInstruction::VectorCmp { dst, src, .. }
-                    | MachineInstruction::VectorBlend { dst, src, .. }
-                    | MachineInstruction::VectorShiftLeft { dst, src, .. }
-                    | MachineInstruction::VectorShiftRight { dst, src, .. } => {
-                        rewrite_op(dst);
-                        rewrite_op(src);
-                    }
-                    MachineInstruction::VectorSelect { dst, src, mask, .. } => {
-                        rewrite_op(dst);
-                        rewrite_op(src);
-                        rewrite_op(mask);
-                    }
-                    MachineInstruction::Compare { lhs, rhs }
-                    | MachineInstruction::Test { lhs, rhs }
-                    | MachineInstruction::FCmp { lhs, rhs, .. } => {
-                        rewrite_op(lhs);
-                        rewrite_op(rhs);
-                    }
-                    MachineInstruction::Neg { dst }
-                    | MachineInstruction::Not { dst }
-                    | MachineInstruction::FNeg { dst, .. }
-                    | MachineInstruction::SetCc { dst, .. }
-                    | MachineInstruction::Push { src: dst }
-                    | MachineInstruction::Pop { dst } => {
-                        rewrite_op(dst);
-                    }
-                    _ => {}
-                }
+                operands_mut(inst).into_iter().for_each(rewrite_op);
 
                 true
             });
@@ -429,10 +338,12 @@ mod tests {
             dst: MachineOperand::Register(MachineRegister::Virtual(destination)),
             src: MachineOperand::Register(MachineRegister::Virtual(source)),
         });
-        entry.push(MachineInstruction::Load {
-            dst: MachineOperand::Register(MachineRegister::Virtual(destination)),
-            src: MachineOperand::StackSlot(-8),
-            size: 8,
+        // Loads used to be refused as well. They are rewritten like the rest.
+        entry.push(MachineInstruction::Custom {
+            name: "opaque".to_string(),
+            operands: vec![MachineOperand::Register(MachineRegister::Virtual(
+                destination,
+            ))],
         });
         entry.push(MachineInstruction::Return);
 
@@ -445,6 +356,70 @@ mod tests {
                 src: MachineOperand::Register(MachineRegister::Virtual(_)),
             }
         )));
+    }
+
+    #[test]
+    fn a_counter_that_a_load_uses_is_incremented_in_place() {
+        // i = 0; loop { x = load [p + i * 8]; t = i; t += 1; i = t }
+        let mut func = MachineFunction::new("counter");
+        let [p, i, x, t] = std::array::from_fn(|_| func.alloc_vreg());
+        let reg = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+        let entry = func.entry_block_mut();
+        for v in [p, i] {
+            entry.push(MachineInstruction::Move {
+                dst: reg(v),
+                src: MachineOperand::Immediate(0),
+            });
+        }
+        let body = func.create_block("body");
+        let body = func.blocks.iter_mut().find(|b| b.id == body).unwrap();
+        body.push(MachineInstruction::Load {
+            dst: reg(x),
+            src: MachineOperand::Memory {
+                base: MachineRegister::Virtual(p),
+                offset: 0,
+                index: Some((MachineRegister::Virtual(i), 8)),
+            },
+            size: 8,
+        });
+        body.push(MachineInstruction::Move {
+            dst: reg(t),
+            src: reg(i),
+        });
+        body.push(MachineInstruction::Add {
+            dst: reg(t),
+            src: MachineOperand::Immediate(1),
+        });
+        body.push(MachineInstruction::Move {
+            dst: reg(i),
+            src: reg(t),
+        });
+        body.push(MachineInstruction::Branch {
+            target: "body".to_string(),
+        });
+
+        let mut pass = MoveCoalescingPass::new();
+        assert!(pass.run_on_function(&mut func).unwrap());
+        let body = &func.blocks[1].instructions;
+        assert_eq!(body.len(), 3, "{body:?}");
+        let MachineInstruction::Load {
+            src:
+                MachineOperand::Memory {
+                    index: Some((MachineRegister::Virtual(index), _)),
+                    ..
+                },
+            ..
+        } = &body[0]
+        else {
+            panic!("{body:?}");
+        };
+        assert_eq!(
+            body[1],
+            MachineInstruction::Add {
+                dst: reg(*index),
+                src: MachineOperand::Immediate(1),
+            }
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Math & CMath Stdlib
 //!
 //! Provides `Math` and `cmath` namespaces with constants and functions.
+use crate::execution::runtime_core::ops::like_args;
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
 use rand::Rng;
@@ -282,9 +283,9 @@ fn math_random(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, St
     let mut guard = SEEDED_RNG.lock().expect("SEEDED_RNG mutex poisoned");
     if let Some(ref mut rng) = *guard {
         let val: f64 = rng.gen_range(0.0..1.0);
-        Ok(Value::Number(val))
+        Ok(Value::F64(val))
     } else {
-        Ok(Value::Number(rand::random::<f64>()))
+        Ok(Value::F64(rand::random::<f64>()))
     }
 }
 
@@ -319,31 +320,31 @@ fn math_random_range(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Valu
     } else {
         rand::thread_rng().gen_range(min..max)
     };
-    Ok(Value::Number(val))
+    Ok(Value::F64(val))
 }
 
 fn math_floor(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.floor(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.floor()))
+    Ok(Value::F64(n.floor()))
 }
 
 fn math_ceil(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.ceil(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.ceil()))
+    Ok(Value::F64(n.ceil()))
 }
 
 fn math_round(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.round(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.round()))
+    Ok(Value::F64(n.round()))
 }
 
 fn math_abs(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.abs(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.abs()))
+    Ok(like_args(&args, n.abs()))
 }
 
 fn math_min(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -357,7 +358,7 @@ fn math_min(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String
             m = n;
         }
     }
-    Ok(Value::Number(m))
+    Ok(like_args(&args, m))
 }
 
 fn math_max(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -371,69 +372,69 @@ fn math_max(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String
             m = n;
         }
     }
-    Ok(Value::Number(m))
+    Ok(like_args(&args, m))
 }
 
 fn math_pow(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 2, "Math.pow(x, y)")?;
     let x = expect_num(&args[0], "x")?;
     let y = expect_num(&args[1], "y")?;
-    Ok(Value::Number(x.powf(y)))
+    Ok(Value::F64(x.powf(y)))
 }
 
 fn math_sqrt(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.sqrt(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.sqrt()))
+    Ok(Value::F64(n.sqrt()))
 }
 
 fn math_sin(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.sin(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.sin()))
+    Ok(Value::F64(n.sin()))
 }
 
 fn math_cos(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.cos(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.cos()))
+    Ok(Value::F64(n.cos()))
 }
 
 fn math_tan(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.tan(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.tan()))
+    Ok(Value::F64(n.tan()))
 }
 
 fn math_asin(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.asin(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.asin()))
+    Ok(Value::F64(n.asin()))
 }
 
 fn math_acos(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.acos(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.acos()))
+    Ok(Value::F64(n.acos()))
 }
 
 fn math_atan(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.atan(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.atan()))
+    Ok(Value::F64(n.atan()))
 }
 
 fn math_atan2(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 2, "Math.atan2(y, x)")?;
     let y = expect_num(&args[0], "y")?;
     let x = expect_num(&args[1], "x")?;
-    Ok(Value::Number(y.atan2(x)))
+    Ok(Value::F64(y.atan2(x)))
 }
 
 fn math_exp(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.exp(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.exp()))
+    Ok(Value::F64(n.exp()))
 }
 
 fn math_log(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -443,28 +444,28 @@ fn math_log(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String
     let n = expect_num(&args[0], "x")?;
     if args.len() > 1 {
         let base = expect_num(&args[1], "base")?;
-        Ok(Value::Number(n.log(base)))
+        Ok(Value::F64(n.log(base)))
     } else {
-        Ok(Value::Number(n.ln()))
+        Ok(Value::F64(n.ln()))
     }
 }
 
 fn math_log10(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.log10(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.log10()))
+    Ok(Value::F64(n.log10()))
 }
 
 fn math_log2(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.log2(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.log2()))
+    Ok(Value::F64(n.log2()))
 }
 
 fn math_trunc(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.trunc(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.trunc()))
+    Ok(Value::F64(n.trunc()))
 }
 
 fn math_sign(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -477,55 +478,55 @@ fn math_sign(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Strin
     } else {
         0.0
     };
-    Ok(Value::Number(s))
+    Ok(like_args(&args, s))
 }
 
 fn math_sinh(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.sinh(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.sinh()))
+    Ok(Value::F64(n.sinh()))
 }
 
 fn math_cosh(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.cosh(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.cosh()))
+    Ok(Value::F64(n.cosh()))
 }
 
 fn math_tanh(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.tanh(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.tanh()))
+    Ok(Value::F64(n.tanh()))
 }
 
 fn math_asinh(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.asinh(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.asinh()))
+    Ok(Value::F64(n.asinh()))
 }
 
 fn math_acosh(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.acosh(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.acosh()))
+    Ok(Value::F64(n.acosh()))
 }
 
 fn math_atanh(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.atanh(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.atanh()))
+    Ok(Value::F64(n.atanh()))
 }
 
 fn math_deg_to_rad(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.degToRad(deg)")?;
     let n = expect_num(&args[0], "deg")?;
-    Ok(Value::Number(n * std::f64::consts::PI / 180.0))
+    Ok(Value::F64(n * std::f64::consts::PI / 180.0))
 }
 
 fn math_rad_to_deg(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.radToDeg(rad)")?;
     let n = expect_num(&args[0], "rad")?;
-    Ok(Value::Number(n * 180.0 / std::f64::consts::PI))
+    Ok(Value::F64(n * 180.0 / std::f64::consts::PI))
 }
 
 fn math_clamp(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -533,7 +534,7 @@ fn math_clamp(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Stri
     let val = expect_num(&args[0], "val")?;
     let min = expect_num(&args[1], "min")?;
     let max = expect_num(&args[2], "max")?;
-    Ok(Value::Number(val.clamp(min, max)))
+    Ok(like_args(&args, val.max(min).min(max)))
 }
 
 fn math_lerp(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -541,7 +542,7 @@ fn math_lerp(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Strin
     let a = expect_num(&args[0], "a")?;
     let b = expect_num(&args[1], "b")?;
     let t = expect_num(&args[2], "t")?;
-    Ok(Value::Number(a + (b - a) * t))
+    Ok(Value::F64(a + (b - a) * t))
 }
 
 fn math_hypot(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -553,13 +554,13 @@ fn math_hypot(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Stri
         let n = expect_num(v, "coordinate")?;
         sum += n * n;
     }
-    Ok(Value::Number(sum.sqrt()))
+    Ok(Value::F64(sum.sqrt()))
 }
 
 fn math_cbrt(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.cbrt(x)")?;
     let n = expect_num(&args[0], "x")?;
-    Ok(Value::Number(n.cbrt()))
+    Ok(Value::F64(n.cbrt()))
 }
 
 fn math_gcd_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -617,14 +618,14 @@ fn math_fma(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String
     let x = expect_num(&args[0], "x")?;
     let y = expect_num(&args[1], "y")?;
     let z = expect_num(&args[2], "z")?;
-    Ok(Value::Number(x.mul_add(y, z)))
+    Ok(Value::F64(x.mul_add(y, z)))
 }
 
 fn math_fmod(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 2, "Math.fmod(x, y)")?;
     let x = expect_num(&args[0], "x")?;
     let y = expect_num(&args[1], "y")?;
-    Ok(Value::Number(x % y))
+    Ok(like_args(&args, x % y))
 }
 
 fn math_modf(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -642,14 +643,14 @@ fn math_remainder_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Valu
     ensure_arity(args.len(), 2, "Math.remainder(x, y)")?;
     let x = expect_num(&args[0], "x")?;
     let y = expect_num(&args[1], "y")?;
-    Ok(Value::Number(remainder(x, y)))
+    Ok(Value::F64(remainder(x, y)))
 }
 
 fn math_copysign(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 2, "Math.copysign(x, y)")?;
     let x = expect_num(&args[0], "x")?;
     let y = expect_num(&args[1], "y")?;
-    Ok(Value::Number(x.copysign(y)))
+    Ok(Value::F64(x.copysign(y)))
 }
 
 fn math_frexp(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -666,7 +667,7 @@ fn math_ldexp(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Stri
     ensure_arity(args.len(), 2, "Math.ldexp(x, i)")?;
     let x = expect_num(&args[0], "x")?;
     let i = expect_num(&args[1], "i")? as i32;
-    Ok(Value::Number(x * 2.0f64.powi(i)))
+    Ok(Value::F64(x * 2.0f64.powi(i)))
 }
 
 fn math_isclose(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -721,44 +722,44 @@ fn math_nextafter_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Valu
     for _ in 0..steps {
         x = nextafter(x, y);
     }
-    Ok(Value::Number(x))
+    Ok(Value::F64(x))
 }
 
 fn math_ulp_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.ulp(x)")?;
     let x = expect_num(&args[0], "x")?;
-    Ok(Value::Number(ulp(x)))
+    Ok(Value::F64(ulp(x)))
 }
 
 fn math_exp2(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.exp2(x)")?;
     let x = expect_num(&args[0], "x")?;
-    Ok(Value::Number(x.exp2()))
+    Ok(Value::F64(x.exp2()))
 }
 
 fn math_expm1(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.expm1(x)")?;
     let x = expect_num(&args[0], "x")?;
-    Ok(Value::Number(x.exp_m1()))
+    Ok(Value::F64(x.exp_m1()))
 }
 
 fn math_log1p(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.log1p(x)")?;
     let x = expect_num(&args[0], "x")?;
-    Ok(Value::Number(x.ln_1p()))
+    Ok(Value::F64(x.ln_1p()))
 }
 
 fn math_dist_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 2, "Math.dist(p, q)")?;
     let p = val_to_vec_f64(&args[0])?;
     let q = val_to_vec_f64(&args[1])?;
-    Ok(Value::Number(dist(&p, &q)))
+    Ok(Value::F64(dist(&p, &q)))
 }
 
 fn math_fsum_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.fsum(iterable)")?;
     let arr = val_to_vec_f64(&args[0])?;
-    Ok(Value::Number(fsum(&arr)))
+    Ok(Value::F64(fsum(&arr)))
 }
 
 fn math_prod_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -784,25 +785,25 @@ fn math_sumprod_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value,
 fn math_erf_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.erf(x)")?;
     let x = expect_num(&args[0], "x")?;
-    Ok(Value::Number(erf(x)))
+    Ok(Value::F64(erf(x)))
 }
 
 fn math_erfc_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.erfc(x)")?;
     let x = expect_num(&args[0], "x")?;
-    Ok(Value::Number(1.0 - erf(x)))
+    Ok(Value::F64(1.0 - erf(x)))
 }
 
 fn math_gamma_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.gamma(x)")?;
     let x = expect_num(&args[0], "x")?;
-    Ok(Value::Number(gamma(x)))
+    Ok(Value::F64(gamma(x)))
 }
 
 fn math_lgamma_fn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "Math.lgamma(x)")?;
     let x = expect_num(&args[0], "x")?;
-    Ok(Value::Number(gamma(x).abs().ln()))
+    Ok(Value::F64(gamma(x).abs().ln()))
 }
 
 fn math_format_decimal(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -966,7 +967,7 @@ fn cmath_sqrt(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Stri
 fn cmath_phase(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "cmath.phase(z)")?;
     let (r, i) = expect_complex(&args[0], "z")?;
-    Ok(Value::Number(i.atan2(r)))
+    Ok(Value::F64(i.atan2(r)))
 }
 
 fn cmath_polar(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
@@ -1483,40 +1484,40 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
 
     // Keep individual JIT/AOT registrations for Math
     registry.register("Math.PI", "math", "Pi constant", |_env, _| {
-        Ok(Value::Number(std::f64::consts::PI))
+        Ok(Value::F64(std::f64::consts::PI))
     });
     registry.register("Math.pi", "math", "Pi constant", |_env, _| {
-        Ok(Value::Number(std::f64::consts::PI))
+        Ok(Value::F64(std::f64::consts::PI))
     });
     registry.register("Math.E", "math", "Euler's number", |_env, _| {
-        Ok(Value::Number(std::f64::consts::E))
+        Ok(Value::F64(std::f64::consts::E))
     });
     registry.register("Math.e", "math", "Euler's number", |_env, _| {
-        Ok(Value::Number(std::f64::consts::E))
+        Ok(Value::F64(std::f64::consts::E))
     });
     registry.register("Math.TAU", "math", "Tau constant", |_env, _| {
-        Ok(Value::Number(std::f64::consts::TAU))
+        Ok(Value::F64(std::f64::consts::TAU))
     });
     registry.register("Math.tau", "math", "Tau constant", |_env, _| {
-        Ok(Value::Number(std::f64::consts::TAU))
+        Ok(Value::F64(std::f64::consts::TAU))
     });
     registry.register("Math.SQRT2", "math", "Square root of 2", |_env, _| {
-        Ok(Value::Number(std::f64::consts::SQRT_2))
+        Ok(Value::F64(std::f64::consts::SQRT_2))
     });
     registry.register("Math.SQRT1_2", "math", "1/sqrt(2) constant", |_env, _| {
-        Ok(Value::Number(std::f64::consts::FRAC_1_SQRT_2))
+        Ok(Value::F64(std::f64::consts::FRAC_1_SQRT_2))
     });
     registry.register("Math.LN2", "math", "Natural log of 2", |_env, _| {
-        Ok(Value::Number(std::f64::consts::LN_2))
+        Ok(Value::F64(std::f64::consts::LN_2))
     });
     registry.register("Math.LN10", "math", "Natural log of 10", |_env, _| {
-        Ok(Value::Number(std::f64::consts::LN_10))
+        Ok(Value::F64(std::f64::consts::LN_10))
     });
     registry.register("Math.inf", "math", "Infinity", |_env, _| {
-        Ok(Value::Number(f64::INFINITY))
+        Ok(Value::F64(f64::INFINITY))
     });
     registry.register("Math.nan", "math", "NaN", |_env, _| {
-        Ok(Value::Number(f64::NAN))
+        Ok(Value::F64(f64::NAN))
     });
 
     registry.register("Math.random", "math", "Random number", |env, args| {
@@ -1730,19 +1731,19 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
 
     // Keep individual JIT/AOT registrations for cmath
     registry.register("cmath.pi", "math", "Pi constant", |_env, _| {
-        Ok(Value::Number(std::f64::consts::PI))
+        Ok(Value::F64(std::f64::consts::PI))
     });
     registry.register("cmath.e", "math", "Euler's number", |_env, _| {
-        Ok(Value::Number(std::f64::consts::E))
+        Ok(Value::F64(std::f64::consts::E))
     });
     registry.register("cmath.tau", "math", "Tau constant", |_env, _| {
-        Ok(Value::Number(std::f64::consts::TAU))
+        Ok(Value::F64(std::f64::consts::TAU))
     });
     registry.register("cmath.inf", "math", "Infinity", |_env, _| {
-        Ok(Value::Number(f64::INFINITY))
+        Ok(Value::F64(f64::INFINITY))
     });
     registry.register("cmath.nan", "math", "NaN", |_env, _| {
-        Ok(Value::Number(f64::NAN))
+        Ok(Value::F64(f64::NAN))
     });
     registry.register("cmath.infj", "math", "Complex infinity", |_env, _| {
         Ok(Value::Complex(0.0, f64::INFINITY))

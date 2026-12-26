@@ -9,7 +9,7 @@
 use crate::error::CodegenError;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, NativeModule,
-    RegisterClass, VirtualRegister,
+    VirtualRegister,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -340,8 +340,11 @@ impl LtoEngine {
             // Caller-local state; applied once the block loop releases the borrow.
             let mut vreg_base = caller.vreg_count;
             let mut caller_stack = caller.stack_size as i64;
-            let mut extra_classes: HashMap<VirtualRegister, RegisterClass> = HashMap::new();
+            // Keep every spliced frame 16-byte aligned, like the originals.
+            caller_stack = (caller_stack + 15) & !15;
+            let mut spliced: Vec<(&MachineFunction, HashMap<_, _>)> = Vec::new();
             let mut changed = false;
+            let mut scalar_slots = Vec::new();
 
             for block in &mut caller.blocks {
                 let mut new_instructions = Vec::new();
@@ -356,12 +359,15 @@ impl LtoEngine {
 
                     match callee {
                         Some(callee) => {
-                            let (body, fresh_vregs, classes) =
+                            let (body, fresh_vregs, renames) =
                                 specialize_body(callee, vreg_base, caller_stack);
                             new_instructions.extend(body);
+                            let slots = callee.scalar_slots.iter();
+                            scalar_slots
+                                .extend(slots.map(|slot| (i64::from(*slot) - caller_stack) as i32));
                             vreg_base += fresh_vregs;
-                            caller_stack += callee.stack_size as i64;
-                            extra_classes.extend(classes);
+                            caller_stack += (callee.stack_size as i64 + 15) & !15;
+                            spliced.push((callee, renames));
                             changed = true;
                         }
                         None => new_instructions.push(inst),
@@ -372,8 +378,22 @@ impl LtoEngine {
 
             if changed {
                 caller.vreg_count = vreg_base;
+                caller.scalar_slots.extend(scalar_slots);
                 caller.stack_size = caller_stack.max(0) as u64;
-                caller.vreg_classes.extend(extra_classes);
+                for (callee, renames) in spliced {
+                    for (old, new) in renames {
+                        caller.vreg_classes.insert(new, callee.vreg_class(old));
+                        if let Some(width) = callee.vreg_widths.get(&old) {
+                            caller.vreg_widths.insert(new, *width);
+                        }
+                        if let Some(ty) = callee.vreg_vector_types.get(&old) {
+                            caller.vreg_vector_types.insert(new, *ty);
+                        }
+                        if callee.noalias_vregs.contains(&old) {
+                            caller.noalias_vregs.insert(new);
+                        }
+                    }
+                }
             }
         }
     }
@@ -395,7 +415,12 @@ impl LtoEngine {
     ///   SysV). Splicing that load into the caller reads the caller's frame
     ///   instead of the argument the caller stored for the call.
     fn is_inlinable_candidate(f: &MachineFunction, max_insts: usize) -> bool {
-        if f.blocks.len() != 1 {
+        if f.blocks.len() != 1
+            // Its locals would be addressed through the caller's frame pointer.
+            || f.frame_address_taken
+            || f.callee_pops_ret_bytes != 0
+            || f.blocks[0].eh_landing_pad.is_some()
+        {
             return false;
         }
         let insts = &f.blocks[0].instructions;
@@ -445,8 +470,8 @@ impl LtoEngine {
 /// `caller_stack` bytes.
 ///
 /// Returns the rewritten instruction list (without the trailing `Return`),
-/// the number of fresh virtual registers consumed, and the register classes of
-/// those fresh registers.
+/// the number of fresh virtual registers consumed, and the callee-to-caller
+/// register renaming, which the caller needs to copy the register metadata.
 fn specialize_body(
     callee: &MachineFunction,
     vreg_base: u32,
@@ -454,9 +479,8 @@ fn specialize_body(
 ) -> (
     Vec<MachineInstruction>,
     u32,
-    HashMap<VirtualRegister, RegisterClass>,
+    HashMap<VirtualRegister, VirtualRegister>,
 ) {
-    let callee_stack = callee.stack_size as i64;
     let mut renames: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
     let mut fresh = 0u32;
     let mut body = Vec::with_capacity(callee.blocks[0].instructions.len());
@@ -467,24 +491,12 @@ fn specialize_body(
         }
         let mut inst = inst.clone();
         for op in operands_mut(&mut inst) {
-            remap_operand(
-                op,
-                &mut renames,
-                vreg_base,
-                &mut fresh,
-                caller_stack,
-                callee_stack,
-            );
+            remap_operand(op, &mut renames, vreg_base, &mut fresh, caller_stack);
         }
         body.push(inst);
     }
 
-    let classes = renames
-        .iter()
-        .map(|(old, new)| (*new, callee.vreg_class(*old)))
-        .collect();
-
-    (body, fresh, classes)
+    (body, fresh, renames)
 }
 
 /// Allocate the caller-side id for callee virtual register `v`, remembering
@@ -513,7 +525,6 @@ fn remap_operand(
     vreg_base: u32,
     fresh: &mut u32,
     caller_stack: i64,
-    callee_stack: i64,
 ) {
     match op {
         MachineOperand::Register(reg) => {
@@ -525,16 +536,15 @@ fn remap_operand(
             if let MachineRegister::Virtual(v) = *base {
                 *base = MachineRegister::Virtual(fresh_vreg(v, renames, vreg_base, fresh));
             }
-            if let Some((MachineRegister::Virtual(v), _)) = *index {
+            if let Some((MachineRegister::Virtual(v), scale)) = *index {
                 let mapped = fresh_vreg(v, renames, vreg_base, fresh);
-                *index = Some((MachineRegister::Virtual(mapped), 0));
+                *index = Some((MachineRegister::Virtual(mapped), scale));
             }
         }
-        // The callee's slot `k` sits `callee_stack + k` bytes below its frame
-        // top; place it at the same depth below the caller's locals.
+        // Slots are negative offsets from the frame pointer. The caller owns
+        // [-caller_stack, 0), so the callee's frame goes directly below it.
         MachineOperand::StackSlot(k) => {
-            let depth = caller_stack + callee_stack + *k as i64;
-            *op = MachineOperand::StackSlot((-depth) as i32);
+            *op = MachineOperand::StackSlot((i64::from(*k) - caller_stack) as i32);
         }
         _ => {}
     }
@@ -554,6 +564,8 @@ pub(crate) fn operands_mut(inst: &mut MachineInstruction) -> Vec<&mut MachineOpe
         | MachineInstruction::Sub { dst, src }
         | MachineInstruction::SubWithBorrow { dst, src }
         | MachineInstruction::Mul { dst, src }
+        | MachineInstruction::UMulHigh { dst, src }
+        | MachineInstruction::CMov { dst, src, .. }
         | MachineInstruction::Div { dst, src }
         | MachineInstruction::UDiv { dst, src }
         | MachineInstruction::Mod { dst, src }
@@ -583,9 +595,18 @@ pub(crate) fn operands_mut(inst: &mut MachineInstruction) -> Vec<&mut MachineOpe
         | MachineInstruction::AtomicLoad { dst, src, .. }
         | MachineInstruction::AtomicStore { dst, src, .. }
         | MachineInstruction::AtomicFetchAdd { dst, src, .. }
+        | MachineInstruction::AtomicExchange { dst, src, .. }
+        | MachineInstruction::VectorMin { dst, src, .. }
+        | MachineInstruction::VectorMax { dst, src, .. }
+        | MachineInstruction::VectorCmp { dst, src, .. }
+        | MachineInstruction::VectorBlend { dst, src, .. }
+        | MachineInstruction::VectorShiftLeft { dst, src, .. }
+        | MachineInstruction::VectorShiftRight { dst, src, .. }
         | MachineInstruction::FCvtIntToFloat { dst, src, .. }
         | MachineInstruction::FCvtFloatToInt { dst, src, .. }
         | MachineInstruction::FCvtFloatToFloat { dst, src, .. } => vec![dst, src],
+        MachineInstruction::VectorSelect { dst, src, mask, .. } => vec![dst, src, mask],
+        MachineInstruction::TlsAddress { dst, .. } => vec![dst],
         MachineInstruction::AtomicCompareExchange {
             dst,
             expected,
@@ -606,7 +627,14 @@ pub(crate) fn operands_mut(inst: &mut MachineInstruction) -> Vec<&mut MachineOpe
         | MachineInstruction::Push { src: dst } => vec![dst],
         MachineInstruction::Call { target, .. } => vec![target],
         MachineInstruction::Custom { operands, .. } => operands.iter_mut().collect(),
-        _ => Vec::new(),
+        // Listed one by one: an operand missed here keeps the callee's register
+        // number and silently aliases a caller register.
+        MachineInstruction::Nop
+        | MachineInstruction::ParallelMove { .. }
+        | MachineInstruction::Branch { .. }
+        | MachineInstruction::BranchCc { .. }
+        | MachineInstruction::Return
+        | MachineInstruction::Barrier => Vec::new(),
     }
 }
 

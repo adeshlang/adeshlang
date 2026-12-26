@@ -4,6 +4,7 @@
 //! and lambda capture analysis.
 
 use super::super::{LirFunction, LirInst, LirModule, LirType};
+use super::checked_int::declared_int;
 use super::core::{LowerCtx, is_block_terminated};
 use super::expressions::lower_expr;
 use super::memory::{emit_all_defers, emit_defers_until_depth, record_var_kind};
@@ -14,24 +15,49 @@ use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirStmt, HirType};
 use std::collections::HashSet;
 
 /// Names that appear as assignment targets (`x = ...`) anywhere in `body`.
+/// A place in the program that gives a variable a value.
+pub(super) enum Assigned<'a> {
+    Value(&'a str, &'a HirExpr),
+    /// By `let`.
+    Declared(&'a str, &'a HirExpr),
+    /// `n++` and the like.
+    Updated(&'a str),
+    /// By a loop over values.
+    Loop(&'a str),
+    /// By taking a value apart.
+    Unpacked(&'a str),
+}
+
 fn collect_assigned_names(body: &[HirStmt]) -> HashSet<String> {
     let mut assigned = HashSet::new();
     for stmt in body {
-        collect_assigned_from_stmt(stmt, &mut assigned);
+        collect_assigned_from_stmt(stmt, &mut |target| {
+            if let Assigned::Value(name, _) | Assigned::Updated(name) = target {
+                assigned.insert(name.to_string());
+            }
+        });
     }
     assigned
 }
 
-fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
+pub(super) fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut dyn FnMut(Assigned)) {
     match stmt {
         HirStmt::Assign { target, value, .. } => {
             if let HirExpr::LoadVar(name) = target {
-                assigned.insert(name.clone());
+                assigned(Assigned::Value(name, value));
             }
             collect_assigned_from_expr(value, assigned);
             collect_assigned_from_expr(target, assigned);
         }
-        HirStmt::Let { init: Some(e), .. } | HirStmt::LetTuple { init: Some(e), .. } => {
+        HirStmt::Let {
+            name,
+            init: Some(e),
+            ..
+        } => {
+            assigned(Assigned::Declared(name, e));
+            collect_assigned_from_expr(e, assigned);
+        }
+        HirStmt::LetTuple { init: Some(e), .. } => {
             collect_assigned_from_expr(e, assigned);
         }
         HirStmt::If {
@@ -50,7 +76,10 @@ fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
             collect_assigned_from_expr(cond, assigned);
             collect_assigned_from_stmt(body, assigned);
         }
-        HirStmt::ForIn { iter, body, .. } => {
+        HirStmt::ForIn {
+            var, iter, body, ..
+        } => {
+            assigned(Assigned::Loop(var));
             collect_assigned_from_expr(iter, assigned);
             collect_assigned_from_stmt(body, assigned);
         }
@@ -82,7 +111,7 @@ fn collect_assigned_from_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
     }
 }
 
-fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut HashSet<String>) {
+fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut dyn FnMut(Assigned)) {
     match expr {
         HirExpr::Lambda(_, body, _) => {
             for s in body.iter() {
@@ -90,12 +119,12 @@ fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut HashSet<String>) {
             }
         }
         HirExpr::StoreVar(name, value) => {
-            assigned.insert(name.clone());
+            assigned(Assigned::Value(name, value));
             collect_assigned_from_expr(value, assigned);
         }
         HirExpr::Update(target, _, _) => {
             if let HirExpr::LoadVar(name) = target.as_ref() {
-                assigned.insert(name.clone());
+                assigned(Assigned::Updated(name));
             }
             collect_assigned_from_expr(target, assigned);
         }
@@ -169,7 +198,16 @@ fn collect_assigned_from_expr(expr: &HirExpr, assigned: &mut HashSet<String>) {
                 collect_assigned_from_expr(a, assigned);
             }
         }
-        HirExpr::AssignTuple(_, inner) | HirExpr::AssignObject(_, inner) => {
+        HirExpr::AssignTuple(names, inner) => {
+            for name in names {
+                assigned(Assigned::Unpacked(name));
+            }
+            collect_assigned_from_expr(inner, assigned);
+        }
+        HirExpr::AssignObject(names, inner) => {
+            for (key, name) in names {
+                assigned(Assigned::Unpacked(name.as_ref().unwrap_or(key)));
+            }
             collect_assigned_from_expr(inner, assigned);
         }
         HirExpr::Alloc(_, size) => collect_assigned_from_expr(size, assigned),
@@ -321,6 +359,27 @@ fn collect_lambdas_from_expr(expr: &HirExpr, out: &mut Vec<LambdaInfo>) {
         HirExpr::Alloc(_, size) => collect_lambdas_from_expr(size, out),
         _ => {}
     }
+}
+
+/// Put a parameter in a cell if closures share it. `passed` is the variable
+/// that has its value.
+pub(super) fn share_parameter(func: &mut LirFunction, ctx: &LowerCtx, name: &str, passed: &str) {
+    if !ctx.boxed_vars.contains(name) {
+        return;
+    }
+    // Only the variable has the value, also after a default was assigned.
+    let value = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::LoadVar(value, passed.to_string()),
+    );
+    let cell = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CallBuiltin(cell, "make_cell".to_string(), vec![value]),
+    );
+    func.push_to_block(ctx.current_block, LirInst::StoreVar(name.to_string(), cell));
+    func.set_var(name.to_string(), cell);
 }
 
 /// Locals that must be heap-cell boxed: captured by a nested lambda/IIFE and
@@ -808,6 +867,12 @@ pub(super) fn lower_decorator_application(
     Ok(())
 }
 
+fn kept_locals(lir: &LirModule, function: &HirFunction) -> HashSet<String> {
+    let params: Vec<_> = function.params.iter().map(|(name, ..)| name).collect();
+    let params: Vec<_> = params.into_iter().map(String::as_str).collect();
+    lir.kept_values.locals_of(&function.body, &params)
+}
+
 pub(super) fn lower_hir_function(
     lir: &mut LirModule,
     hir_func: &HirFunction,
@@ -886,6 +951,7 @@ pub(super) fn lower_hir_function(
         ptr_elem_sizes: std::collections::HashMap::new(),
         var_ptr_elem_sizes: std::collections::HashMap::new(),
         drop_kinds: std::collections::HashMap::new(),
+        kept_locals: kept_locals(lir, hir_func),
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         drop_scopes: vec![Vec::new()],
@@ -893,6 +959,10 @@ pub(super) fn lower_hir_function(
         try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
         boxed_vars: HashSet::new(),
+        int_vars: std::collections::HashMap::new(),
+        big_values: std::collections::HashSet::new(),
+        big_vars: std::collections::HashSet::new(),
+        int_values: std::collections::HashMap::new(),
     };
     ctx.boxed_vars = compute_boxed_vars(&hir_func.body);
 
@@ -900,6 +970,18 @@ pub(super) fn lower_hir_function(
     for (param_name, param_type, _) in &hir_func.params {
         if let Some(ty) = param_type {
             record_var_kind(&mut ctx, param_name, ty);
+            // In its cell, a value that is no scalar stays a handle.
+            let is_scalar = declared_int(ty).is_some()
+                || matches!(
+                    ty,
+                    HirType::Float | HirType::F64 | HirType::F32 | HirType::Bool | HirType::Char
+                );
+            if !is_scalar && ctx.boxed_vars.contains(param_name) {
+                ctx.var_types.insert(param_name.clone(), LirType::Ptr);
+            }
+            if let Some(int) = declared_int(ty) {
+                ctx.int_vars.insert(param_name.clone(), int);
+            }
         }
     }
     if has_rest_param {
@@ -943,6 +1025,11 @@ pub(super) fn lower_hir_function(
         }
     }
 
+    for (name, ..) in &hir_func.params {
+        let name = name.trim_start_matches("...");
+        share_parameter(&mut func, &ctx, name, name);
+    }
+
     for (idx, stmt) in hir_func.body.iter().enumerate() {
         let loc = format!("fn.{}", idx);
         lower_stmt(lir, &mut func, &mut ctx, stmt, &loc, drop_plan)?;
@@ -953,6 +1040,7 @@ pub(super) fn lower_hir_function(
     if func.ret_type == LirType::Void {
         let mut inferred_type = None;
         let mut can_infer = true;
+        let mut has_unknown = false;
         for block in &func.blocks {
             if block.label == "unhandled_exception_exit" {
                 continue;
@@ -961,13 +1049,12 @@ pub(super) fn lower_hir_function(
                 match inst {
                     LirInst::Return(Some(value)) => {
                         if let Some(value_type) = ctx.value_types.get(value) {
-                            if inferred_type.is_some_and(|current| current != *value_type) {
-                                can_infer = false;
-                            } else {
-                                inferred_type = Some(*value_type);
-                            }
+                            inferred_type = Some(match inferred_type {
+                                Some(current) => super::types::join_types(current, *value_type),
+                                None => *value_type,
+                            });
                         } else {
-                            can_infer = false;
+                            has_unknown = true;
                         }
                     }
                     LirInst::Return(None) => can_infer = false,
@@ -976,7 +1063,11 @@ pub(super) fn lower_hir_function(
             }
         }
         if can_infer {
-            if let Some(value_type) = inferred_type {
+            // A handle can carry the values of unknown type, a raw scalar
+            // cannot.
+            if let Some(value_type) = inferred_type
+                && (!has_unknown || value_type == LirType::Ptr)
+            {
                 func.ret_type = value_type;
             }
         }
@@ -1085,6 +1176,7 @@ pub(super) fn lower_class_def(
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: method.is_unsafe,
+            generic: None,
         };
 
         // Lower the function

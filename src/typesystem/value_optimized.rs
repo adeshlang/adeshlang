@@ -400,7 +400,7 @@ impl Value {
             Value::Ref(inner, _) => inner.truthy(),
             Value::Bool(b) => *b,
             Value::Null => false,
-            Value::Number(n) => *n != 0.0,
+            Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::BigInt(bi) => **bi != BigInt::from(0),
             Value::Char(_) => true,
             Value::Str(s) => !s.is_empty(),
@@ -596,7 +596,7 @@ impl std::fmt::Debug for Value {
             Value::Struct(s) => write!(f, "<struct {}>", s.name),
             Value::Enum(e) => write!(f, "<enum {}>", e.name),
             Value::Interface(i) => write!(f, "<interface {}>", i.name),
-            Value::EnumCtor(e, v) => write!(f, "<enum ctor {}::{}>", e.name, v),
+            Value::EnumCtor(e, v) => write!(f, "{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
             Value::Error(le) => write!(f, "<error {}>", le.message),
             Value::Promise(id) => write!(f, "<promise {}>", id),
             Value::Share(sr) => {

@@ -43,9 +43,28 @@ impl MachinePass for LICMPass {
             return Ok(false);
         }
 
+        // A constant may move to the preheader only when it is the sole
+        // definition of its register in the whole function. Another definition
+        // could be live into the loop (read before the constant is assigned) or
+        // live out of it (when the assignment is conditional), and hoisting
+        // would overwrite that value.
+        let mut def_counts: HashMap<VirtualRegister, usize> = HashMap::new();
+        for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+            for v in inst.clobbered_vregs() {
+                *def_counts.entry(v).or_insert(0) += 1;
+            }
+        }
+
         let mut changed = false;
 
-        for nat_loop in loop_info.loops.values() {
+        // Visit loops and blocks in a fixed order: output must not depend on
+        // hash iteration order.
+        let mut headers: Vec<u32> = loop_info.loops.keys().copied().collect();
+        headers.sort_unstable();
+        for header in headers {
+            let nat_loop = &loop_info.loops[&header];
+            let mut loop_blocks: Vec<u32> = nat_loop.block_ids.iter().copied().collect();
+            loop_blocks.sort_unstable();
             // Find a dedicated loop preheader: the unique predecessor of the
             // header outside the loop, dominating the header, with a single
             // unconditional exit (so hoisted instructions never execute on
@@ -84,42 +103,20 @@ impl MachinePass for LICMPass {
                 continue;
             }
 
-            // Count virtual-register definitions inside the loop
-            let mut def_counts: HashMap<VirtualRegister, usize> = HashMap::new();
-            for &b_id in &nat_loop.block_ids {
-                if let Some(b) = func.blocks.iter().find(|blk| blk.id == b_id) {
-                    for inst in &b.instructions {
-                        for def in inst.defs() {
-                            if let MachineRegister::Virtual(v) = def {
-                                *def_counts.entry(v).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                }
-            }
-
             // Identify hoistable instructions in the loop header / loop blocks
             let mut hoisted_instructions = Vec::new();
 
-            for &b_id in &nat_loop.block_ids {
+            for &b_id in &loop_blocks {
                 if let Some(b) = func.blocks.iter_mut().find(|blk| blk.id == b_id) {
                     let mut retain = Vec::new();
                     for inst in b.instructions.drain(..) {
                         let is_invariant = match &inst {
-                            // Hoisting a definition out of the loop is only
-                            // sound when this `Move dst <- imm` is the *only*
-                            // definition of `dst` inside the loop. A
-                            // destination that the loop also mutates in place
-                            // (for example an address computation
-                            // `Move scaled <- idx; Mul scaled *= 8; Add scaled += ptr`
-                            // sharing one virtual register) must re-execute
-                            // every iteration, and a second static definition
-                            // would fight the hoisted one. Only virtual
-                            // destinations are safe: physical registers can
-                            // be clobbered by calls in the loop.
+                            // Only virtual destinations qualify: calls in the
+                            // loop can clobber physical registers.
                             MachineInstruction::Move {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                                src: MachineOperand::Immediate(_),
+                                src:
+                                    MachineOperand::Immediate(_) | MachineOperand::FloatImmediate(_),
                             } if def_counts.get(d) == Some(&1) => true,
                             // In-place updates (`dst = dst + imm`) read their
                             // destination, which is redefined every

@@ -1,0 +1,32 @@
+// Planar n-body with structure-of-arrays state and a softened force law.
+fn main() {
+    let n = 200;
+    let px: [f64] = [0.0, 4.0, 8.0, 12.0, 15.0];
+    let py: [f64] = [0.0, 1.0, 4.0, 14.0, 25.0];
+    let vx: [f64] = [0.0, 0.5, 0.25, 0.125, 0.0625];
+    let vy: [f64] = [0.0, 0.25, 0.5, 0.0625, 0.125];
+    let m: [f64] = [40.0, 0.5, 0.25, 0.125, 0.0625];
+    for (step in 0..n) {
+        for (i in 0..5) {
+            for (j in 0..5) {
+                if (i != j) {
+                    let dx = px[i] - px[j];
+                    let dy = py[i] - py[j];
+                    let d2 = dx * dx + dy * dy + 1.0;
+                    let f = m[j] * 0.001 / (d2 * d2);
+                    vx[i] = vx[i] - dx * f;
+                    vy[i] = vy[i] - dy * f;
+                }
+            }
+        }
+        for (i in 0..5) {
+            px[i] = px[i] + vx[i] * 0.001;
+            py[i] = py[i] + vy[i] * 0.001;
+        }
+    }
+    let e = 0.0;
+    for (i in 0..5) {
+        e = e + m[i] * (vx[i] * vx[i] + vy[i] * vy[i]);
+    }
+    print(e);
+}

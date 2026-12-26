@@ -241,6 +241,20 @@ impl X86_64Encoder {
         }
     }
 
+    /// MOV qword [rbp + offset], imm32 (C7 /0 with REX.W), sign-extended
+    pub fn mov_rbp_offset_imm32(&mut self, offset: i32, imm: i32) {
+        self.emit_rex(true, 0, 5);
+        self.emit_u8(0xC7);
+        if (-128..=127).contains(&offset) {
+            self.emit_modrm(0b01, 0, 5);
+            self.emit_u8(offset as i8 as u8);
+        } else {
+            self.emit_modrm(0b10, 0, 5);
+            self.emit_i32(offset);
+        }
+        self.emit_i32(imm);
+    }
+
     /// MOV reg64, [base + index*scale + offset] (8B /r with REX.W)
     pub fn mov_r64_mem(&mut self, dst: u8, base: u8, offset: i32, index: Option<(u8, u8)>) {
         let x = index.map(|(r, _)| r).unwrap_or(0);
@@ -432,6 +446,20 @@ impl X86_64Encoder {
         self.emit_modrm(0b11, dst, src);
     }
 
+    /// IMUL dst, src, imm (REX.W 69 /r id, or 6B /r ib)
+    pub fn imul_r64_r64_imm32(&mut self, dst: u8, src: u8, imm: i32) {
+        self.emit_rex(true, dst, src);
+        if let Ok(short) = i8::try_from(imm) {
+            self.emit_u8(0x6B);
+            self.emit_modrm(0b11, dst, src);
+            self.emit_u8(short as u8);
+        } else {
+            self.emit_u8(0x69);
+            self.emit_modrm(0b11, dst, src);
+            self.emit_i32(imm);
+        }
+    }
+
     /// IMUL reg64, [base + index*scale + offset] (0F AF /r with REX.W)
     pub fn imul_r64_mem(&mut self, dst: u8, base: u8, offset: i32, index: Option<(u8, u8)>) {
         let x = index.map(|(r, _)| r).unwrap_or(0);
@@ -498,6 +526,8 @@ impl X86_64Encoder {
             ConditionCode::Above => 0x47,
             ConditionCode::Parity => 0x4A,
             ConditionCode::NotParity => 0x4B,
+            ConditionCode::Overflow => 0x40,
+            ConditionCode::NoOverflow => 0x41,
         };
         self.emit_rex(true, dst, src);
         self.emit_u8(0x0F);
@@ -696,6 +726,8 @@ impl X86_64Encoder {
             ConditionCode::AboveOrEqual => 0x93,                // SETAE
             ConditionCode::Parity => 0x9A,                      // SETP / SETPE
             ConditionCode::NotParity => 0x9B,                   // SETNP / SETPO
+            ConditionCode::Overflow => 0x90,
+            ConditionCode::NoOverflow => 0x91,
         };
         // Byte-register destinations SPL(4)/BPL(5)/SIL(6)/DIL(7) require a REX
         // prefix even with no extension bits set (without REX those encodings
@@ -729,6 +761,8 @@ impl X86_64Encoder {
             ConditionCode::AboveOrEqual => 0x83,
             ConditionCode::Parity => 0x8A,
             ConditionCode::NotParity => 0x8B,
+            ConditionCode::Overflow => 0x80,
+            ConditionCode::NoOverflow => 0x81,
         };
         self.emit_u8(0x0F);
         self.emit_u8(code);

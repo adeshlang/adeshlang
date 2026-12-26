@@ -3203,7 +3203,7 @@ pub(crate) fn handle_call_builtin(
                 ctx.value_map.insert(*dst, v);
             }
         }
-        "make_array" | "make_set" | "makeSet" => {
+        "make_array" | "make_cell" | "make_set" | "makeSet" => {
             let is_set = matches!(builtin_name, "make_set" | "makeSet");
             // Create an array from elements using stack allocation
             if !args.is_empty() {

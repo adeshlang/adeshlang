@@ -1,4 +1,9 @@
+use crate::execution::runtime_core::interpreter::Binding;
 use crate::parsing::ast::{UserFn, Value};
+
+/// The arguments of a call that its callee shares with the caller: which
+/// argument, and the variable that holds it.
+pub(crate) type SharedArgs = Vec<(usize, Binding)>;
 
 #[derive(Clone)]
 pub enum Flow {
@@ -15,7 +20,7 @@ pub enum Flow {
 /// to the trampoline instead of nesting another native call.
 pub(crate) enum UserCall {
     Value(Value),
-    Tail(UserFn, Vec<Value>),
+    Tail(UserFn, Vec<Value>, SharedArgs),
 }
 
 #[derive(Clone)]

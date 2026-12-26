@@ -192,6 +192,24 @@ fn array_broadcast_binary(lt: &Ty, rt: &Ty) -> Option<Ty> {
     }
 }
 
+/// Refuse a value that a field of a struct cannot hold.
+fn check_field_store(object: &Ty, field: &str, value: &Expr, found: &Ty) -> Result<(), String> {
+    let Ty::Record { required, .. } = object else {
+        return Ok(());
+    };
+    match required.iter().find(|(name, _)| name == field) {
+        Some((_, declared))
+            if !matches!(declared, Ty::Any | Ty::Unknown | Ty::Null)
+                && !expr_matches_expected_type(value, found, declared) =>
+        {
+            Err(format!(
+                "type mismatch assigning to field '{field}': expected {declared}, found {found}"
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn infer_expr_type(
     e: &Expr,
     env: &mut Vec<FastMap<String, Ty>>,
@@ -333,6 +351,24 @@ pub(crate) fn infer_expr_type(
                     }
                     set_var(env, name, final_ty.clone());
                     Ok(final_ty)
+                }
+                // `delete object.field` stores null.
+                ExprKind::Get(object, field)
+                    if *_op != crate::parsing::ast::TokenKind::NullCoalesceEqual
+                        && rt != Ty::Null =>
+                {
+                    let object = infer_expr_type(
+                        object,
+                        env,
+                        fns,
+                        fns_type_params,
+                        fns_ret_types,
+                        aliases,
+                        generic_aliases,
+                        type_params,
+                    )?;
+                    check_field_store(&object, field, rhs, &rt)?;
+                    Ok(rt)
                 }
                 _ => Ok(rt),
             }
@@ -849,8 +885,8 @@ pub(crate) fn infer_expr_type(
                 _ => Ok(Ty::Any),
             }
         }
-        ExprKind::Set(obj, _key, val) => {
-            let _ = infer_expr_type(
+        ExprKind::Set(obj, key, val) => {
+            let object = infer_expr_type(
                 obj,
                 env,
                 fns,
@@ -870,6 +906,7 @@ pub(crate) fn infer_expr_type(
                 generic_aliases,
                 type_params,
             )?;
+            check_field_store(&object, key, val, &vt)?;
             Ok(vt)
         }
         ExprKind::Fn(params, body, _is_async) => {
@@ -1715,7 +1752,6 @@ pub(crate) fn infer_expr_type(
                                     | "push_back"
                                     | "push_front"
                                     | "unshift"
-                                    | "pop"
                                     | "shift"
                                     | "set_index"
                                     | "removeAt"
@@ -1748,6 +1784,22 @@ pub(crate) fn infer_expr_type(
                                     }
                                 }
                                 return Ok(Ty::Array(Box::new(elem_ty)));
+                            }
+                            // `pop` returns the removed element.
+                            if key == "pop" && matches!(obj_ty_for_arr, Ty::Array(_)) {
+                                for a in args {
+                                    let _ = infer_expr_type(
+                                        a,
+                                        env,
+                                        fns,
+                                        fns_type_params,
+                                        fns_ret_types,
+                                        aliases,
+                                        generic_aliases,
+                                        type_params,
+                                    )?;
+                                }
+                                return Ok(elem_ty);
                             }
                         }
                     }

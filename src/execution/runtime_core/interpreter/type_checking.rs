@@ -561,8 +561,8 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
                         "usize" => Value::U64(0),
                         "isize" => Value::I64(0),
                         "f32" => Value::F32(0.0),
-                        "f64" => Value::F64(0.0),
-                        "float" | "number" => Value::Number(0.0),
+                        "f64" | "float" => Value::F64(0.0),
+                        "number" => Value::Number(0.0),
                         "bool" => Value::Bool(false),
                         "char" => Value::Char('\0'),
                         "str" | "string" => Value::Str(String::new()),
@@ -895,7 +895,7 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
             IntegerOrFloat::Signed(x) => Ok(Some(F32(x as f32))),
             IntegerOrFloat::Float(f) => Ok(Some(F32(f as f32))),
         },
-        "f64" => match num_val {
+        "f64" | "float" => match num_val {
             IntegerOrFloat::Unsigned(x) => Ok(Some(F64(x as f64))),
             IntegerOrFloat::Signed(x) => Ok(Some(F64(x as f64))),
             IntegerOrFloat::Float(f) => Ok(Some(F64(f))),

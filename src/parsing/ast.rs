@@ -258,9 +258,10 @@ impl DynamicArray {
                     _ => v,
                 },
                 "f32" => match v {
-                    Value::Number(n) => Value::F32(n as f32),
-                    Value::F64(n) => Value::F32(n as f32),
-                    Value::F32(x) => Value::F32(x),
+                    // The name says that the elements fit in 32 bits. They
+                    // stay 64-bit floats, so that arithmetic on them does not
+                    // lose precision.
+                    Value::Number(n) => Value::F64(n),
                     _ => v,
                 },
                 "f64" => match v {
@@ -505,8 +506,17 @@ impl DynamicArray {
 
     /// Push a value to the array
     pub fn push(&mut self, value: Value) {
-        self.data.push(value);
+        self.data.push(self.element(value));
         self.tracked_capacity = self.data.capacity();
+    }
+
+    /// `value` as this array holds it: an array of floats holds no integers.
+    pub fn element(&self, value: Value) -> Value {
+        match (self.concrete_type.trim_matches(['[', ']']), value) {
+            ("f64" | "f32" | "float", Value::Number(n)) => Value::F64(n),
+            ("f64" | "f32" | "float", Value::I64(n)) => Value::F64(n as f64),
+            (_, value) => value,
+        }
     }
 
     /// Pop a value from the array
@@ -582,6 +592,8 @@ pub enum ExprKind {
     OptCall(Box<Expr>, Vec<Expr>, Vec<String>),
     Try(Box<Expr>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `x++`: whether it adds (or else subtracts) one, and whether the
+    /// operator follows its operand.
     Update(bool, bool, Box<Expr>),
     Match(Box<Expr>, Vec<(Pattern, Expr)>),
     /// Format expression: expr with format specifier string (e.g., `${x:>10}`, `${n:hex}`)
@@ -1120,8 +1132,8 @@ impl Value {
             I64(n) => write!(f, "{}", n),
             I128(n) => write!(f, "{}", n),
             // Fixed-width float types - no suffix when printing
-            F32(n) => write!(f, "{}", n),
-            F64(n) => write!(f, "{}", n),
+            F32(n) => write!(f, "{}", adesh_runtime::ShownFloat(*n)),
+            F64(n) => write!(f, "{}", adesh_runtime::ShownFloat(*n)),
             Array(a) => {
                 write!(f, "[")?;
                 for (i, v) in a.iter().enumerate() {
@@ -1179,8 +1191,9 @@ impl Value {
                     write!(f, "<Collection Instance>")
                 } else {
                     write!(f, "{{")?;
+                    let fields = adesh_runtime::fields::in_print_order(map);
                     let mut first = true;
-                    for (k, v) in map.iter() {
+                    for (k, v) in fields {
                         if !first {
                             write!(f, ", ")?;
                         }
@@ -1213,7 +1226,7 @@ impl Value {
             Enum(e) => write!(f, "<enum {}>", e.name),
             Interface(i) => write!(f, "<interface {}>", i.name),
             Ref(v, _) => v.fmt_depth_impl(f, max_depth, current_depth),
-            EnumCtor(e, v) => write!(f, "<enum ctor {}::{}>", e.name, v),
+            EnumCtor(e, v) => write!(f, "{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
             Error(le) => write!(f, "<error {}>", le.message),
             Promise(id) => write!(f, "<promise {}>", id),
             Share(sr) => {
@@ -1241,7 +1254,8 @@ impl Value {
         match self {
             Value::Bool(b) => *b,
             Value::Null => false,
-            Value::Number(n) => *n != 0.0,
+            // As in JavaScript, NaN is false.
+            Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::BigInt(bi) => *bi != BigInt::from(0),
             Value::Char(_c) => true,
             Value::Str(s) => !s.is_empty(),
@@ -1262,8 +1276,8 @@ impl Value {
             Value::I64(n) => *n != 0,
             Value::I128(n) => *n != 0,
             // Fixed-width float types
-            Value::F32(n) => *n != 0.0,
-            Value::F64(n) => *n != 0.0,
+            Value::F32(n) => *n != 0.0 && !n.is_nan(),
+            Value::F64(n) => *n != 0.0 && !n.is_nan(),
             _ => true,
         }
     }
@@ -1836,6 +1850,13 @@ impl UserInstance {
                     if Self::write_packed(&mut buf, fi, &v) {
                         self.lifetime.initialize_field(name);
                         return Ok(());
+                    }
+                    // Reads would still find the old value in the buffer.
+                    if Self::read_packed(&buf, fi).is_some() {
+                        return Err(format!(
+                            "field '{name}' expected {}, found another type",
+                            fi.type_name
+                        ));
                     }
                 }
             }

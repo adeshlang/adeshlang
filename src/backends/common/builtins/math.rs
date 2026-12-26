@@ -45,6 +45,26 @@ pub(crate) fn runtime_pow(args: &[RuntimeValue]) -> RuntimeValue {
     RuntimeValue::Float(base.powf(exp))
 }
 
+/// `a ** b`: a float if one of them is, or if the result is not an integer.
+pub(crate) fn runtime_pow_operator(args: &[RuntimeValue]) -> RuntimeValue {
+    let is_float = |v: &RuntimeValue| {
+        matches!(
+            v,
+            RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_)
+        )
+    };
+    if let [base, exponent] = args
+        && !is_float(base)
+        && !is_float(exponent)
+        && let (Some(base), Some(exponent)) = (base.as_int(), exponent.as_int())
+        && let Ok(exponent) = u32::try_from(exponent)
+        && let Some(power) = base.checked_pow(exponent)
+    {
+        return RuntimeValue::Int(power);
+    }
+    runtime_pow(args)
+}
+
 /// Integer division
 pub(crate) fn runtime_int_div(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
@@ -57,6 +77,21 @@ pub(crate) fn runtime_int_div(args: &[RuntimeValue]) -> RuntimeValue {
     } else {
         RuntimeValue::Int(left / right)
     }
+}
+
+/// The extreme of `args`: `float`, or an integer if all of them are integers.
+fn extreme_like(args: &[RuntimeValue], float: f64, before: fn(i64, i64) -> bool) -> RuntimeValue {
+    let integers = args.iter().map(|arg| match arg {
+        RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_) => None,
+        other => other.as_int(),
+    });
+    let Some(integers) = integers.collect::<Option<Vec<i64>>>() else {
+        return RuntimeValue::Float(float);
+    };
+    let best = integers
+        .into_iter()
+        .reduce(|a, b| if before(b, a) { b } else { a });
+    best.map_or(RuntimeValue::Float(float), RuntimeValue::Int)
 }
 
 /// Minimum of one or more values
@@ -72,7 +107,7 @@ pub(crate) fn runtime_min(args: &[RuntimeValue]) -> RuntimeValue {
         let v = arg.as_float().unwrap_or(f64::MAX);
         best = best.min(v);
     }
-    RuntimeValue::Float(best)
+    extreme_like(args, best, |a, b| a < b)
 }
 
 /// Maximum of one or more values
@@ -88,7 +123,7 @@ pub(crate) fn runtime_max(args: &[RuntimeValue]) -> RuntimeValue {
         let v = arg.as_float().unwrap_or(f64::MIN);
         best = best.max(v);
     }
-    RuntimeValue::Float(best)
+    extreme_like(args, best, |a, b| a > b)
 }
 
 /// Floor function
@@ -364,15 +399,19 @@ pub(crate) fn runtime_add(args: &[RuntimeValue]) -> RuntimeValue {
             RuntimeValue::BigInt(BigInt::from(*a) + b)
         }
         // Regular integer addition
-        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(a + b),
+        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => add_integers(*a, *b),
         (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::Float(a + b),
         (RuntimeValue::Int(a), RuntimeValue::Float(b)) => RuntimeValue::Float(*a as f64 + b),
         (RuntimeValue::Float(a), RuntimeValue::Int(b)) => RuntimeValue::Float(a + *b as f64),
         _ => {
             // For any other numeric types (U8, U16, I32, F32, F64, etc.),
             // convert to i64/f64 and add
-            if let (Some(a), Some(b)) = (left.as_int(), right.as_int()) {
-                RuntimeValue::Int(a + b)
+            // `as_int` truncates, so floats have to be ruled out first.
+            if !is_float(left)
+                && !is_float(right)
+                && let (Some(a), Some(b)) = (left.as_int(), right.as_int())
+            {
+                add_integers(a, b)
             } else if let (Some(a), Some(b)) = (left.as_float(), right.as_float()) {
                 RuntimeValue::Float(a + b)
             } else {
@@ -383,9 +422,24 @@ pub(crate) fn runtime_add(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
+fn is_float(value: &RuntimeValue) -> bool {
+    matches!(
+        value,
+        RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_)
+    )
+}
+
+/// Integers of no declared width grow as needed, as in the interpreter.
+fn add_integers(a: i64, b: i64) -> RuntimeValue {
+    match a.checked_add(b) {
+        Some(sum) => RuntimeValue::Int(sum),
+        None => RuntimeValue::BigInt(BigInt::from(a) + BigInt::from(b)),
+    }
+}
+
 fn numeric_binop(
     args: &[RuntimeValue],
-    int_op: fn(i64, i64) -> i64,
+    int_op: fn(i64, i64) -> Option<i64>,
     float_op: fn(f64, f64) -> f64,
     bigint_op: fn(&BigInt, &BigInt) -> BigInt,
 ) -> RuntimeValue {
@@ -394,6 +448,10 @@ fn numeric_binop(
     }
     let left = &args[0];
     let right = &args[1];
+    let integers = |a: i64, b: i64| match int_op(a, b) {
+        Some(n) => RuntimeValue::Int(n),
+        None => RuntimeValue::BigInt(bigint_op(&BigInt::from(a), &BigInt::from(b))),
+    };
     match (left, right) {
         (RuntimeValue::BigInt(a), RuntimeValue::BigInt(b)) => RuntimeValue::BigInt(bigint_op(a, b)),
         (RuntimeValue::BigInt(a), RuntimeValue::Int(b)) => {
@@ -402,7 +460,7 @@ fn numeric_binop(
         (RuntimeValue::Int(a), RuntimeValue::BigInt(b)) => {
             RuntimeValue::BigInt(bigint_op(&BigInt::from(*a), b))
         }
-        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => RuntimeValue::Int(int_op(*a, *b)),
+        (RuntimeValue::Int(a), RuntimeValue::Int(b)) => integers(*a, *b),
         (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::Float(float_op(*a, *b)),
         (RuntimeValue::Int(a), RuntimeValue::Float(b)) => {
             RuntimeValue::Float(float_op(*a as f64, *b))
@@ -411,18 +469,12 @@ fn numeric_binop(
             RuntimeValue::Float(float_op(*a, *b as f64))
         }
         _ => {
-            if matches!(
-                left,
-                RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_)
-            ) || matches!(
-                right,
-                RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_)
-            ) {
+            if is_float(left) || is_float(right) {
                 let a = left.as_float().unwrap_or(0.0);
                 let b = right.as_float().unwrap_or(0.0);
                 RuntimeValue::Float(float_op(a, b))
             } else if let (Some(a), Some(b)) = (left.as_int(), right.as_int()) {
-                RuntimeValue::Int(int_op(a, b))
+                integers(a, b)
             } else if let (Some(a), Some(b)) = (left.as_float(), right.as_float()) {
                 RuntimeValue::Float(float_op(a, b))
             } else {
@@ -434,12 +486,12 @@ fn numeric_binop(
 
 /// Polymorphic subtraction
 pub(crate) fn runtime_sub(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_binop(args, i64::wrapping_sub, |a, b| a - b, |a, b| a - b)
+    numeric_binop(args, i64::checked_sub, |a, b| a - b, |a, b| a - b)
 }
 
 /// Polymorphic multiplication
 pub(crate) fn runtime_mul(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_binop(args, i64::wrapping_mul, |a, b| a * b, |a, b| a * b)
+    numeric_binop(args, i64::checked_mul, |a, b| a * b, |a, b| a * b)
 }
 
 /// Division operation (always returns float)

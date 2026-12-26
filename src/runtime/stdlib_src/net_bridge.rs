@@ -140,7 +140,7 @@ fn with_active_env<R>(env: &mut dyn BuiltinEnv, f: impl FnOnce() -> R) -> R {
 pub fn adesh_rv_to_value(v: &adesh_runtime::RuntimeValue) -> Value {
     match v {
         adesh_runtime::RuntimeValue::Int(n) => Value::I64(*n),
-        adesh_runtime::RuntimeValue::Float(f) => Value::Number(*f),
+        adesh_runtime::RuntimeValue::Float(f) => Value::F64(*f),
         adesh_runtime::RuntimeValue::Bool(b) => Value::Bool(*b),
         adesh_runtime::RuntimeValue::Char(c) => Value::Char(*c),
         adesh_runtime::RuntimeValue::String(s) => Value::Str(s.clone()),
@@ -155,6 +155,7 @@ pub fn adesh_rv_to_value(v: &adesh_runtime::RuntimeValue) -> Value {
         }
         adesh_runtime::RuntimeValue::Object(map) => convert_object_map(map),
         adesh_runtime::RuntimeValue::Function(fp) => Value::I64(*fp as i64),
+        adesh_runtime::RuntimeValue::Closure(closure) => Value::I64(closure.address() as i64),
         adesh_runtime::RuntimeValue::U8(n) => Value::U8(*n),
         adesh_runtime::RuntimeValue::U16(n) => Value::U16(*n),
         adesh_runtime::RuntimeValue::U32(n) => Value::U32(*n),
@@ -170,15 +171,13 @@ pub fn adesh_rv_to_value(v: &adesh_runtime::RuntimeValue) -> Value {
     }
 }
 
-fn convert_object_map(
-    map: &std::collections::BTreeMap<String, adesh_runtime::RuntimeValue>,
-) -> Value {
+fn convert_object_map(map: &adesh_runtime::fields::FieldMap) -> Value {
     // Keep `__net_callable` objects as Objects (matching Cranelift/NJIT).
     // Flattening them to bare NativeFn breaks `Net.IPAddress.parse(...)` /
     // `HTTP.Router.get(...)` style static method access on constructors.
     let mut out: FastMap<String, Value> = FastMap::default();
     for (k, val) in map {
-        out.insert(k.clone(), adesh_rv_to_value(val));
+        out.insert(k.to_string(), adesh_rv_to_value(val));
     }
     Value::Object(Arc::new(out))
 }
@@ -227,7 +226,7 @@ pub fn value_to_adesh_rv(v: &Value) -> adesh_runtime::RuntimeValue {
             for (k, val) in map.iter() {
                 out.insert(k.clone(), value_to_adesh_rv(val));
             }
-            adesh_runtime::RuntimeValue::Object(out)
+            adesh_runtime::RuntimeValue::Object(out.into())
         }
         Value::Function(_) | Value::UserFunction(_) => {
             let id = register_callback(v.clone());

@@ -349,8 +349,9 @@ impl FormatValue {
             FormatValue::Bool(b) => b.to_string(),
             FormatValue::Null => "null".to_string(),
             FormatValue::Number(n) => {
-                if (*n).fract() == 0.0 && (*n).abs() < 1e15 {
-                    format!("{}", *n as i64)
+                // A float does not look like an integer: `3.0`, not `3`.
+                if n.is_finite() && n.fract() == 0.0 {
+                    format!("{n}.0")
                 } else {
                     format!("{n}")
                 }

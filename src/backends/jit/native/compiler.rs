@@ -35,6 +35,10 @@ fn string_sources(f: &LirFunction) -> Option<Vec<usize>> {
             })?;
             if let Some(name) = source {
                 let index = f.params.iter().position(|(p, _)| p == name)?;
+                if f.params[index].1 != crate::backends::common::lir::LirType::Ptr {
+                    // An untyped parameter receives strings as handles.
+                    return None;
+                }
                 if f.blocks
                     .iter()
                     .flat_map(|b| &b.instructions)
@@ -49,7 +53,100 @@ fn string_sources(f: &LirFunction) -> Option<Vec<usize>> {
     found.then_some(sources)
 }
 
-use crate::backends::common::lir::{BlockId, LirFunction, LirInst, LirModule, ValueId};
+use crate::backends::common::lir::{BlockId, CheckedOp, LirFunction, LirInst, LirModule, ValueId};
+
+/// The function with the code outside of all functions.
+const TOP_LEVEL: &str = "__top_level_wrapper";
+
+/// Variables and phis that hold differently represented values on different
+/// paths, such as a raw integer and a runtime handle. They hold a handle on
+/// every path.
+///
+/// Blocks are compiled in layout order, so the type of the most recent store
+/// says nothing about the value a load sees at run time.
+#[derive(Debug, Default)]
+struct MixedValues {
+    vars: HashSet<String>,
+    phis: HashSet<ValueId>,
+}
+
+impl MixedValues {
+    const NULL: u8 = 1;
+    const HANDLE: u8 = 2;
+    const INT: u8 = 4;
+    const FLOAT: u8 = 8;
+    const BOOL: u8 = 16;
+    const STRING: u8 = 32;
+    /// Representations that cannot be converted to a handle here.
+    const OTHER: u8 = 64;
+
+    fn kind(ty: Option<&AotValueType>, is_null: bool) -> u8 {
+        if is_null {
+            return Self::NULL;
+        }
+        match ty {
+            Some(AotValueType::Handle | AotValueType::BigInt) => Self::HANDLE,
+            Some(AotValueType::Float | AotValueType::F32 | AotValueType::F64) => Self::FLOAT,
+            Some(AotValueType::Bool) => Self::BOOL,
+            Some(AotValueType::String) => Self::STRING,
+            Some(
+                AotValueType::Int
+                | AotValueType::I8
+                | AotValueType::I16
+                | AotValueType::I32
+                | AotValueType::I64
+                | AotValueType::U8
+                | AotValueType::U16
+                | AotValueType::U32
+                | AotValueType::U64,
+            ) => Self::INT,
+            _ => Self::OTHER,
+        }
+    }
+
+    fn is_mixed(kinds: u8) -> bool {
+        kinds & Self::OTHER == 0 && kinds.count_ones() > 1
+    }
+
+    /// Add what the types found by a complete pass over `func` show to be
+    /// mixed. Returns whether anything was added.
+    fn extend(
+        &mut self,
+        func: &LirFunction,
+        locals: &HashMap<String, (Variable, Variable)>,
+        param_types: &HashMap<String, AotValueType>,
+        value_types: &HashMap<ValueId, AotValueType>,
+        const_nulls: &HashSet<ValueId>,
+    ) -> bool {
+        let mut kinds: HashMap<&str, u8> = param_types
+            .iter()
+            .map(|(name, ty)| (name.as_str(), Self::kind(Some(ty), false)))
+            .collect();
+        let before = self.vars.len() + self.phis.len();
+        for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+            match inst {
+                LirInst::StoreVar(name, src) if locals.contains_key(name) => {
+                    *kinds.entry(name).or_default() |=
+                        Self::kind(value_types.get(src), const_nulls.contains(src));
+                }
+                LirInst::Phi(dst, sources) => {
+                    // A null arm does not decide the type of the others.
+                    let kinds = sources
+                        .iter()
+                        .filter(|(_, src)| !const_nulls.contains(src))
+                        .fold(0, |k, (_, src)| k | Self::kind(value_types.get(src), false));
+                    if Self::is_mixed(kinds) {
+                        self.phis.insert(*dst);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mixed = kinds.into_iter().filter(|(_, k)| Self::is_mixed(*k));
+        self.vars.extend(mixed.map(|(name, _)| name.to_string()));
+        self.vars.len() + self.phis.len() > before
+    }
+}
 
 /// Native JIT Compiler
 ///
@@ -149,18 +246,16 @@ impl NativeJitCompiler {
         unsafe extern "C" {
             fn print_i64(value: i64);
             fn print_i64_nl(value: i64);
-            fn print_f64(value: f64);
-            fn print_f64_nl(value: f64);
-            fn print_f32(value: f32);
-            fn print_f32_nl(value: f32);
             fn print_str(s: *const u8);
             fn print_str_nl(s: *const u8);
             fn print_flush();
             fn file_write_str(path: *const u8, s: *const u8);
             fn file_write_i64(path: *const u8, value: i64);
-            fn file_write_f64(path: *const u8, value: f64);
         }
 
+        use super::print_floats::{
+            file_write_f64, print_f32, print_f32_nl, print_f64, print_f64_nl,
+        };
         builder.symbol("print_i64", print_i64 as *const u8);
         builder.symbol("print_i64_nl", print_i64_nl as *const u8);
         builder.symbol("print_f64", print_f64 as *const u8);
@@ -262,8 +357,39 @@ impl NativeJitCompiler {
             }
         }
 
+        let mut word_entries = Vec::new();
+        for func in &lir_module.functions {
+            if let Some(entry) = self.define_word_entry(func)? {
+                word_entries.push((func.name.clone(), entry));
+            }
+        }
+
         // Phase 3: Finalize the module
         self.module.finalize_definitions().unwrap();
+
+        for class in lir_module.class_names.iter() {
+            let mut fields = Vec::new();
+            let mut next = Some(class);
+            // A class that extends itself is an error found elsewhere.
+            for _ in 0..=lir_module.class_names.len() {
+                let Some(name) = next else { break };
+                fields.extend(
+                    lir_module
+                        .float_fields
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+                next = lir_module.class_parents.get(name);
+            }
+            super::runtime_bridge::register_jit_float_fields(class.clone(), fields);
+        }
+        for (name, fields) in &lir_module.float_fields {
+            if !lir_module.class_names.contains(name) {
+                super::runtime_bridge::register_jit_float_fields(name.clone(), fields.clone());
+            }
+        }
 
         // Register compiled functions with runtime bridge
         for func in &lir_module.functions {
@@ -284,7 +410,8 @@ impl NativeJitCompiler {
                 }
             }
         }
-        for (name, func_id) in &self.functions {
+        let entries = word_entries.iter().map(|(name, id)| (name, id));
+        for (name, func_id) in self.functions.iter().chain(entries) {
             let ptr = self.module.get_finalized_function(*func_id);
             super::runtime_bridge::register_jit_function(name.clone(), ptr as usize);
         }
@@ -294,6 +421,65 @@ impl NativeJitCompiler {
 
         // eprintln!("[Native JIT] Compilation complete");
         Ok(context)
+    }
+
+    /// The runtime calls a function that it finds by name with one word for
+    /// each argument, an integer or a handle. A function with float parameters
+    /// expects those in other registers, so it gets an entry that converts them.
+    fn define_word_entry(
+        &mut self,
+        func: &LirFunction,
+    ) -> Result<Option<cranelift_module::FuncId>, String> {
+        use crate::backends::common::lir::LirType;
+        let is_float = |ty: &LirType| matches!(ty, LirType::F64 | LirType::F32);
+        if !func.params.iter().any(|(_, ty)| is_float(ty)) {
+            return Ok(None);
+        }
+        let target = self.functions[&func.name];
+        let declared = self.module.declarations().get_function_decl(target);
+        let mut sig = declared.signature.clone();
+        for param in &mut sig.params {
+            *param = AbiParam::new(types::I64);
+        }
+        let entry = self
+            .module
+            .declare_anonymous_function(&sig)
+            .map_err(|e| format!("Failed to declare the entry of {}: {e}", func.name))?;
+        self.ctx.func.clear();
+        self.ctx.func.signature = sig;
+        self.ctx.func.name = cranelift_codegen::ir::UserFuncName::user(0, entry.as_u32());
+        let mut builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.builder_ctx);
+        let block = builder.create_block();
+        builder.append_block_params_for_function_params(block);
+        builder.switch_to_block(block);
+        builder.seal_block(block);
+        let mut args = builder.block_params(block).to_vec();
+        for (arg, (_, ty)) in args.iter_mut().zip(&func.params) {
+            if !is_float(ty) {
+                continue;
+            }
+            let number = Self::call_runtime_fn_1_ret_f64(
+                &mut builder,
+                &mut self.module,
+                "jit_unwrap_f64",
+                *arg,
+            )?;
+            *arg = if *ty == LirType::F32 {
+                builder.ins().fdemote(types::F32, number)
+            } else {
+                number
+            };
+        }
+        let callee = self.module.declare_func_in_func(target, builder.func);
+        let call = builder.ins().call(callee, &args);
+        let results = builder.inst_results(call).to_vec();
+        builder.ins().return_(&results);
+        builder.finalize();
+        self.module
+            .define_function(entry, &mut self.ctx)
+            .map_err(|e| format!("Failed to define the entry of {}: {e}", func.name))?;
+        self.module.clear_context(&mut self.ctx);
+        Ok(Some(entry))
     }
 
     /// Collect all strings from the LIR module and declare them as data objects
@@ -386,7 +572,27 @@ impl NativeJitCompiler {
             .map(|(k, v)| (k.clone(), *v))
             .collect();
 
+        // Variables that only the top level uses are locals of it.
+        let mut shared: HashSet<&str> = HashSet::new();
+        for func in &lir_module.functions {
+            let is_top_level = func.name == TOP_LEVEL;
+            for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+                match inst {
+                    LirInst::LoadVar(_, name) | LirInst::StoreVar(name, _) if !is_top_level => {
+                        shared.insert(name);
+                    }
+                    LirInst::ConstFunc(_, _, captured, _) => {
+                        shared.extend(captured.iter().map(String::as_str));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         for (name, ty) in &lir_module.globals {
+            if !shared.contains(name.as_str()) {
+                continue;
+            }
             let data_name = format!("__global_{}", name);
             let size = Self::global_type_size(*ty).max(8);
             let mut data_desc = DataDescription::new();
@@ -510,173 +716,172 @@ impl NativeJitCompiler {
 
     /// Compile a single function
     fn compile_function(&mut self, func: &LirFunction) -> Result<(), String> {
-        let func_id = self
+        let func_id = *self
             .functions
             .get(&func.name)
             .ok_or_else(|| format!("Function {} not declared", func.name))?;
 
-        // Clear the context for a new function
-        self.ctx.func.clear();
+        let mut mixed = MixedValues::default();
+        loop {
+            // Clear the context for a new function
+            self.ctx.func.clear();
 
-        // Get the function signature
-        self.ctx.func.signature = self
-            .module
-            .declarations()
-            .get_function_decl(*func_id)
-            .signature
-            .clone();
+            // Get the function signature
+            self.ctx.func.signature = self
+                .module
+                .declarations()
+                .get_function_decl(func_id)
+                .signature
+                .clone();
 
-        // Set function name for debugging
-        self.ctx.func.name = cranelift_codegen::ir::UserFuncName::user(0, func_id.as_u32());
+            // Set function name for debugging
+            self.ctx.func.name = cranelift_codegen::ir::UserFuncName::user(0, func_id.as_u32());
 
-        // Borrow module-level maps directly without cloning per function.
-        let functions_ref = &self.functions;
-        let string_data = &self.string_data;
-        let string_pool = &self.string_pool;
-        let global_vars = &self.global_vars;
-        let global_types = &self.global_types;
-        let function_return_types = &self.function_return_types;
-        let function_param_types = &self.function_param_types;
-        let module = &mut self.module;
-        let format_strings = &mut self.format_strings;
+            // Borrow module-level maps directly without cloning per function.
+            let functions_ref = &self.functions;
+            let string_data = &self.string_data;
+            let string_pool = &self.string_pool;
+            let global_vars = &self.global_vars;
+            let global_types = &self.global_types;
+            let function_return_types = &self.function_return_types;
+            let function_param_types = &self.function_param_types;
+            let module = &mut self.module;
+            let format_strings = &mut self.format_strings;
 
-        // Compile the function body
-        {
-            let mut builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.builder_ctx);
+            // Compile the function body
+            let found_mixed = {
+                let mut builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.builder_ctx);
 
-            // Track value mappings (LIR ValueId -> Cranelift Value)
-            let total_insts: usize = func.blocks.iter().map(|b| b.instructions.len()).sum();
-            let mut value_map: HashMap<ValueId, Value> = HashMap::with_capacity(total_insts);
-            let mut value_types: HashMap<ValueId, AotValueType> =
-                HashMap::with_capacity(total_insts);
-            let mut const_strings: HashMap<ValueId, String> = HashMap::new();
-            let mut const_bools: HashMap<ValueId, bool> = HashMap::new();
-            let mut const_nulls: HashSet<ValueId> = HashSet::new();
-            let mut object_properties: HashMap<ValueId, HashMap<String, (ValueId, AotValueType)>> =
-                HashMap::new();
-            let mut var_object_properties: HashMap<
-                String,
-                HashMap<String, (ValueId, AotValueType)>,
-            > = HashMap::new();
+                // Track value mappings (LIR ValueId -> Cranelift Value)
+                let total_insts: usize = func.blocks.iter().map(|b| b.instructions.len()).sum();
+                let mut value_map: HashMap<ValueId, Value> = HashMap::with_capacity(total_insts);
+                let mut value_types: HashMap<ValueId, AotValueType> =
+                    HashMap::with_capacity(total_insts);
+                let mut const_strings: HashMap<ValueId, String> = HashMap::new();
+                let mut const_bools: HashMap<ValueId, bool> = HashMap::new();
+                let mut const_nulls: HashSet<ValueId> = HashSet::new();
+                let mut object_properties: HashMap<
+                    ValueId,
+                    HashMap<String, (ValueId, AotValueType)>,
+                > = HashMap::new();
+                let mut var_object_properties: HashMap<
+                    String,
+                    HashMap<String, (ValueId, AotValueType)>,
+                > = HashMap::new();
 
-            // Track variable namespace (variable name -> Cranelift Value)
-            // This is separate from value_map and handles LoadVar/StoreVar
-            let mut var_namespace: HashMap<String, Value> = HashMap::new();
-            // Track variable types separately (var_name -> AotValueType)
-            let mut var_types: HashMap<String, AotValueType> = HashMap::new();
-            let mut var_nulls: HashSet<String> = HashSet::new();
+                // Track variable namespace (variable name -> Cranelift Value)
+                // This is separate from value_map and handles LoadVar/StoreVar
+                let mut var_namespace: HashMap<String, Value> = HashMap::new();
+                // Track variable types separately (var_name -> AotValueType)
+                let mut var_types: HashMap<String, AotValueType> = HashMap::new();
+                let mut var_nulls: HashSet<String> = HashSet::new();
 
-            // Track block mappings (LIR BlockId -> Cranelift Block)
-            let mut block_map: HashMap<BlockId, Block> = HashMap::with_capacity(func.blocks.len());
+                // Track block mappings (LIR BlockId -> Cranelift Block)
+                let mut block_map: HashMap<BlockId, Block> =
+                    HashMap::with_capacity(func.blocks.len());
 
-            // Create Cranelift blocks for all LIR blocks
-            for lir_block in &func.blocks {
-                let block = builder.create_block();
-                block_map.insert(lir_block.id, block);
-            }
-
-            // Declare Cranelift Variable for each local / global variable name to support SSA variable resolution
-            let mut cranelift_vars: HashMap<String, (Variable, Variable)> =
-                HashMap::with_capacity(func.var_map.len() + func.params.len());
-
-            // Collect all local variable names. Parameters and function-local
-            // declarations shadow module globals with the same name.
-            let mut all_var_names = HashSet::new();
-            for param in &func.params {
-                all_var_names.insert(param.0.clone());
-            }
-            let is_top_level_wrapper = func.name == "__top_level_wrapper";
-            for (var_name, _) in &func.var_map {
-                if !is_top_level_wrapper || !global_vars.contains_key(var_name) {
-                    all_var_names.insert(var_name.clone());
+                // Create Cranelift blocks for all LIR blocks
+                for lir_block in &func.blocks {
+                    let block = builder.create_block();
+                    block_map.insert(lir_block.id, block);
                 }
-            }
-            for block in &func.blocks {
-                for inst in &block.instructions {
-                    match inst {
-                        LirInst::LoadVar(_, name) | LirInst::StoreVar(name, _) => {
-                            if !global_vars.contains_key(name) {
-                                all_var_names.insert(name.clone());
+
+                // Declare Cranelift Variable for each local / global variable name to support SSA variable resolution
+                let mut cranelift_vars: HashMap<String, (Variable, Variable)> =
+                    HashMap::with_capacity(func.var_map.len() + func.params.len());
+
+                // Collect all local variable names. Parameters and function-local
+                // declarations shadow module globals with the same name.
+                let mut all_var_names = HashSet::new();
+                for param in &func.params {
+                    all_var_names.insert(param.0.clone());
+                }
+                let is_top_level_wrapper = func.name == TOP_LEVEL;
+                for (var_name, _) in &func.var_map {
+                    if !is_top_level_wrapper || !global_vars.contains_key(var_name) {
+                        all_var_names.insert(var_name.clone());
+                    }
+                }
+                for block in &func.blocks {
+                    for inst in &block.instructions {
+                        match inst {
+                            LirInst::LoadVar(_, name) | LirInst::StoreVar(name, _) => {
+                                if !global_vars.contains_key(name) {
+                                    all_var_names.insert(name.clone());
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
-            }
 
-            // Declare them in Cranelift JIT builder (0.123: declare_var returns Variable).
-            for name in all_var_names {
-                let var_i64 = builder.declare_var(types::I64);
-                let var_f64 = builder.declare_var(types::F64);
-                cranelift_vars.insert(name, (var_i64, var_f64));
-            }
+                // Declare them in Cranelift JIT builder (0.123: declare_var returns Variable).
+                for name in all_var_names {
+                    let var_i64 = builder.declare_var(types::I64);
+                    let var_f64 = builder.declare_var(types::F64);
+                    cranelift_vars.insert(name, (var_i64, var_f64));
+                }
 
-            // Declare Cranelift Variable for each LIR Phi node destination value
-            let mut phi_vars: HashMap<ValueId, (Variable, Variable)> = HashMap::new();
-            for block in &func.blocks {
-                for inst in &block.instructions {
-                    if let LirInst::Phi(dst, _) = inst {
-                        let var_i64 = builder.declare_var(types::I64);
-                        let var_f64 = builder.declare_var(types::F64);
-                        phi_vars.insert(*dst, (var_i64, var_f64));
+                // Declare Cranelift Variable for each LIR Phi node destination value
+                let mut phi_vars: HashMap<ValueId, (Variable, Variable)> = HashMap::new();
+                for block in &func.blocks {
+                    for inst in &block.instructions {
+                        if let LirInst::Phi(dst, _) = inst {
+                            let var_i64 = builder.declare_var(types::I64);
+                            let var_f64 = builder.declare_var(types::F64);
+                            phi_vars.insert(*dst, (var_i64, var_f64));
+                        }
                     }
                 }
-            }
 
-            // Process the entry block
-            let entry_block = *block_map
-                .get(&func.entry_block)
-                .ok_or_else(|| "Entry block not found".to_string())?;
+                // Process the entry block
+                let entry_block = *block_map
+                    .get(&func.entry_block)
+                    .ok_or_else(|| "Entry block not found".to_string())?;
 
-            builder.append_block_params_for_function_params(entry_block);
-            builder.switch_to_block(entry_block);
+                builder.append_block_params_for_function_params(entry_block);
+                builder.switch_to_block(entry_block);
 
-            // Map function parameters to LIR values based on var_map and define their Cranelift variables
-            for (i, (param_name, param_type)) in func.params.iter().enumerate() {
-                let param_value = builder.block_params(entry_block)[i];
-                // Determine AotValueType from LirType
-                let aot_type = match param_type {
-                    crate::backends::common::lir::LirType::I8 => AotValueType::I8,
-                    crate::backends::common::lir::LirType::I16 => AotValueType::I16,
-                    crate::backends::common::lir::LirType::I32 => AotValueType::I32,
-                    crate::backends::common::lir::LirType::I64 => AotValueType::Int,
-                    crate::backends::common::lir::LirType::U8 => AotValueType::U8,
-                    crate::backends::common::lir::LirType::U16 => AotValueType::U16,
-                    crate::backends::common::lir::LirType::U32 => AotValueType::U32,
-                    crate::backends::common::lir::LirType::U64 => AotValueType::U64,
-                    crate::backends::common::lir::LirType::F32 => AotValueType::F32,
-                    crate::backends::common::lir::LirType::F64 => AotValueType::F64,
-                    crate::backends::common::lir::LirType::Bool => AotValueType::Bool,
-                    crate::backends::common::lir::LirType::Ptr => AotValueType::Handle, // Ptr params are objects/strings/pointers
-                    _ => AotValueType::Int,
-                };
-                // Store in value_map using the variable's mapped value ID from var_map
-                if let Some(value_id) = func.get_var(param_name) {
-                    value_map.insert(value_id, param_value);
-                    value_types.insert(value_id, aot_type.clone());
-                }
-                // Also store in var_namespace for LoadVar/StoreVar
-                var_namespace.insert(param_name.clone(), param_value);
-                var_types.insert(param_name.clone(), aot_type.clone());
-
-                // Define initial variable value in Cranelift variables
-                if let Some(&(v_i64, v_f64)) = cranelift_vars.get(param_name) {
-                    if matches!(aot_type, AotValueType::F64 | AotValueType::F32) {
-                        let f64_val = Self::to_f64(&mut builder, param_value);
-                        builder.def_var(v_f64, f64_val);
+                let mut param_types: HashMap<String, AotValueType> = HashMap::new();
+                // Map function parameters to LIR values based on var_map and define their Cranelift variables
+                for (i, (param_name, param_type)) in func.params.iter().enumerate() {
+                    let param_value = builder.block_params(entry_block)[i];
+                    // Determine AotValueType from LirType
+                    let aot_type = match param_type {
+                        crate::backends::common::lir::LirType::I8 => AotValueType::I8,
+                        crate::backends::common::lir::LirType::I16 => AotValueType::I16,
+                        crate::backends::common::lir::LirType::I32 => AotValueType::I32,
+                        crate::backends::common::lir::LirType::I64 => AotValueType::Int,
+                        crate::backends::common::lir::LirType::U8 => AotValueType::U8,
+                        crate::backends::common::lir::LirType::U16 => AotValueType::U16,
+                        crate::backends::common::lir::LirType::U32 => AotValueType::U32,
+                        crate::backends::common::lir::LirType::U64 => AotValueType::U64,
+                        crate::backends::common::lir::LirType::F32 => AotValueType::F32,
+                        crate::backends::common::lir::LirType::F64 => AotValueType::F64,
+                        crate::backends::common::lir::LirType::Bool => AotValueType::Bool,
+                        crate::backends::common::lir::LirType::Ptr => AotValueType::Handle, // Ptr params are objects/strings/pointers
+                        _ => AotValueType::Int,
+                    };
+                    // Store in value_map using the variable's mapped value ID from var_map
+                    if let Some(value_id) = func.get_var(param_name) {
+                        value_map.insert(value_id, param_value);
+                        value_types.insert(value_id, aot_type.clone());
+                    }
+                    // Also store in var_namespace for LoadVar/StoreVar
+                    var_namespace.insert(param_name.clone(), param_value);
+                    var_types.insert(param_name.clone(), aot_type.clone());
+                    param_types.insert(param_name.clone(), aot_type.clone());
+                    let (param_value, aot_type) = if mixed.vars.contains(param_name) {
+                        let boxed =
+                            Self::box_mixed(&mut builder, module, param_value, Some(&aot_type))?;
+                        var_types.insert(param_name.clone(), AotValueType::Handle);
+                        (boxed, AotValueType::Handle)
                     } else {
-                        let i64_val = Self::to_i64_unsigned(&mut builder, param_value);
-                        builder.def_var(v_i64, i64_val);
-                    }
-                }
+                        (param_value, aot_type)
+                    };
 
-                // Constructors and methods name the receiver parameter `this` in LIR,
-                // while class bodies often access it via `self`. Alias `self` to `this`
-                // when `self` is not a separate explicit parameter.
-                if param_name == "this" && !func.params.iter().any(|(n, _)| n == "self") {
-                    var_namespace.insert("self".to_string(), param_value);
-                    var_types.insert("self".to_string(), aot_type.clone());
-                    if let Some(&(v_i64, v_f64)) = cranelift_vars.get("self") {
+                    // Define initial variable value in Cranelift variables
+                    if let Some(&(v_i64, v_f64)) = cranelift_vars.get(param_name) {
                         if matches!(aot_type, AotValueType::F64 | AotValueType::F32) {
                             let f64_val = Self::to_f64(&mut builder, param_value);
                             builder.def_var(v_f64, f64_val);
@@ -685,101 +890,130 @@ impl NativeJitCompiler {
                             builder.def_var(v_i64, i64_val);
                         }
                     }
-                }
-            }
 
-            // Compile all blocks
-            for lir_block in &func.blocks {
-                let block = *block_map
-                    .get(&lir_block.id)
-                    .ok_or_else(|| format!("Block {} not found", lir_block.id))?;
-
-                // Skip entry block as it's already switched
-                if lir_block.id != func.entry_block {
-                    builder.switch_to_block(block);
-                }
-
-                // Track if we've seen a terminator
-                let mut seen_terminator = false;
-
-                // Compile instructions in this block
-                for inst in &lir_block.instructions {
-                    // Skip instructions after a terminator
-                    if seen_terminator {
-                        continue;
-                    }
-
-                    Self::compile_instruction_static(
-                        &mut builder,
-                        &mut value_map,
-                        &mut value_types,
-                        &mut const_strings,
-                        &mut const_bools,
-                        &mut const_nulls,
-                        &mut object_properties,
-                        &mut var_object_properties,
-                        &mut var_namespace,
-                        &mut var_types,
-                        &mut var_nulls,
-                        &cranelift_vars,
-                        &phi_vars,
-                        lir_block.id,
-                        &block_map,
-                        func,
-                        inst,
-                        &functions_ref,
-                        string_data,
-                        string_pool,
-                        global_vars,
-                        global_types,
-                        module,
-                        format_strings,
-                        function_return_types,
-                        function_param_types,
-                    )?;
-
-                    // Check if this was a terminator instruction
-                    if matches!(
-                        inst,
-                        LirInst::Return(_)
-                            | LirInst::Jump(_)
-                            | LirInst::JumpIf(_, _, _)
-                            | LirInst::TailCall(_, _)
-                    ) {
-                        seen_terminator = true;
+                    // Constructors and methods name the receiver parameter `this` in LIR,
+                    // while class bodies often access it via `self`. Alias `self` to `this`
+                    // when `self` is not a separate explicit parameter.
+                    if param_name == "this" && !func.params.iter().any(|(n, _)| n == "self") {
+                        var_namespace.insert("self".to_string(), param_value);
+                        var_types.insert("self".to_string(), aot_type.clone());
+                        if let Some(&(v_i64, v_f64)) = cranelift_vars.get("self") {
+                            if matches!(aot_type, AotValueType::F64 | AotValueType::F32) {
+                                let f64_val = Self::to_f64(&mut builder, param_value);
+                                builder.def_var(v_f64, f64_val);
+                            } else {
+                                let i64_val = Self::to_i64_unsigned(&mut builder, param_value);
+                                builder.def_var(v_i64, i64_val);
+                            }
+                        }
                     }
                 }
 
-                // Ensure block has a terminator - add default return if missing
-                if !seen_terminator {
-                    if let Some(ret_param) = builder.func.signature.returns.get(0) {
-                        let ty = ret_param.value_type;
-                        let zero = if ty == types::F64 {
-                            builder.ins().f64const(0.0)
-                        } else if ty == types::F32 {
-                            builder.ins().f32const(0.0)
+                // Compile all blocks
+                for lir_block in &func.blocks {
+                    let block = *block_map
+                        .get(&lir_block.id)
+                        .ok_or_else(|| format!("Block {} not found", lir_block.id))?;
+
+                    // Skip entry block as it's already switched
+                    if lir_block.id != func.entry_block {
+                        builder.switch_to_block(block);
+                    }
+
+                    // Track if we've seen a terminator
+                    let mut seen_terminator = false;
+
+                    // Compile instructions in this block
+                    for inst in &lir_block.instructions {
+                        // Skip instructions after a terminator
+                        if seen_terminator {
+                            continue;
+                        }
+
+                        Self::compile_instruction_static(
+                            &mut builder,
+                            &mut value_map,
+                            &mut value_types,
+                            &mut const_strings,
+                            &mut const_bools,
+                            &mut const_nulls,
+                            &mut object_properties,
+                            &mut var_object_properties,
+                            &mut var_namespace,
+                            &mut var_types,
+                            &mut var_nulls,
+                            &cranelift_vars,
+                            &phi_vars,
+                            lir_block.id,
+                            &block_map,
+                            func,
+                            inst,
+                            &functions_ref,
+                            string_data,
+                            string_pool,
+                            global_vars,
+                            global_types,
+                            module,
+                            format_strings,
+                            function_return_types,
+                            function_param_types,
+                            &mixed,
+                        )?;
+
+                        // Check if this was a terminator instruction
+                        if matches!(
+                            inst,
+                            LirInst::Return(_)
+                                | LirInst::Jump(_)
+                                | LirInst::JumpIf(_, _, _)
+                                | LirInst::TailCall(_, _)
+                        ) {
+                            seen_terminator = true;
+                        }
+                    }
+
+                    // Ensure block has a terminator - add default return if missing
+                    if !seen_terminator {
+                        if let Some(ret_param) = builder.func.signature.returns.get(0) {
+                            let ty = ret_param.value_type;
+                            let zero = if ty == types::F64 {
+                                builder.ins().f64const(0.0)
+                            } else if ty == types::F32 {
+                                builder.ins().f32const(0.0)
+                            } else {
+                                builder.ins().iconst(ty, 0)
+                            };
+                            builder.ins().return_(&[zero]);
                         } else {
-                            builder.ins().iconst(ty, 0)
-                        };
-                        builder.ins().return_(&[zero]);
-                    } else {
-                        // Void function - add empty return
-                        builder.ins().return_(&[]);
+                            // Void function - add empty return
+                            builder.ins().return_(&[]);
+                        }
                     }
                 }
-            }
 
-            // Seal all blocks after compilation
-            for lir_block in &func.blocks {
-                let block = *block_map.get(&lir_block.id).unwrap();
-                builder.seal_block(block);
-            }
+                // Seal all blocks after compilation
+                for lir_block in &func.blocks {
+                    let block = *block_map.get(&lir_block.id).unwrap();
+                    builder.seal_block(block);
+                }
 
-            builder.finalize();
+                builder.finalize();
+                mixed.extend(
+                    func,
+                    &cranelift_vars,
+                    &param_types,
+                    &value_types,
+                    &const_nulls,
+                )
+            };
+            if !found_mixed {
+                break;
+            }
+            // Types changed for some variables, so compile the body again.
         }
 
         // Define the function in the JIT module
-        let define_result = self.module.define_function(*func_id, &mut self.ctx);
+        let define_result = self.module.define_function(func_id, &mut self.ctx);
 
         if let Err(e) = define_result {
             // Print the function for debugging
@@ -831,6 +1065,7 @@ impl NativeJitCompiler {
             (crate::backends::common::lir::LirType, Option<Vec<usize>>),
         >,
         function_param_types: &HashMap<String, Vec<crate::backends::common::lir::LirType>>,
+        mixed: &MixedValues,
     ) -> Result<(), String> {
         // Managed runtime handles must be unwrapped into raw machine values
         // before the shared AOT arithmetic/comparison lowering runs: that
@@ -843,9 +1078,92 @@ impl NativeJitCompiler {
             return Ok(());
         }
 
-        Self::unwrap_handle_operands(builder, module, value_map, value_types, inst)?;
+        // The unwrapped words exist only in this block, so other blocks must
+        // keep seeing the handles.
+        let handles = Self::unwrap_handle_operands(builder, module, value_map, value_types, inst)?;
 
+        let result = Self::compile_unwrapped_instruction(
+            builder,
+            value_map,
+            value_types,
+            const_strings,
+            const_bools,
+            const_nulls,
+            object_properties,
+            var_object_properties,
+            var_namespace,
+            var_types,
+            var_nulls,
+            cranelift_vars,
+            phi_vars,
+            current_block_id,
+            block_map,
+            func,
+            inst,
+            functions,
+            _string_data,
+            _string_pool,
+            global_vars,
+            global_types,
+            module,
+            format_strings,
+            function_return_types,
+            function_param_types,
+            mixed,
+        );
+        for (id, handle) in handles {
+            value_map.insert(id, handle);
+            value_types.insert(id, AotValueType::Handle);
+        }
+        result
+    }
+
+    /// Compile an instruction whose numeric operands are raw machine values.
+    fn compile_unwrapped_instruction(
+        builder: &mut FunctionBuilder,
+        value_map: &mut HashMap<ValueId, Value>,
+        value_types: &mut HashMap<ValueId, AotValueType>,
+        const_strings: &mut HashMap<ValueId, String>,
+        const_bools: &mut HashMap<ValueId, bool>,
+        const_nulls: &mut HashSet<ValueId>,
+        object_properties: &mut HashMap<ValueId, HashMap<String, (ValueId, AotValueType)>>,
+        var_object_properties: &mut HashMap<String, HashMap<String, (ValueId, AotValueType)>>,
+        var_namespace: &mut HashMap<String, Value>,
+        var_types: &mut HashMap<String, AotValueType>,
+        var_nulls: &mut HashSet<String>,
+        cranelift_vars: &HashMap<String, (Variable, Variable)>,
+        phi_vars: &HashMap<ValueId, (Variable, Variable)>,
+        current_block_id: BlockId,
+        block_map: &HashMap<BlockId, Block>,
+        func: &LirFunction,
+        inst: &LirInst,
+        functions: &HashMap<String, cranelift_module::FuncId>,
+        _string_data: &HashMap<usize, cranelift_module::DataId>,
+        _string_pool: &Vec<String>,
+        global_vars: &HashMap<String, cranelift_module::DataId>,
+        global_types: &HashMap<String, crate::backends::common::lir::LirType>,
+        module: &mut JITModule,
+        format_strings: &mut HashMap<String, cranelift_module::DataId>,
+        function_return_types: &HashMap<
+            String,
+            (crate::backends::common::lir::LirType, Option<Vec<usize>>),
+        >,
+        function_param_types: &HashMap<String, Vec<crate::backends::common::lir::LirType>>,
+        mixed: &MixedValues,
+    ) -> Result<(), String> {
         // Try arithmetic instructions
+        if let LirInst::Not(dst, src) = inst {
+            let value = value_map
+                .get(src)
+                .copied()
+                .ok_or_else(|| format!("Value {src} not found"))?;
+            let truth = Self::truth_of(builder, module, value, value_types.get(src).cloned())?;
+            let result = builder.ins().icmp_imm(IntCC::Equal, truth, 0);
+            value_map.insert(*dst, result);
+            value_types.insert(*dst, AotValueType::Bool);
+            return Ok(());
+        }
+
         if arithmetic::lower_arithmetic_instruction(builder, value_map, value_types, inst)? {
             return Ok(());
         }
@@ -1074,10 +1392,29 @@ impl NativeJitCompiler {
                     .get(value_id)
                     .copied()
                     .ok_or_else(|| format!("Return value {} not found", value_id))?;
-                if let Some(ret_abi) = builder.func.signature.returns.get(0) {
+                if !builder.func.signature.returns.is_empty()
+                    && let Some(word) = Self::declared_bigint(
+                        builder,
+                        module,
+                        ret_val,
+                        value_types.get(value_id),
+                        Some(func.ret_type),
+                    )?
+                {
+                    builder.ins().return_(&[word]);
+                } else if let Some(ret_abi) = builder.func.signature.returns.get(0) {
                     let expected_ty = ret_abi.value_type;
                     let actual_ty = builder.func.dfg.value_type(ret_val);
+                    let is_scalar = MixedValues::kind(value_types.get(value_id), false)
+                        & (MixedValues::INT | MixedValues::BOOL)
+                        != 0;
                     let final_val = if expected_ty == types::I64
+                        && func.ret_type == crate::backends::common::lir::LirType::Ptr
+                        && is_scalar
+                    {
+                        // Callers take the word for a handle.
+                        Self::box_mixed(builder, module, ret_val, value_types.get(value_id))?
+                    } else if expected_ty == types::I64
                         && matches!(value_types.get(value_id), Some(AotValueType::Handle))
                         && matches!(
                             func.ret_type,
@@ -1085,7 +1422,8 @@ impl NativeJitCompiler {
                                 | crate::backends::common::lir::LirType::I32
                                 | crate::backends::common::lir::LirType::I16
                                 | crate::backends::common::lir::LirType::I8
-                        ) {
+                        )
+                    {
                         Self::call_runtime_fn_1(builder, module, "jit_unwrap_i64", ret_val)?
                     } else if expected_ty == types::I64
                         && func.ret_type == crate::backends::common::lir::LirType::Ptr
@@ -1095,6 +1433,21 @@ impl NativeJitCompiler {
                             Self::call_wrap_f32(builder, module, ret_val)?
                         } else {
                             Self::call_wrap_f64(builder, module, ret_val)?
+                        }
+                    } else if expected_ty.is_float()
+                        && matches!(value_types.get(value_id), Some(AotValueType::Handle))
+                    {
+                        // A boxed number: read it, do not convert the handle.
+                        let value = Self::call_runtime_fn_1_ret_f64(
+                            builder,
+                            module,
+                            "jit_unwrap_f64",
+                            ret_val,
+                        )?;
+                        if expected_ty == types::F32 {
+                            builder.ins().fdemote(types::F32, value)
+                        } else {
+                            value
                         }
                     } else if actual_ty == expected_ty {
                         ret_val
@@ -1170,6 +1523,7 @@ impl NativeJitCompiler {
                     value_map,
                     value_types,
                     phi_vars,
+                    mixed,
                     func,
                     current_block_id,
                     *target_block,
@@ -1182,18 +1536,9 @@ impl NativeJitCompiler {
                     .get(cond_id)
                     .copied()
                     .ok_or_else(|| format!("Condition value {} not found", cond_id))?;
-                let cond_val = if matches!(value_types.get(cond_id), Some(AotValueType::Handle)) {
-                    Self::call_runtime_fn_1(builder, module, "jit_is_truthy", cond)?
-                } else {
-                    cond
-                };
-                let cond_ty = builder.func.dfg.value_type(cond_val);
-                let cond_b1 = if cond_ty.is_int() {
-                    builder.ins().icmp_imm(IntCC::NotEqual, cond_val, 0)
-                } else {
-                    // Fallback: treat non-bool values as truthy if non-zero.
-                    builder.ins().icmp_imm(IntCC::NotEqual, cond_val, 0)
-                };
+                let ty = value_types.get(cond_id).cloned();
+                let truth = Self::truth_of(builder, module, cond, ty)?;
+                let cond_b1 = builder.ins().icmp_imm(IntCC::NotEqual, truth, 0);
                 let then_block = block_map
                     .get(true_block)
                     .copied()
@@ -1208,6 +1553,7 @@ impl NativeJitCompiler {
                     value_map,
                     value_types,
                     phi_vars,
+                    mixed,
                     func,
                     current_block_id,
                     *true_block,
@@ -1218,6 +1564,7 @@ impl NativeJitCompiler {
                     value_map,
                     value_types,
                     phi_vars,
+                    mixed,
                     func,
                     current_block_id,
                     *false_block,
@@ -1248,6 +1595,20 @@ impl NativeJitCompiler {
                             continue;
                         };
                         let expected = expected_params.get(idx).copied().unwrap_or(types::I64);
+                        let declared = function_param_types
+                            .get(func_name)
+                            .and_then(|types| types.get(idx))
+                            .copied();
+                        if let Some(word) =
+                            Self::declared_bigint(builder, module, v, value_types.get(a), declared)?
+                        {
+                            arg_vals.push(word);
+                            continue;
+                        }
+                        let param_is_untyped = function_param_types
+                            .get(func_name)
+                            .and_then(|types| types.get(idx))
+                            == Some(&crate::backends::common::lir::LirType::Void);
                         let param_is_ptr = function_param_types
                             .get(func_name)
                             .and_then(|ps| ps.get(idx))
@@ -1271,6 +1632,20 @@ impl NativeJitCompiler {
                                     Self::call_wrap_f64(builder, module, v)?
                                 }
                                 AotValueType::F32 => Self::call_wrap_f32(builder, module, v)?,
+                                // An untyped parameter: a raw pointer would look like
+                                // an integer to the callee.
+                                AotValueType::String if param_is_untyped => {
+                                    Self::call_wrap_str(builder, module, v)?
+                                }
+                                // It also receives integers unboxed.
+                                AotValueType::Handle if param_is_untyped => {
+                                    Self::call_runtime_fn_1(
+                                        builder,
+                                        module,
+                                        "jit_unwrap_if_int",
+                                        v,
+                                    )?
+                                }
                                 _ if ty == types::F64 => Self::call_wrap_f64(builder, module, v)?,
                                 _ if ty == types::F32 => Self::call_wrap_f32(builder, module, v)?,
                                 _ if ty.is_int() && ty != types::I64 => {
@@ -1286,6 +1661,11 @@ impl NativeJitCompiler {
                                 | AotValueType::U32 => Self::to_i64_unsigned(builder, v),
                                 AotValueType::I8 | AotValueType::I16 | AotValueType::I32 => {
                                     Self::to_i64_signed(builder, v)
+                                }
+                                // An untyped parameter: a raw pointer would look like
+                                // an integer to the callee.
+                                AotValueType::String if expected == types::I64 => {
+                                    Self::call_wrap_str(builder, module, v)?
                                 }
                                 AotValueType::Handle if expected == types::I64 => {
                                     Self::call_runtime_fn_1(
@@ -1319,7 +1699,15 @@ impl NativeJitCompiler {
                     // Get the result
                     let results = builder.inst_results(call_inst);
                     if !results.is_empty() {
-                        value_map.insert(*dst, results[0]);
+                        let mut result = results[0];
+                        if function_return_types.get(func_name).map(|s| s.0)
+                            == Some(crate::backends::common::lir::LirType::F32)
+                            && builder.func.dfg.value_type(result) == types::F64
+                        {
+                            // `f32` results travel as `f64`.
+                            result = builder.ins().fdemote(types::F32, result);
+                        }
+                        value_map.insert(*dst, result);
                         // Track actual return type from the LIR function signature
                         let signature = function_return_types.get(func_name);
                         let ret_type = signature
@@ -1341,6 +1729,7 @@ impl NativeJitCompiler {
                             crate::backends::common::lir::LirType::Bool => AotValueType::Bool,
                             crate::backends::common::lir::LirType::Ptr => AotValueType::Handle,
                             crate::backends::common::lir::LirType::Void => AotValueType::Int,
+                            crate::backends::common::lir::LirType::U64 => AotValueType::U64,
                             _ => AotValueType::Int,
                         };
                         value_types.insert(*dst, value_type);
@@ -1537,7 +1926,11 @@ impl NativeJitCompiler {
                                     let is_const_string = const_strings.contains_key(&val_id);
                                     let new_handle = match val_type {
                                         _ if is_const_null => {
-                                            let null_handle = builder.ins().iconst(types::I64, 0);
+                                            let null_handle = Self::call_runtime_fn_0(
+                                                builder,
+                                                module,
+                                                "jit_wrap_null",
+                                            )?;
                                             Self::call_runtime_fn_3(
                                                 builder,
                                                 module,
@@ -1621,7 +2014,7 @@ impl NativeJitCompiler {
                                                 obj_handle
                                             }
                                         }
-                                        AotValueType::Handle => {
+                                        AotValueType::Handle | AotValueType::BigInt => {
                                             if let Some(&val) = value_map.get(&val_id) {
                                                 Self::call_runtime_fn_3(
                                                     builder,
@@ -1708,22 +2101,8 @@ impl NativeJitCompiler {
                             let obj_id = args[0];
                             let field_id = args[1];
 
-                            if let Some(field_name) = const_strings.get(&field_id).cloned() {
-                                if let Some(obj_props) = object_properties.get(&obj_id) {
-                                    if let Some((stored_val_id, stored_ty)) =
-                                        obj_props.get(&field_name)
-                                    {
-                                        if let Some(stored_val) =
-                                            value_map.get(stored_val_id).copied()
-                                        {
-                                            value_map.insert(*dst, stored_val);
-                                            value_types.insert(*dst, stored_ty.clone());
-                                            return Ok(());
-                                        }
-                                    }
-                                }
-                            }
-
+                            // `object_properties` cannot answer this: a loop, an alias
+                            // or a callee may have changed the field since.
                             if let (Some(&obj_handle), Some(&field_ptr)) =
                                 (value_map.get(&obj_id), value_map.get(&field_id))
                             {
@@ -1893,7 +2272,7 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, AotValueType::Bool);
                         }
                     }
-                    "make_array" => {
+                    "make_array" | "make_cell" => {
                         // Create array using runtime bridge
                         let handle = Self::call_runtime_fn_0(builder, module, "jit_make_array")?;
 
@@ -2067,6 +2446,15 @@ impl NativeJitCompiler {
                             }
                         }
 
+                        if builtin_name == "make_cell" {
+                            // A variable has no element type to check against.
+                            current_handle = Self::call_runtime_fn_1(
+                                builder,
+                                module,
+                                "jit_array_to_cell",
+                                current_handle,
+                            )?;
+                        }
                         value_map.insert(*dst, current_handle);
                         value_types.insert(*dst, AotValueType::Handle);
                     }
@@ -2418,35 +2806,15 @@ impl NativeJitCompiler {
                             value_map.insert(*dst, zero);
                             value_types.insert(*dst, AotValueType::Handle);
                         } else {
-                            let obj = value_map
-                                .get(&args[0])
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                            let method_name = value_map
-                                .get(&args[1])
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-
-                            let a0 = args
-                                .get(2)
-                                .and_then(|id| value_map.get(id))
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                            let a1 = args
-                                .get(3)
-                                .and_then(|id| value_map.get(id))
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                            let a2 = args
-                                .get(4)
-                                .and_then(|id| value_map.get(id))
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                            let a3 = args
-                                .get(5)
-                                .and_then(|id| value_map.get(id))
-                                .copied()
-                                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                            let mut words = [builder.ins().iconst(types::I64, 0); 6];
+                            for (word, id) in words.iter_mut().zip(args) {
+                                let Some(&value) = value_map.get(id) else {
+                                    continue;
+                                };
+                                *word =
+                                    Self::bridge_word(builder, module, value, value_types.get(id))?;
+                            }
+                            let [obj, method_name, a0, a1, a2, a3] = words;
                             let argc = builder
                                 .ins()
                                 .iconst(types::I64, (args.len().saturating_sub(2)) as i64);
@@ -2868,6 +3236,40 @@ impl NativeJitCompiler {
                         value_map.insert(*dst, result);
                         value_types.insert(*dst, AotValueType::I64);
                     }
+                    name @ ("__explicit_int_op" | "__explicit_u64_op") => {
+                        let mut words = Vec::with_capacity(3);
+                        for id in args {
+                            let value = *value_map
+                                .get(id)
+                                .ok_or_else(|| format!("Value {} not found", id))?;
+                            words.push(match value_types.get(id) {
+                                Some(
+                                    AotValueType::U8
+                                    | AotValueType::U16
+                                    | AotValueType::U32
+                                    | AotValueType::Bool,
+                                ) => Self::to_i64_unsigned(builder, value),
+                                _ => Self::to_i64_signed(builder, value),
+                            });
+                        }
+                        let [a, b, code] = words[..] else {
+                            return Err("malformed explicit integer operation".to_string());
+                        };
+                        let result = Self::call_runtime_fn_3(
+                            builder,
+                            module,
+                            "aot_explicit_int_op",
+                            a,
+                            b,
+                            code,
+                        )?;
+                        value_map.insert(*dst, result);
+                        let ty = match name {
+                            "__explicit_u64_op" => AotValueType::U64,
+                            _ => AotValueType::I64,
+                        };
+                        value_types.insert(*dst, ty);
+                    }
                     "clock" => {
                         let mut sig = module.make_signature();
                         sig.returns.push(AbiParam::new(types::F64));
@@ -2972,6 +3374,19 @@ impl NativeJitCompiler {
                                     } else {
                                         unboxed
                                     }
+                                } else if matches!(
+                                    value_types.get(&args[0]),
+                                    Some(AotValueType::Handle)
+                                ) && matches!(
+                                    builtin_name.as_str(),
+                                    "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64"
+                                ) {
+                                    Self::call_runtime_fn_1(
+                                        builder,
+                                        module,
+                                        "jit_unwrap_i64",
+                                        arg_val,
+                                    )?
                                 } else {
                                     arg_val
                                 };
@@ -3683,6 +4098,36 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, AotValueType::F64);
                         }
                     }
+                    "__float_mod" => {
+                        let mut bits = Vec::with_capacity(2);
+                        for arg in args {
+                            let value = *value_map
+                                .get(arg)
+                                .ok_or_else(|| format!("Value {arg} not found"))?;
+                            let value =
+                                if matches!(value_types.get(arg), Some(AotValueType::Handle)) {
+                                    Self::call_runtime_fn_1_ret_f64(
+                                        builder,
+                                        module,
+                                        "jit_unwrap_f64",
+                                        value,
+                                    )?
+                                } else {
+                                    Self::to_f64(builder, value)
+                                };
+                            bits.push(builder.ins().bitcast(types::I64, MemFlags::new(), value));
+                        }
+                        let result = Self::call_runtime_fn_2(
+                            builder,
+                            module,
+                            "aot_float_mod_bits",
+                            bits[0],
+                            bits[1],
+                        )?;
+                        let result = builder.ins().bitcast(types::F64, MemFlags::new(), result);
+                        value_map.insert(*dst, result);
+                        value_types.insert(*dst, AotValueType::F64);
+                    }
                     "int_div" => {
                         // Integer division - returns int (floor of division)
                         if args.len() >= 2 {
@@ -3903,12 +4348,8 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                        // The bridge takes integer words; a raw float would be truncated.
-                        let val = match builder.func.dfg.value_type(val) {
-                            types::F64 => Self::call_wrap_f64(builder, module, val)?,
-                            types::F32 => Self::call_wrap_f32(builder, module, val)?,
-                            _ => val,
-                        };
+                        let val_type = args.get(2).and_then(|id| value_types.get(id));
+                        let val = Self::bridge_word(builder, module, val, val_type)?;
                         let handle = Self::call_runtime_fn_3(
                             builder,
                             module,
@@ -4013,7 +4454,12 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                        let res = Self::call_runtime_fn_1(builder, module, "jit_len", arr)?;
+                        let symbol = if builtin_name == "len" {
+                            "jit_len"
+                        } else {
+                            "jit_length"
+                        };
+                        let res = Self::call_runtime_fn_1(builder, module, symbol, arr)?;
                         value_map.insert(*dst, res);
                         value_types.insert(*dst, AotValueType::Int);
                     }
@@ -4049,6 +4495,8 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let val_type = args.get(1).and_then(|id| value_types.get(id));
+                        let val = Self::bridge_word(builder, module, val, val_type)?;
                         let handle =
                             Self::call_runtime_fn_2(builder, module, "jit_push", arr, val)?;
                         value_map.insert(*dst, handle);
@@ -4158,6 +4606,9 @@ impl NativeJitCompiler {
                                     Some(AotValueType::F32) => {
                                         Self::call_wrap_f32(builder, module, raw)?
                                     }
+                                    Some(AotValueType::Bool) => {
+                                        Self::call_wrap_bool(builder, module, raw)?
+                                    }
                                     _ => Self::to_i64_unsigned(builder, raw),
                                 };
                                 packed_args.push(packed);
@@ -4194,6 +4645,24 @@ impl NativeJitCompiler {
                             )?;
                             value_map.insert(*dst, res);
                             value_types.insert(*dst, AotValueType::Handle);
+                        }
+                    }
+                    crate::backends::native::struct_params::COPY => {
+                        let argument = args.first().copied().unwrap_or(*dst);
+                        let value = value_map
+                            .get(&argument)
+                            .copied()
+                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let ty = value_types.get(&argument).cloned();
+                        // A float in a register is no struct.
+                        let result = if builder.func.dfg.value_type(value) == types::I64 {
+                            Self::call_runtime_fn_1(builder, module, "jit_struct_copy", value)?
+                        } else {
+                            value
+                        };
+                        value_map.insert(*dst, result);
+                        if let Some(ty) = ty {
+                            value_types.insert(*dst, ty);
                         }
                     }
                     "aot_release_handle" | "value_drop" => {
@@ -4380,6 +4849,9 @@ impl NativeJitCompiler {
             }
             LirInst::LoadVar(dst, var_name) => {
                 let infer_type = |var_name: &str| -> AotValueType {
+                    if mixed.vars.contains(var_name) {
+                        return AotValueType::Handle;
+                    }
                     if let Some(vt) = var_types.get(var_name) {
                         return vt.clone();
                     }
@@ -4410,7 +4882,7 @@ impl NativeJitCompiler {
                 let aot_type = infer_type(var_name);
                 value_types.insert(*dst, aot_type.clone());
 
-                if var_nulls.contains(var_name) {
+                if var_nulls.contains(var_name) && !mixed.vars.contains(var_name) {
                     const_nulls.insert(*dst);
                 } else {
                     const_nulls.remove(dst);
@@ -4499,7 +4971,10 @@ impl NativeJitCompiler {
                 } else if let Some(&(v_i64, v_f64)) = cranelift_vars.get(var_name) {
                     let is_float = matches!(aot_type, AotValueType::F64 | AotValueType::F32);
                     let var = if is_float { v_f64 } else { v_i64 };
-                    let val = builder.use_var(var);
+                    let mut val = builder.use_var(var);
+                    if matches!(aot_type, AotValueType::F32) {
+                        val = builder.ins().fdemote(types::F32, val);
+                    }
                     value_map.insert(*dst, val);
                 } else {
                     // Fallback to default zero if not found
@@ -4515,6 +4990,51 @@ impl NativeJitCompiler {
                 Ok(())
             }
             LirInst::StoreVar(var_name, src) => {
+                // Conversion helpers return an `f32` in an `f64` register.
+                if matches!(value_types.get(src), Some(AotValueType::F32))
+                    && let Some(&value) = value_map.get(src)
+                    && builder.func.dfg.value_type(value) == types::F64
+                {
+                    let single = builder.ins().fdemote(types::F32, value);
+                    value_map.insert(*src, single);
+                }
+                // Every function reads a shared float as a float.
+                if !cranelift_vars.contains_key(var_name)
+                    && global_vars.contains_key(var_name)
+                    && (matches!(
+                        global_types.get(var_name),
+                        Some(crate::backends::common::lir::LirType::F64)
+                    ) || matches!(
+                        var_types.get(var_name),
+                        Some(AotValueType::Float | AotValueType::F64)
+                    ))
+                    && let Some(&value) = value_map.get(src)
+                    && builder.func.dfg.value_type(value).is_int()
+                {
+                    let number = match value_types.get(src) {
+                        Some(AotValueType::Handle) => Self::call_runtime_fn_1_ret_f64(
+                            builder,
+                            module,
+                            "jit_unwrap_f64",
+                            value,
+                        )?,
+                        _ => Self::to_f64(builder, value),
+                    };
+                    value_map.insert(*src, number);
+                    value_types.insert(*src, AotValueType::F64);
+                }
+                if mixed.vars.contains(var_name)
+                    && let Some(&src_val) = value_map.get(src)
+                    && let Some(&(v_i64, _)) = cranelift_vars.get(var_name)
+                {
+                    let handle = Self::box_mixed(builder, module, src_val, value_types.get(src))?;
+                    builder.def_var(v_i64, handle);
+                    var_namespace.insert(var_name.clone(), handle);
+                    var_types.insert(var_name.clone(), AotValueType::Handle);
+                    var_object_properties.remove(var_name);
+                    var_nulls.remove(var_name);
+                    return Ok(());
+                }
                 if let Some(&src_val) = value_map.get(src) {
                     let prev_was_float = matches!(
                         var_types.get(var_name),
@@ -4592,6 +5112,15 @@ impl NativeJitCompiler {
                 Ok(())
             }
             LirInst::Phi(dst, sources) => {
+                if mixed.phis.contains(dst)
+                    && let Some(&(v_i64, _)) = phi_vars.get(dst)
+                {
+                    let val = builder.use_var(v_i64);
+                    value_map.insert(*dst, val);
+                    value_types.insert(*dst, AotValueType::Handle);
+                    const_nulls.remove(dst);
+                    return Ok(());
+                }
                 if let Some(&(v_i64, v_f64)) = phi_vars.get(dst) {
                     let is_float = sources.iter().any(|(_, src)| {
                         if let Some(ty) = value_types.get(src) {
@@ -5574,7 +6103,10 @@ impl NativeJitCompiler {
                         let extended = Self::to_i64_signed(builder, val);
                         Self::call_print_i64(builder, module, extended, print_newline)?;
                     }
-                    // I64, U64, Int, Unknown, and mistyped boxed integers.
+                    AotValueType::U64 => {
+                        Self::call_print_u64(builder, module, val, print_newline)?;
+                    }
+                    // I64, Int, Unknown, and mistyped boxed integers.
                     _ => {
                         Self::call_print_i64(builder, module, val, print_newline)?;
                     }
@@ -5666,6 +6198,53 @@ impl NativeJitCompiler {
         };
 
         match inst {
+            LirInst::CheckedInt {
+                op,
+                dst,
+                overflow,
+                a,
+                b,
+                ..
+            } if is_bigint(a) || is_bigint(b) => {
+                let unchecked = match op {
+                    CheckedOp::Add => LirInst::AddI64(*dst, *a, *b),
+                    CheckedOp::Sub => LirInst::SubI64(*dst, *a, *b),
+                    CheckedOp::Mul => LirInst::MulI64(*dst, *a, *b),
+                    CheckedOp::UDiv => LirInst::DivI64(*dst, *a, *b),
+                    CheckedOp::URem => LirInst::ModI64(*dst, *a, *b),
+                };
+                let no = builder.ins().iconst(types::I8, 0);
+                value_map.insert(*overflow, no);
+                value_types.insert(*overflow, AotValueType::Bool);
+                Self::try_lower_bigint_instruction(
+                    builder,
+                    module,
+                    value_map,
+                    value_types,
+                    &unchecked,
+                )
+            }
+            LirInst::IntOutOfRange {
+                overflow,
+                value,
+                ty,
+            } if is_bigint(value) => {
+                let big = as_handle(builder, module, value_map, value_types, value)?;
+                let Some(kind) = Self::number_kind(*ty) else {
+                    return Ok(false);
+                };
+                let kind = builder.ins().iconst(types::I64, kind as i64);
+                let failed =
+                    Self::call_runtime_fn_2(builder, module, "jit_bigint_misfits", big, kind)?;
+                let failed = builder.ins().ireduce(types::I8, failed);
+                value_map.insert(*overflow, failed);
+                value_types.insert(*overflow, AotValueType::Bool);
+                // The destination, which comes after the check, holds a word.
+                let word = Self::call_runtime_fn_2(builder, module, "jit_bigint_word", big, kind)?;
+                value_map.insert(*value, word);
+                value_types.insert(*value, AotValueType::Int);
+                Ok(true)
+            }
             LirInst::AddI64(dst, a, b)
             | LirInst::SubI64(dst, a, b)
             | LirInst::MulI64(dst, a, b)
@@ -5686,6 +6265,17 @@ impl NativeJitCompiler {
                 let res = Self::call_runtime_fn_2(builder, module, op_fn, lhs, rhs)?;
                 value_map.insert(*dst, res);
                 value_types.insert(*dst, AotValueType::BigInt);
+                Ok(true)
+            }
+            LirInst::I64ToF64(dst, a) if is_bigint(a) => {
+                let big = as_handle(builder, module, value_map, value_types, a)?;
+                let kind = builder
+                    .ins()
+                    .iconst(types::I64, adesh_runtime::words::kind::F64 as i64);
+                let bits = Self::call_runtime_fn_2(builder, module, "jit_bigint_word", big, kind)?;
+                let number = builder.ins().bitcast(types::F64, MemFlags::new(), bits);
+                value_map.insert(*dst, number);
+                value_types.insert(*dst, AotValueType::F64);
                 Ok(true)
             }
             LirInst::NegI64(dst, a) if is_bigint(a) => {
@@ -5732,7 +6322,7 @@ impl NativeJitCompiler {
         value_map: &mut HashMap<ValueId, Value>,
         value_types: &mut HashMap<ValueId, AotValueType>,
         inst: &LirInst,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(ValueId, Value)>, String> {
         let mut is_float = false;
         let mut operands: Vec<&ValueId> = Vec::with_capacity(2);
         match inst {
@@ -5740,6 +6330,7 @@ impl NativeJitCompiler {
             LirInst::AddI64(_, a, b)
             | LirInst::SubI64(_, a, b)
             | LirInst::MulI64(_, a, b)
+            | LirInst::CheckedInt { a, b, .. }
             | LirInst::DivI64(_, a, b)
             | LirInst::ModI64(_, a, b)
             | LirInst::And(_, a, b)
@@ -5772,7 +6363,9 @@ impl NativeJitCompiler {
                 is_float = true;
             }
             // Integer-domain unary operations
-            LirInst::NegI64(_, a) | LirInst::Not(_, a) => {
+            LirInst::NegI64(_, a)
+            | LirInst::Not(_, a)
+            | LirInst::IntOutOfRange { value: a, .. } => {
                 operands.push(a);
             }
             // Float-domain unary operations and conversions
@@ -5783,9 +6376,10 @@ impl NativeJitCompiler {
             LirInst::I64ToF64(_, a) => {
                 operands.push(a);
             }
-            _ => return Ok(()),
+            _ => return Ok(Vec::new()),
         }
 
+        let mut handles = Vec::new();
         for id in operands {
             if !matches!(value_types.get(id), Some(AotValueType::Handle)) {
                 continue;
@@ -5798,6 +6392,7 @@ impl NativeJitCompiler {
             } else {
                 Self::call_runtime_fn_1(builder, module, "jit_unwrap_i64", v)?
             };
+            handles.push((*id, v));
             value_map.insert(*id, unwrapped);
             value_types.insert(
                 *id,
@@ -5808,7 +6403,7 @@ impl NativeJitCompiler {
                 },
             );
         }
-        Ok(())
+        Ok(handles)
     }
 
     fn call_runtime_fn_0(
@@ -6432,6 +7027,123 @@ impl NativeJitCompiler {
         }
     }
 
+    /// Whether a value of type `ty` counts as true, as zero or not zero.
+    fn truth_of(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        value: Value,
+        ty: Option<AotValueType>,
+    ) -> Result<Value, String> {
+        let class = builder.func.dfg.value_type(value);
+        Ok(match ty {
+            Some(AotValueType::Handle) => {
+                Self::call_runtime_fn_1(builder, module, "jit_is_truthy", value)?
+            }
+            Some(AotValueType::Int) | None if class == types::I64 => {
+                Self::untyped_word_is_truthy(builder, module, value)?
+            }
+            _ if class.is_float() => {
+                // NaN is false.
+                let zero = builder.ins().f64const(0.0);
+                let number = Self::to_f64(builder, value);
+                builder.ins().fcmp(FloatCC::OrderedNotEqual, number, zero)
+            }
+            Some(AotValueType::String) => {
+                let handle = Self::call_wrap_str(builder, module, value)?;
+                Self::call_runtime_fn_1(builder, module, "jit_is_truthy", handle)?
+            }
+            _ => value,
+        })
+    }
+
+    /// Condition on a word of unknown type: an integer or a runtime handle.
+    /// Only words with the handle tag need the runtime.
+    fn untyped_word_is_truthy(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        word: Value,
+    ) -> Result<Value, String> {
+        let ask = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(done, types::I64);
+        builder.set_cold_block(ask);
+        let tag = builder.ins().ushr_imm(word, 62);
+        let is_tagged = builder.ins().icmp_imm(IntCC::Equal, tag, 1);
+        builder
+            .ins()
+            .brif(is_tagged, ask, &[], done, &[word.into()]);
+        builder.switch_to_block(ask);
+        builder.seal_block(ask);
+        let truth = Self::call_runtime_fn_1(builder, module, "jit_is_truthy", word)?;
+        builder.ins().jump(done, &[truth.into()]);
+        builder.switch_to_block(done);
+        builder.seal_block(done);
+        Ok(builder.block_params(done)[0])
+    }
+
+    /// How the bridge names a number type. `f32` travels as `f64`.
+    fn number_kind(ty: crate::backends::common::lir::LirType) -> Option<u64> {
+        use crate::backends::common::lir::LirType;
+        use adesh_runtime::words::kind;
+        Some(match ty {
+            LirType::I64 => kind::I64,
+            LirType::I32 => kind::I32,
+            LirType::I16 => kind::I16,
+            LirType::I8 => kind::I8,
+            LirType::U64 => kind::U64,
+            LirType::U32 => kind::U32,
+            LirType::U16 => kind::U16,
+            LirType::U8 => kind::U8,
+            LirType::F64 | LirType::F32 => kind::F64,
+            _ => return None,
+        })
+    }
+
+    /// The word of a BigInt for a parameter or result declared as a number, in
+    /// the register class of that type. `None` for anything else.
+    fn declared_bigint(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        value: Value,
+        ty: Option<&AotValueType>,
+        declared: Option<crate::backends::common::lir::LirType>,
+    ) -> Result<Option<Value>, String> {
+        use crate::backends::common::lir::LirType;
+        if !matches!(ty, Some(AotValueType::BigInt)) {
+            return Ok(None);
+        }
+        let Some(kind) = declared.and_then(Self::number_kind) else {
+            return Ok(None);
+        };
+        let kind = builder.ins().iconst(types::I64, kind as i64);
+        let word = Self::call_runtime_fn_2(builder, module, "jit_bigint_word", value, kind)?;
+        Ok(Some(match declared {
+            Some(LirType::F64) => builder.ins().bitcast(types::F64, MemFlags::new(), word),
+            Some(LirType::F32) => {
+                let wide = builder.ins().bitcast(types::F64, MemFlags::new(), word);
+                builder.ins().fdemote(types::F32, wide)
+            }
+            _ => word,
+        }))
+    }
+
+    /// Box one of several differently represented values, see [`MixedValues`].
+    fn box_mixed(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        value: Value,
+        ty: Option<&AotValueType>,
+    ) -> Result<Value, String> {
+        match ty {
+            Some(AotValueType::BigInt) => Ok(value),
+            None | Some(AotValueType::Int) => {
+                let word = Self::to_i64_signed(builder, value);
+                Self::call_runtime_fn_1(builder, module, "jit_box_word", word)
+            }
+            Some(ty) => Self::box_equality_operand(builder, module, value, ty, false),
+        }
+    }
+
     /// Call jit_wrap_i64 to wrap an i64 value in a RuntimeValue handle
     fn call_wrap_i64(
         builder: &mut FunctionBuilder,
@@ -6517,6 +7229,24 @@ impl NativeJitCompiler {
     }
 
     /// Call jit_wrap_bool to wrap a bool value in a RuntimeValue handle
+    /// The word that the runtime bridge takes for a value of any type. It reads
+    /// other words as integers, so floats and booleans are passed as handles.
+    fn bridge_word(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        value: Value,
+        ty: Option<&AotValueType>,
+    ) -> Result<Value, String> {
+        match builder.func.dfg.value_type(value) {
+            types::F64 => Self::call_wrap_f64(builder, module, value),
+            types::F32 => Self::call_wrap_f32(builder, module, value),
+            _ if matches!(ty, Some(AotValueType::Bool)) => {
+                Self::call_wrap_bool(builder, module, value)
+            }
+            _ => Ok(value),
+        }
+    }
+
     fn call_wrap_bool(
         builder: &mut FunctionBuilder,
         module: &mut JITModule,
@@ -6617,8 +7347,9 @@ impl NativeJitCompiler {
         builder: &mut FunctionBuilder,
         module: &mut JITModule,
         value_map: &HashMap<ValueId, Value>,
-        _value_types: &HashMap<ValueId, AotValueType>,
+        value_types: &HashMap<ValueId, AotValueType>,
         phi_vars: &HashMap<ValueId, (Variable, Variable)>,
+        mixed: &MixedValues,
         func: &LirFunction,
         current_block_id: BlockId,
         target_block_id: BlockId,
@@ -6632,6 +7363,16 @@ impl NativeJitCompiler {
                     {
                         if let Some(&src_val) = value_map.get(&src_val_id) {
                             if let Some(&(v_i64, v_f64)) = phi_vars.get(dst) {
+                                if mixed.phis.contains(dst) {
+                                    let handle = Self::box_mixed(
+                                        builder,
+                                        module,
+                                        src_val,
+                                        value_types.get(&src_val_id),
+                                    )?;
+                                    builder.def_var(v_i64, handle);
+                                    continue;
+                                }
                                 let ty = builder.func.dfg.value_type(src_val);
                                 if ty == types::F64 || ty == types::F32 {
                                     let src_val_converted = if ty == types::F32 {

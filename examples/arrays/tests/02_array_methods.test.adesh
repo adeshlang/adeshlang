@@ -135,7 +135,8 @@ export test fn test_flat_count_index() {
 export test fn test_single_element_edges() {
     let a = [5];
     let b = a.pop();
-    assert_eq(b.len(), 0);
+    assert_eq(b, 5);
+    assert_eq(a.len(), 0);
     let c = [6];
     let d = c.shift();
     assert_eq(d.len(), 0);

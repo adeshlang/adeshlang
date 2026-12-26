@@ -74,6 +74,15 @@ pub(crate) fn compare_runtime_values(a: &RuntimeValue, b: &RuntimeValue) -> Orde
 // ============================================================================
 
 /// Get length of an array, string, tuple, or object
+/// `value.len()` and `value.length`: characters for a string.
+pub(crate) fn runtime_length(args: &[RuntimeValue]) -> RuntimeValue {
+    match args.first() {
+        Some(RuntimeValue::String(s)) => RuntimeValue::Int(s.chars().count() as i64),
+        _ => runtime_len(args),
+    }
+}
+
+/// `len(value)`: bytes for a string.
 pub(crate) fn runtime_len(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {
         return RuntimeValue::Int(0);
@@ -282,12 +291,27 @@ pub(crate) fn runtime_push(args: &[RuntimeValue]) -> RuntimeValue {
                     return args[0].clone();
                 }
             }
+            let fits = element_fits(&args[1], concrete_type);
+            // `[u8]` is a declared element type, `u8` one inferred from the
+            // elements so far.
+            if !fits && concrete_type.starts_with('[') {
+                set_array_error(&format!(
+                    "value is out of range for {}",
+                    concrete_type.trim_matches(['[', ']'])
+                ));
+                return args[0].clone();
+            }
             let mut new_data = data.clone();
-            new_data.push(args[1].clone());
+            new_data.push(float_element(args[1].clone(), concrete_type));
+            let (element_type, concrete_type) = if fits {
+                (element_type.clone(), concrete_type.clone())
+            } else {
+                infer_array_type(&new_data)
+            };
             RuntimeValue::DynArray {
                 data: new_data,
-                element_type: element_type.clone(),
-                concrete_type: concrete_type.clone(),
+                element_type,
+                concrete_type,
                 tracked_capacity: *tracked_capacity,
             }
         }
@@ -347,6 +371,44 @@ pub(crate) fn runtime_pop(args: &[RuntimeValue]) -> RuntimeValue {
             RuntimeValue::Array(new_arr)
         }
         _ => RuntimeValue::Null,
+    }
+}
+
+/// `items.pop()` or `items.pop(index)`: take one element out and return it.
+pub(crate) fn pop_element(
+    items: &mut Vec<RuntimeValue>,
+    index: Option<&RuntimeValue>,
+) -> Result<RuntimeValue, &'static str> {
+    let Some(last) = items.len().checked_sub(1) else {
+        return Err("Cannot pop from empty array");
+    };
+    let index = match index {
+        None => last,
+        Some(index) => index
+            .as_int()
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|i| *i <= last)
+            .ok_or("index out of bounds")?,
+    };
+    Ok(items.remove(index))
+}
+
+/// The `pop` method. Unlike the other mutating methods it returns an element
+/// rather than the new array. `None` if this is not a `pop` on an array.
+pub(crate) fn pop_method(
+    receiver: &mut RuntimeValue,
+    method: &str,
+    index: Option<&RuntimeValue>,
+) -> Option<Result<RuntimeValue, &'static str>> {
+    if method != "pop" {
+        return None;
+    }
+    match receiver {
+        RuntimeValue::Array(items) | RuntimeValue::DynArray { data: items, .. } => {
+            Some(pop_element(items, index))
+        }
+        RuntimeValue::RawArray(..) => Some(Err("Cannot pop from raw array (fixed size)")),
+        _ => None,
     }
 }
 
@@ -420,7 +482,7 @@ pub(crate) fn runtime_unshift(args: &[RuntimeValue]) -> RuntimeValue {
                 }
             }
             let mut new_data = Vec::with_capacity(data.len() + 1);
-            new_data.push(val_to_insert);
+            new_data.push(float_element(val_to_insert, concrete_type));
             new_data.extend(data.iter().cloned());
             RuntimeValue::DynArray {
                 data: new_data,
@@ -483,7 +545,7 @@ pub(crate) fn runtime_insert(args: &[RuntimeValue]) -> RuntimeValue {
             } else {
                 (index_raw as usize).min(new_data.len())
             };
-            new_data.insert(idx, val);
+            new_data.insert(idx, float_element(val, concrete_type));
             RuntimeValue::DynArray {
                 data: new_data,
                 element_type: element_type.clone(),
@@ -603,6 +665,7 @@ pub(crate) fn coerce_to_typed_val(val: RuntimeValue, ty_str: &str) -> RuntimeVal
             "i16" => RuntimeValue::I16(n as i16),
             "i32" => RuntimeValue::I32(n as i32),
             "i64" => RuntimeValue::I64(n),
+            "f64" | "f32" | "float" => RuntimeValue::Float(n as f64),
             _ => RuntimeValue::Int(n),
         }
     } else {
@@ -684,124 +747,219 @@ pub(crate) fn runtime_last(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
-/// Get element at index (with negative index resolution)
+/// Get element at index. Raises the pending exception when there is no element.
 pub(crate) fn runtime_get_index(args: &[RuntimeValue]) -> RuntimeValue {
-    if args.len() < 2 {
+    let [container, index, ..] = args else {
         return RuntimeValue::Null;
-    }
-    let index_raw = args[1].as_int().unwrap_or(0);
-    match &args[0] {
-        RuntimeValue::Array(arr) => resolve_idx(index_raw, arr.len())
-            .and_then(|i| arr.get(i))
-            .cloned()
-            .unwrap_or(RuntimeValue::Null),
-        RuntimeValue::RawArray(elem_ty, arr) => {
-            let elem = resolve_idx(index_raw, arr.len())
-                .and_then(|i| arr.get(i))
-                .cloned()
-                .unwrap_or(RuntimeValue::Null);
-            coerce_to_typed_val(elem, elem_ty.as_str())
+    };
+    try_get_index(container, index).unwrap_or_else(|message| {
+        set_array_error(message);
+        RuntimeValue::Null
+    })
+}
+
+/// The exact integer value of an index operand.
+fn integer_index(index: &RuntimeValue) -> Result<i64, &'static str> {
+    let fractional = match index {
+        RuntimeValue::Float(f) | RuntimeValue::F64(f) => f.fract() != 0.0,
+        RuntimeValue::F32(f) => f.fract() != 0.0,
+        RuntimeValue::Bool(_) | RuntimeValue::Null => true,
+        // Wraps to a negative number, which must not count from the end.
+        RuntimeValue::U64(u) if *u > i64::MAX as u64 => {
+            return Err(adesh_runtime::ERR_INDEX_OUT_OF_BOUNDS);
         }
+        _ => false,
+    };
+    if fractional {
+        return Err(adesh_runtime::ERR_INDEX_NOT_INTEGER);
+    }
+    index.as_int().ok_or(match index {
+        // An integer, but far outside any array.
+        RuntimeValue::BigInt(_) | RuntimeValue::U128(_) | RuntimeValue::I128(_) => {
+            adesh_runtime::ERR_INDEX_OUT_OF_BOUNDS
+        }
+        _ => adesh_runtime::ERR_INDEX_NOT_INTEGER,
+    })
+}
+
+/// Element of `items` at `index`; negative indexes count from the end.
+fn element_at<'a>(
+    items: &'a [RuntimeValue],
+    index: &RuntimeValue,
+) -> Result<&'a RuntimeValue, &'static str> {
+    resolve_idx(integer_index(index)?, items.len())
+        .map(|i| &items[i])
+        .ok_or(adesh_runtime::ERR_INDEX_OUT_OF_BOUNDS)
+}
+
+/// Writable slot of `items` at `index`. Writes neither count from the end nor
+/// append, exactly like the interpreter.
+fn slot_at<'a>(
+    items: &'a mut [RuntimeValue],
+    index: &RuntimeValue,
+) -> Result<&'a mut RuntimeValue, &'static str> {
+    let index = integer_index(index)?;
+    if index < 0 {
+        return Err(adesh_runtime::ERR_NEGATIVE_INDEX_WRITE);
+    }
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| items.get_mut(i))
+        .ok_or(adesh_runtime::ERR_INDEX_OUT_OF_BOUNDS)
+}
+
+/// Read one element. A missing object key reads as null; everything else that
+/// has no element is an error.
+pub(crate) fn try_get_index(
+    container: &RuntimeValue,
+    index: &RuntimeValue,
+) -> Result<RuntimeValue, &'static str> {
+    match container {
+        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+            element_at(items, index).cloned()
+        }
+        RuntimeValue::RawArray(elem_ty, items) => Ok(coerce_to_typed_val(
+            element_at(items, index)?.clone(),
+            elem_ty.as_str(),
+        )),
         RuntimeValue::DynArray {
             data,
             concrete_type,
             element_type,
             ..
         } => {
-            let elem = resolve_idx(index_raw, data.len())
-                .and_then(|i| data.get(i))
-                .cloned()
-                .unwrap_or(RuntimeValue::Null);
-            let ty_str = if !concrete_type.is_empty() {
-                concrete_type.as_str()
+            let elem_ty = if concrete_type.is_empty() {
+                element_type
             } else {
-                element_type.as_str()
+                concrete_type
             };
-            coerce_to_typed_val(elem, ty_str)
+            Ok(coerce_to_typed_val(
+                element_at(data, index)?.clone(),
+                elem_ty.as_str(),
+            ))
         }
-        RuntimeValue::Tuple(tup) => resolve_idx(index_raw, tup.len())
-            .and_then(|i| tup.get(i))
-            .cloned()
-            .unwrap_or(RuntimeValue::Null),
-        RuntimeValue::String(s) => {
-            let chars: Vec<char> = s.chars().collect();
-            resolve_idx(index_raw, chars.len())
-                .and_then(|i| chars.get(i))
-                .map(|c| RuntimeValue::String(c.to_string()))
-                .unwrap_or(RuntimeValue::Null)
-        }
-        RuntimeValue::Object(obj) => {
-            let key = match &args[1] {
+        RuntimeValue::String(s) => resolve_idx(integer_index(index)?, s.chars().count())
+            .and_then(|i| s.chars().nth(i))
+            .map(|c| RuntimeValue::String(c.to_string()))
+            .ok_or(adesh_runtime::ERR_INDEX_OUT_OF_BOUNDS),
+        RuntimeValue::Object(fields) => {
+            let key = match index {
                 RuntimeValue::String(k) => k.clone(),
-                RuntimeValue::Int(n) => n.to_string(),
-                _ => String::new(),
+                other => other.key_text(),
             };
-            obj.get(&key).cloned().unwrap_or(RuntimeValue::Null)
+            Ok(fields.get(&key).cloned().unwrap_or(RuntimeValue::Null))
         }
-        _ => RuntimeValue::Null,
+        _ => Err(adesh_runtime::ERR_NOT_INDEXABLE),
     }
 }
 
-/// Set element at index (with bounds check & negative index resolution)
+/// Set element at index. On error the container is returned unchanged and the
+/// pending exception is raised.
 pub(crate) fn runtime_set_index(args: &[RuntimeValue]) -> RuntimeValue {
-    if args.len() < 3 {
+    let [container, index, value, ..] = args else {
         return args.first().cloned().unwrap_or(RuntimeValue::Null);
+    };
+    let mut updated = container.clone();
+    match try_set_index(&mut updated, index, value.clone()) {
+        Ok(()) => updated,
+        Err(message) => {
+            set_array_error(&message);
+            updated
+        }
     }
-    let index_raw = args[1].as_int().unwrap_or(0);
-    let val = args[2].clone();
+}
 
-    match &args[0] {
-        RuntimeValue::Array(arr) => {
-            let mut new_arr = arr.clone();
-            if let Some(idx) = resolve_idx(index_raw, new_arr.len()) {
-                new_arr[idx] = val;
-                RuntimeValue::Array(new_arr)
-            } else {
-                set_array_error("index out of bounds");
-                args[0].clone()
-            }
-        }
-        RuntimeValue::RawArray(elem_type, arr) => {
-            let mut new_arr = arr.clone();
-            if let Some(idx) = resolve_idx(index_raw, new_arr.len()) {
-                new_arr[idx] = val;
-                RuntimeValue::RawArray(elem_type.clone(), new_arr)
-            } else {
-                set_array_error("index out of bounds");
-                args[0].clone()
-            }
-        }
+/// Value range of an integer element type, or `None` for any other type.
+fn int_element_range(element_type: &str) -> Option<std::ops::RangeInclusive<i128>> {
+    Some(match element_type.trim_matches(['[', ']']) {
+        "u8" => 0..=i128::from(u8::MAX),
+        "u16" => 0..=i128::from(u16::MAX),
+        "u32" => 0..=i128::from(u32::MAX),
+        "u64" => 0..=i128::from(u64::MAX),
+        "i8" => i128::from(i8::MIN)..=i128::from(i8::MAX),
+        "i16" => i128::from(i16::MIN)..=i128::from(i16::MAX),
+        "i32" => i128::from(i32::MIN)..=i128::from(i32::MAX),
+        _ => return None,
+    })
+}
+
+/// Whether an array of `element_type` can hold `value` without changing it.
+/// Only integers are judged; mixed arrays keep other values as they are.
+pub(crate) fn element_fits(value: &RuntimeValue, element_type: &str) -> bool {
+    let Some(range) = int_element_range(element_type) else {
+        return true;
+    };
+    match value {
+        RuntimeValue::U64(n) => range.contains(&i128::from(*n)),
+        _ => value
+            .as_int()
+            .is_none_or(|n| range.contains(&i128::from(n))),
+    }
+}
+
+/// `value` as an array of `element_type` holds it: an array of floats holds no
+/// integers.
+fn float_element(value: RuntimeValue, element_type: &str) -> RuntimeValue {
+    match element_type.trim_matches(['[', ']']) {
+        "f64" | "f32" | "float" => match value {
+            RuntimeValue::BigInt(_) => value.as_float().map_or(value, RuntimeValue::Float),
+            _ => coerce_to_typed_val(value, "f64"),
+        },
+        _ => value,
+    }
+}
+
+/// Write one element in place.
+pub(crate) fn try_set_index(
+    container: &mut RuntimeValue,
+    index: &RuntimeValue,
+    value: RuntimeValue,
+) -> Result<(), std::borrow::Cow<'static, str>> {
+    let element_type = match &*container {
+        RuntimeValue::RawArray(ty, _) => ty.as_str(),
         RuntimeValue::DynArray {
-            data,
-            element_type,
             concrete_type,
-            tracked_capacity,
+            element_type,
+            ..
         } => {
-            let mut new_data = data.clone();
-            if let Some(idx) = resolve_idx(index_raw, new_data.len()) {
-                new_data[idx] = val;
-                RuntimeValue::DynArray {
-                    data: new_data,
-                    element_type: element_type.clone(),
-                    concrete_type: concrete_type.clone(),
-                    tracked_capacity: *tracked_capacity,
-                }
+            if concrete_type.is_empty() {
+                element_type
             } else {
-                set_array_error("index out of bounds");
-                args[0].clone()
+                concrete_type
             }
         }
-        RuntimeValue::Tuple(_) => args[0].clone(),
-        RuntimeValue::Object(obj) => {
-            let key = match &args[1] {
-                RuntimeValue::String(s) => s.clone(),
-                other => other.as_string(),
-            };
-            let mut out = obj.clone();
-            out.insert(key, val);
-            RuntimeValue::Object(out)
+        _ => "",
+    };
+    // Reads convert to the element type, so a value outside it would come
+    // back as a different number.
+    let range_error = (!element_fits(&value, element_type)).then(|| {
+        format!(
+            "{} out of range for {}",
+            value.as_string(),
+            element_type.trim_matches(['[', ']'])
+        )
+    });
+    let value = float_element(value, element_type);
+    match container {
+        RuntimeValue::Array(items)
+        | RuntimeValue::RawArray(_, items)
+        | RuntimeValue::DynArray { data: items, .. } => {
+            let slot = slot_at(items, index)?;
+            if let Some(message) = range_error {
+                return Err(message.into());
+            }
+            *slot = value;
+            Ok(())
         }
-        _ => RuntimeValue::Null,
+        RuntimeValue::Object(fields) => {
+            let key = match index {
+                RuntimeValue::String(k) => k.clone(),
+                other => other.key_text(),
+            };
+            fields.insert(key, value);
+            Ok(())
+        }
+        _ => Err(adesh_runtime::ERR_NOT_INDEX_ASSIGNABLE.into()),
     }
 }
 
@@ -1085,8 +1243,18 @@ pub(crate) fn runtime_sum(args: &[RuntimeValue]) -> RuntimeValue {
     let mut all_int = true;
     let mut sum_i64: i64 = 0;
     for item in items {
-        if let Some(n) = item.as_int() {
-            sum_i64 = sum_i64.wrapping_add(n);
+        // `as_int` drops the fraction of a float.
+        let is_float = matches!(
+            item,
+            RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_)
+        );
+        if let Some(n) = item.as_int().filter(|_| !is_float) {
+            // A total that does not fit continues as a float, as in the
+            // interpreter.
+            match sum_i64.checked_add(n) {
+                Some(total) => sum_i64 = total,
+                None => all_int = false,
+            }
             sum_f64 += n as f64;
         } else if let Some(f) = item.as_float() {
             all_int = false;

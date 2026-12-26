@@ -2,18 +2,23 @@
 
 pub mod alias_analysis;
 pub mod analysis;
+pub mod array_headers;
 pub mod array_opt;
 pub mod branch_opt;
 pub mod cmov;
 pub mod coalescing;
+pub mod conditions;
 pub mod constant_folding;
 pub mod copy_prop;
 pub mod cse;
 pub mod dce;
 pub mod dominance;
+pub mod float_words;
 pub mod frame_opt;
 pub mod gvn;
+pub mod immediates;
 pub mod induction;
+pub mod inline;
 pub mod licm;
 pub mod loop_analysis;
 pub mod loop_opt;
@@ -26,6 +31,7 @@ pub mod pgo;
 pub mod sccp;
 pub mod scheduler;
 pub mod scheduler_v2;
+pub mod slot_promotion;
 pub mod strength_reduction;
 pub mod switch_lowering;
 pub mod tail_call;
@@ -74,6 +80,7 @@ pub use pgo::{
 pub use sccp::SCCPPass;
 pub use scheduler::BasicBlockScheduler;
 pub use scheduler_v2::{MachineSchedulerV2, SchedulerV2Config};
+pub use slot_promotion::SlotPromotionPass;
 pub use strength_reduction::StrengthReductionPass;
 pub use switch_lowering::{SwitchCase, SwitchLowering, SwitchStrategy};
 pub use tail_call::TailCallOptimizationPass;
@@ -87,7 +94,7 @@ pub use verifier::MachineIRVerifier;
 pub use switch_lowering as jump_table;
 
 use crate::error::CodegenError;
-use crate::machine_ir::{MachineFunction, NativeModule};
+use crate::machine_ir::{MachineFunction, NativeModule, PhysicalRegister};
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -113,6 +120,8 @@ pub enum OptimizationPassKind {
     DeadCodeElimination,
     MoveCoalescing,
     AutoVectorization,
+    SlotPromotion,
+    ImmediateOperands,
 }
 
 /// Policy for the shared Machine IR optimization pipeline.
@@ -121,6 +130,12 @@ pub struct OptimizationPipelineConfig {
     enabled_passes: BTreeSet<OptimizationPassKind>,
     pub verify_ir: bool,
     pub vector_features: CpuFeatures,
+    /// Native register width of the target. `None` when unknown: passes then
+    /// apply only rewrites that are valid for every width.
+    pub word_bytes: Option<u8>,
+    /// The register that addresses the frame. `None` when unknown: variables
+    /// then stay in their stack slots.
+    pub frame_pointer: Option<PhysicalRegister>,
 }
 
 impl Default for OptimizationPipelineConfig {
@@ -144,9 +159,13 @@ impl Default for OptimizationPipelineConfig {
                 OptimizationPassKind::DeadCodeElimination,
                 OptimizationPassKind::MoveCoalescing,
                 OptimizationPassKind::AutoVectorization,
+                OptimizationPassKind::SlotPromotion,
+                OptimizationPassKind::ImmediateOperands,
             ]),
             verify_ir: cfg!(debug_assertions),
             vector_features: CpuFeatures::detect_host(),
+            word_bytes: None,
+            frame_pointer: None,
         }
     }
 }
@@ -155,6 +174,9 @@ impl OptimizationPipelineConfig {
     pub fn for_target(target: &crate::target_spec::TargetSpec) -> Self {
         Self {
             vector_features: target.cpu_features(),
+            word_bytes: (target.pointer_width_bits == 64).then_some(8),
+            frame_pointer: matches!(target.architecture, adesh_object::Architecture::X86_64)
+                .then_some(PhysicalRegister::gpr(5)),
             ..Self::default()
         }
     }
@@ -175,6 +197,7 @@ impl OptimizationPipelineConfig {
             OptimizationPassKind::ConditionalMove,
             OptimizationPassKind::ArrayOptimization,
             OptimizationPassKind::AutoVectorization,
+            OptimizationPassKind::SlotPromotion,
         ] {
             config.disable(pass);
         }
@@ -196,6 +219,39 @@ impl OptimizationPipelineConfig {
     pub fn enabled_passes(&self) -> impl Iterator<Item = OptimizationPassKind> + '_ {
         self.enabled_passes.iter().copied()
     }
+}
+
+/// Whether the next pass may run. `ADESH_OPT_BISECT_LIMIT=N` stops optimizing
+/// after N pass runs and lists each run on stderr, to find the one that breaks
+/// a program.
+fn bisect_allows(pass: &str, func: &MachineFunction) -> bool {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LIMIT: OnceLock<Option<usize>> = OnceLock::new();
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let limit = LIMIT.get_or_init(|| std::env::var("ADESH_OPT_BISECT_LIMIT").ok()?.parse().ok());
+    let Some(limit) = *limit else {
+        return true;
+    };
+    let run = RUNS.fetch_add(1, Ordering::Relaxed) + 1;
+    let state = if run <= limit { "run" } else { "skip" };
+    eprintln!("bisect: {state} {run} {pass} on {}", func.name);
+    run <= limit
+}
+
+/// Drop jumps to the block that follows anyway.
+fn remove_jumps_to_next_block(func: &mut MachineFunction) -> usize {
+    let mut removed = 0;
+    for i in 1..func.blocks.len() {
+        let (before, after) = func.blocks.split_at_mut(i);
+        let instructions = &mut before[i - 1].instructions;
+        if matches!(instructions.last(), Some(crate::machine_ir::MachineInstruction::Branch { target }) if *target == after[0].label)
+        {
+            instructions.pop();
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn run_tracked_pass<P: MachinePass>(
@@ -355,6 +411,8 @@ impl OptimizationPipeline {
     pub fn with_config(opt_level: OptLevel, config: OptimizationPipelineConfig) -> Self {
         let mut pipeline = Self::new(opt_level);
         pipeline.vectorize = AutoVectorizePass::new(config.vector_features);
+        pipeline.sccp = SCCPPass::with_word_bytes(config.word_bytes);
+        pipeline.strength_red = StrengthReductionPass::with_word_bytes(config.word_bytes);
         pipeline.config = config;
         pipeline
     }
@@ -372,22 +430,38 @@ impl OptimizationPipeline {
         &mut self,
         module: &mut NativeModule,
     ) -> Result<usize, CodegenError> {
-        if self.opt_level.is_aggressive() && !self.opt_level.is_size_optimized() {
-            // Keep inlining policy proportional to the requested optimization
-            // level.  The old fixed threshold made O3 effectively behave like
-            // O2 and left profitable tiny wrappers/cold-path helpers as calls.
-            // These limits are deliberately bounded: unbounded inlining can
-            // make compile time and instruction-cache pressure worse.
-            let inline_limit = self.opt_level.inline_instruction_budget();
-            if inline_limit != 0 {
-                LtoEngine::inline_small_functions(module, inline_limit);
-            }
-        }
+        // Keep inlining policy proportional to the requested optimization level.
+        // The limits are deliberately bounded: unbounded inlining makes compile
+        // time and instruction-cache pressure worse.
+        let budget = if self.opt_level.is_aggressive() && !self.opt_level.is_size_optimized() {
+            self.opt_level.inline_instruction_budget()
+        } else {
+            0
+        };
         let mut total_improvements = 0;
         let mut accumulated_vec = VectorizationStats::default();
-        for func in &mut module.functions {
-            total_improvements += self.optimize_function_pre_alloc(func)?;
-            accumulated_vec.merge(&self.report.vectorization);
+        let frame_pointer = self.config.frame_pointer.filter(|_| budget != 0);
+        if let Some(frame_pointer) = frame_pointer {
+            let mut candidates = std::collections::HashMap::new();
+            for index in inline::bottom_up_order(module) {
+                let func = &mut module.functions[index];
+                if bisect_allows("inline", func) {
+                    total_improvements += inline::inline_calls(func, &candidates, frame_pointer);
+                }
+                total_improvements += self.optimize_function_pre_alloc(func)?;
+                accumulated_vec.merge(&self.report.vectorization);
+                if let Some(candidate) = inline::Candidate::new(func, budget, frame_pointer) {
+                    candidates.insert(func.name.clone(), candidate);
+                }
+            }
+        } else {
+            if budget != 0 {
+                LtoEngine::inline_small_functions(module, budget);
+            }
+            for func in &mut module.functions {
+                total_improvements += self.optimize_function_pre_alloc(func)?;
+                accumulated_vec.merge(&self.report.vectorization);
+            }
         }
         self.report.vectorization = accumulated_vec;
         Ok(total_improvements)
@@ -404,6 +478,7 @@ impl OptimizationPipeline {
         &mut self,
         func: &mut MachineFunction,
     ) -> Result<usize, CodegenError> {
+        func.split_side_exits();
         self.report = OptimizationReport::new();
         self.report.total_instructions_before = func
             .blocks
@@ -420,6 +495,27 @@ impl OptimizationPipeline {
         let mut total = 0;
         let max_passes = self.opt_level.max_pass_iterations();
 
+        let mut global_copy_prop = copy_prop::GlobalCopyPropagationPass::default();
+        // The other passes see far more in registers than in memory.
+        if self.config.is_enabled(OptimizationPassKind::SlotPromotion)
+            && bisect_allows("slot_promotion", func)
+        {
+            let mut promotion = SlotPromotionPass::new(self.config.frame_pointer);
+            let private_slots = promotion.private_slots(func);
+            global_copy_prop = copy_prop::GlobalCopyPropagationPass::new(private_slots.clone());
+            total += usize::from(run_tracked_pass(&mut promotion, func, &mut self.report)?);
+            if let Some(frame_pointer) = self.config.frame_pointer
+                && self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::ArrayOptimization)
+                && bisect_allows("array_headers", func)
+            {
+                let mut headers = array_headers::ArrayHeaderPass::new(frame_pointer, private_slots);
+                total += usize::from(run_tracked_pass(&mut headers, func, &mut self.report)?);
+            }
+        }
+
         for _ in 0..max_passes {
             let mut pass_total = 0;
 
@@ -427,7 +523,24 @@ impl OptimizationPipeline {
             if self
                 .config
                 .is_enabled(OptimizationPassKind::ConstantFolding)
+                && bisect_allows("const_folding", func)
                 && run_tracked_pass(&mut self.const_folding, func, &mut self.report)?
+            {
+                pass_total += 1;
+            }
+
+            // Constants in the instructions that take them. Its rules are those
+            // of x86-64, like the frame pointer.
+            if self.config.frame_pointer.is_some()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::ImmediateOperands)
+                && bisect_allows("immediates", func)
+                && run_tracked_pass(
+                    &mut immediates::ImmediateOperandPass,
+                    func,
+                    &mut self.report,
+                )?
             {
                 pass_total += 1;
             }
@@ -435,6 +548,7 @@ impl OptimizationPipeline {
             // 2. Sparse Conditional Constant Propagation (SCCP)
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::Sccp)
+                && bisect_allows("sccp", func)
                 && run_tracked_pass(&mut self.sccp, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -444,7 +558,18 @@ impl OptimizationPipeline {
             if self
                 .config
                 .is_enabled(OptimizationPassKind::CopyPropagation)
+                && bisect_allows("copy_prop", func)
                 && run_tracked_pass(&mut self.copy_prop, func, &mut self.report)?
+            {
+                pass_total += 1;
+            }
+
+            if self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::CopyPropagation)
+                && bisect_allows("global_copy_prop", func)
+                && run_tracked_pass(&mut global_copy_prop, func, &mut self.report)?
             {
                 pass_total += 1;
             }
@@ -454,6 +579,7 @@ impl OptimizationPipeline {
                 && self
                     .config
                     .is_enabled(OptimizationPassKind::LoadStoreForwarding)
+                && bisect_allows("load_forwarding", func)
                 && run_tracked_pass(&mut self.load_forwarding, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -464,6 +590,7 @@ impl OptimizationPipeline {
                 && self
                     .config
                     .is_enabled(OptimizationPassKind::DeadStoreElimination)
+                && bisect_allows("dse", func)
                 && run_tracked_pass(&mut self.dse, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -472,12 +599,14 @@ impl OptimizationPipeline {
             // 6. Local CSE & Global Value Numbering (GVN)
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::LocalCse)
+                && bisect_allows("cse", func)
                 && run_tracked_pass(&mut self.cse, func, &mut self.report)?
             {
                 pass_total += 1;
             }
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::Gvn)
+                && bisect_allows("gvn", func)
                 && run_tracked_pass(&mut self.gvn, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -487,6 +616,7 @@ impl OptimizationPipeline {
             if self
                 .config
                 .is_enabled(OptimizationPassKind::StrengthReduction)
+                && bisect_allows("strength_red", func)
                 && run_tracked_pass(&mut self.strength_red, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -495,6 +625,7 @@ impl OptimizationPipeline {
             // 8. Loop Invariant Code Motion (LICM)
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::Licm)
+                && bisect_allows("licm", func)
                 && run_tracked_pass(&mut self.licm, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -505,6 +636,7 @@ impl OptimizationPipeline {
                 && self
                     .config
                     .is_enabled(OptimizationPassKind::InductionVariables)
+                && bisect_allows("induction", func)
                 && run_tracked_pass(&mut self.induction, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -514,7 +646,29 @@ impl OptimizationPipeline {
             if self
                 .config
                 .is_enabled(OptimizationPassKind::BranchOptimization)
+                && bisect_allows("branch_opt", func)
                 && run_tracked_pass(&mut self.branch_opt, func, &mut self.report)?
+            {
+                pass_total += 1;
+            }
+
+            // The rules of these two are those of x86-64, like the frame pointer.
+            if self.config.frame_pointer.is_some()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::BranchOptimization)
+                && bisect_allows("conditions", func)
+                && run_tracked_pass(&mut conditions::ConditionBranchPass, func, &mut self.report)?
+            {
+                pass_total += 1;
+            }
+            if self.config.frame_pointer.is_some()
+                && self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::CopyPropagation)
+                && bisect_allows("float_words", func)
+                && run_tracked_pass(&mut float_words::FloatWordPass, func, &mut self.report)?
             {
                 pass_total += 1;
             }
@@ -523,6 +677,7 @@ impl OptimizationPipeline {
             if self
                 .config
                 .is_enabled(OptimizationPassKind::ConditionalMove)
+                && bisect_allows("cmov", func)
                 && run_tracked_pass(&mut self.cmov, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -530,6 +685,7 @@ impl OptimizationPipeline {
 
             // 12. Tail call optimization
             if self.config.is_enabled(OptimizationPassKind::TailCall)
+                && bisect_allows("tail_call", func)
                 && run_tracked_pass(&mut self.tail_call, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -539,6 +695,7 @@ impl OptimizationPipeline {
             if self
                 .config
                 .is_enabled(OptimizationPassKind::ArrayOptimization)
+                && bisect_allows("array_opt", func)
             {
                 pass_total += self.array_opt.optimize_function(func);
             }
@@ -547,6 +704,7 @@ impl OptimizationPipeline {
             if self
                 .config
                 .is_enabled(OptimizationPassKind::DeadCodeElimination)
+                && bisect_allows("dce", func)
             {
                 pass_total += self.dce.run(func);
             }
@@ -554,6 +712,7 @@ impl OptimizationPipeline {
             // 15. Move coalescing
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::MoveCoalescing)
+                && bisect_allows("coalescing", func)
                 && run_tracked_pass(&mut self.coalescing, func, &mut self.report)?
             {
                 pass_total += 1;
@@ -564,6 +723,7 @@ impl OptimizationPipeline {
                 && self
                     .config
                     .is_enabled(OptimizationPassKind::AutoVectorization)
+                && bisect_allows("vectorize", func)
             {
                 let facts = self.analysis.analyze_function(func);
                 self.vectorize.set_shared_facts(facts);
@@ -602,26 +762,35 @@ impl OptimizationPipeline {
     ) -> Result<usize, CodegenError> {
         if !self.opt_level.is_optimized() {
             if self.should_verify() {
-                MachineIRVerifier::verify(func)?;
+                MachineIRVerifier::verify_allocated(func)?;
             }
             return Ok(0);
         }
 
         let mut total = 0;
-        total += MoveCoalescingPass::eliminate_redundant_allocated_moves(func);
-        total += self.peephole.optimize_function(func);
-        if self.frame_opt.run_on_function(func)? {
+        if bisect_allows("redundant_moves", func) {
+            total += MoveCoalescingPass::eliminate_redundant_allocated_moves(func);
+        }
+        if bisect_allows("peephole", func) {
+            total += self.peephole.optimize_function(func);
+        }
+        if bisect_allows("frame_opt", func) && self.frame_opt.run_on_function(func)? {
             total += 1;
         }
         // Scheduling is primarily a throughput optimization and can introduce
         // padding/alignment pressure. Size-oriented modes stop after compact
         // peephole/frame cleanup.
-        if self.opt_level.is_aggressive() && !self.opt_level.is_size_optimized() {
+        if self.opt_level.is_aggressive()
+            && !self.opt_level.is_size_optimized()
+            && bisect_allows("scheduler", func)
+        {
             total += self.scheduler.schedule_function(func)?;
         }
 
+        total += remove_jumps_to_next_block(func);
+
         if self.should_verify() {
-            MachineIRVerifier::verify(func)?;
+            MachineIRVerifier::verify_allocated(func)?;
         }
         Ok(total)
     }

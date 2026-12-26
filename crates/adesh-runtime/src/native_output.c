@@ -564,6 +564,8 @@ uint64_t aot_print_f64_narrow(double value, int32_t newline) {
         }
         if (biased == 0 && frac_hi == 0 && lo == 0) {
             text[length++] = '0';
+            text[length++] = '.';
+            text[length++] = '0';
         } else {
             char digits[40];
             int32_t exponent10;
@@ -584,6 +586,9 @@ uint64_t aot_print_f64_narrow(double value, int32_t newline) {
                 for (uint32_t i = count; i < (uint32_t)exponent10; ++i) {
                     text[length++] = '0';
                 }
+                // A whole float does not look like an integer.
+                text[length++] = '.';
+                text[length++] = '0';
             } else {
                 for (uint32_t i = 0; i < (uint32_t)exponent10; ++i) {
                     text[length++] = digits[i];

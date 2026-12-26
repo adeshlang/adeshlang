@@ -1,0 +1,28 @@
+// Dense n x n matrix product on flat [f64].
+fn main() {
+    let n = 16;
+    let a: [f64] = [];
+    let b: [f64] = [];
+    let c: [f64] = [];
+    for (i in 0..n) {
+        for (j in 0..n) {
+            a.push((i + j + 1) as f64);
+            b.push((i - j) as f64);
+            c.push(0.0);
+        }
+    }
+    for (i in 0..n) {
+        for (j in 0..n) {
+            let s = 0.5;
+            for (k in 0..n) {
+                s = s + a[i * n + k] * b[k * n + j];
+            }
+            c[i * n + j] = s;
+        }
+    }
+    let t = 0.0;
+    for (i in 0..(n * n)) {
+        t = t + c[i];
+    }
+    print(t + 0.25);
+}

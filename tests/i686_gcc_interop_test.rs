@@ -542,7 +542,7 @@ fn main() -> i32 {
     Linker::link(&[driver_adob, c_lib_obj, runtime_a.clone()], cfg).unwrap();
 
     let run_a2c = tools.tool("qemu-i386", &[OsStr::new(&tools.path(&exe_a2c))]);
-    assert_eq!(run_a2c.stdout, b"1.25 12 3.5 20\n", "{run_a2c:?}");
+    assert_eq!(run_a2c.stdout, b"1.25 12.0 3.5 20.0\n", "{run_a2c:?}");
     assert_eq!(run_a2c.status.code(), Some(36), "{run_a2c:?}");
 
     // 2. GCC calls Adesh f64 functions (recursion, mixed i32+f64, multi-return, roundtrip).

@@ -203,6 +203,9 @@ thread_local! {
     static RUNTIME_VALUES: RefCell<HandleSlab> = RefCell::new(HandleSlab::new());
     static JIT_FUNCTIONS: RefCell<FastMap<String, usize>> = RefCell::new(FastMap::default());
     static JIT_BOOL_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    /// The fields that each class or struct declares as floats, inherited ones
+    /// included.
+    static JIT_FLOAT_FIELDS: RefCell<FastMap<String, Vec<String>>> = RefCell::new(FastMap::default());
     static JIT_F64_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static JIT_F32_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static JIT_VOID_FUNCTIONS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
@@ -362,6 +365,45 @@ pub fn register_jit_bool_function(name: String) {
     JIT_BOOL_FUNCTIONS.with(|funcs| {
         funcs.borrow_mut().insert(name);
     });
+}
+
+pub fn register_jit_float_fields(class: String, fields: Vec<String>) {
+    JIT_FLOAT_FIELDS.with(|classes| {
+        let mut classes = classes.borrow_mut();
+        if fields.is_empty() {
+            classes.remove(&class);
+        } else {
+            classes.insert(class, fields);
+        }
+    });
+}
+
+/// `value` as `object` holds it in `field`: a field that is declared as a float
+/// holds no integer.
+fn field_value(
+    object: &FastMap<String, RuntimeValue>,
+    field: &str,
+    value: RuntimeValue,
+) -> RuntimeValue {
+    let is_declared_float = || {
+        JIT_FLOAT_FIELDS.with(|classes| {
+            let classes = classes.borrow();
+            let name = object.get("__class").or_else(|| object.get("__struct"));
+            let Some(RuntimeValue::String(class)) = name else {
+                return false;
+            };
+            let fields = classes.get(class);
+            fields.is_some_and(|fields| fields.iter().any(|f| f == field))
+        })
+    };
+    let is_integer = matches!(
+        value,
+        RuntimeValue::Int(_) | RuntimeValue::I64(_) | RuntimeValue::BigInt(_)
+    );
+    match value.as_float() {
+        Some(number) if is_integer && is_declared_float() => RuntimeValue::Float(number),
+        _ => value,
+    }
 }
 
 pub fn register_jit_f64_function(name: String) {
@@ -582,6 +624,32 @@ fn jit_as_i64(val: &RuntimeValue) -> Option<i64> {
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_wrap_i64(value: i64) -> u64 {
     store_value(RuntimeValue::Int(value))
+}
+
+/// Box a word that the compiler knows only as "integer". Such a word can also
+/// be a handle that went through an untyped call or enum payload.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_box_word(value: i64) -> u64 {
+    let word = value as u64;
+    if adesh_runtime::is_handle_tagged(word) && get_value(word).is_some() {
+        word
+    } else {
+        store_value(RuntimeValue::Int(value))
+    }
+}
+
+/// The value of a word that the compiler knows only as "handle". An integer
+/// that went through an untyped call is its own word; null has a handle.
+fn stored_word(word: u64) -> RuntimeValue {
+    if let Some(value) = get_value(word) {
+        value
+    } else if let Some(text) = get_string_val(word) {
+        RuntimeValue::String(text)
+    } else if adesh_runtime::is_handle_tagged(word) {
+        RuntimeValue::Null
+    } else {
+        RuntimeValue::Int(word as i64)
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -819,6 +887,36 @@ pub extern "C" fn jit_wrap_str(ptr: i64) -> u64 {
     }
 }
 
+/// The word of a BigInt for a place declared as a number of `kind`.
+pub extern "C" fn jit_bigint_word(handle: u64, kind: u64) -> u64 {
+    let number = runtime_value_to_bigint(get_value(handle).unwrap_or(RuntimeValue::Null));
+    crate::backends::aot::runtime_bridge::bigint_word(&number, kind).unwrap_or_else(|message| {
+        set_bridge_error(message);
+        0
+    })
+}
+
+/// An argument of a method that is found at run time: a BigInt in the range of
+/// `i64` as the word that every parameter takes for an integer.
+fn bigint_argument(word: u64) -> u64 {
+    use num_traits::ToPrimitive;
+    if !adesh_runtime::is_handle_tagged(word) {
+        return word;
+    }
+    match get_value(word) {
+        Some(RuntimeValue::BigInt(number)) => number.to_i64().map_or(word, |n| n as u64),
+        _ => word,
+    }
+}
+
+/// Whether a BigInt has no word of `kind`.
+pub extern "C" fn jit_bigint_misfits(handle: u64, kind: u64) -> u64 {
+    let number = runtime_value_to_bigint(get_value(handle).unwrap_or(RuntimeValue::Null));
+    crate::backends::aot::runtime_bridge::bigint_word(&number, kind)
+        .is_err()
+        .into()
+}
+
 fn runtime_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
     use num_bigint::BigInt;
     match val {
@@ -943,6 +1041,20 @@ pub extern "C" fn jit_make_array() -> u64 {
         concrete_type: String::new(),
         tracked_capacity: None,
     })
+}
+
+/// Forget the element type of the array that holds a shared variable, which can
+/// take any value later.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_array_to_cell(cell: u64) -> u64 {
+    RUNTIME_VALUES.with(|values| {
+        if let Some(value) = values.borrow_mut().get_mut(cell)
+            && let RuntimeValue::DynArray { data, .. } = value
+        {
+            *value = RuntimeValue::Array(std::mem::take(data));
+        }
+    });
+    cell
 }
 
 /// Create an array with a specific capacity
@@ -1147,13 +1259,7 @@ pub extern "C" fn jit_array_push_null(arr_handle: u64) -> u64 {
 /// Push a nested value (another handle) to an array
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_array_push_handle(arr_handle: u64, value_handle: u64) -> u64 {
-    let nested_value = if let Some(val) = get_value(value_handle) {
-        val
-    } else if let Some(s) = get_string_val(value_handle) {
-        RuntimeValue::String(s)
-    } else {
-        RuntimeValue::Null
-    };
+    let nested_value = stored_word(value_handle);
     push_elem_to_array(arr_handle, nested_value)
 }
 
@@ -1354,13 +1460,7 @@ pub extern "C" fn jit_tuple_push_null(tuple_handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_tuple_push_handle(tuple_handle: u64, value_handle: u64) -> u64 {
-    let nested_value = if let Some(val) = get_value(value_handle) {
-        val
-    } else if let Some(s) = get_string_val(value_handle) {
-        RuntimeValue::String(s)
-    } else {
-        RuntimeValue::Null
-    };
+    let nested_value = stored_word(value_handle);
 
     if let Some(RuntimeValue::Tuple(mut tup)) = remove_value(tuple_handle) {
         tup.push(nested_value);
@@ -1421,7 +1521,8 @@ pub unsafe extern "C" fn jit_object_set_int(
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
-            obj.insert(field_name, RuntimeValue::Int(value));
+            let value = field_value(obj, &field_name, RuntimeValue::Int(value));
+            obj.insert(field_name, value);
             true
         } else {
             false
@@ -1498,16 +1599,7 @@ pub unsafe extern "C" fn jit_object_set_handle(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    let nested_value = if let Some(val) = get_value(value_handle) {
-        val
-    } else if let Some(s) = get_string_val(value_handle) {
-        RuntimeValue::String(s)
-    } else if value_handle != 0 && value_handle < 0x10000 {
-        // Raw primitive value (e.g., an unboxed integer passed through generic parameter)
-        RuntimeValue::Int(value_handle as i64)
-    } else {
-        RuntimeValue::Null
-    };
+    let nested_value = stored_word(value_handle);
 
     if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field_name, &nested_value) {
         return obj_handle;
@@ -1515,7 +1607,8 @@ pub unsafe extern "C" fn jit_object_set_handle(
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
-            obj.insert(field_name.clone(), nested_value);
+            let value = field_value(obj, &field_name, nested_value);
+            obj.insert(field_name.clone(), value);
             true
         } else {
             false
@@ -1864,9 +1957,10 @@ fn format_object(
         return s;
     }
 
+    let fields = adesh_runtime::fields::in_print_order(obj);
     if is_compact {
         // Inline format for compact mode
-        let items: Vec<String> = obj
+        let items: Vec<String> = fields
             .iter()
             .map(|(k, v)| format!("{}: {}", k, pretty_format(v, mode, depth + 1)))
             .collect();
@@ -1874,7 +1968,7 @@ fn format_object(
     } else {
         let new_indent = indent_str.repeat(depth + 1);
         let close_indent = indent_str.repeat(depth);
-        let items: Vec<String> = obj
+        let items: Vec<String> = fields
             .iter()
             .map(|(k, v)| {
                 format!(
@@ -1940,7 +2034,7 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
     fn runtime_value_to_value(v: &RuntimeValue) -> Value {
         match v {
             RuntimeValue::Int(n) => infer_int_value_type(*n),
-            RuntimeValue::Float(n) => Value::Number(*n),
+            RuntimeValue::Float(n) => Value::F64(*n),
             RuntimeValue::Bool(b) => Value::Bool(*b),
             RuntimeValue::Char(c) => Value::Char(*c),
             RuntimeValue::String(s) => Value::Str(s.clone()),
@@ -2590,9 +2684,9 @@ pub extern "C" fn jit_print_bool(value: i64, newline: i64) -> u64 {
 pub extern "C" fn jit_print_f64(value: f64, newline: i64) -> u64 {
     use std::io::Write;
     if newline != 0 {
-        println!("{}", value);
+        println!("{}", adesh_runtime::ShownFloat(value));
     } else {
-        print!("{}", value);
+        print!("{}", adesh_runtime::ShownFloat(value));
     }
     let _ = std::io::stdout().flush();
     0
@@ -2686,7 +2780,7 @@ pub extern "C" fn jit_print_value_pretty(handle: u64, mode_ptr: i64) -> u64 {
     fn runtime_value_to_value(v: &RuntimeValue) -> Value {
         match v {
             RuntimeValue::Int(n) => infer_int_value_type(*n),
-            RuntimeValue::Float(n) => Value::Number(*n),
+            RuntimeValue::Float(n) => Value::F64(*n),
             RuntimeValue::Bool(b) => Value::Bool(*b),
             RuntimeValue::Char(c) => Value::Char(*c),
             RuntimeValue::String(s) => Value::Str(s.clone()),
@@ -2825,7 +2919,8 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
 
     let updated = with_value_mut(obj_handle, |v| {
         if let RuntimeValue::Object(obj) = v {
-            obj.insert(field.clone(), val.clone());
+            let val = field_value(obj, &field, val.clone());
+            obj.insert(field.clone(), val);
             true
         } else {
             false
@@ -2840,6 +2935,23 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
     }
 }
 
+/// What a field gets when code stores the word of a value whose type it does
+/// not know. The value is copied, as it is into a container, because the scope
+/// that made it releases its handle. An instance is a reference.
+fn field_word(word: i64) -> RuntimeValue {
+    let copy = with_value_ref(word as u64, |value| match value {
+        RuntimeValue::Object(fields)
+            if fields.contains_key("__class") || fields.contains_key("__class__") =>
+        {
+            None
+        }
+        // The word of another value.
+        RuntimeValue::U64(_) => None,
+        _ => Some(value.clone()),
+    });
+    copy.flatten().unwrap_or(RuntimeValue::Int(word))
+}
+
 // The compiler passes only a module-owned ConstString here. Avoid the
 // dynamic ABI's pointer lookup and reuse the object's existing key.
 unsafe extern "C" fn jit_set_literal_int(
@@ -2849,7 +2961,7 @@ unsafe extern "C" fn jit_set_literal_int(
 ) -> u64 {
     let field = unsafe { std::ffi::CStr::from_ptr(ptr) };
     let Ok(name) = field.to_str() else { return 0 };
-    let val = RuntimeValue::Int(value);
+    let val = field_word(value);
     if crate::execution::arc_bridge::arc_set_object_field(obj, name, &val) {
         return obj;
     }
@@ -2857,6 +2969,7 @@ unsafe extern "C" fn jit_set_literal_int(
         let RuntimeValue::Object(fields) = v else {
             return 0;
         };
+        let val = field_value(fields, name, val);
         if let Some(slot) = fields.get_mut(name) {
             *slot = val;
         } else {
@@ -2926,7 +3039,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
                 }
             }
             RuntimeValue::String(s) => match field.as_str() {
-                "len" | "length" => FastField::Found(RuntimeValue::Int(s.len() as i64)),
+                "len" | "length" => FastField::Found(RuntimeValue::Int(s.chars().count() as i64)),
                 _ => FastField::Fallback,
             },
             _ => FastField::Fallback,
@@ -3083,7 +3196,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
         }
         Some(RuntimeValue::String(s)) => {
             let value = match field.as_str() {
-                "len" | "length" => RuntimeValue::Int(s.len() as i64),
+                "len" | "length" => RuntimeValue::Int(s.chars().count() as i64),
                 _ => RuntimeValue::Null,
             };
             store_value(value)
@@ -3358,6 +3471,17 @@ pub extern "C" fn jit_release_handle(handle: u64) -> u64 {
     }
     crate::backends::aot::runtime_bridge::aot_free_handle(handle);
     0
+}
+
+/// A copy of `value` if it is a struct, else `value` itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_struct_copy(value: u64) -> u64 {
+    match get_value(value) {
+        Some(RuntimeValue::Object(fields)) if fields.contains_key("__struct") => {
+            store_value(RuntimeValue::Object(fields.clone()))
+        }
+        _ => value,
+    }
 }
 
 /// Set constructor argument on a newly instantiated class
@@ -3926,12 +4050,7 @@ fn get_string_val_typed(val: u64, type_tag: i64) -> String {
     match type_tag {
         1 => {
             // Float (passed as IEEE-754 f64 bits)
-            let f = f64::from_bits(val);
-            if f.fract() == 0.0 && f.abs() < 1e15 {
-                format!("{}", f as i64)
-            } else {
-                format!("{}", f)
-            }
+            adesh_runtime::float_text(f64::from_bits(val))
         }
         2 => {
             // String/Ptr
@@ -4033,7 +4152,7 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
 
     match rv {
         RuntimeValue::Int(i) => infer_int_value_type(*i),
-        RuntimeValue::Float(f) => Value::Number(*f),
+        RuntimeValue::Float(f) => Value::F64(*f),
         RuntimeValue::String(s) => Value::Str(s.clone()),
         RuntimeValue::Bool(b) => Value::Bool(*b),
         RuntimeValue::Char(c) => Value::Char(*c),
@@ -4108,8 +4227,8 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
         RuntimeValue::I32(n) => Value::Number(*n as f64),
         RuntimeValue::I64(n) => Value::Number(*n as f64),
         RuntimeValue::I128(n) => Value::Number(*n as f64),
-        RuntimeValue::F32(n) => Value::Number(*n as f64),
-        RuntimeValue::F64(n) => Value::Number(*n),
+        RuntimeValue::F32(n) => Value::F32(*n),
+        RuntimeValue::F64(n) => Value::F64(*n),
     }
 }
 
@@ -4763,52 +4882,24 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
         RuntimeValue::Int(idx)
     };
 
-    // O(1) in-place mutation fast path for non-negative array indices (zero Vec clone).
-    if adesh_runtime::is_handle_tagged(arr_handle)
-        && let RuntimeValue::Int(i) = &index_val
-        && *i >= 0
-    {
-        let val = unpack_jit_arg(val_handle);
-        let updated = with_value_mut(arr_handle, |arr_val| {
-            if let RuntimeValue::Array(items) = arr_val {
-                let ui = *i as usize;
-                if ui < items.len() {
-                    items[ui] = val.clone();
-                    return true;
-                }
-            }
-            false
-        })
-        .unwrap_or(false);
-        if updated {
-            return arr_handle;
-        }
-    }
-
-    // In-place object/dict key update (stable handle, matches AOT/interpreter).
-    if adesh_runtime::is_handle_tagged(arr_handle) {
-        if let RuntimeValue::String(key) = &index_val {
-            let val = unpack_jit_arg(val_handle);
-            let updated = with_value_mut(arr_handle, |slot| {
-                if let RuntimeValue::Object(obj) = slot {
-                    obj.insert(key.clone(), val.clone());
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-            if updated {
-                return arr_handle;
-            }
-        }
-    }
-
-    let arr = unpack_jit_arg(arr_handle);
+    use crate::backends::common::builtins::arrays::{set_array_error, try_set_index};
     let val = unpack_jit_arg(val_handle);
-    let res = crate::backends::common::builtins::arrays::runtime_set_index(&[arr, index_val, val]);
-    update_value(arr_handle, res.clone());
-    store_value(res)
+    // In place when the container is a live handle, so its identity is stable.
+    let in_place = adesh_runtime::is_handle_tagged(arr_handle)
+        .then(|| with_value_mut(arr_handle, |c| try_set_index(c, &index_val, val.clone())))
+        .flatten();
+    let (result, handle) = match in_place {
+        Some(result) => (result, arr_handle),
+        None => {
+            let mut container = unpack_jit_arg(arr_handle);
+            let result = try_set_index(&mut container, &index_val, val);
+            (result, store_value(container))
+        }
+    };
+    if let Err(message) = result {
+        set_array_error(&message);
+    }
+    handle
 }
 
 #[unsafe(no_mangle)]
@@ -5058,6 +5149,42 @@ pub extern "C" fn jit_unwrap_f64(handle: u64) -> f64 {
 
 /// Best-effort integer view of a runtime value: numeric ints and booleans
 /// convert, everything else is None.
+/// `/` or `%` on two numbers. Two integers give an integer and reject a zero
+/// divisor; with a float operand IEEE rules apply.
+fn divide_dynamic(
+    left: &RuntimeValue,
+    right: &RuntimeValue,
+    remainder: bool,
+) -> Result<RuntimeValue, String> {
+    use num_bigint::BigInt;
+    let integer = |value: &RuntimeValue| match value {
+        RuntimeValue::BigInt(n) => Some(n.clone()),
+        RuntimeValue::U64(n) => Some(BigInt::from(*n)),
+        RuntimeValue::U128(n) => Some(BigInt::from(*n)),
+        RuntimeValue::I128(n) => Some(BigInt::from(*n)),
+        RuntimeValue::Float(_) | RuntimeValue::F32(_) | RuntimeValue::F64(_) => None,
+        other => runtime_value_as_i64(other).map(BigInt::from),
+    };
+    if let (Some(a), Some(b)) = (integer(left), integer(right)) {
+        if b == BigInt::from(0) {
+            return Err("Division by zero".to_string());
+        }
+        let result = if remainder { a % b } else { a / b };
+        return Ok(match i64::try_from(&result) {
+            Ok(n) => RuntimeValue::Int(n),
+            Err(_) => RuntimeValue::BigInt(result),
+        });
+    }
+    match (left.as_float(), right.as_float()) {
+        (Some(a), Some(b)) => Ok(RuntimeValue::Float(if remainder { a % b } else { a / b })),
+        _ => Err(format!(
+            "operation requires a numeric value, got {} and {}",
+            runtime_value_type_name(left),
+            runtime_value_type_name(right)
+        )),
+    }
+}
+
 fn runtime_value_as_i64(v: &RuntimeValue) -> Option<i64> {
     match v {
         RuntimeValue::Int(n) => Some(*n),
@@ -5153,6 +5280,24 @@ pub extern "C" fn jit_last(arr_handle: u64) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+/// `value.len()` and `value.length`: characters for a string.
+pub extern "C" fn jit_length(handle: u64) -> i64 {
+    let characters = |value: &RuntimeValue| match value {
+        RuntimeValue::String(text) => Some(text.chars().count() as i64),
+        _ => None,
+    };
+    if let Some(length) = with_value_ref(handle, characters).flatten() {
+        length
+    } else if adesh_runtime::is_handle_tagged(handle)
+        || crate::execution::arc_bridge::is_arc_handle(handle)
+    {
+        jit_len(handle)
+    } else {
+        adesh_runtime::text_length(handle).unwrap_or_else(|| jit_len(handle))
+    }
+}
+
+/// `len(value)`: bytes for a string.
 pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
     if let Some(len) = with_value_ref(arr_handle, |v| match v {
         RuntimeValue::Array(arr) => Some(arr.len() as i64),
@@ -5175,6 +5320,19 @@ pub extern "C" fn jit_len(arr_handle: u64) -> i64 {
         if let Some(len) = adesh_runtime::try_cstr_abi_len(arr_handle) {
             return len as i64;
         }
+    }
+    // Library collections are objects whose members are their methods.
+    let is_collection = JIT_NATIVE_MODULES.with(|mods| {
+        matches!(
+            mods.borrow().get(&arr_handle),
+            Some(crate::parsing::ast::Value::Object(methods)) if methods.contains_key("len")
+        )
+    });
+    if is_collection {
+        let name = store_value(RuntimeValue::String("len".to_string()));
+        let len = jit_unwrap_i64(jit_call_method(arr_handle, name, 0, 0, 0, 0, 0));
+        remove_value(name);
+        return len;
     }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_len(&[arr]);
@@ -5334,6 +5492,7 @@ pub extern "C" fn jit_call_method(
         if let Some(mangled) = find_method_name(&obj, &method_name) {
             let func_ptr = JIT_FUNCTIONS.with(|funcs| *funcs.borrow().get(&mangled).unwrap_or(&0));
             if func_ptr != 0 {
+                let [a0, a1, a2, a3] = [a0, a1, a2, a3].map(bigint_argument);
                 let is_void = JIT_VOID_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
                 if is_void {
                     let f_void: extern "C" fn(u64, u64, u64, u64, u64) =
@@ -5358,6 +5517,10 @@ pub extern "C" fn jit_call_method(
                 let f: extern "C" fn(u64, u64, u64, u64, u64) -> u64 =
                     unsafe { std::mem::transmute(func_ptr) };
                 let raw_ret = f(obj_handle, a0, a1, a2, a3);
+                // A closure is no value of the table; its word is all there is.
+                if JIT_CLOSURES.with(|closures| closures.borrow().contains_key(&raw_ret)) {
+                    return raw_ret;
+                }
                 // Wrap the raw return value (which may be a string pointer,
                 // raw integer, or handle) into a proper RuntimeValue handle so
                 // that `typeof`, comparisons, and downstream operations work
@@ -5378,7 +5541,7 @@ pub extern "C" fn jit_call_method(
     // callbacks here so elements convert back to the JIT's raw ABI.
     if matches!(
         method_name.as_str(),
-        "map" | "filter" | "reduce" | "forEach"
+        "map" | "filter" | "reduce" | "forEach" | "some" | "every" | "find" | "findIndex"
     ) {
         let callback_ptr = resolve_jit_callback_ptr(a0);
         let items = match &obj {
@@ -5403,6 +5566,9 @@ pub extern "C" fn jit_call_method(
                 for item in items.into_iter().skip(start_idx) {
                     let elem = runtime_value_to_raw_or_handle(item);
                     acc = callback(acc, elem);
+                    if jit_has_exception() != 0 {
+                        return store_value(RuntimeValue::Null);
+                    }
                 }
                 return if let Some(v) = get_value(acc) {
                     let _ = v;
@@ -5417,33 +5583,47 @@ pub extern "C" fn jit_call_method(
                 for item in items {
                     let raw = runtime_value_to_raw_or_handle(item);
                     let _ = callback(raw);
+                    if jit_has_exception() != 0 {
+                        break;
+                    }
                 }
                 return store_value(RuntimeValue::Null);
             }
-            if method_name == "map" {
-                let mapped = items
-                    .into_iter()
-                    .map(|item| {
-                        let raw = runtime_value_to_raw_or_handle(item);
-                        let result = callback(raw);
-                        if let Some(v) = get_value(result) {
-                            v
-                        } else {
-                            RuntimeValue::Int(result as i64)
-                        }
-                    })
-                    .collect();
-                return store_value(RuntimeValue::Array(mapped));
+            if matches!(
+                method_name.as_str(),
+                "some" | "every" | "find" | "findIndex"
+            ) {
+                let every = method_name == "every";
+                let mut found = None;
+                for (index, item) in items.into_iter().enumerate() {
+                    let result = callback(runtime_value_to_raw_or_handle(item.clone()));
+                    if jit_has_exception() != 0 {
+                        return store_value(RuntimeValue::Null);
+                    }
+                    if (jit_is_truthy(result) != 0) != every {
+                        found = Some((index, item));
+                        break;
+                    }
+                }
+                return store_value(match method_name.as_str() {
+                    "find" => found.map_or(RuntimeValue::Null, |(_, item)| item),
+                    "findIndex" => RuntimeValue::Int(found.map_or(-1, |(index, _)| index as i64)),
+                    _ => RuntimeValue::Bool(found.is_some() != every),
+                });
             }
-
-            let filtered = items
-                .into_iter()
-                .filter(|item| {
-                    let raw = runtime_value_to_raw_or_handle(item.clone());
-                    callback(raw) != 0
-                })
-                .collect();
-            return store_value(RuntimeValue::Array(filtered));
+            let mut results = Vec::with_capacity(items.len());
+            for item in items {
+                let result = callback(runtime_value_to_raw_or_handle(item.clone()));
+                if jit_has_exception() != 0 {
+                    return store_value(RuntimeValue::Null);
+                }
+                if method_name == "map" {
+                    results.push(get_value(result).unwrap_or(RuntimeValue::Int(result as i64)));
+                } else if jit_is_truthy(result) != 0 {
+                    results.push(item);
+                }
+            }
+            return store_value(RuntimeValue::Array(results));
         }
     }
 
@@ -5460,6 +5640,25 @@ pub extern "C" fn jit_call_method(
         && !matches!(field, RuntimeValue::Function(_) | RuntimeValue::Null)
     {
         return store_value(field.clone());
+    }
+
+    let mut obj = obj;
+    let index = (count > 0).then(|| unpack_jit_arg(raw_args[0]));
+    if let Some(result) = crate::backends::common::builtins::arrays::pop_method(
+        &mut obj,
+        &method_name,
+        index.as_ref(),
+    ) {
+        return match result {
+            Ok(element) => {
+                update_value(obj_handle, obj);
+                store_value(element)
+            }
+            Err(message) => {
+                set_pending_exception(message.to_string());
+                store_value(RuntimeValue::Null)
+            }
+        };
     }
 
     let mut method_args = Vec::with_capacity(2 + count);
@@ -5502,7 +5701,7 @@ pub extern "C" fn jit_call_method(
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_is_truthy(val: u64) -> i64 {
     if let Some(rv) = get_value(val) {
-        if rv.as_bool().unwrap_or(false) { 1 } else { 0 }
+        i64::from(rv.is_truthy())
     } else if val != 0 {
         1
     } else {
@@ -5776,6 +5975,14 @@ pub extern "C" fn jit_call_builtin(
         args.push(unpack_jit_arg(raw_args[i]));
     }
 
+    if let ("__dynamic_div" | "__dynamic_mod", [left, right]) = (name.as_str(), args.as_slice()) {
+        return store_value(
+            divide_dynamic(left, right, name == "__dynamic_mod").unwrap_or_else(|error| {
+                set_pending_exception(error);
+                RuntimeValue::Null
+            }),
+        );
+    }
     let registry = crate::backends::common::builtins::BuiltinRegistry::new();
     let res = if let Some(func) = registry.get(&name) {
         func(&args)
@@ -5952,6 +6159,10 @@ pub extern "C" fn jit_call_builtin(
 /// Get all runtime bridge function pointers for registration with JIT
 pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
     vec![
+        (
+            "aot_float_mod_bits",
+            adesh_runtime::native_abi::aot_float_mod_bits as *const u8,
+        ),
         ("jit_runtime_input", jit_runtime_input as *const u8),
         (
             "jit_runtime_input_generic",
@@ -5978,6 +6189,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_unbox_f64", jit_unbox_f64 as *const u8),
         ("jit_wrap_i64", jit_wrap_i64 as *const u8),
         ("jit_wrap_fixed_i64", jit_wrap_fixed_i64 as *const u8),
+        ("jit_box_word", jit_box_word as *const u8),
         ("jit_wrap_i8", jit_wrap_i8 as *const u8),
         ("jit_wrap_i16", jit_wrap_i16 as *const u8),
         ("jit_wrap_i32", jit_wrap_i32 as *const u8),
@@ -5993,6 +6205,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_wrap_str", jit_wrap_str as *const u8),
         ("jit_char_from_str", jit_char_from_str as *const u8),
         ("jit_make_array", jit_make_array as *const u8),
+        ("jit_array_to_cell", jit_array_to_cell as *const u8),
         (
             "jit_make_array_capacity",
             jit_make_array_capacity as *const u8,
@@ -6087,6 +6300,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
             jit_abort_class_if_exception as *const u8,
         ),
         ("jit_release_handle", jit_release_handle as *const u8),
+        ("jit_struct_copy", jit_struct_copy as *const u8),
         ("jit_new_class_arg", jit_new_class_arg as *const u8),
         ("jit_get_method", jit_get_method as *const u8),
         ("jit_parse_args", jit_parse_args as *const u8),
@@ -6148,6 +6362,12 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_ptr_set_index", jit_ptr_set_index as *const u8),
         ("jit_unwrap_i64", jit_unwrap_i64 as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
+        ("jit_bigint_word", jit_bigint_word as *const u8),
+        ("jit_bigint_misfits", jit_bigint_misfits as *const u8),
+        (
+            "aot_explicit_int_op",
+            adesh_runtime::explicit_int::aot_explicit_int_op as *const u8,
+        ),
         ("jit_unwrap_f64", jit_unwrap_f64 as *const u8),
         ("jit_bigint_from_str", jit_bigint_from_str as *const u8),
         ("jit_bigint_add", jit_bigint_add as *const u8),
@@ -6160,6 +6380,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_first", jit_first as *const u8),
         ("jit_last", jit_last as *const u8),
         ("jit_len", jit_len as *const u8),
+        ("jit_length", jit_length as *const u8),
         ("jit_capacity", jit_capacity as *const u8),
         ("jit_metadata_size", jit_metadata_size as *const u8),
         ("jit_push", jit_push as *const u8),

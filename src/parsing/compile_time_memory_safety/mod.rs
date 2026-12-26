@@ -305,6 +305,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         }
     }
 

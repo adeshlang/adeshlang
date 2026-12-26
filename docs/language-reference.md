@@ -102,7 +102,7 @@ The WASM backend currently supports numeric functions and returns; return infere
 
 - Arithmetic: `+ - * /`
 - Grouping: `(expr)`
-- Arrays: `[1,2,3]`
+- Arrays: `[1,2,3]`. `push(x)` adds an element; `pop()` removes the last element and returns it (`pop(i)` the one at index `i`), and raises an error on an empty array
 - Tuples: `(1,2,3)` with single-element tuple `(x,)`
 - Objects: `{ key: value }`
 - Sets: `{1,2,3}`
@@ -479,15 +479,20 @@ All arithmetic operations have well-defined overflow behavior:
 
 ```adesh
 // Checked arithmetic (default)
-let a: u8 = 255u8;
-// let b = a + 1;    // Runtime error: overflow
+let a: u8 = 255;
+// let b: u8 = a + 1;    // Runtime error: integer overflow
 
 // Explicit wrapping (when needed)
-// let c = a.wrapping_add(1);  // Wraps to 0
+let c = a.wrapping_add(1);  // Wraps to 0
 
 // Saturating arithmetic
-// let d = a.saturating_add(1);  // Saturates at 255
+let d = a.saturating_add(1);  // Saturates at 255
 ```
+
+`wrapping_add`, `wrapping_sub`, `wrapping_mul`, `saturating_add`,
+`saturating_sub` and `saturating_mul` work on every integer type. The checks do
+not depend on the optimization level or build mode, and `try` / `catch` can
+catch the error. Integer division and remainder by zero are errors too.
 
 ### Comparison Operators
 
@@ -898,6 +903,49 @@ fn power(base: i64, exponent: i64 = 2): i64 {
 power(3);     // 9 (3^2)
 power(3, 3);  // 27 (3^3)
 ```
+
+### Default Values
+
+A parameter can have a default value, which a call without that argument uses.
+It is evaluated for each such call, and can use the parameters before it. A
+parameter without a default value is `null` then, which is an error if its type
+has no `null`.
+
+```adesh
+fn area(width, height = width) { return width * height; }
+
+println(area(3));     // 9
+println(area(3, 2));  // 6
+```
+
+Methods work the same way: the default value is the one of the method that runs.
+
+### Arrays and Dictionaries as Arguments
+
+A function works on the array, set or dictionary that the caller's variable
+holds. What it does to the elements is seen by the caller, and nothing is
+copied:
+
+```adesh
+let scores = [1, 2];
+
+fn add(list) {
+    list.push(3);   // changes `scores`
+    list = [9];     // `list` now holds another array; `scores` is unchanged
+}
+
+add(scores);
+```
+
+- Numbers, booleans, characters, strings, structs and enum values are copied:
+  changing the parameter does not change the caller's variable.
+- A class instance is a reference wherever it is stored.
+- An array that the caller reads out of a container or a field
+  (`add(rows[0])`) is a copy. Store the result to keep the change.
+- The ownership rules still apply: after a local array is passed to a plain
+  function, the caller can no longer use its name (`MEM-E001`), so two names
+  never compete for one array. Module variables and arguments of methods stay
+  usable, and show the change.
 
 ### Rest Parameters (Variadic)
 

@@ -728,6 +728,8 @@ fn condition_code(cc: ConditionCode) -> u8 {
         ConditionCode::AboveOrEqual => 0x3,
         ConditionCode::Parity => 0xA,
         ConditionCode::NotParity => 0xB,
+        ConditionCode::Overflow => 0x0,
+        ConditionCode::NoOverflow => 0x1,
     }
 }
 
@@ -1383,18 +1385,20 @@ impl CodegenBackend for I8086Backend {
                     }
                     MachineInstruction::SetCc { dst, cc } => {
                         // 8086 has no `SETcc` instruction (`0x0F 0x90` is 80386+).
-                        // `mov reg, 1` does NOT touch FLAGS; `jcc +2` skips `xor reg, reg`.
+                        // `mov` does not touch FLAGS, which a following branch or
+                        // setcc may still read; `xor reg, reg` would.
+                        // `mov reg, 1; jcc +3; mov reg, 0`.
                         let cc_byte = condition_code(*cc);
                         if let Some(dst_reg) = register_number(dst) {
                             encode_mov_r16_imm16(&mut out, dst_reg, 1)?;
-                            out.extend_from_slice(&[0x70 | cc_byte, 0x02]);
-                            out.extend_from_slice(&[0x31, 0xC0 | (dst_reg << 3) | dst_reg]);
+                            out.extend_from_slice(&[0x70 | cc_byte, 0x03]);
+                            encode_mov_r16_imm16(&mut out, dst_reg, 0)?;
                         } else if let Some(addr) = memory_location(dst) {
                             let scratch = if addr.uses_reg(0) { 1 } else { 0 };
                             encode_push_r16(&mut out, scratch);
                             encode_mov_r16_imm16(&mut out, scratch, 1)?;
-                            out.extend_from_slice(&[0x70 | cc_byte, 0x02]);
-                            out.extend_from_slice(&[0x31, 0xC0 | (scratch << 3) | scratch]);
+                            out.extend_from_slice(&[0x70 | cc_byte, 0x03]);
+                            encode_mov_r16_imm16(&mut out, scratch, 0)?;
                             let adjusted = if addr.base == 4 {
                                 MemAddr {
                                     offset: addr.offset.wrapping_add(2),
@@ -1862,6 +1866,33 @@ mod tests {
                 0x01, 0xD8, 0x11, 0xCA, 0x29, 0xD8, 0x19, 0xCA, 0xD1, 0xE0, 0xD1, 0xD2
             ]
         );
+    }
+
+    /// The branch reads the flags of the comparison after `setcc` did, and `xor`
+    /// would have replaced them.
+    #[test]
+    fn setcc_keeps_the_flags_for_a_later_reader() {
+        let mut backend = I8086Backend::new(target());
+        let mut func = MachineFunction::new("f");
+        func.blocks[0].push(MachineInstruction::Compare {
+            lhs: MachineOperand::phys(0),
+            rhs: MachineOperand::phys(3),
+        });
+        func.blocks[0].push(MachineInstruction::SetCc {
+            dst: MachineOperand::phys(2),
+            cc: ConditionCode::LessThan,
+        });
+        func.blocks[0].push(MachineInstruction::BranchCc {
+            cc: ConditionCode::LessThan,
+            target: "less".into(),
+        });
+        func.blocks[0].push(MachineInstruction::Return);
+        let less = func.create_block("less");
+        func.blocks[less as usize].push(MachineInstruction::Return);
+        let code = backend.generate_function(&func).expect("encodes");
+        // mov dx, 1; jl +3; mov dx, 0
+        let setcc = [0xBA, 1, 0, 0x7C, 3, 0xBA, 0, 0];
+        assert!(code.windows(8).any(|w| w == setcc), "{code:02x?}");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use crate::elf::header::*;
 use crate::error::{ErrorCode, LinkError, LinkResult};
 use crate::object::ObjectFile;
+use crate::object::binary_reader::part;
 use crate::relocation::{Relocation, RelocationKind};
 use crate::section::{Section, SectionKind, flags};
 use crate::symbol::{Symbol, SymbolBinding, SymbolType, SymbolVisibility};
@@ -330,13 +331,13 @@ impl ElfReader {
             (shoff, shentsize, shnum, shstrndx)
         };
 
-        if shoff + shnum * shentsize > bytes.len() {
+        let what = format!("ELF section header table in `{}`", path.display());
+        part(bytes, shoff as u64, shnum as u64 * shentsize as u64, &what)?;
+        let entry = if is_64 { 64 } else { 40 };
+        if shnum > 0 && shentsize < entry {
             return Err(LinkError::new(
                 ErrorCode::InvalidObject,
-                format!(
-                    "ELF section header table in `{}` exceeds file bounds",
-                    path.display()
-                ),
+                format!("{what} has entries of {shentsize} bytes instead of {entry}"),
             ));
         }
 
@@ -400,13 +401,12 @@ impl ElfReader {
         // Extract section header string table
         let shstr_slice = if shstrndx < raw_shdrs.len() {
             let shstr_hdr = &raw_shdrs[shstrndx];
-            let start = shstr_hdr.sh_offset as usize;
-            let end = start + shstr_hdr.sh_size as usize;
-            if end <= bytes.len() {
-                &bytes[start..end]
-            } else {
-                &[]
-            }
+            part(
+                bytes,
+                shstr_hdr.sh_offset,
+                shstr_hdr.sh_size,
+                "ELF section name table",
+            )?
         } else {
             &[]
         };
@@ -416,12 +416,9 @@ impl ElfReader {
             if off >= strtab.len() {
                 return String::new();
             }
-            let end = strtab[off..]
-                .iter()
-                .position(|&b| b == 0)
-                .map(|p| off + p)
-                .unwrap_or(strtab.len());
-            String::from_utf8_lossy(&strtab[off..end]).to_string()
+            let name = std::ffi::CStr::from_bytes_until_nul(&strtab[off..]);
+            let name = name.map_or(&strtab[off..], |name| name.to_bytes());
+            String::from_utf8_lossy(name).into_owned()
         };
 
         // Create Section objects (mapping ELF section index to Object section index)
@@ -511,13 +508,8 @@ impl ElfReader {
             sec_flags |= flags::READ;
 
             let data = if shdr.sh_type != SHT_NOBITS {
-                let start = shdr.sh_offset as usize;
-                let end = start + shdr.sh_size as usize;
-                if end <= bytes.len() {
-                    bytes[start..end].to_vec()
-                } else {
-                    Vec::new()
-                }
+                let what = format!("ELF section `{name}` of `{}`", path.display());
+                part(bytes, shdr.sh_offset, shdr.sh_size, &what)?.to_vec()
             } else {
                 Vec::new()
             };
@@ -547,15 +539,24 @@ impl ElfReader {
         let mut raw_symbols = Vec::new();
         if let (Some(sym_sec_idx), Some(str_sec_idx)) = (symtab_idx, strtab_idx) {
             let sym_hdr = &raw_shdrs[sym_sec_idx];
-            let str_hdr = &raw_shdrs[str_sec_idx];
-
-            let str_start = str_hdr.sh_offset as usize;
-            let str_end = str_start + str_hdr.sh_size as usize;
-            let sym_strtab = if str_end <= bytes.len() {
-                &bytes[str_start..str_end]
-            } else {
-                &[]
-            };
+            let str_hdr = raw_shdrs.get(str_sec_idx).ok_or_else(|| {
+                LinkError::new(
+                    ErrorCode::InvalidObject,
+                    format!("ELF symbol table names missing section {str_sec_idx} as its strings"),
+                )
+            })?;
+            let sym_strtab = part(
+                bytes,
+                str_hdr.sh_offset,
+                str_hdr.sh_size,
+                "ELF symbol name table",
+            )?;
+            part(
+                bytes,
+                sym_hdr.sh_offset,
+                sym_hdr.sh_size,
+                "ELF symbol table",
+            )?;
 
             let sym_start = sym_hdr.sh_offset as usize;
             let sym_entsize = if is_64 { 24 } else { 16 };
@@ -654,9 +655,10 @@ impl ElfReader {
         // Apply SHT_GROUP COMDAT keys
         for g_idx in group_sections {
             let g_hdr = &raw_shdrs[g_idx];
+            part(bytes, g_hdr.sh_offset, g_hdr.sh_size, "ELF section group")?;
             let start = g_hdr.sh_offset as usize;
             let end = start + g_hdr.sh_size as usize;
-            if g_hdr.sh_size < 4 || end > bytes.len() {
+            if g_hdr.sh_size < 4 {
                 continue;
             }
             let grp_flags = bo.read_u32(&bytes[start..start + 4]);
@@ -693,6 +695,12 @@ impl ElfReader {
             let target_elf_sec = r_hdr.sh_info as usize;
 
             if let Some(target_obj_sec) = elf_to_obj_sec_map.get(target_elf_sec).and_then(|&x| x) {
+                part(
+                    bytes,
+                    r_hdr.sh_offset,
+                    r_hdr.sh_size,
+                    "ELF relocation table",
+                )?;
                 let start = r_hdr.sh_offset as usize;
                 let is_rela = r_hdr.sh_type == SHT_RELA;
 

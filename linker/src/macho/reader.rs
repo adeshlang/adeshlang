@@ -4,6 +4,7 @@ use crate::error::{ErrorCode, LinkError, LinkResult};
 use crate::macho::header::*;
 use crate::macho::reloc::*;
 use crate::object::ObjectFile;
+use crate::object::binary_reader::part;
 use crate::relocation::{Relocation, RelocationKind};
 use crate::section::{Section, SectionKind, flags};
 use crate::symbol::{Symbol, SymbolBinding, SymbolType, SymbolVisibility};
@@ -63,9 +64,7 @@ impl MachOReader {
         let mut pending_relocs: Vec<(usize, usize, usize)> = Vec::new();
 
         for _ in 0..ncmds {
-            if offset.checked_add(8).is_none_or(|end| end > bytes.len()) {
-                break;
-            }
+            part(bytes, offset as u64, 8, "Mach-O load command")?;
             let cmd = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
             let cmdsize =
                 u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
@@ -170,17 +169,8 @@ impl MachOReader {
                     let align = if is_thread_local { align.max(8) } else { align };
 
                     let data = if !matches!(kind, SectionKind::Bss | SectionKind::TBss) {
-                        let size_usize = usize::try_from(size).ok();
-                        let end_off = size_usize.and_then(|sz| file_off.checked_add(sz));
-                        if let Some(end_off) = end_off {
-                            if end_off <= bytes.len() {
-                                bytes[file_off..end_off].to_vec()
-                            } else {
-                                Vec::new()
-                            }
-                        } else {
-                            Vec::new()
-                        }
+                        let what = format!("Mach-O section `{name}` of `{}`", path.display());
+                        part(bytes, file_off as u64, size, &what)?.to_vec()
                     } else {
                         Vec::new()
                     };
@@ -265,14 +255,19 @@ impl MachOReader {
         }
 
         // Parse Symbols
-        let sym_end = nsyms.checked_mul(16).and_then(|n| symoff.checked_add(n));
-        let str_end = stroff.checked_add(strsize);
-        if symoff > 0
-            && stroff > 0
-            && sym_end.is_some_and(|e| e <= bytes.len())
-            && str_end.is_some_and(|e| e <= bytes.len())
-        {
-            let strtab = &bytes[stroff..str_end.unwrap()];
+        if symoff > 0 && stroff > 0 {
+            part(
+                bytes,
+                symoff as u64,
+                nsyms as u64 * 16,
+                "Mach-O symbol table",
+            )?;
+            let strtab = part(
+                bytes,
+                stroff as u64,
+                strsize as u64,
+                "Mach-O symbol name table",
+            )?;
             for i in 0..nsyms {
                 let s_off = symoff + i * 16;
                 let n_strx =
@@ -426,13 +421,16 @@ impl MachOReader {
             if sec_idx >= obj.sections.len() {
                 continue;
             }
+            part(
+                bytes,
+                reloff as u64,
+                nreloc as u64 * 8,
+                "Mach-O relocation table",
+            )?;
             let mut r_i = 0;
             let mut pending_addend: Option<i64> = None;
             while r_i < nreloc {
                 let r_off = reloff + r_i * 8;
-                if r_off + 8 > bytes.len() {
-                    break;
-                }
                 let r_address = u32::from_le_bytes(bytes[r_off..r_off + 4].try_into().unwrap());
                 let r_word1 = u32::from_le_bytes(bytes[r_off + 4..r_off + 8].try_into().unwrap());
 

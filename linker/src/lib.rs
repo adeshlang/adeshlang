@@ -34,6 +34,7 @@ pub mod macho;
 pub mod map;
 pub mod metadata;
 pub mod mlir;
+pub mod names;
 pub mod object;
 pub mod os;
 pub mod os_router;
@@ -71,6 +72,9 @@ pub fn link_with_config(inputs: &[PathBuf], config: LinkConfig) -> LinkResult<()
 }
 
 /// High-level API to link object files into an executable at `output_path` using default settings.
+///
+/// The result is static unless the program needs the C library, for example
+/// because it can raise an error and so uses the runtime and its unwinder.
 pub fn link(
     inputs: &[impl AsRef<Path>],
     output_path: impl AsRef<Path>,
@@ -84,6 +88,16 @@ pub fn link(
 
     let input_paths: Vec<PathBuf> = inputs.iter().map(|p| p.as_ref().to_path_buf()).collect();
     let config = LinkConfig::new(output_path.as_ref().to_path_buf(), target);
+    let mut dynamic = config.clone();
+    dynamic.static_link = false;
+    dynamic.dynamic = true;
 
-    Linker::link(&input_paths, config)
+    match Linker::link(&input_paths, config) {
+        Err(e)
+            if dynamic.target.os == Os::Linux && e.message.starts_with(linker::NEEDS_C_LIBRARY) =>
+        {
+            Linker::link(&input_paths, dynamic)
+        }
+        result => result,
+    }
 }

@@ -75,7 +75,7 @@ impl InterpreterValue {
         match self {
             InterpreterValue::String(s) => s.clone(),
             InterpreterValue::Int(i) => i.to_string(),
-            InterpreterValue::Float(f) => f.to_string(),
+            InterpreterValue::Float(f) => adesh_runtime::float_text(*f),
             InterpreterValue::Bool(b) => b.to_string(),
             InterpreterValue::Null => "null".to_string(),
             InterpreterValue::Pointer(p) => format!("0x{:x}", p),

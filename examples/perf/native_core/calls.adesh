@@ -1,0 +1,20 @@
+// Recursion plus a small helper called from a hot loop.
+fn fib(n: i64): i64 {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn mix(a: i64, b: i64): i64 {
+    return ((a * 31) ^ b) & 1048575;
+}
+
+fn main() {
+    let n = 22;
+    let h = 7;
+    for (i in 0..(n * 10000)) {
+        h = mix(h, i);
+    }
+    print(fib(n) + h);
+}
