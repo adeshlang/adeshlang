@@ -332,18 +332,24 @@ pub(super) enum DropLoweringKind {
     Unknown,
 }
 
-/// The variables of the module without a declared type that get nothing but
-/// floats, wherever the program assigns them.
+/// The variables of the module without a declared type that hold floats: those
+/// that get nothing else, wherever the program assigns them, and those that
+/// start as one. The type checker keeps the latter floats, and a value that it
+/// does not know is checked when it is stored.
 fn float_globals(hir: &HirModule) -> FastSet<String> {
     let mut floats = FastSet::default();
+    let mut starts_as_float = FastSet::default();
     for stmt in &hir.statements {
         if let HirStmt::Let {
             name,
             ty: None,
-            init: Some(_),
+            init: Some(init),
             ..
         } = stmt
         {
+            if is_float(init, &starts_as_float) {
+                starts_as_float.insert(name.clone());
+            }
             floats.insert(name.clone());
         }
     }
@@ -372,11 +378,12 @@ fn float_globals(hir: &HirModule) -> FastSet<String> {
                 // A function has its own variables.
                 Assigned::Declared(..) | Assigned::Loop(_) if !in_module => {}
                 Assigned::Declared(name, value) | Assigned::Value(name, value) => {
-                    if !is_float(value, &floats) {
+                    if !starts_as_float.contains(name) && !is_float(value, &floats) {
                         floats.remove(name);
                     }
                 }
                 Assigned::Loop(name) | Assigned::Unpacked(name) => {
+                    starts_as_float.remove(name);
                     floats.remove(name);
                 }
                 Assigned::Updated(_) => {}

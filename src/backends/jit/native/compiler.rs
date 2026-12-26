@@ -55,6 +55,9 @@ fn string_sources(f: &LirFunction) -> Option<Vec<usize>> {
 
 use crate::backends::common::lir::{BlockId, CheckedOp, LirFunction, LirInst, LirModule, ValueId};
 
+/// The function with the code outside of all functions.
+const TOP_LEVEL: &str = "__top_level_wrapper";
+
 /// Variables and phis that hold differently represented values on different
 /// paths, such as a raw integer and a runtime handle. They hold a handle on
 /// every path.
@@ -569,7 +572,27 @@ impl NativeJitCompiler {
             .map(|(k, v)| (k.clone(), *v))
             .collect();
 
+        // Variables that only the top level uses are locals of it.
+        let mut shared: HashSet<&str> = HashSet::new();
+        for func in &lir_module.functions {
+            let is_top_level = func.name == TOP_LEVEL;
+            for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+                match inst {
+                    LirInst::LoadVar(_, name) | LirInst::StoreVar(name, _) if !is_top_level => {
+                        shared.insert(name);
+                    }
+                    LirInst::ConstFunc(_, _, captured, _) => {
+                        shared.extend(captured.iter().map(String::as_str));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         for (name, ty) in &lir_module.globals {
+            if !shared.contains(name.as_str()) {
+                continue;
+            }
             let data_name = format!("__global_{}", name);
             let size = Self::global_type_size(*ty).max(8);
             let mut data_desc = DataDescription::new();
@@ -773,7 +796,7 @@ impl NativeJitCompiler {
                 for param in &func.params {
                     all_var_names.insert(param.0.clone());
                 }
-                let is_top_level_wrapper = func.name == "__top_level_wrapper";
+                let is_top_level_wrapper = func.name == TOP_LEVEL;
                 for (var_name, _) in &func.var_map {
                     if !is_top_level_wrapper || !global_vars.contains_key(var_name) {
                         all_var_names.insert(var_name.clone());
@@ -4974,6 +4997,31 @@ impl NativeJitCompiler {
                 {
                     let single = builder.ins().fdemote(types::F32, value);
                     value_map.insert(*src, single);
+                }
+                // Every function reads a shared float as a float.
+                if !cranelift_vars.contains_key(var_name)
+                    && global_vars.contains_key(var_name)
+                    && (matches!(
+                        global_types.get(var_name),
+                        Some(crate::backends::common::lir::LirType::F64)
+                    ) || matches!(
+                        var_types.get(var_name),
+                        Some(AotValueType::Float | AotValueType::F64)
+                    ))
+                    && let Some(&value) = value_map.get(src)
+                    && builder.func.dfg.value_type(value).is_int()
+                {
+                    let number = match value_types.get(src) {
+                        Some(AotValueType::Handle) => Self::call_runtime_fn_1_ret_f64(
+                            builder,
+                            module,
+                            "jit_unwrap_f64",
+                            value,
+                        )?,
+                        _ => Self::to_f64(builder, value),
+                    };
+                    value_map.insert(*src, number);
+                    value_types.insert(*src, AotValueType::F64);
                 }
                 if mixed.vars.contains(var_name)
                     && let Some(&src_val) = value_map.get(src)
