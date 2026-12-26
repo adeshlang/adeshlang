@@ -3038,3 +3038,130 @@ fn main() {
         "three\n55 -1.0 [0, 6, 22, 28, 55]\n169.31692504882813\n-3397\n10 23\n11 25\ncaught 12 unlucky\ncaught 13 unlucky\ntrue true false\n75\nsmall1 6\nsmall2 6\nbig 3\nbig 3\nrange\noverflow",
     );
 }
+
+/// Compiled loops check only once that a variable still has the same array, so
+/// everything that gives it another one has to be noticed.
+#[test]
+fn arrays_change_while_loops_use_them() {
+    assert_prints(
+        r#"
+fn total(a: [i64]): [i64] {
+    let s = 0;
+    for (i in 0..a.length) { s = s + a[i]; }
+    a[1] = s % 1000;
+    return a;
+}
+fn bump(a: i64): i64 { return a + 1; }
+fn make(n: i64): [i64] {
+    let a: [i64] = [];
+    for (i in 0..n) { a.push(i * 3); }
+    return a;
+}
+// Grows the array that the loop reads.
+fn grow(): i64 {
+    let a: [i64] = [1];
+    let s = 0;
+    for (i in 0..200) {
+        s = s + a[i];
+        a.push(a[i] + i);
+        if (i % 50 == 0) { s = s + a.length; }
+    }
+    return s + a.length;
+}
+// Replaces it.
+fn replace(): i64 {
+    let a: [i64] = make(5);
+    let s = 0;
+    for (round in 0..20) {
+        for (i in 0..5) { s = s + a[i]; a[i] = s % 1000; }
+        if (round % 3 == 2) { a = make(5 + round); }
+    }
+    return s + a[0];
+}
+// Two loops deep, and an array for each.
+fn grid(n: i64): i64 {
+    let g: [[i64]] = [];
+    let sums: [i64] = [];
+    for (i in 0..n) { g.push(make(n)); sums.push(0); }
+    for (k in 0..3) {
+        for (i in 0..n) {
+            for (j in 0..n) {
+                g[i][j] = g[i][j] + g[j][i] % 7 + k;
+                sums[i] = sums[i] + g[i][j];
+            }
+        }
+        g[k] = make(n);
+    }
+    let s = 0;
+    for (i in 0..n) { s = s * 3 % 1000003 + sums[i]; }
+    return s;
+}
+// Leaves the usual path and comes back.
+fn errors(): i64 {
+    let a: [i64] = make(6);
+    let b: [f64] = [0.5, 1.5, 2.5];
+    let missed = 0;
+    let s = 0;
+    for (i in 0..12) {
+        try {
+            s = s + a[i];
+            b[i] = b[i] + 1.0;
+        } catch (e) {
+            missed = missed + 1;
+            a[i % 6] = a[i % 6] + 100;
+        }
+    }
+    println(b[0], b[1], b[2]);
+    return s * 100 + missed;
+}
+fn small(): i64 {
+    let a: [i64] = make(9);
+    let s = 0;
+    for (i in 0..9) {
+        a[i] = bump(a[i]);
+        s = s + a[8 - i] * i;
+    }
+    return s;
+}
+fn whiles(): f64 {
+    let x: [f64] = [1.0, 2.0, 3.0, 4.0];
+    let y: [f64] = [0.0, 0.0, 0.0, 0.0];
+    let flags: [bool] = [true, false, true, false];
+    let i = 0;
+    while (true) {
+        if (i >= 40) { break; }
+        let k = i % 4;
+        i = i + 1;
+        if (flags[k]) { continue; }
+        y[k] = y[k] + x[3 - k] * 0.5;
+        x[k] = x[k] - 0.25;
+        flags[(k + i) % 4] = !flags[(k + i) % 4];
+    }
+    return y[0] + y[1] * 2.0 + y[2] * 4.0 + y[3] * 8.0 + x[0] + x[1];
+}
+fn unused(n: i64): i64 {
+    let a: [i64] = make(3);
+    let s = 0;
+    for (i in 0..n) { if (i > 100) { s = s + a[i]; } }
+    return s + a[2];
+}
+fn main() {
+    println(grow());
+    println(replace());
+    println(grid(8));
+    println(errors());
+    println(small());
+    println(whiles());
+    println(unused(50));
+    let shared: [i64] = make(4);
+    let t = 0;
+    for (r in 0..4) {
+        shared = total(shared);
+        t = t + shared[r];
+    }
+    println(t);
+}
+"#,
+        "1314109\n30680\n191814\n1.5 2.5 3.5\n4509\n282\n66.5\n6\n48",
+    );
+}

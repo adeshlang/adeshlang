@@ -21,7 +21,7 @@ use crate::machine_ir::{
     RegisterClass, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const WORD: i32 = 8;
 
@@ -36,8 +36,20 @@ impl SlotPromotionPass {
         Self { frame_pointer }
     }
 
-    /// The slots that can be registers, with the class of each.
-    fn candidates(&self, func: &MachineFunction) -> HashMap<i32, RegisterClass> {
+    /// The slots that only loads and stores of the whole word touch.
+    pub fn private_slots(&self, func: &MachineFunction) -> BTreeSet<i32> {
+        let slots = self.candidates(func, &HashSet::new());
+        slots.into_keys().collect()
+    }
+
+    /// The slots that only loads and stores of the whole word touch, with the
+    /// class of the values, except those that the blocks in `after_unwinding`
+    /// use.
+    fn candidates(
+        &self,
+        func: &MachineFunction,
+        after_unwinding: &HashSet<u32>,
+    ) -> HashMap<i32, RegisterClass> {
         let Some(frame_pointer) = self.frame_pointer else {
             return HashMap::new();
         };
@@ -47,7 +59,6 @@ impl SlotPromotionPass {
         fn drop_at(slots: &mut HashMap<i32, Option<RegisterClass>>, offset: i32) {
             slots.retain(|slot, _| (i64::from(*slot) - i64::from(offset)).abs() >= WORD.into());
         }
-        let after_unwinding = blocks_after_unwinding(func);
         for block in &func.blocks {
             for (index, inst) in block.instructions.iter().enumerate() {
                 if let Some((slot, value)) = whole_word_access(func, inst) {
@@ -263,7 +274,10 @@ impl MachinePass for SlotPromotionPass {
             return Ok(false);
         }
         func.rebuild_cfg();
-        let mut slots: Vec<_> = self.candidates(func).into_iter().collect();
+        let mut slots: Vec<_> = self
+            .candidates(func, &blocks_after_unwinding(func))
+            .into_iter()
+            .collect();
         func.scalar_slots.clear();
         if slots.is_empty() {
             return Ok(false);

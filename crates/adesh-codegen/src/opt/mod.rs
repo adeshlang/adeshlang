@@ -2,15 +2,18 @@
 
 pub mod alias_analysis;
 pub mod analysis;
+pub mod array_headers;
 pub mod array_opt;
 pub mod branch_opt;
 pub mod cmov;
 pub mod coalescing;
+pub mod conditions;
 pub mod constant_folding;
 pub mod copy_prop;
 pub mod cse;
 pub mod dce;
 pub mod dominance;
+pub mod float_words;
 pub mod frame_opt;
 pub mod gvn;
 pub mod immediates;
@@ -492,12 +495,25 @@ impl OptimizationPipeline {
         let mut total = 0;
         let max_passes = self.opt_level.max_pass_iterations();
 
+        let mut global_copy_prop = copy_prop::GlobalCopyPropagationPass::default();
         // The other passes see far more in registers than in memory.
         if self.config.is_enabled(OptimizationPassKind::SlotPromotion)
             && bisect_allows("slot_promotion", func)
         {
             let mut promotion = SlotPromotionPass::new(self.config.frame_pointer);
+            let private_slots = promotion.private_slots(func);
+            global_copy_prop = copy_prop::GlobalCopyPropagationPass::new(private_slots.clone());
             total += usize::from(run_tracked_pass(&mut promotion, func, &mut self.report)?);
+            if let Some(frame_pointer) = self.config.frame_pointer
+                && self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::ArrayOptimization)
+                && bisect_allows("array_headers", func)
+            {
+                let mut headers = array_headers::ArrayHeaderPass::new(frame_pointer, private_slots);
+                total += usize::from(run_tracked_pass(&mut headers, func, &mut self.report)?);
+            }
         }
 
         for _ in 0..max_passes {
@@ -552,12 +568,8 @@ impl OptimizationPipeline {
                 && self
                     .config
                     .is_enabled(OptimizationPassKind::CopyPropagation)
-                && bisect_allows("single_copy_prop", func)
-                && run_tracked_pass(
-                    &mut copy_prop::SingleCopyPropagationPass,
-                    func,
-                    &mut self.report,
-                )?
+                && bisect_allows("global_copy_prop", func)
+                && run_tracked_pass(&mut global_copy_prop, func, &mut self.report)?
             {
                 pass_total += 1;
             }
@@ -636,6 +648,27 @@ impl OptimizationPipeline {
                 .is_enabled(OptimizationPassKind::BranchOptimization)
                 && bisect_allows("branch_opt", func)
                 && run_tracked_pass(&mut self.branch_opt, func, &mut self.report)?
+            {
+                pass_total += 1;
+            }
+
+            // The rules of these two are those of x86-64, like the frame pointer.
+            if self.config.frame_pointer.is_some()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::BranchOptimization)
+                && bisect_allows("conditions", func)
+                && run_tracked_pass(&mut conditions::ConditionBranchPass, func, &mut self.report)?
+            {
+                pass_total += 1;
+            }
+            if self.config.frame_pointer.is_some()
+                && self.opt_level.is_aggressive()
+                && self
+                    .config
+                    .is_enabled(OptimizationPassKind::CopyPropagation)
+                && bisect_allows("float_words", func)
+                && run_tracked_pass(&mut float_words::FloatWordPass, func, &mut self.report)?
             {
                 pass_total += 1;
             }

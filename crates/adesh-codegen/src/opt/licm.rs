@@ -115,7 +115,8 @@ impl MachinePass for LICMPass {
                             // loop can clobber physical registers.
                             MachineInstruction::Move {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                                src: MachineOperand::Immediate(_),
+                                src:
+                                    MachineOperand::Immediate(_) | MachineOperand::FloatImmediate(_),
                             } if def_counts.get(d) == Some(&1) => true,
                             // In-place updates (`dst = dst + imm`) read their
                             // destination, which is redefined every

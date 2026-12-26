@@ -311,37 +311,29 @@ fn loop_round<'a>(assembly: &'a str, function: &str) -> Vec<&'a str> {
         lines.truncate(end);
     }
     let find = |label: &str| lines.iter().position(|line| *line == format!("{label}:"));
-    let head = lines
-        .iter()
-        .position(|line| {
-            [
-                ".L_for_range_start",
-                ".L_reg_for_unroll_body",
-                ".L_while_start",
-            ]
-            .iter()
-            .any(|label| line.starts_with(label))
-        })
-        .unwrap();
-    let mut round = Vec::new();
-    let mut at = head + 1;
-    while at != head {
-        assert!(
-            round.len() < 500,
-            "no way back to {}: {round:#?}",
-            lines[head]
-        );
-        round.push(lines[at]);
-        let target = lines[at].rsplit(' ').next().unwrap();
-        if lines[head].strip_suffix(':') == Some(target) {
-            break;
+    // The first label that this path comes back to starts the loop.
+    let round_from = |head: usize| {
+        let label = lines[head].strip_suffix(':')?;
+        let mut round = Vec::new();
+        let mut at = head + 1;
+        while at < lines.len() && round.len() < 500 {
+            let line = lines[at];
+            if line == "ret" {
+                return None;
+            }
+            round.push(line);
+            if line.rsplit(' ').next() == Some(label) {
+                return Some(round);
+            }
+            at = match line.strip_prefix("jmp ") {
+                Some(target) => find(target)?,
+                None => at + 1,
+            };
         }
-        at = match lines[at].strip_prefix("jmp ") {
-            Some(label) => find(label).unwrap(),
-            None => at + 1,
-        };
-    }
-    round
+        None
+    };
+    let round = (0..lines.len()).find_map(round_from);
+    round.unwrap_or_else(|| panic!("no loop in {function}"))
 }
 
 /// Every instruction of a typed array access has an encoding on each target.

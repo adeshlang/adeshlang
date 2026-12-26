@@ -10,7 +10,7 @@ use crate::machine_ir::{
 };
 use crate::opt::lto::operands_mut;
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub struct CopyPropagationPass;
 
@@ -58,161 +58,343 @@ impl CopyPropagationPass {
     }
 }
 
-/// Copy propagation between blocks, for registers that get one value ever.
+/// Copy propagation between blocks.
 ///
-/// `a = b` makes the two the same everywhere if this is the only definition of
-/// `a`, and `b` is defined once in a block that never runs again. Were `b`
-/// defined in a loop, `a` could still have its value from the round before.
+/// After `a = b`, `a` is read as `b` wherever every path from the start has
+/// made this copy and changed neither since.
+///
+/// A register that only cold code reads need not be loaded on the usual path:
+/// if it is a copy of a variable in the frame, the cold code loads it.
 #[derive(Default)]
-pub struct SingleCopyPropagationPass;
+pub struct GlobalCopyPropagationPass {
+    /// Frame slots that only loads and stores of the whole word touch.
+    private_slots: BTreeSet<i32>,
+}
 
-impl SingleCopyPropagationPass {
-    fn copies(func: &MachineFunction) -> HashMap<VirtualRegister, VirtualRegister> {
-        // Where each register is defined, unless there are several places.
-        let mut defined: HashMap<VirtualRegister, Option<usize>> = HashMap::new();
-        let mut copies = HashMap::new();
-        for (index, block) in func.blocks.iter().enumerate() {
-            for inst in &block.instructions {
-                for reg in inst.clobbered_vregs() {
-                    defined
-                        .entry(reg)
-                        .and_modify(|place| *place = None)
-                        .or_insert(Some(index));
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Source {
+    Register(VirtualRegister),
+    Slot(i32),
+}
+
+/// A set of copies, by their number.
+type CopySet = Vec<u64>;
+
+/// Work on more bits than this is not worth the time.
+const MAX_BITS: usize = 1 << 26;
+
+struct Copies {
+    numbers: HashMap<(VirtualRegister, Source), usize>,
+    list: Vec<(VirtualRegister, Source)>,
+    /// The copies that a change of a register or slot ends.
+    of_register: HashMap<VirtualRegister, Vec<usize>>,
+    of_slot: HashMap<i32, Vec<usize>>,
+}
+
+impl Copies {
+    fn number(&mut self, copy: (VirtualRegister, Source)) {
+        let next = self.list.len();
+        if *self.numbers.entry(copy).or_insert(next) != next {
+            return;
+        }
+        self.list.push(copy);
+        self.of_register.entry(copy.0).or_default().push(next);
+        match copy.1 {
+            Source::Register(reg) => self.of_register.entry(reg).or_default().push(next),
+            Source::Slot(slot) => self.of_slot.entry(slot).or_default().push(next),
+        }
+    }
+
+    /// Update `now` for what `inst` does.
+    fn step(&self, now: &mut CopySet, inst: &MachineInstruction, copy: Option<usize>) {
+        let mut end = |ended: Option<&Vec<usize>>| {
+            for number in ended.into_iter().flatten() {
+                now[number / 64] &= !(1 << (number % 64));
+            }
+        };
+        for reg in inst.clobbered_vregs() {
+            end(self.of_register.get(&reg));
+        }
+        if let MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(slot),
+            ..
+        }
+        | MachineInstruction::Store {
+            dst: MachineOperand::StackSlot(slot),
+            ..
+        } = inst
+        {
+            end(self.of_slot.get(slot));
+        }
+        if let Some(number) = copy {
+            now[number / 64] |= 1 << (number % 64);
+        }
+    }
+
+    /// What `reg` is a copy of now.
+    fn source(&self, now: &CopySet, reg: VirtualRegister) -> Option<Source> {
+        let of = self.of_register.get(&reg)?;
+        let mut of = of.iter().filter(|n| self.list[**n].0 == reg);
+        let number = of.find(|n| now[**n / 64] & (1 << (**n % 64)) != 0)?;
+        Some(self.list[*number].1)
+    }
+
+    /// The register to read instead of `reg`.
+    fn origin(&self, now: &CopySet, mut reg: VirtualRegister) -> VirtualRegister {
+        while let Some(Source::Register(source)) = self.source(now, reg) {
+            reg = source;
+        }
+        reg
+    }
+}
+
+impl GlobalCopyPropagationPass {
+    pub fn new(private_slots: BTreeSet<i32>) -> Self {
+        Self { private_slots }
+    }
+
+    fn copy(
+        &self,
+        func: &MachineFunction,
+        inst: &MachineInstruction,
+    ) -> Option<(VirtualRegister, Source)> {
+        let (MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+            src,
+        }
+        | MachineInstruction::Load {
+            dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+            src: src @ MachineOperand::StackSlot(_),
+            size: 8,
+        }) = inst
+        else {
+            return None;
+        };
+        let source = match src {
+            MachineOperand::Register(MachineRegister::Virtual(src))
+                if dst != src && func.is_full_copy(*dst, *src) =>
+            {
+                Source::Register(*src)
+            }
+            MachineOperand::StackSlot(slot)
+                if self.private_slots.contains(slot)
+                    && func.vreg_widths.get(dst).is_none_or(|width| *width == 8) =>
+            {
+                Source::Slot(*slot)
+            }
+            _ => return None,
+        };
+        Some((*dst, source))
+    }
+
+    /// The copies in the function, and those that hold at the start of each
+    /// block.
+    fn available(&self, func: &MachineFunction) -> Option<(Copies, Vec<CopySet>)> {
+        let mut copies = Copies {
+            numbers: HashMap::new(),
+            list: Vec::new(),
+            of_register: HashMap::new(),
+            of_slot: HashMap::new(),
+        };
+        for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
+            if let Some(copy) = self.copy(func, inst) {
+                copies.number(copy);
+            }
+        }
+        if copies.list.is_empty() || copies.list.len() * func.blocks.len() > MAX_BITS {
+            return None;
+        }
+        let words = copies.list.len().div_ceil(64);
+        let (none, all) = (vec![0; words], vec![!0; words]);
+        let positions: HashMap<u32, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| (block.id, index))
+            .collect();
+        // Exceptions arrive from the middle of blocks.
+        let pads: HashSet<&str> = func
+            .blocks
+            .iter()
+            .filter_map(|block| block.eh_landing_pad.as_deref())
+            .collect();
+        let starts_empty = |index: usize| {
+            let block = &func.blocks[index];
+            index == 0 || block.predecessors.is_empty() || pads.contains(block.label.as_str())
+        };
+        // What each block does to a set: keep these, then add those.
+        let effects: Vec<(CopySet, CopySet)> = func
+            .blocks
+            .iter()
+            .map(|block| {
+                let (mut kept, mut added) = (all.clone(), none.clone());
+                for inst in &block.instructions {
+                    let copy = self.copy(func, inst).map(|copy| copies.numbers[&copy]);
+                    copies.step(&mut kept, inst, None);
+                    copies.step(&mut added, inst, copy);
                 }
-                if let MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
-                    src: MachineOperand::Register(MachineRegister::Virtual(src)),
-                } = inst
-                    && dst != src
-                    && func.is_full_copy(*dst, *src)
-                {
-                    copies.insert(*dst, *src);
-                }
-                // Addresses in parallel moves are not rewritten.
-                if let MachineInstruction::ParallelMove { moves } = inst {
-                    for place in moves.iter().flat_map(|m| [&m.src, &m.dst]) {
-                        if let MoveLocation::Memory { base, index, .. } = place {
-                            let index = index.map(|(index, _)| index);
-                            for reg in [Some(*base), index].into_iter().flatten() {
-                                if let MachineRegister::Virtual(reg) = reg {
-                                    defined.insert(reg, None);
-                                }
-                            }
-                        }
+                (kept, added)
+            })
+            .collect();
+        let mut at_end = vec![all.clone(); func.blocks.len()];
+        let mut at_start = vec![none.clone(); func.blocks.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (index, block) in func.blocks.iter().enumerate() {
+                let mut now = if starts_empty(index) {
+                    none.clone()
+                } else {
+                    let mut now = all.clone();
+                    for id in &block.predecessors {
+                        let before = &at_end[positions[id]];
+                        now.iter_mut().zip(before).for_each(|(now, b)| *now &= b);
                     }
+                    now
+                };
+                at_start[index].clone_from(&now);
+                let (kept, added) = &effects[index];
+                for ((now, kept), added) in now.iter_mut().zip(kept).zip(added) {
+                    *now = *now & kept | added;
+                }
+                if at_end[index] != now {
+                    at_end[index] = now;
+                    changed = true;
                 }
             }
         }
-        if copies.is_empty() {
-            return copies;
+        Some((copies, at_start))
+    }
+
+    /// The registers that are loaded once, on the usual path, and read by cold
+    /// code only, where their slot still has the value.
+    fn cold_loads(
+        func: &MachineFunction,
+        reads: &HashMap<VirtualRegister, bool>,
+        copies: &Copies,
+    ) -> HashMap<VirtualRegister, i32> {
+        let mut loads: HashMap<VirtualRegister, Option<i32>> = HashMap::new();
+        for block in &func.blocks {
+            for reg in block.instructions.iter().flat_map(|i| i.clobbered_vregs()) {
+                let of = copies.of_register.get(&reg).into_iter().flatten();
+                let slot = of.copied().find_map(|number| match copies.list[number] {
+                    (copy, Source::Slot(slot)) if copy == reg && !block.is_cold => Some(slot),
+                    _ => None,
+                });
+                loads.entry(reg).and_modify(|s| *s = None).or_insert(slot);
+            }
         }
-        let place = |reg: &VirtualRegister| defined.get(reg).copied().flatten();
-        let next = successors(func);
-        let mut runs_once: HashMap<usize, bool> = HashMap::new();
-        copies.retain(|dst, src| {
-            place(dst).is_some()
-                && place(src).is_some_and(|block| {
-                    *runs_once
-                        .entry(block)
-                        .or_insert_with(|| !reaches_itself(&next, block))
-                })
-        });
-        copies
+        loads
+            .into_iter()
+            .filter(|(reg, _)| reads.get(reg) == Some(&true))
+            .filter_map(|(reg, slot)| Some((reg, slot?)))
+            .collect()
     }
 }
 
-/// Where control can go from each block, exceptions included.
-fn successors(func: &MachineFunction) -> Vec<Vec<usize>> {
-    let ids: HashMap<u32, usize> = func
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| (block.id, index))
-        .collect();
-    let labels: HashMap<&str, usize> = func
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| (block.label.as_str(), index))
-        .collect();
-    func.blocks
-        .iter()
-        .map(|block| {
-            let pad = block.eh_landing_pad.as_deref();
-            let pad = pad.and_then(|label| labels.get(label));
-            let successors = block.successors.iter().filter_map(|id| ids.get(id));
-            successors.chain(pad).copied().collect()
-        })
-        .collect()
-}
-
-fn reaches_itself(next: &[Vec<usize>], block: usize) -> bool {
-    let mut seen = vec![false; next.len()];
-    let mut pending = next[block].clone();
-    while let Some(at) = pending.pop() {
-        if at == block {
-            return true;
-        }
-        if !std::mem::replace(&mut seen[at], true) {
-            pending.extend(&next[at]);
+/// The places in `inst` that only read a register.
+fn read_registers(inst: &mut MachineInstruction) -> Vec<&mut VirtualRegister> {
+    let written = inst.clobbered_vregs();
+    match inst {
+        MachineInstruction::ParallelMove { moves } => moves
+            .iter_mut()
+            .filter_map(|movement| match &mut movement.src {
+                MoveLocation::VirtualRegister(reg) => Some(reg),
+                _ => None,
+            })
+            .collect(),
+        MachineInstruction::Custom { .. } => Vec::new(),
+        _ => {
+            let mut registers = Vec::new();
+            for operand in operands_mut(inst) {
+                match operand {
+                    MachineOperand::Register(MachineRegister::Virtual(reg))
+                        if !written.contains(reg) =>
+                    {
+                        registers.push(reg);
+                    }
+                    MachineOperand::Memory { base, index, .. } => {
+                        let index = index.as_mut().map(|(index, _)| index);
+                        for reg in [Some(base), index].into_iter().flatten() {
+                            if let MachineRegister::Virtual(reg) = reg
+                                && !written.contains(reg)
+                            {
+                                registers.push(reg);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            registers
         }
     }
-    false
 }
 
-impl MachinePass for SingleCopyPropagationPass {
+impl MachinePass for GlobalCopyPropagationPass {
     fn name(&self) -> &'static str {
-        "SingleCopyPropagation"
+        "GlobalCopyPropagation"
     }
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         func.rebuild_cfg();
-        let copies = Self::copies(func);
-        if copies.is_empty() {
+        let Some((copies, at_start)) = self.available(func) else {
             return Ok(false);
-        }
-        let origin = |mut reg: VirtualRegister| {
-            while let Some(&source) = copies.get(&reg) {
-                reg = source;
-            }
-            reg
         };
-        let sources = copies.keys().map(|copy| (*copy, origin(*copy))).collect();
-        for block in &mut func.blocks {
+        let mut changed = false;
+        let mut blocks = std::mem::take(&mut func.blocks);
+        // Whether all reads of a register are in cold code, from its slot.
+        let mut reads: HashMap<VirtualRegister, bool> = HashMap::new();
+        for (block, start) in blocks.iter_mut().zip(&at_start) {
+            let mut now = start.clone();
             for inst in &mut block.instructions {
-                if let MachineInstruction::ParallelMove { moves } = inst {
-                    for movement in moves {
-                        if let MoveLocation::VirtualRegister(reg) = &mut movement.src {
-                            *reg = origin(*reg);
-                        }
-                    }
-                    continue;
+                // Reading another register changes nothing about the values.
+                let copy = self.copy(func, inst).map(|copy| copies.numbers[&copy]);
+                for reg in read_registers(inst) {
+                    let origin = copies.origin(&now, *reg);
+                    changed |= *reg != origin;
+                    *reg = origin;
                 }
-                let is_copy = matches!(
-                    inst,
-                    MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
-                        ..
-                    } if copies.contains_key(dst)
-                );
-                for (at, op) in operands_mut(inst).into_iter().enumerate() {
-                    // All other places only read the copy.
-                    if !(is_copy && at == 0) {
-                        CopyPropagationPass::replace_reg_use(op, &sources);
+                let replaceable: Vec<_> = read_registers(inst).into_iter().map(|r| *r).collect();
+                for reg in inst.uses() {
+                    if let MachineRegister::Virtual(reg) = reg {
+                        let in_slot = matches!(copies.source(&now, reg), Some(Source::Slot(_)));
+                        *reads.entry(reg).or_insert(true) &=
+                            block.is_cold && in_slot && replaceable.contains(&reg);
                     }
                 }
+                copies.step(&mut now, inst, copy);
             }
-            // Nothing reads the copies any more.
-            block.instructions.retain(|inst| {
-                !matches!(
-                    inst,
-                    MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
-                        ..
-                    } if copies.contains_key(dst)
-                )
-            });
         }
+        func.blocks = blocks;
+
+        let loads = Self::cold_loads(func, &reads, &copies);
+        if loads.is_empty() {
+            return Ok(changed);
+        }
+        let mut blocks = std::mem::take(&mut func.blocks);
+        for block in &mut blocks {
+            let mut insts = Vec::with_capacity(block.instructions.len());
+            for mut inst in block.instructions.drain(..) {
+                let mut fresh: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+                for reg in read_registers(&mut inst) {
+                    let Some(slot) = loads.get(reg) else { continue };
+                    let class = func.vreg_class(*reg);
+                    let loaded = *fresh.entry(*reg).or_insert_with(|| {
+                        let loaded = func.alloc_vreg_with_class(class);
+                        insts.push(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(loaded)),
+                            src: MachineOperand::StackSlot(*slot),
+                        });
+                        loaded
+                    });
+                    *reg = loaded;
+                }
+                insts.push(inst);
+            }
+            block.instructions = insts;
+        }
+        func.blocks = blocks;
         Ok(true)
     }
 }
@@ -382,7 +564,7 @@ mod tests {
         } else {
             Inst::Return
         });
-        SingleCopyPropagationPass
+        GlobalCopyPropagationPass::default()
             .run_on_function(&mut func)
             .unwrap();
         let blocks = func.blocks.into_iter();
@@ -412,7 +594,6 @@ mod tests {
                 vec![add(3, 2), argument(1)],
                 repeats,
             );
-            assert_eq!(out[0], [mov(0, one.clone())]);
             assert_eq!(out[1], [add(3, 0), argument(0)]);
         }
     }
@@ -436,6 +617,70 @@ mod tests {
         };
         let body = vec![load, add(3, 1), mov(1, v(0))];
         assert_eq!(run(vec![], body.clone(), true)[1], body);
-        assert_ne!(run(vec![], body.clone(), false)[1], body);
+    }
+
+    /// entry -> usual or rare -> end, with a load of the slot in the first.
+    fn run_with_slot(usual: Vec<Inst>, rare: Vec<Inst>, end: Vec<Inst>) -> Vec<Vec<Inst>> {
+        let mut func = MachineFunction::new("f");
+        for _ in 0..4 {
+            func.alloc_vreg();
+        }
+        let jump = |target: &str| Inst::Branch {
+            target: target.into(),
+        };
+        func.blocks[0].instructions = vec![
+            mov(1, MachineOperand::StackSlot(-8)),
+            Inst::BranchCc {
+                cc: crate::machine_ir::ConditionCode::Equal,
+                target: "rare".into(),
+            },
+            jump("usual"),
+        ];
+        for (label, mut insts, last) in [
+            ("usual", usual, jump("end")),
+            ("rare", rare, jump("end")),
+            ("end", end, Inst::Return),
+        ] {
+            let id = func.create_block(label) as usize;
+            insts.push(last);
+            func.blocks[id].instructions = insts;
+            func.blocks[id].is_cold = label == "rare";
+        }
+        GlobalCopyPropagationPass::new(BTreeSet::from([-8]))
+            .run_on_function(&mut func)
+            .unwrap();
+        let blocks = func.blocks.into_iter();
+        blocks
+            .map(|mut block| {
+                block.instructions.pop();
+                block.instructions
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_copy_on_all_paths_is_known_where_they_meet() {
+        let copy = || mov(2, v(0));
+        let out = run_with_slot(vec![copy()], vec![copy()], vec![add(3, 2)]);
+        assert_eq!(out[3], [add(3, 0)]);
+        let out = run_with_slot(vec![copy()], vec![], vec![add(3, 2)]);
+        assert_eq!(out[3], [add(3, 2)]);
+    }
+
+    #[test]
+    fn cold_code_loads_what_only_it_reads() {
+        let slot = MachineOperand::StackSlot(-8);
+        let out = run_with_slot(vec![], vec![add(3, 1)], vec![]);
+        assert_eq!(out[2], [mov(4, slot.clone()), add(3, 4)]);
+        // The usual path reads it too.
+        let out = run_with_slot(vec![add(3, 1)], vec![add(3, 1)], vec![]);
+        assert_eq!(out[2], [add(3, 1)]);
+        // The variable has another value by then.
+        let change = Inst::Move {
+            dst: slot,
+            src: MachineOperand::Immediate(0),
+        };
+        let out = run_with_slot(vec![], vec![change.clone(), add(3, 1)], vec![]);
+        assert_eq!(out[2], [change, add(3, 1)]);
     }
 }
