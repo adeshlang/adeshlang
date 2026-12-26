@@ -2538,9 +2538,9 @@ for (n in names) { print(n, f(1, 2, 3), 1.5); }
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("program.adesh");
     std::fs::write(&program, source).unwrap();
-    for kind in ["--emit=obj", "--emit=exe"] {
+    for (kind, name) in [("--emit=obj", "output.o"), ("--emit=exe", "output")] {
         let build = || {
-            let file = dir.path().join("output");
+            let file = dir.path().join(name);
             let output = adesh()
                 .args(["build", "-O2", kind])
                 .arg(&program)

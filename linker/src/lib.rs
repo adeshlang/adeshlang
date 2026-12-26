@@ -34,6 +34,7 @@ pub mod macho;
 pub mod map;
 pub mod metadata;
 pub mod mlir;
+pub mod names;
 pub mod object;
 pub mod os;
 pub mod os_router;

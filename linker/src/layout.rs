@@ -2,13 +2,13 @@
 
 use crate::arch::get_handler;
 use crate::error::{ErrorCode, LinkError, LinkResult};
+use crate::names::{HashMap, HashSet};
 use crate::object::ObjectFile;
 use crate::relocation::RelocationKind;
 use crate::resolver::SymbolResolver;
 use crate::section::{MergedSection, SectionKind, align_to, flags};
 use crate::symbol::Symbol;
 use crate::target::Target;
-use std::collections::{HashMap, HashSet};
 
 /// PE TLS directory information consumed by the PE writer.
 #[derive(Debug, Clone, Copy)]
@@ -37,7 +37,7 @@ pub struct LayoutEngine {
     pub base_relocs32: Vec<u32>,
     /// ELF dynamic-linking results consumed by the writer: virtual address of
     /// each imported symbol's GOT slot.
-    pub elf_got_slots: std::collections::HashMap<String, u64>,
+    pub elf_got_slots: HashMap<String, u64>,
     /// ELF dynamic relocations (`R_X86_64_JUMP_SLOT` / `R_X86_64_RELATIVE`)
     /// recorded while applying static relocations.
     pub elf_dynamic_relocs: Vec<crate::elf::dynamic::ElfDynamicReloc>,
@@ -65,7 +65,7 @@ impl LayoutEngine {
             pe_tls_info: None,
             base_relocs: Vec::new(),
             base_relocs32: Vec::new(),
-            elf_got_slots: std::collections::HashMap::new(),
+            elf_got_slots: HashMap::default(),
             elf_dynamic_relocs: Vec::new(),
             macho_imports: Vec::new(),
             macho_rebases: Vec::new(),
@@ -248,7 +248,16 @@ impl LayoutEngine {
                 let Some(records) = crate::unwind::parse_input_eh_frame_records(&sec.data) else {
                     continue;
                 };
-                let mut cie_map: HashMap<usize, KeptInputCie> = HashMap::new();
+                let mut cie_map: HashMap<usize, KeptInputCie> = HashMap::default();
+                let mut by_offset: Vec<_> = sec.relocations.iter().collect();
+                by_offset.sort_by_key(|r| r.offset);
+                let relocs_between = |start: usize, end: usize| -> Vec<_> {
+                    let first = by_offset.partition_point(|r| (r.offset as usize) < start);
+                    let rest = by_offset[first..].iter();
+                    rest.take_while(|r| (r.offset as usize) < end)
+                        .map(|&r| r.clone())
+                        .collect()
+                };
                 let mut fdes = Vec::new();
 
                 for rec in records {
@@ -259,14 +268,7 @@ impl LayoutEngine {
                             pc_begin_encoding,
                         } => {
                             let end = orig_offset + bytes.len();
-                            let relocs = sec
-                                .relocations
-                                .iter()
-                                .filter(|r| {
-                                    (r.offset as usize) >= orig_offset && (r.offset as usize) < end
-                                })
-                                .cloned()
-                                .collect();
+                            let relocs = relocs_between(orig_offset, end);
                             cie_map.insert(
                                 orig_offset,
                                 KeptInputCie {
@@ -283,14 +285,7 @@ impl LayoutEngine {
                             bytes,
                         } => {
                             let end = orig_offset + bytes.len();
-                            let relocs: Vec<_> = sec
-                                .relocations
-                                .iter()
-                                .filter(|r| {
-                                    (r.offset as usize) >= orig_offset && (r.offset as usize) < end
-                                })
-                                .cloned()
-                                .collect();
+                            let relocs = relocs_between(orig_offset, end);
                             let pc_reloc_pos = relocs
                                 .iter()
                                 .position(|r| r.offset as usize == orig_offset + 8);
@@ -348,21 +343,24 @@ impl LayoutEngine {
             kept_sections
         }
 
-        let mut debug_merged_map: HashMap<String, MergedSection> = HashMap::new();
+        let mut debug_merged_map: HashMap<String, MergedSection> = HashMap::default();
 
         // Map: (file_index, section_index) -> (SectionCat, offset_in_merged)
-        let mut sec_placement: HashMap<(usize, usize), (SectionCat, u64)> = HashMap::new();
+        let mut sec_placement: HashMap<(usize, usize), (SectionCat, u64)> = HashMap::default();
         let mut tls_sections: Vec<(usize, usize)> = Vec::new();
         let mut tls_callback_sections: Vec<(usize, usize)> = Vec::new();
         let mut input_eh_frame_sections: Vec<(usize, usize)> = Vec::new();
         let mut input_pdata_sections: Vec<(usize, usize)> = Vec::new();
         let mut adesh_fde_info_map: HashMap<(usize, String), crate::unwind::AdeshFdeInfo> =
-            HashMap::new();
+            HashMap::default();
 
         // Map: symbol name -> (file_index, section_index) of its definition.
         // Used to alias ICF-folded sections to their canonical twin's placement.
-        let mut sym_def_loc: HashMap<&str, (usize, usize)> = HashMap::new();
-        for (f_idx, obj) in objects.iter().enumerate() {
+        let mut sym_def_loc: HashMap<&str, (usize, usize)> = HashMap::default();
+        let is_folded = objects
+            .iter()
+            .any(|obj| obj.sections.iter().any(|sec| sec.is_folded));
+        for (f_idx, obj) in objects.iter().enumerate().filter(|_| is_folded) {
             for sym in &obj.symbols {
                 if sym.is_defined
                     && let Some(s_idx) = sym.section_index
@@ -385,7 +383,7 @@ impl LayoutEngine {
         // `.xdata`) in the SAME winning object share the group name of their
         // leader `.text` section and must stay attached to that winner, while
         // copies of the group in OTHER object files are skipped.
-        let mut merged_comdat_groups: HashMap<&str, usize> = HashMap::new();
+        let mut merged_comdat_groups: HashMap<&str, usize> = HashMap::default();
 
         for (f_idx, obj) in objects.iter().enumerate() {
             for (s_idx, sec) in obj.sections.iter().enumerate() {
@@ -596,7 +594,7 @@ impl LayoutEngine {
         };
 
         let mut pe_imports = Vec::new();
-        let mut seen_imports = std::collections::HashSet::new();
+        let mut seen_imports = HashSet::default();
 
         if target.format == crate::target::ObjectFormat::Pe {
             let mut collect_sym = |name: &str| {
@@ -894,7 +892,7 @@ impl LayoutEngine {
         // first object that declares a name decides its size and alignment.
         // `Symbol.value` carries the required alignment for a COMMON symbol
         // and `Symbol.size` the requested size (see the ELF/COFF readers).
-        let mut common_allocs: HashMap<String, u64> = HashMap::new();
+        let mut common_allocs: HashMap<String, u64> = HashMap::default();
         for obj in objects.iter() {
             for sym in &obj.symbols {
                 if !sym.is_defined || sym.sym_type != crate::symbol::SymbolType::Common {
@@ -909,7 +907,7 @@ impl LayoutEngine {
         }
 
         let mut merged_list = Vec::new();
-        let mut cat_to_idx: HashMap<SectionCat, usize> = HashMap::new();
+        let mut cat_to_idx: HashMap<SectionCat, usize> = HashMap::default();
 
         // ELF x86-64: preserve real input `.eh_frame` records for ELF objects
         // that provide them (e.g. `libadesh_runtime.a`) and synthesize `.eh_frame`
@@ -976,7 +974,7 @@ impl LayoutEngine {
         };
         let macho_got_local_keys: std::collections::BTreeSet<MachoGotKey> =
             if target.format == crate::target::ObjectFormat::MachO {
-                let import_names: std::collections::HashSet<&str> = macho_imports
+                let import_names: HashSet<&str> = macho_imports
                     .iter()
                     .map(|imp| imp.raw_name.as_str())
                     .collect();
@@ -1174,7 +1172,7 @@ impl LayoutEngine {
                 import.got_slot_va = la_va + (idx as u64) * 8;
             }
         }
-        let mut macho_got_local_map: HashMap<MachoGotKey, u64> = HashMap::new();
+        let mut macho_got_local_map: HashMap<MachoGotKey, u64> = HashMap::default();
         if let Some(got_local_idx) = macho_got_local_section_index {
             let got_local_va = merged_list[got_local_idx].virtual_address;
             for (idx, key) in macho_got_local_keys.iter().enumerate() {
@@ -1202,9 +1200,9 @@ impl LayoutEngine {
             pe_imp_result = Some(imp_res);
         }
 
-        let mut elf_got_map: HashMap<String, u64> = HashMap::new();
-        let mut elf_tls_got_map: HashMap<String, u64> = HashMap::new();
-        let mut elf_tls_gd_map: HashMap<String, u64> = HashMap::new();
+        let mut elf_got_map: HashMap<String, u64> = HashMap::default();
+        let mut elf_tls_got_map: HashMap<String, u64> = HashMap::default();
+        let mut elf_tls_gd_map: HashMap<String, u64> = HashMap::default();
         let mut elf_got_section_index: Option<usize> = None;
         let has_global_offset_table_reloc = if target.format == crate::target::ObjectFormat::Elf {
             objects
@@ -1396,12 +1394,12 @@ impl LayoutEngine {
         // Final base VA of every input section, keyed (file, section).
         // ICF-folded sections alias their canonical twin's placement. Used
         // by the precise (file, symbol-index) relocation resolution below.
-        let mut sec_va_map: HashMap<(usize, usize), u64> = HashMap::new();
+        let mut sec_va_map: HashMap<(usize, usize), u64> = HashMap::default();
         // COFF SECREL32 offsets are relative to the *output* section, not
         // the source object's contribution. TLS variables from different
         // `.tls$` contributions must have distinct offsets in the one merged
         // per-thread template.
-        let mut output_sec_base: HashMap<(usize, usize), u64> = HashMap::new();
+        let mut output_sec_base: HashMap<(usize, usize), u64> = HashMap::default();
         for ((f_idx, s_idx), (cat, off)) in &sec_placement {
             if let Some(&m_idx) = cat_to_idx.get(cat) {
                 let base = merged_list[m_idx].virtual_address;
@@ -1409,7 +1407,7 @@ impl LayoutEngine {
                 output_sec_base.insert((*f_idx, *s_idx), base);
             }
         }
-        let mut symbol_output_base: HashMap<&str, u64> = HashMap::new();
+        let mut symbol_output_base: HashMap<&str, u64> = HashMap::default();
         for (f_idx, obj) in objects.iter().enumerate() {
             for sym in &obj.symbols {
                 if sym.is_defined
@@ -1435,10 +1433,10 @@ impl LayoutEngine {
         }
 
         // 4. Compute Final Symbol Virtual Addresses (both local and global)
-        let mut symbol_va_map: HashMap<String, u64> = HashMap::new();
+        let mut symbol_va_map: HashMap<String, u64> = HashMap::default();
         // Keyed by a borrowed symbol name so the per-relocation fallback does
         // not allocate a `String` for every relocation in the link.
-        let mut file_local_va_map: HashMap<(usize, &str), u64> = HashMap::new();
+        let mut file_local_va_map: HashMap<(usize, &str), u64> = HashMap::default();
         let mut final_symbols = Vec::new();
 
         // Standard linker-defined module base symbols
@@ -1559,7 +1557,7 @@ impl LayoutEngine {
         // Deterministic first-definition-wins name index for the relocation
         // fallback below (replaces a per-relocation linear scan of every
         // file-local symbol, which made linking O(relocs * symbols)).
-        let mut local_name_to_va: HashMap<String, u64> = HashMap::new();
+        let mut local_name_to_va: HashMap<String, u64> = HashMap::default();
 
         // Compute addresses of all defined symbols across all object files
         for (f_idx, obj) in objects.iter().enumerate() {
@@ -1606,7 +1604,7 @@ impl LayoutEngine {
         // symbol tables, string tables, and Mach-O code signatures are stable.
         let mut sorted_global_names: Vec<&String> = resolver.table.keys().collect();
         sorted_global_names.sort();
-        for sym_name in sorted_global_names {
+        for &sym_name in &sorted_global_names {
             let resolved = &resolver.table[sym_name];
             // Filter out synthetic alias keys (e.g., `_foo` alias for `foo` in Mach-O)
             // so each defined symbol is emitted into final_symbols exactly once.
@@ -1623,7 +1621,8 @@ impl LayoutEngine {
         // Alias keys (e.g. a stale-hash LTO-promoted name fuzzy-matched by the
         // resolver onto the current definition) need a VA too, or relocations
         // referencing the alias name fall through to the trap stub.
-        for (sym_name, resolved) in &resolver.table {
+        for sym_name in sorted_global_names {
+            let resolved = &resolver.table[sym_name];
             if sym_name == &resolved.symbol.name {
                 continue;
             }
@@ -1925,7 +1924,7 @@ impl LayoutEngine {
 
             // 1. Copy kept input `.eh_frame` records (e.g. `libadesh_runtime.a`)
             for sec in &kept_input_eh {
-                let mut orig_to_new_cie: HashMap<usize, (usize, u8)> = HashMap::new();
+                let mut orig_to_new_cie: HashMap<usize, (usize, u8)> = HashMap::default();
                 for cie in &sec.cies {
                     let new_cie_off = eh_bytes.len();
                     let new_cie_va = eh_frame_va + new_cie_off as u64;
@@ -2113,9 +2112,9 @@ impl LayoutEngine {
                 let xdata_base_rva = (xdata_va - target.image_base) as u32;
 
                 let mut pdata_entries: Vec<crate::unwind::PdataEntry> = Vec::new();
-                let mut covered_begin_rvas: HashSet<u32> = HashSet::new();
+                let mut covered_begin_rvas: HashSet<u32> = HashSet::default();
                 let mut xdata_bytes: Vec<u8> = Vec::new();
-                let mut xdata_cache: HashMap<Vec<u8>, u32> = HashMap::new();
+                let mut xdata_cache: HashMap<Vec<u8>, u32> = HashMap::default();
 
                 let mut intern_xdata = |record: Vec<u8>| -> Result<u32, LinkError> {
                     if let Err(msg) = crate::unwind::WindowsPdataGenerator::validate_xdata(&record)
@@ -2346,7 +2345,7 @@ impl LayoutEngine {
         });
 
         let mut reloc_warnings: Vec<String> = Vec::new();
-        let mut warned_syms: HashMap<String, ()> = HashMap::new();
+        let mut warned_syms: HashMap<String, ()> = HashMap::default();
         let mut base_relocs: Vec<u32> = tls_directory_base_relocs;
         let mut base_relocs32: Vec<u32> = Vec::new();
         let tls_sec_va = cat_to_idx
@@ -2380,13 +2379,13 @@ impl LayoutEngine {
         // Mach-O dynamic-linking bookkeeping: which symbols are imports (for
         // the relocation-shape check) and which absolute words need a dyld
         // rebase opcode (PIE).
-        let macho_import_set: std::collections::HashSet<&str> = macho_imports
+        let macho_import_set: HashSet<&str> = macho_imports
             .iter()
             .map(|imp| imp.raw_name.as_str())
             .collect();
         let mut macho_rebases: Vec<crate::macho::dynamic::MachORebaseTarget> = Vec::new();
         let mut macho_binds: Vec<crate::macho::dynamic::MachODataBind> = Vec::new();
-        let mut macho_got_local_values: HashMap<MachoGotKey, u64> = HashMap::new();
+        let mut macho_got_local_values: HashMap<MachoGotKey, u64> = HashMap::default();
 
         let elf_got_sec_va = elf_got_section_index.map(|idx| merged_list[idx].virtual_address);
 
@@ -2427,7 +2426,7 @@ impl LayoutEngine {
             // PC. Map each HI20's place VA -> (target VA + addend) so the LO12
             // pass below can resolve the pairing. HI20s whose target is not yet
             // resolvable are left out; their LO12s fall back to the generic path.
-            let mut riscv_hi20_targets: HashMap<u64, u64> = HashMap::new();
+            let mut riscv_hi20_targets: HashMap<u64, u64> = HashMap::default();
             for r in &merged.relocations {
                 if r.kind == RelocationKind::RiscvPcrelHi20 {
                     if let (Some(tva), _) =
@@ -4213,6 +4212,8 @@ impl LayoutEngine {
                 got_sec.data[off + 8..off + 16].copy_from_slice(&(ti_offset as u64).to_le_bytes());
             }
         }
+        // The slots above came from tables, which have no useful order.
+        self.elf_dynamic_relocs.sort_by_key(|reloc| reloc.offset);
         if let Some(got_local_idx) = macho_got_local_section_index {
             let got_local_base = merged_list[got_local_idx].virtual_address;
             let got_local_sec = &mut merged_list[got_local_idx];

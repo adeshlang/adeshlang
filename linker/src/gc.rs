@@ -1,9 +1,50 @@
 //! Section Garbage Collection (`--gc-sections`) using reachability graph analysis.
 
+use crate::names::{HashMap, HashSet};
 use crate::object::ObjectFile;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cell::OnceCell;
+use std::collections::VecDeque;
 
 pub struct GarbageCollector;
+
+/// The sections to keep, by file and position in the file.
+struct LiveSections {
+    files: Vec<Vec<bool>>,
+}
+
+impl LiveSections {
+    fn new(objects: &[ObjectFile]) -> Self {
+        let files = objects.iter().map(|obj| vec![false; obj.sections.len()]);
+        Self {
+            files: files.collect(),
+        }
+    }
+
+    /// Whether the section exists and was not live before.
+    fn insert(&mut self, (file, section): (usize, usize)) -> bool {
+        self.files
+            .get_mut(file)
+            .and_then(|sections| sections.get_mut(section))
+            .is_some_and(|live| !std::mem::replace(live, true))
+    }
+
+    fn contains(&self, &(file, section): &(usize, usize)) -> bool {
+        self.files
+            .get(file)
+            .and_then(|sections| sections.get(section))
+            .is_some_and(|live| *live)
+    }
+
+    fn remove(&mut self, &(file, section): &(usize, usize)) {
+        if let Some(live) = self
+            .files
+            .get_mut(file)
+            .and_then(|sections| sections.get_mut(section))
+        {
+            *live = false;
+        }
+    }
+}
 
 impl GarbageCollector {
     /// Perform dead code elimination by tracing reachability from roots.
@@ -12,36 +53,44 @@ impl GarbageCollector {
         root_symbols: &[String],
         print_gc: bool,
     ) -> usize {
-        let mut live_sections: HashSet<(usize, usize)> = HashSet::new(); // (file_index, section_index)
+        let mut live_sections = LiveSections::new(objects);
         let mut worklist: VecDeque<(usize, usize)> = VecDeque::new();
 
         // Build symbol definition maps:
-        // 1. File-local definitions: (file_index, symbol_name) -> section_index
-        let mut file_local_defs: HashMap<(usize, &str), usize> = HashMap::new();
+        // 1. File-local definitions: symbol_name -> section_index. Relocations
+        // rarely need them by name, so the table of a file is made on demand.
+        let local_tables: Vec<OnceCell<HashMap<&str, usize>>> =
+            objects.iter().map(|_| OnceCell::new()).collect();
+        let file_local_def = |file: usize, name: &str| -> Option<usize> {
+            let table = local_tables.get(file)?.get_or_init(|| {
+                let locals = objects[file].symbols.iter();
+                locals
+                    .filter(|sym| sym.is_defined && sym.is_local())
+                    .filter_map(|sym| Some((sym.name.as_str(), sym.section_index?)))
+                    .collect()
+            });
+            table.get(name).copied()
+        };
         // 2. Authoritative global definitions: symbol_name -> (file_index, section_index)
         // Strong definitions override weak definitions; first strong definition wins.
-        let mut global_defs: HashMap<&str, (usize, usize)> = HashMap::new();
-        let mut global_is_weak: HashMap<&str, bool> = HashMap::new();
+        let mut global_defs: HashMap<&str, (usize, usize)> = HashMap::default();
+        let mut global_is_weak: HashMap<&str, bool> = HashMap::default();
 
         for (f_idx, obj) in objects.iter().enumerate() {
             for sym in &obj.symbols {
                 if sym.is_defined
+                    && !sym.is_local()
                     && let Some(s_idx) = sym.section_index
                 {
-                    if sym.is_local() {
-                        file_local_defs.insert((f_idx, sym.name.as_str()), s_idx);
-                    } else {
-                        let is_weak = sym.binding == crate::symbol::SymbolBinding::Weak;
-                        if let Some(&existing_weak) = global_is_weak.get(sym.name.as_str()) {
-                            if existing_weak && !is_weak {
-                                global_defs.insert(sym.name.as_str(), (f_idx, s_idx));
-                                global_is_weak.insert(sym.name.as_str(), false);
-                            }
-                        } else {
-                            global_defs.insert(sym.name.as_str(), (f_idx, s_idx));
-                            global_is_weak.insert(sym.name.as_str(), is_weak);
-                        }
+                    let name = sym.name.as_str();
+                    let is_weak = sym.binding == crate::symbol::SymbolBinding::Weak;
+                    match global_is_weak.get(name) {
+                        Some(true) if !is_weak => {}
+                        Some(_) => continue,
+                        None => {}
                     }
+                    global_defs.insert(name, (f_idx, s_idx));
+                    global_is_weak.insert(name, is_weak);
                 }
             }
         }
@@ -53,7 +102,7 @@ impl GarbageCollector {
         // codegen-unit rebuilds, so a relocation naming one hash spelling
         // must keep the section defining another spelling of the same base
         // symbol alive (they are the same underlying function).
-        let mut base_defs: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
+        let mut base_defs: HashMap<&str, Vec<(usize, usize)>> = HashMap::default();
         for (name, &(f_idx, s_idx)) in global_defs.iter() {
             if let Some(pos) = name.find("17h") {
                 base_defs
@@ -141,10 +190,22 @@ impl GarbageCollector {
         }
 
         // 2. Breadth-First Graph Traversal of Relocation References
+        // What a symbol refers to is live after its first relocation.
+        let mut followed: Vec<Vec<bool>> = objects
+            .iter()
+            .map(|obj| vec![false; obj.symbols.len()])
+            .collect();
         loop {
             while let Some((f_idx, s_idx)) = worklist.pop_front() {
                 let sec = &objects[f_idx].sections[s_idx];
                 for reloc in &sec.relocations {
+                    if let Some(si) = reloc.symbol_index
+                        && let Some(sym) = objects[f_idx].symbols.get(si)
+                        && sym.name == reloc.symbol_name
+                        && std::mem::replace(&mut followed[f_idx][si], true)
+                    {
+                        continue;
+                    }
                     let mut resolved_precisely = false;
                     if let Some(si) = reloc.symbol_index
                         && let Some(obj) = objects.get(f_idx)
@@ -171,8 +232,7 @@ impl GarbageCollector {
                     }
 
                     if !resolved_precisely {
-                        if let Some(&target_s_idx) =
-                            file_local_defs.get(&(f_idx, reloc.symbol_name.as_str()))
+                        if let Some(target_s_idx) = file_local_def(f_idx, &reloc.symbol_name)
                             && live_sections.insert((f_idx, target_s_idx))
                         {
                             worklist.push_back((f_idx, target_s_idx));
@@ -225,9 +285,8 @@ impl GarbageCollector {
                                     return Some(pair);
                                 }
                             }
-                            file_local_defs
-                                .get(&(f_idx, reloc.symbol_name.as_str()))
-                                .map(|&ts| (f_idx, ts))
+                            file_local_def(f_idx, &reloc.symbol_name)
+                                .map(|ts| (f_idx, ts))
                                 .or_else(|| global_defs.get(reloc.symbol_name.as_str()).copied())
                         };
                     let mut entry_off = 0usize;
@@ -296,9 +355,8 @@ impl GarbageCollector {
                                 return Some(pair);
                             }
                         }
-                        file_local_defs
-                            .get(&(f_idx, reloc.symbol_name.as_str()))
-                            .map(|&ts| (f_idx, ts))
+                        file_local_def(f_idx, &reloc.symbol_name)
+                            .map(|ts| (f_idx, ts))
                             .or_else(|| global_defs.get(reloc.symbol_name.as_str()).copied())
                     };
                 let mut any_live = false;
@@ -368,7 +426,7 @@ fn collect_unwind_edges(
             .filter_map(|r| Some((r.offset as usize, section_of(r)?)))
             .collect::<Vec<_>>()
     };
-    let mut cie_targets = HashMap::new();
+    let mut cie_targets = HashMap::default();
     for record in &records {
         if let InputEhRecord::Cie {
             orig_offset, bytes, ..

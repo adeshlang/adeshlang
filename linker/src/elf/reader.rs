@@ -416,12 +416,9 @@ impl ElfReader {
             if off >= strtab.len() {
                 return String::new();
             }
-            let end = strtab[off..]
-                .iter()
-                .position(|&b| b == 0)
-                .map(|p| off + p)
-                .unwrap_or(strtab.len());
-            String::from_utf8_lossy(&strtab[off..end]).to_string()
+            let name = std::ffi::CStr::from_bytes_until_nul(&strtab[off..]);
+            let name = name.map_or(&strtab[off..], |name| name.to_bytes());
+            String::from_utf8_lossy(name).into_owned()
         };
 
         // Create Section objects (mapping ELF section index to Object section index)

@@ -6,7 +6,8 @@
 //! `.rela.dyn` / `.rela.plt` and the matching `DT_*` entries.
 
 use crate::elf::header::gnu_hash;
-use std::collections::{HashMap, HashSet};
+use crate::names::HashMap;
+use std::collections::HashSet;
 
 /// A dynamic relocation to be emitted into `.rela.dyn` / `.rela.plt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
