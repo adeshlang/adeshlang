@@ -4151,3 +4151,244 @@ fn arms_of_a_match_statement_are_checked() {
         assert!(all.contains(message), "{source} lacks `{message}`:\n{all}");
     }
 }
+
+/// The variable of a loop is a number if the items are, holds anything if it exists
+/// with another type, and is assigned if a closure or function shares it.
+#[test]
+fn loops_give_their_variable_each_item() {
+    assert_prints(
+        r#"for (d in [0.5, 1.5]) { print(d, d + 1.0, d > 1.0); let y = d * 2.0; print(y); }
+"#,
+        "0.5 1.5 false\n1.0\n1.5 2.5 true\n3.0",
+    );
+    assert_prints(
+        r#"for (d in [0.5, "a"]) { print(d); }
+"#,
+        "0.5\na",
+    );
+    assert_prints(
+        r#"for (d in [1.5, 2]) { print(d); }
+"#,
+        "1.5\n2.0",
+    );
+    assert_prints(
+        r#"for (d in [true, false]) { print(d); if (d) { print("yes"); } let e = !d; print(e, d == true); }
+"#,
+        "true\nyes\nfalse true\nfalse\ntrue false",
+    );
+    assert_prints(
+        r#"let l: [f32] = [0.5, 1.25]; for (d in l) { print(d, d * 2.0); }
+"#,
+        "0.5 1.0\n1.25 2.5",
+    );
+    assert_prints(
+        r#"let d = 9.5; for (d in [0.5, 1.5]) { print(d); } print(d);
+"#,
+        "0.5\n1.5\n1.5",
+    );
+    assert_prints(
+        r#"let d = 1; for (d in ["a", "b"]) { print(d); } print(d);
+"#,
+        "a\nb\nb",
+    );
+    assert_prints(
+        r#"fn s(a: [f64]): f64 { let t = 0.0; for (x in a) { t += x; } return t; } print(s([0.5, 0.25, 0.1]));
+"#,
+        "0.85",
+    );
+    assert_prints(
+        r#"fn s(a: [f64]) { let f = fn() { let t = 0.0; for (x in a) { let g = fn() { return x; }; t += g(); } return t; }; print(f()); } s([0.5, 0.25]);
+"#,
+        "0.75",
+    );
+    assert_prints(
+        r#"for (r in [[0.5, 1.5], [2.5]]) { for (x in r) { print(x * 2.0); } }
+"#,
+        "1.0\n3.0\n5.0",
+    );
+    assert_prints(
+        r#"fn b(n: bool): bool { return !n; } let l: [bool] = [true, false]; for (d in l) { print(b(d)); } for (c in ['a', 'b']) { print(c); }
+"#,
+        "false\ntrue\na\nb",
+    );
+    assert_prints(
+        r#"for (d in [0.5, 1.5, 2.5]) { if (d == 1.5) { continue; } d = d + 1.0; print(d); }
+"#,
+        "1.5\n3.5",
+    );
+    assert_prints(
+        r#"fn f(l: [f64]) { for (x in l) { try { if (x > 1.0) { throw "big"; } print(x); } catch (e) { print(e, x); } } } f([0.5, 1.5]);
+"#,
+        "0.5\nbig 1.5",
+    );
+    assert_prints(
+        r#"fn f() { let l = []; for (i in 0..300) { let d = 0.5; for (d in ["x" + i, "y"]) { l.push(d); } } print(l.length, l[598]); } f();
+"#,
+        "600 x299",
+    );
+    assert_prints(
+        r#"let d = 0; fn g() { return d; } for (d in [1, 2]) { print(g()); } print(d, g()); for (d in 5..7) { print(g()); }
+"#,
+        "1\n2\n2 2\n5\n6",
+    );
+    assert_prints(
+        r#"fn h() { let d = 0; let f = fn() { return d; }; for (d in [4, 5]) { print(f()); } print(d); } h();
+"#,
+        "4\n5\n5",
+    );
+    assert_prints(
+        r#"fn h() { let d = 0.5; let f = fn() { d = d * 2.0; return d; }; for (d in [4.0, 5.0]) { print(f()); } print(d); } h();
+"#,
+        "8.0\n10.0\n10.0",
+    );
+    assert_prints(
+        r#"fn f(l: [string]) { for (x in l) { print(x); } for (x in l) { print(x + "!"); } for (x in 0..2) { print(x); } } f(["a", "b"]);
+"#,
+        "a\nb\na!\nb!\n0\n1",
+    );
+    assert_prints(
+        r#"fn f(a: [i64], b: [f64]) { let t = 0.0; for (x in a) { t += 1.0; } for (x in b) { t += x; } return t; } print(f([1, 2], [0.5, 0.25]));
+"#,
+        "2.75",
+    );
+    assert_prints(
+        r#"fn f(l: [i64]) { for (x in l) { if (x == 2) { for (y in ["p"]) { print(y); } } else { for (y in [1.5]) { print(y); } } } } f([1, 2]);
+"#,
+        "1.5\np",
+    );
+    assert_prints(
+        r#"fn h() { let l = []; for (x in [1, 2]) { l.push(fn() { return x; }); } for (x in [3, 4]) { l.push(fn() { return x; }); } let t = 0; for (f in l) { t += f(); } return l.length; } print(h());
+"#,
+        "4",
+    );
+    assert_prints(
+        r#"class A { let n = 0; fn go(l: [f64]) { let x = 0.0; let f = fn() { return x; }; for (x in l) { this.n += f(); } return this.n; } } print(new A().go([0.5, 0.25]));
+"#,
+        "0.75",
+    );
+    assert_prints(
+        r#"fn h(x: i64) { let f = fn() { return x; }; for (x in [3, 4]) { print(f()); } for (x in 7..9) { print(f()); } } h(1);
+"#,
+        "3\n4\n7\n8",
+    );
+    assert_prints(
+        r#"fn k(n: string): string { return n + "!"; } for (d in ["a", "b"]) { print(k(d)); } fn b(n: bool): bool { return !n; } for (d in [true, false]) { print(b(d)); }
+"#,
+        "a!\nb!\nfalse\ntrue",
+    );
+    assert_prints(
+        r#"for (d in [0.5, 1.5]) { let x: f64 = d; print(x * 2.0); } for (d in [0.5]) { let l: [f64] = [d, 1.0]; print(l); }
+"#,
+        "1.0\n3.0\n[0.5, 1.0]",
+    );
+}
+
+/// Names in a pattern are numbers if the type of the value says so.
+#[test]
+fn payloads_have_the_declared_type() {
+    assert_prints(
+        r#"fn h(n: i64): Option<i64> { if (n % 2 == 0) { return Some(n / 2); } return None; } fn m(n: i64): i64 { let t: i64 = 0; for (i in 0..n) { let v = match h(i) { Some(x) => x, None => -1 }; t += v; } return t; } print(m(10));
+"#,
+        "5",
+    );
+    assert_prints(
+        r#"fn h(n: f64): Option<f64> { if (n > 1.0) { return Some(n / 3.0); } return None; } for (d in [0.5, 3.0, 4.5, 1.0e300]) { match h(d) { Some(x) => { print(x, x + 1.0); }, None => { print("no"); } } let r = match h(d) { Some(x) => x * 2.0, None => 0.5 }; print(r); }
+"#,
+        "no\n0.5\n1.0 2.0\n2.0\n1.5 2.5\n3.0\n333333333333333350000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0 333333333333333350000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0\n666666666666666700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0",
+    );
+    assert_prints(
+        r#"fn h(n: i64): Result<f64, string> { if (n > 3) { return Err("too large"); } if (n > 2) { return Err("big"); } return Ok(0.1 * 2.0); } fn g(n: i64) { match h(n) { Ok(v) => { return v; }, Err(e) => { return e + "!"; } } } for (i in 1..6) { print(g(i)); }
+"#,
+        "0.2\n0.2\nbig!\ntoo large!\ntoo large!",
+    );
+    assert_prints(
+        r#"fn h(n: i64): Option<i64> { return Some(n); } fn m() { let l = []; for (i in 0..5) { match h(i) { Some(v) => { if (v == 3) { break; } if (v == 1) { continue; } l.push(fn() { return v * 10; }); }, None => {} } } for (f in l) { print(f()); } } m();
+"#,
+        "0\n20",
+    );
+    assert_prints(
+        r#"fn h(n: i64): Result<i64, i64> { if (n < 0) { return Err(-n); } return Ok(n); } fn s(n) { match h(n) { Ok(v) => { return v; }, Err(e) => { return e * 100; } } } print(s(4), s(-4)); let q = match h(-7) { Ok(v) => v, Err(e) => e }; print(q + 1);
+"#,
+        "4 400\n8",
+    );
+    assert_prints(
+        r#"let e = Err("a long literal"); print(e, e == Err("a long literal"), e == Err("a long" + " literal"), e == Err("another one")); match e { Err(m) => { print(m.length, m.toUpperCase()); m = m + "x"; print(m); }, _ => {} } let l = [Err("first one"), Err(""), Err("ab")]; for (x in l) { print(x.value); }
+"#,
+        "{tag: \"Err\", value: \"a long literal\", __enum: \"Result\"} true true false\n14 A LONG LITERAL\na long literalx\nfirst one\n\nab",
+    );
+    assert_prints(
+        r#"fn f(o: Option<i64>) { let r = match o { Some(v) => v, None => null }; return r; } print(f(Some(3)), f(None)); fn g(o: Option<i64>): i64 { match o { Some(v) => { v += 1; return v; }, None => { return 0; } } } print(g(Some(9)));
+"#,
+        "3 null\n10",
+    );
+    assert_prints(
+        r#"fn f(o: Option<string>) { match o { Some(s) => { return s + s; }, None => { return "-"; } } } print(f(Some("ab")), f(Some("long string")), f(None)); fn g(o: Option<[i64]>) { match o { Some(l) => { return l.length; }, None => { return 0; } } } print(g(Some([1, 2, 3])));
+"#,
+        "abab long stringlong string -\n3",
+    );
+    assert_prints(
+        r#"fn f(o: Option<Option<i64>>) { match o { Some(Some(v)) => { return v + 1; }, Some(None) => { return -1; }, None => { return -2; } } } print(f(Some(Some(4))), f(Some(None)), f(None));
+"#,
+        "5 -1 -2",
+    );
+    assert_prints(
+        r#"class P { let o: Option<i64> = None; fn set(n: i64) { this.o = Some(n); } fn get(): i64 { match this.o { Some(v) => { return v; }, None => { return -1; } } } } let p = new P(); print(p.get()); p.set(12); print(p.get());
+"#,
+        "-1\n12",
+    );
+    assert_prints(
+        r#"fn f(n: i64): Option<i64> { try { if (n > 1) { throw "x"; } return Some(n); } catch (e) { return None; } } for (i in 0..4) { match f(i) { Some(v) => print("v", v), None => print("none") } }
+"#,
+        "v 0\nv 1\nnone\nnone",
+    );
+}
+
+/// Small values of `Option` and `Result` are words in executables, others are not.
+#[test]
+fn small_options_are_values() {
+    assert_prints(
+        r#"fn k(n: i64): Option<i64> { return Some(n); } fn u(o) { match o { Some(v) => { print(v); }, None => { print("none"); } } } let big: i64 = 8589934591; for (d in [-1, 0, 1]) { u(k(big + d)); u(k(-big + d)); } u(k(9223372036854775807)); u(k(-9223372036854775807)); u(None); print(k(big + 1) == Some(8589934592), k(5) == Some(5), k(5) == k(6), Ok(5) == Err(5), None == None);
+"#,
+        "8589934590\n-8589934592\n8589934591\n-8589934591\n8589934592\n-8589934590\n9223372036854775807\n-9223372036854775807\nnone\ntrue true false false true",
+    );
+    assert_prints(
+        r#"fn k(n: f64): Option<f64> { return Some(n); } fn u(o) { match o { Some(v) => { print(v, v * 2.0); }, None => { print("none"); } } } for (d in [0.0, -0.0, 0.1, 1.5, -2.25, 1e300, 1048576.0, 1048577.0]) { u(k(d)); } u(k(1.0 / 0.0)); print(k(0.5) == Some(0.5), k(0.1) == Some(0.1), Some(1) == Some(1.0));
+"#,
+        "0.0 0.0\n-0.0 -0.0\n0.1 0.2\n1.5 3.0\n-2.25 -4.5\n1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0 2000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0\n1048576.0 2097152.0\n1048577.0 2097154.0\ninf inf\ntrue true true",
+    );
+    assert_prints(
+        r#"let l = [Some(1), None, Some("ab"), Some([1]), Some(2.5)]; print(l); for (x in l) { match x { Some(v) => print(v), None => print("-") } } l.push(None); l[0] = Some(7); print(l, l.length, l.includes(None)); let d = {"a": Some(3)}; print(d["a"], d); class C { let o = None; let value = 1; fn set(v) { this.value = v; this.o = Some(v); } } let c = new C(); c.set(4); print(c.o, c.value); print(l[0].value, l[0].tag, typeof(l[0]));
+"#,
+        "[{tag: \"Some\", value: 1, __enum: \"Option\"}, {tag: \"None\", __enum: \"Option\"}, {tag: \"Some\", value: \"ab\", __enum: \"Option\"}, {tag: \"Some\", value: [1], __enum: \"Option\"}, {tag: \"Some\", value: 2.5, __enum: \"Option\"}]\n1\n-\nab\n[1]\n2.5\n[{tag: \"Some\", value: 7, __enum: \"Option\"}, {tag: \"None\", __enum: \"Option\"}, {tag: \"Some\", value: \"ab\", __enum: \"Option\"}, {tag: \"Some\", value: [1], __enum: \"Option\"}, {tag: \"Some\", value: 2.5, __enum: \"Option\"}, {tag: \"None\", __enum: \"Option\"}] 6 true\n{tag: \"Some\", value: 3, __enum: \"Option\"} {a: {tag: \"Some\", value: 3, __enum: \"Option\"}}\n{tag: \"Some\", value: 4, __enum: \"Option\"} 4\n7 Some object",
+    );
+    assert_prints(
+        r#"enum Shape { Some(i64), Dot } enum Color { Red, None } match Shape.Some(4) { Some(n) => print("n", n), Dot => print("dot") } match Color.Red { Red => print("red"), None => print("none") }
+"#,
+        "n 4\nred",
+    );
+}
+
+/// Arrays, objects and options are found by what they hold.
+#[test]
+fn searching_compares_what_values_hold() {
+    assert_prints(
+        r#"let a = Some(1); let l = [a, None]; print(a == Some(1), l[0] == Some(1), l[1] == None);
+"#,
+        "true true true",
+    );
+    assert_prints(
+        r#"let l = [None]; print(l[0] == None); print(l.contains(None), l.indexOf(None), l.lastIndexOf(None));
+"#,
+        "true\ntrue 0 0",
+    );
+    assert_prints(
+        r#"let l = [[1, 2], [3]]; print(l.includes([3]), l.indexOf([1, 2])); let m = [{"a": 1}]; print(m.includes({"a": 1}));
+"#,
+        "true 0\ntrue",
+    );
+    assert_prints(
+        r#"print([1, 2].includes(true), [true].includes(1), [1, 2].includes(2.0), [1.5].includes(1.5), ["a"].includes("a"), [null].includes(null), [0].includes(null), [1].includes("1"));
+"#,
+        "true true true true true true false false",
+    );
+}

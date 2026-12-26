@@ -16,6 +16,7 @@
 //! A value that does not fit keeps using the table, so every value still has
 //! exactly one meaning. NaN never fits: two equal words mean equal values.
 
+use crate::enum_value::EnumValue;
 use crate::{HANDLE_TAG, RuntimeValue};
 
 const DOMAIN: u64 = HANDLE_TAG | 0x3E2B_9000_0000_0000;
@@ -36,6 +37,8 @@ const MAX_STR: usize = 5;
 /// so on. The payload is the rest of it.
 const KIND_F64: u64 = 5;
 const F64_ZEROS: u32 = 64 - PAYLOAD_BITS;
+/// `None`, or `Some`, `Ok` or `Err` of a small value, see [`variant`].
+const KIND_VARIANT: u64 = 6;
 
 /// Kinds of [`KIND_SMALL`], in bits 32..40 above a 32-bit payload.
 #[repr(u8)]
@@ -120,8 +123,183 @@ pub fn encode(value: &RuntimeValue) -> Option<u64> {
         RuntimeValue::U16(n) => small(Small::U16, n as u32),
         RuntimeValue::U32(n) => small(Small::U32, n),
         RuntimeValue::F32(x) if !x.is_nan() => small(Small::F32, x.to_bits()),
+        RuntimeValue::Enum(ref value) if variant::are_values() => return value.word(),
         _ => return None,
     })
+}
+
+/// Words of the variants of `Option` and `Result`:
+///
+/// ```text
+/// vv pppp n…n   variant, kind and 34 bits of what it carries
+/// ```
+///
+/// Compiled code makes and takes them apart itself.
+pub mod variant {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub const NONE: u64 = 0;
+    pub const SOME: u64 = 1;
+    pub const OK: u64 = 2;
+    pub const ERR: u64 = 3;
+
+    /// The variant and everything above it is `word >> VARIANT_SHIFT`.
+    pub const VARIANT_SHIFT: u32 = 38;
+    /// Also with the kind of the payload.
+    pub const KIND_SHIFT: u32 = VALUE_BITS;
+    pub const VALUE_BITS: u32 = 34;
+    const VALUE: u64 = (1 << VALUE_BITS) - 1;
+    /// A double has this many zeros at the end, which are left out.
+    pub const F64_ZEROS: u32 = 64 - VALUE_BITS;
+
+    pub mod kind {
+        pub const NOTHING: u64 = 0;
+        /// The address of a string literal, in variants that carry a value.
+        pub const LITERAL: u64 = 0;
+        pub const NULL: u64 = 1;
+        /// These two differ in the last bit only.
+        pub const INT: u64 = 2;
+        pub const I64: u64 = 3;
+        pub const BOOL: u64 = 4;
+        pub const CHAR: u64 = 5;
+        pub const I8: u64 = 6;
+        pub const I16: u64 = 7;
+        pub const I32: u64 = 8;
+        pub const U8: u64 = 9;
+        pub const U16: u64 = 10;
+        pub const U32: u64 = 11;
+        pub const U64: u64 = 12;
+        pub const F32: u64 = 13;
+        pub const F64: u64 = 14;
+        /// Up to four bytes, as in a string word.
+        pub const STR: u64 = 15;
+    }
+
+    /// The word of `variant` that carries `value`, 34 bits of the kind `kind`.
+    pub const fn word(variant: u64, kind: u64, value: u64) -> u64 {
+        tagged(
+            KIND_VARIANT,
+            variant << (VARIANT_SHIFT) | kind << KIND_SHIFT | value & VALUE,
+        )
+    }
+
+    /// The word of `variant` that carries the string literal at `address`.
+    ///
+    /// # Safety
+    /// `address` must be as [`crate::words::literal`] requires.
+    pub(crate) unsafe fn of_literal(variant: u64, address: u64) -> Option<u64> {
+        let fits = variant != NONE && address != 0 && address <= VALUE;
+        fits.then(|| word(variant, kind::LITERAL, address))
+    }
+
+    /// The name of the enum and of the variant.
+    pub(crate) const NAMES: [(&std::ffi::CStr, &std::ffi::CStr); 4] = [
+        (c"Option", c"None"),
+        (c"Option", c"Some"),
+        (c"Result", c"Ok"),
+        (c"Result", c"Err"),
+    ];
+
+    /// The variant called `name`, whatever the enum is.
+    pub fn named(name: &str) -> Option<u64> {
+        let position = NAMES
+            .iter()
+            .position(|(_, variant)| variant.to_bytes() == name.as_bytes());
+        position.map(|index| index as u64)
+    }
+
+    static ARE_VALUES: AtomicBool = AtomicBool::new(false);
+
+    /// Whether values made here may be words. A program that changes the
+    /// payload of an enum value in place needs a place for it.
+    pub(crate) fn are_values() -> bool {
+        ARE_VALUES.load(Ordering::Relaxed)
+    }
+
+    /// Called at the start of a program that never changes an enum value.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn aot_enum_values_are_words() {
+        ARE_VALUES.store(true, Ordering::Relaxed);
+    }
+
+    /// The word of this variant with this payload, if there is one.
+    pub(crate) fn encode(variant: u64, payload: Option<&RuntimeValue>) -> Option<u64> {
+        let Some(payload) = payload else {
+            return (variant == NONE).then(|| word(variant, kind::NOTHING, 0));
+        };
+        if variant == NONE {
+            return None;
+        }
+        let unused = 64 - VALUE_BITS;
+        let signed = |kind, n: i64| (n << unused >> unused == n).then_some((kind, n as u64));
+        let (kind, value) = match *payload {
+            RuntimeValue::Null => (kind::NULL, 0),
+            RuntimeValue::Int(n) => signed(kind::INT, n)?,
+            RuntimeValue::I64(n) => signed(kind::I64, n)?,
+            RuntimeValue::Bool(b) => (kind::BOOL, b.into()),
+            RuntimeValue::Char(c) => (kind::CHAR, u64::from(u32::from(c))),
+            RuntimeValue::I8(n) => (kind::I8, n as u8 as u64),
+            RuntimeValue::I16(n) => (kind::I16, n as u16 as u64),
+            RuntimeValue::I32(n) => (kind::I32, n as u32 as u64),
+            RuntimeValue::U8(n) => (kind::U8, n.into()),
+            RuntimeValue::U16(n) => (kind::U16, n.into()),
+            RuntimeValue::U32(n) => (kind::U32, n.into()),
+            RuntimeValue::U64(n) if n <= VALUE => (kind::U64, n),
+            RuntimeValue::F32(x) if !x.is_nan() => (kind::F32, x.to_bits().into()),
+            RuntimeValue::F64(x) if !x.is_nan() && x.to_bits().trailing_zeros() >= F64_ZEROS => {
+                (kind::F64, x.to_bits() >> F64_ZEROS)
+            }
+            RuntimeValue::String(ref text) if text.len() <= 4 && !text.contains('\0') => {
+                let mut bytes = [0; 8];
+                bytes[..text.len()].copy_from_slice(text.as_bytes());
+                (kind::STR, u64::from_le_bytes(bytes))
+            }
+            _ => return None,
+        };
+        Some(word(variant, kind, value))
+    }
+
+    /// The variant and payload of a word.
+    pub(crate) fn decode(word: u64) -> Option<(u64, Option<RuntimeValue>)> {
+        if word >> super::KIND_SHIFT != tagged(KIND_VARIANT, 0) >> super::KIND_SHIFT {
+            return None;
+        }
+        let value = word & VALUE;
+        let unused = 64 - VALUE_BITS;
+        let signed = (value as i64) << unused >> unused;
+        let payload = match word >> KIND_SHIFT & 15 {
+            kind::NOTHING if word >> VARIANT_SHIFT & 3 == NONE => None,
+            // SAFETY: only `of_literal` and compiled code make such words, from
+            // the address of a literal.
+            kind::LITERAL if value != 0 => {
+                let text = unsafe { crate::words::literal(value) };
+                Some(RuntimeValue::String(text.to_owned()))
+            }
+            kind::LITERAL => return None,
+            kind::NULL => Some(RuntimeValue::Null),
+            kind::INT => Some(RuntimeValue::Int(signed)),
+            kind::I64 => Some(RuntimeValue::I64(signed)),
+            kind::BOOL => Some(RuntimeValue::Bool(value != 0)),
+            kind::CHAR => Some(RuntimeValue::Char(char::from_u32(value as u32)?)),
+            kind::I8 => Some(RuntimeValue::I8(value as i8)),
+            kind::I16 => Some(RuntimeValue::I16(value as i16)),
+            kind::I32 => Some(RuntimeValue::I32(value as i32)),
+            kind::U8 => Some(RuntimeValue::U8(value as u8)),
+            kind::U16 => Some(RuntimeValue::U16(value as u16)),
+            kind::U32 => Some(RuntimeValue::U32(value as u32)),
+            kind::U64 => Some(RuntimeValue::U64(value)),
+            kind::F32 => Some(RuntimeValue::F32(f32::from_bits(value as u32))),
+            kind::F64 => Some(RuntimeValue::F64(f64::from_bits(value << F64_ZEROS))),
+            _ => {
+                let bytes = (value as u32).to_le_bytes();
+                let len = 4 - (value as u32).leading_zeros() as usize / 8;
+                let text = std::str::from_utf8(&bytes[..len]).ok()?;
+                Some(RuntimeValue::String(text.to_owned()))
+            }
+        };
+        Some((word >> VARIANT_SHIFT & 3, payload))
+    }
 }
 
 /// A number whose word says what it is.
@@ -166,6 +344,7 @@ pub fn decode(word: u64) -> Option<RuntimeValue> {
             RuntimeValue::String(std::str::from_utf8(text).ok()?.to_owned())
         }
         KIND_F64 => RuntimeValue::F64(f64::from_bits(payload << F64_ZEROS)),
+        KIND_VARIANT => RuntimeValue::Enum(std::sync::Arc::new(EnumValue::from_word(word)?)),
         KIND_SMALL => {
             let low = payload as u32;
             const NULL: u64 = Small::Null as u64;
@@ -291,6 +470,58 @@ mod tests {
         assert!(decode(DOMAIN | 9 << KIND_SHIFT).is_none(), "unknown kind");
         assert!(decode(small(Small::Char, 0xD800)).is_none(), "surrogate");
         assert!(decode(tagged(KIND_STR, 0xFF)).is_none(), "not UTF-8");
+    }
+
+    #[test]
+    fn small_variants_decode_to_themselves() {
+        let limit = 1i64 << 33;
+        let values = [
+            V::Null,
+            V::Int(limit - 1),
+            V::Int(-limit),
+            V::I64(-1),
+            V::Bool(true),
+            V::Char('\u{10FFFF}'),
+            V::I8(-128),
+            V::I16(-1),
+            V::I32(i32::MIN),
+            V::U8(255),
+            V::U16(u16::MAX),
+            V::U32(u32::MAX),
+            V::U64(VARIANT_VALUE),
+            V::F32(-0.5),
+            V::F64(-1.5),
+            V::F64(0.0),
+            V::String(String::new()),
+            V::String("four".into()),
+        ];
+        const VARIANT_VALUE: u64 = (1 << variant::VALUE_BITS) - 1;
+        for value in &values {
+            for name in [variant::SOME, variant::OK, variant::ERR] {
+                let word = variant::encode(name, Some(value)).expect("a word");
+                let (back, payload) = variant::decode(word).unwrap();
+                assert!(is_immediate(word) && back == name, "{value:?}");
+                assert!(same(&payload.unwrap(), value), "{value:?}");
+                assert!(matches!(decode(word), Some(V::Enum(_))), "{value:?}");
+            }
+            assert!(variant::encode(variant::NONE, Some(value)).is_none());
+        }
+        let none = variant::encode(variant::NONE, None).unwrap();
+        assert!(matches!(variant::decode(none), Some((variant::NONE, None))));
+        assert!(variant::encode(variant::OK, None).is_none());
+        for value in [
+            V::Int(limit),
+            V::I64(-limit - 1),
+            V::U64(VARIANT_VALUE + 1),
+            V::F64(0.1),
+            V::F64(f64::NAN),
+            V::String("fives".into()),
+        ] {
+            assert!(
+                variant::encode(variant::SOME, Some(&value)).is_none(),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ use adesh_runtime::immediate::NULL_WORD;
 use adesh_runtime::instance_slots::layout;
 use adesh_runtime::words::kind;
 
-fn reg(v: VirtualRegister) -> MachineOperand {
+pub(super) fn reg(v: VirtualRegister) -> MachineOperand {
     MachineOperand::Register(MachineRegister::Virtual(v))
 }
 
@@ -38,7 +38,7 @@ fn tag_of_kind(word_kind: u64) -> Option<i64> {
 }
 
 impl<'a> FunctionLoweringContext<'a> {
-    fn can_reach_slots(&self) -> bool {
+    pub(super) fn can_reach_slots(&self) -> bool {
         self.counts_owners()
             && self.target.architecture == Architecture::X86_64
             && self.coro_frame_slot.is_none()
@@ -61,7 +61,7 @@ impl<'a> FunctionLoweringContext<'a> {
         self.symbol_address(symbol)
     }
 
-    fn copy(&mut self, src: VirtualRegister) -> VirtualRegister {
+    pub(super) fn copy(&mut self, src: VirtualRegister) -> VirtualRegister {
         let dst = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: reg(dst),
@@ -81,7 +81,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Go to `slow` if `lhs cc rhs`, else on in a new block.
-    fn leave_if(
+    pub(super) fn leave_if(
         &mut self,
         lhs: MachineOperand,
         cc: ConditionCode,
@@ -97,8 +97,30 @@ impl<'a> FunctionLoweringContext<'a> {
         self.enter(&next);
     }
 
+    /// Release a value of any type. Most are words that own nothing.
+    pub(super) fn emit_release_if_owner(&mut self, value: VirtualRegister) {
+        if !self.can_reach_slots() {
+            self.emit_call_with_args("aot_release_handle", &[value]);
+            return;
+        }
+        let top = self.copy(value);
+        self.emit(MachineInstruction::Shr {
+            dst: reg(top),
+            src: MachineOperand::Immediate(60),
+        });
+        let done = self.fresh_label("released");
+        self.leave_if(
+            reg(top),
+            ConditionCode::NotEqual,
+            MachineOperand::Immediate((adesh_runtime::OWNER_TAG >> 60) as i64),
+            &done,
+        );
+        self.emit_call_with_args("aot_release_handle", &[value]);
+        self.enter(&done);
+    }
+
     /// Go on in a new block, which others may branch to.
-    fn enter(&mut self, block: &str) {
+    pub(super) fn enter(&mut self, block: &str) {
         self.emit(MachineInstruction::Branch {
             target: block.to_string(),
         });

@@ -1649,7 +1649,24 @@ impl NativeJitCompiler {
                                         | crate::backends::common::lir::LirType::Void
                                 )
                             });
-                        let coerced = if expected == types::F64 {
+                        // A value without a static type has the type `Int` too.
+                        let may_be_handle = matches!(
+                            value_types.get(a),
+                            Some(AotValueType::Handle | AotValueType::Int)
+                        ) && builder.func.dfg.value_type(v) == types::I64;
+                        let coerced = if expected.is_float() && may_be_handle {
+                            let value = Self::call_runtime_fn_1_ret_f64(
+                                builder,
+                                module,
+                                "jit_unwrap_f64",
+                                v,
+                            )?;
+                            if expected == types::F32 {
+                                builder.ins().fdemote(types::F32, value)
+                            } else {
+                                value
+                            }
+                        } else if expected == types::F64 {
                             Self::to_f64(builder, v)
                         } else if expected == types::F32 {
                             let f64_v = Self::to_f64(builder, v);

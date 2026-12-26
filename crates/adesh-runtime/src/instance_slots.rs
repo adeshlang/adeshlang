@@ -43,6 +43,7 @@ use crate::{CLASS_TAG_KEY, HANDLE_TAG, RuntimeMutex, RuntimeValue, STRUCT_TAG_KE
 /// Set in the handles of slots. Handles of the table count up from zero and
 /// never get here.
 const IN_SLOT: u64 = HANDLE_TAG | 0x1800_0000_0000_0000;
+const _: () = assert!(IN_SLOT >> 60 == crate::OWNER_TAG >> 60);
 const IN_SLOT_MASK: u64 = 0xF800_0000_0000_0000;
 const GENERATION_BITS: u32 = 27;
 /// The fields in one slot.

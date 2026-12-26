@@ -4,6 +4,7 @@
 //! ownership, printing and comparison need no special cases in compiled code.
 //! For the program a value is the object `{tag, value, __enum}`.
 
+use crate::immediate::{is_immediate, variant as words};
 use crate::words::{literal, take};
 use crate::{RuntimeValue, aot_store_value, ffi_guard, instance_slots, untyped_word, with_arg};
 use std::ffi::{CStr, c_char};
@@ -61,6 +62,27 @@ impl EnumValue {
             variant,
             payload,
         }
+    }
+
+    /// The value that is the word of a variant itself.
+    pub(crate) fn from_word(word: u64) -> Option<Self> {
+        let (index, payload) = words::decode(word)?;
+        let (enum_name, variant) = words::NAMES[index as usize];
+        // The names are static.
+        let name = |text: &CStr| Name(text.as_ptr() as u64);
+        Some(Self::new(name(enum_name), name(variant), payload))
+    }
+
+    /// The word that is this value, if it is small.
+    pub(crate) fn word(&self) -> Option<u64> {
+        words::encode(self.known_variant()?, self.payload.as_ref())
+    }
+
+    /// The number of the variant if this is an `Option` or `Result`.
+    fn known_variant(&self) -> Option<u64> {
+        let index = words::named(self.variant.text())?;
+        let (enum_name, _) = words::NAMES[index as usize];
+        (self.enum_name.text().as_bytes() == enum_name.to_bytes()).then_some(index)
     }
 
     pub fn enum_name(&self) -> &str {
@@ -152,6 +174,21 @@ pub unsafe extern "C" fn aot_make_enum(
             };
             (Name::new(enum_name), Name::new(variant), payload)
         };
+        let value = EnumValue::new(enum_name, variant, payload);
+        if payload_kind == crate::words::kind::LITERAL
+            && words::are_values()
+            && let Some(index) = value.known_variant()
+            // SAFETY: a word of this kind is the address of a literal.
+            && let Some(word) = unsafe { words::of_literal(index, word) }
+        {
+            return word;
+        }
+        if words::are_values()
+            && let Some(word) = value.word()
+        {
+            return word;
+        }
+        let payload = value.payload;
         instance_slots::create_variant(enum_name, variant, payload).unwrap_or_else(|payload| {
             let value = EnumValue::new(enum_name, variant, payload);
             aot_store_value(RuntimeValue::Enum(Arc::new(value)))
@@ -179,6 +216,13 @@ pub unsafe extern "C" fn aot_enum_is(value: u64, variant: u64, needs_payload: u6
     // SAFETY: guaranteed by the caller.
     let variant = unsafe { Name::new(variant) };
     let needed = needs_payload != 0;
+    if is_immediate(value) {
+        let is = |(index, payload): (u64, Option<RuntimeValue>)| {
+            words::NAMES[index as usize].1.to_bytes() == variant.text().as_bytes()
+                && (!needed || payload.is_some())
+        };
+        return u64::from(words::decode(value).is_some_and(is));
+    }
     if let Some(is) = instance_slots::is_variant(value, variant, needed) {
         return u64::from(is);
     }
@@ -197,6 +241,9 @@ pub unsafe extern "C" fn aot_enum_is(value: u64, variant: u64, needs_payload: u6
 /// that the caller owns.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_enum_load(value: u64) -> u64 {
+    if let Some((_, payload)) = words::decode(value) {
+        return ffi_guard(|| untyped_word(payload.unwrap_or(RuntimeValue::Null)));
+    }
     if let Some(payload) = instance_slots::payload(value) {
         return ffi_guard(|| untyped_word(payload));
     }

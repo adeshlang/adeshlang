@@ -514,7 +514,7 @@ pub struct FunctionLoweringContext<'a> {
     /// the JIT.
     pub(super) readers: Readers<VirtualRegister>,
     /// Names that patterns bind in an arm that is looked at from outside.
-    arm_names: RefCell<Vec<String>>,
+    arm_names: RefCell<Vec<(String, Option<HirType>)>>,
     /// While lowering a `match`: (raw scrutinee vreg, boxed handle vreg) used
     /// by literal patterns so typed scalar scrutinees (raw words) compare by
     /// value instead of being misread as handle ids.
@@ -2494,6 +2494,8 @@ pub struct ModuleScope {
     pub borrowed_params: HashMap<String, Vec<bool>>,
     /// Which arguments the functions of the module keep.
     pub kept_values: crate::parsing::kept_values::KeptValues,
+    /// Whether small values of `Option` and `Result` are words.
+    pub enum_words: bool,
 }
 
 pub fn default_variant_tags() -> HashMap<String, (i64, bool)> {
@@ -3806,6 +3808,102 @@ impl<'a> FunctionLoweringContext<'a> {
             .push(format!("in `{}`: {}", self.func.name, what.into()));
     }
 
+    /// The type of what a loop over `iter` puts in its variable, if known.
+    fn loop_item_type(&self, iter: &HirExpr) -> Option<HirType> {
+        match iter {
+            HirExpr::Range(..) => Some(HirType::Int),
+            _ => match self.infer_expr_type(iter) {
+                Some(HirType::Array(elem, _)) if *elem != HirType::Any => Some(*elem),
+                _ => None,
+            },
+        }
+    }
+
+    /// A loop assigns its variable if there is one of that name. One of the
+    /// module is no slot of this function: let the loop use another variable,
+    /// and assign this one from it.
+    fn assign_loop_variable(&mut self, var: &str, iter: &HirExpr, body: &HirStmt) -> bool {
+        let is_global = !self.local_vars.contains_key(var) && self.global_for(var).is_some();
+        if !is_global || !(self.counts_owners() || self.uses_jit_values()) {
+            return false;
+        }
+        let item = format!("{var}:item");
+        let assign = HirStmt::Assign {
+            target: HirExpr::LoadVar(var.to_string()),
+            value: HirExpr::LoadVar(item.clone()),
+            is_move: false,
+        };
+        self.push_var_scope();
+        self.lower_statement(&HirStmt::ForIn {
+            var: item,
+            iter: iter.clone(),
+            body: Box::new(HirStmt::Block(vec![assign, body.clone()])),
+        });
+        self.pop_var_scope();
+        true
+    }
+
+    /// If the variable of a loop exists and has another type than the items,
+    /// make it one that holds anything.
+    fn fit_loop_variable(&mut self, var: &str, iter: &HirExpr) {
+        if !(self.counts_owners() || self.uses_jit_values()) || self.coro_frame_slot.is_some() {
+            return;
+        }
+        let Some((old_slot, Some(old_ty))) = self.local_vars.get(var).cloned() else {
+            return;
+        };
+        let is_number = ownership::number_kind(&old_ty).is_some();
+        let fits = match self.loop_item_type(iter) {
+            Some(item) if item == old_ty => true,
+            // The words of integers up to 63 bits are the same.
+            Some(item) => {
+                let is_word = |ty: &HirType| {
+                    *ty != HirType::U64
+                        && !is_float_type(Some(ty))
+                        && ownership::number_kind(ty).is_some()
+                };
+                is_word(&item) && is_word(&old_ty)
+            }
+            None => old_ty == HirType::Any,
+        };
+        if fits {
+            return;
+        }
+        // Elsewhere the variable would keep its old type after this block.
+        if !self
+            .var_scopes
+            .last()
+            .is_some_and(|scope| scope.contains_key(var))
+        {
+            if !is_number || self.loop_item_type(iter).is_some() {
+                self.diagnostics.borrow_mut().push(format!(
+                    "the loop variable `{var}` already exists outside of this block, and has \
+                     another type than the items of the loop: give it another name"
+                ));
+            }
+            return;
+        }
+        let old = HirExpr::LoadVar(var.to_string());
+        let value = self.lower_to_handle(&old);
+        if self.counts_owners() && self.ownership(&old) != ownership::Ownership::Owned {
+            self.emit_call_with_args("aot_retain_handle", &[value]);
+        }
+        let slot = -(self.alloc_stack_slot(8) + 8);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(slot),
+            src: MachineOperand::Register(MachineRegister::Virtual(value)),
+        });
+        if self.counts_owners() {
+            let is_param = self.param_names.contains(var);
+            if !is_param || is_callee_owned_shared_param(Some(&old_ty)) {
+                self.emit_release_local(Some(&old_ty), old_slot);
+            }
+            self.owned_slots.insert(slot);
+        }
+        self.param_names.remove(var);
+        self.declare_local(var, slot, None);
+    }
+
     /// Lower `for (var in start..end)` / `start..=end` without materializing a
     /// heap array via `aot_make_range`.
     ///
@@ -4306,7 +4404,7 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     fn is_arm_name(&self, name: &str) -> bool {
-        self.arm_names.borrow().iter().any(|n| n == name)
+        self.arm_names.borrow().iter().any(|(n, _)| n == name)
     }
 
     /// Whether `name` is a variable of this function or a captured one.
@@ -4318,8 +4416,8 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// Static type of a variable: a local binding wins over a module global.
     fn var_type(&self, name: &str) -> Option<HirType> {
-        if self.is_arm_name(name) {
-            return None;
+        if let Some((_, ty)) = self.arm_names.borrow().iter().rfind(|(n, _)| n == name) {
+            return ty.clone();
         }
         if let Some((_, ty)) = self.local_vars.get(name) {
             return ty.clone();
@@ -5308,6 +5406,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "aot_make_enum"
                 | "aot_enum_is"
                 | "aot_enum_load"
+                | "aot_enum_values_are_words"
                 | "aot_finish_class_object"
                 | "aot_abort_class_if_exception"
                 | "aot_mark_parent_complete"
@@ -5745,13 +5844,19 @@ impl<'a> FunctionLoweringContext<'a> {
         match ty {
             // The cell of a captured variable, whatever the variable holds.
             _ if self.owned_slots.contains(&slot) => {
-                self.emit_call_with_args("aot_release_handle", &[vreg]);
+                self.emit_release_if_owner(vreg);
             }
+            Some(HirType::Any) => self.emit_release_if_owner(vreg),
             Some(HirType::Shared(_)) => {
                 self.emit_call_with_args("adesh_rt_arc_drop", &[vreg]);
             }
             Some(HirType::Weak(_)) => {
                 self.emit_call_with_args("adesh_rt_weak_drop", &[vreg]);
+            }
+            Some(HirType::Class(name))
+                if name.starts_with("Option<") || name.starts_with("Result<") =>
+            {
+                self.emit_release_if_owner(vreg);
             }
             Some(HirType::Instance(_) | HirType::Class(_)) => {
                 // Runtime teardown runs the derived-then-base destructor chain
@@ -8374,6 +8479,10 @@ impl<'a> FunctionLoweringContext<'a> {
         vreg: VirtualRegister,
         single: bool,
     ) -> VirtualRegister {
+        if self.func.vreg_class(vreg) == RegisterClass::Float {
+            let declared = if single { HirType::F32 } else { HirType::F64 };
+            return self.coerce_to_declared_float(Some(&declared), expr, vreg);
+        }
         let out = self.func.alloc_fp_vreg();
         if self.is_guaranteed_raw_scalar(expr) {
             let is_signed = self.is_expr_signed_int(expr);
@@ -9146,7 +9255,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 other => other,
             },
             HirExpr::Spawn(inner) => self.infer_expr_type(inner),
-            HirExpr::Match(_, arms) if self.counts_owners() => self.match_type(arms),
+            HirExpr::Match(target, arms) if self.counts_owners() => self.match_type(target, arms),
             HirExpr::Conditional(_, then_b, else_b) => {
                 let then_ty = self.infer_expr_type(then_b);
                 let else_ty = self.infer_expr_type(else_b);
@@ -12452,6 +12561,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.loop_stack.pop();
             }
             HirStmt::ForIn { var, iter, body } => {
+                if self.assign_loop_variable(var, iter, body) {
+                    return;
+                }
+                self.fit_loop_variable(var, iter);
                 if let HirExpr::Range(start, end, inclusive) = iter {
                     if !self.is_avr()
                         && !self.is_dsp56000()
@@ -12516,6 +12629,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     Some(HirType::Array(elem, _)) if *elem != HirType::Any => Some(*elem),
                     _ => None,
                 };
+                let elem_is_untyped = elem_ty.is_none();
                 let slot = if let Some(&(s, _)) = self.local_vars.get(var) {
                     s
                 } else {
@@ -12586,15 +12700,24 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
-                let unbox = ownership::unbox_symbol(self.var_type(var).as_ref());
+                let var_ty = self.var_type(var);
                 let boxed = elem_reg;
-                let elem_reg = self.func.alloc_vreg();
-                self.emit_call_with_args(unbox, &[boxed]);
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
-                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-                });
-                if counts_owners {
+                let number = var_ty.as_ref().and_then(ownership::number_kind);
+                let number = number
+                    .filter(|_| self.counts_owners() || self.uses_jit_values())
+                    .filter(|_| is_float_type(var_ty.as_ref()) || elem_is_untyped);
+                let elem_reg = if let Some(number) = number {
+                    // The variable is read as a number, so it holds the word of
+                    // one, and nothing else can go there.
+                    let number = self.emit_imm_vreg(number as i64);
+                    let owned = self.emit_imm_vreg(i64::from(counts_owners));
+                    let word = self.call_for_word("aot_declared_word", &[boxed, number, owned]);
+                    self.emit_index_error_check_of(word);
+                    word
+                } else {
+                    self.call_for_word(ownership::unbox_symbol(var_ty.as_ref()), &[boxed])
+                };
+                if counts_owners && number.is_none() {
                     // An integer that did not fit in its handle.
                     self.emit_call_with_args("aot_release_replaced", &[boxed, elem_reg]);
                 }
@@ -20571,6 +20694,7 @@ fn lower_async_hir_function(
             ctx.scope = scope.clone();
 
             ctx.declare_words();
+            ctx.set_up_enum_words();
             for stmt in top_level_init_stmts {
                 match stmt {
                     HirStmt::Let { name, init, .. } if ctx.global_for(name).is_some() => {
@@ -20849,6 +20973,7 @@ fn lower_hir_function_inner(
         ctx.share_parameters();
         ctx.own_assigned_parameters(&hir_func.body);
         ctx.mark_body_start();
+        ctx.set_up_enum_words();
         ctx.enter_tracked_scope();
 
         for stmt in top_level_init_stmts {
@@ -22798,6 +22923,8 @@ fn lower_hir_module_internal(
     }
     let separated = crate::parsing::user_functions::separate_main(hir);
     let hir = separated.as_ref().unwrap_or(hir);
+    let assigning = super::loop_variables::assign_captured(hir);
+    let hir = assigning.as_ref().unwrap_or(hir);
     // Fields of 64 bits need a register for each of the new variables.
     let has_wide_registers = matches!(
         target.architecture,
@@ -23178,6 +23305,7 @@ fn lower_hir_module_internal(
         borrowed_params: borrowed_params(&hir.functions),
         kept_values: crate::parsing::kept_values::KeptValues::of(hir),
         replaced_variables: crate::parsing::replaced_variables::replaced_variables(hir),
+        enum_words: enums::values_are_words(hir),
     });
 
     // Top-level statements run as prologue of `fn main`. Skip a bare
@@ -23242,6 +23370,7 @@ fn lower_hir_module_internal(
                 compute_escaping_closures(&hir.statements, &[], &scope.borrowed_params);
             ctx.boxed_vars = compute_boxed_vars(&hir.statements);
             ctx.mark_body_start();
+            ctx.set_up_enum_words();
             ctx.enter_tracked_scope();
             for stmt in &hir.statements {
                 match stmt {

@@ -1209,3 +1209,25 @@ fn un(x) { return x; }
         ],
     );
 }
+
+/// Payloads that are no small values, and variables of loops that change type.
+#[test]
+fn options_and_loop_variables_release_what_they_hold() {
+    assert_flat_with(
+        r#"
+fn opt(i: i64): Option<i64> { if (i % 2 == 0) { return Some(i * 5000000000); } return None; }
+fn res(i: i64): Result<f64, string> {
+    if (i % 3 == 0) { return Err("no small text " + str(i)); }
+    if (i % 3 == 1) { return Err("a literal"); }
+    return Ok(0.1 * i);
+}
+"#,
+        &[
+            "match opt(i) { Some(v) => { return v; }, None => { return 0; } }",
+            "match res(i) { Ok(v) => { return v; }, Err(e) => { return e + \"!\"; } }",
+            "let l = [Some(\"text number \" + str(i)), None, Some([i])]; for (o in l) { match o { Some(v) => { l = []; }, None => {} } }",
+            "let d = 0.5 + i; for (d in [\"text number \" + str(i), \"y\"]) { let e = d + \"!\"; } for (d in [0.1, 0.2]) { let e = d * 2.0; }",
+            "let d = 0.5; let f = fn() { return d; }; for (d in [0.1, 0.7]) { f(); }",
+        ],
+    );
+}

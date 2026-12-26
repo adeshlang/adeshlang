@@ -894,6 +894,9 @@ const N_SHARDS: usize = 16;
 pub const HANDLE_TAG: u64 = 0x4000_0000_0000_0000;
 /// Top-two-bit tag mask distinguishing runtime handles (`01`) from normal
 /// user-space pointers (`00`) and negative `i64` / kernel words (`11`).
+/// The top four bits of every handle that has something to release. The other
+/// tagged words are values themselves.
+pub const OWNER_TAG: u64 = HANDLE_TAG | 0x1000_0000_0000_0000;
 pub const HANDLE_TAG_MASK: u64 = 0xC000_0000_0000_0000;
 
 /// Returns `true` iff `raw` carries the dedicated runtime handle tag and a
@@ -1174,7 +1177,7 @@ pub fn aot_store_value(value: RuntimeValue) -> u64 {
     let id = HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
     // 2^60 handles would take centuries, but a counter that ran into the
     // immediates would turn references into numbers.
-    let handle = HANDLE_TAG | 0x1000_0000_0000_0000 | (id & 0x0FFF_FFFF_FFFF_FFFF);
+    let handle = OWNER_TAG | (id & 0x0FFF_FFFF_FFFF_FFFF);
     lock_shard(handle).insert(handle, value);
     handle
 }
@@ -5571,10 +5574,23 @@ pub extern "C" fn aot_throw_exception(val_handle: u64) -> i64 {
 pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
     let val = unpack_aot_arg(handle);
     if let RuntimeValue::Array(items) = &val {
-        let name = array_numeric_type(items);
-        return CString::new(format!("[{name}]"))
-            .unwrap_or_default()
-            .into_raw();
+        // Nobody releases the text.
+        let name = match array_numeric_type(items) {
+            "u8" => c"[u8]",
+            "u16" => c"[u16]",
+            "u32" => c"[u32]",
+            "u64" => c"[u64]",
+            "u128" => c"[u128]",
+            "i8" => c"[i8]",
+            "i16" => c"[i16]",
+            "i32" => c"[i32]",
+            "i64" => c"[i64]",
+            "i128" => c"[i128]",
+            "f32" => c"[f32]",
+            "f64" => c"[f64]",
+            _ => c"[number]",
+        };
+        return name.as_ptr();
     }
     if let RuntimeValue::Object(map) = &val
         && let Some(RuntimeValue::String(ty)) = map.get("__type__")

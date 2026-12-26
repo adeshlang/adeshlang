@@ -252,10 +252,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     either => either,
                 }
             }
-            HirExpr::Match(_, arms) => {
+            HirExpr::Match(target, arms) => {
                 let is_mixed = self.infer_expr_type(expr).is_none();
                 self.common_ownership(arms.iter().map(|(pattern, arm)| {
-                    self.with_arm_names(pattern, |this| this.arm_ownership(is_mixed, arm))
+                    self.with_arm_names(target, pattern, |this| this.arm_ownership(is_mixed, arm))
                 }))
             }
             HirExpr::Call(callee, args, _)
@@ -819,6 +819,17 @@ impl<'a> FunctionLoweringContext<'a> {
     ) {
         if self.is_temporary(expr, value) {
             self.push_guard(value, guards);
+            // Small options need no release, most other temporaries do.
+            let may_be_word = matches!(
+                self.infer_expr_type(expr),
+                Some(HirType::Class(name))
+                    if name.starts_with("Option<") || name.starts_with("Result<")
+            );
+            if may_be_word && let Some(guard) = guards.last() {
+                let name = guard.name.clone();
+                let slot = self.local_vars[&name].0;
+                self.declare_local(&name, slot, Some(HirType::Any));
+            }
             if let Some(guard) = guards.last_mut() {
                 guard.is_shared = matches!(expr, HirExpr::MemberAccess(..));
             }
@@ -832,7 +843,7 @@ impl<'a> FunctionLoweringContext<'a> {
             src: MachineOperand::Register(MachineRegister::Virtual(value)),
         });
         let name = format!("__temporary{off}");
-        self.declare_local(&name, off, Some(HirType::Any));
+        self.declare_local(&name, off, Some(HirType::Object));
         guards.push(Guard {
             name,
             is_shared: false,
@@ -1345,7 +1356,7 @@ impl<'a> FunctionLoweringContext<'a> {
 
     pub(super) fn end_guards(&mut self, guards: Vec<Guard>) {
         for guard in guards.into_iter().rev() {
-            let Some((slot, _)) = self.undeclare_local(&guard.name) else {
+            let Some((slot, ty)) = self.undeclare_local(&guard.name) else {
                 continue;
             };
             if guard.is_shared || guard.is_integer {
@@ -1364,7 +1375,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.release_field_value(value);
                 }
             } else {
-                self.emit_release_local(Some(&HirType::Any), slot);
+                self.emit_release_local(ty.as_ref(), slot);
             }
         }
     }

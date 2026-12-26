@@ -4,8 +4,12 @@
 //! `adesh_runtime::enum_value`. The JIT makes an object in its own table, and
 //! targets without the runtime keep the cells of `emit_construct_enum`.
 
+use super::inline_fields::reg;
 use super::*;
+use crate::backends::native::scalar_structs::{Part, each_operand, each_part};
+use crate::parsing::hir_lower::UNREACHED;
 use adesh_runtime::enum_value::NO_PAYLOAD;
+use adesh_runtime::immediate::variant as word;
 use adesh_runtime::words::kind;
 use ownership::Ownership;
 
@@ -63,13 +67,254 @@ impl<'a> FunctionLoweringContext<'a> {
             }
         };
         let (enum_name, variant) = Self::split_variant_key(key);
-        let enum_name = self.literal_address(&enum_name);
-        let variant = self.literal_address(&variant);
-        let payload_kind = self.emit_imm_vreg(payload_kind as i64);
-        self.call_for_word(
-            "aot_make_enum",
-            &[enum_name, variant, payload, payload_kind],
-        )
+        let index = self.word_variant(&variant).filter(|_| {
+            matches!(
+                (enum_name.as_str(), variant.as_str()),
+                ("Option", "None" | "Some") | ("Result", "Ok" | "Err")
+            )
+        });
+        let make = |this: &mut Self| {
+            let enum_name = this.literal_address(&enum_name);
+            let variant = this.literal_address(&variant);
+            let payload_kind = this.emit_imm_vreg(payload_kind as i64);
+            this.call_for_word(
+                "aot_make_enum",
+                &[enum_name, variant, payload, payload_kind],
+            )
+        };
+        let Some(index) = index else {
+            return make(self);
+        };
+        if index == word::NONE && payload_kind == NO_PAYLOAD {
+            return self.emit_imm_vreg(word::word(index, word::kind::NOTHING, 0) as i64);
+        }
+        // The kind in the word, and the bits that a value has to lose.
+        let unused = i64::from(64 - word::VALUE_BITS);
+        let (word_kind, is_float) = match payload_kind {
+            kind::INT => (word::kind::INT, false),
+            kind::I64 => (word::kind::I64, false),
+            kind::BOOL => (word::kind::BOOL, false),
+            kind::F64 => (word::kind::F64, true),
+            kind::LITERAL => (word::kind::LITERAL, false),
+            _ => return make(self),
+        };
+        if index == word::NONE {
+            return make(self);
+        }
+        let slow = self.fresh_label("enum_make");
+        let done = self.fresh_label("enum_made");
+        let (out, back) = if is_float {
+            // The low bits have to be zero. NaN is made by the runtime.
+            let low = self.copy(payload);
+            self.shift(low, ShiftKind::Left, i64::from(word::VALUE_BITS));
+            self.leave_if(
+                reg(low),
+                ConditionCode::NotEqual,
+                MachineOperand::Immediate(0),
+                &slow,
+            );
+            let exponent = self.copy(payload);
+            self.shift(exponent, ShiftKind::Left, 1);
+            self.shift(exponent, ShiftKind::Right, 53);
+            self.leave_if(
+                reg(exponent),
+                ConditionCode::Equal,
+                MachineOperand::Immediate(0x7FF),
+                &slow,
+            );
+            let out = self.copy(payload);
+            self.shift(out, ShiftKind::Right, unused);
+            (out, 0)
+        } else {
+            let out = self.copy(payload);
+            if payload_kind == kind::LITERAL {
+                // Addresses in the program are small, unless it can be moved.
+                let high = self.copy(payload);
+                self.shift(high, ShiftKind::Right, i64::from(word::VALUE_BITS));
+                self.leave_if(
+                    reg(high),
+                    ConditionCode::NotEqual,
+                    MachineOperand::Immediate(0),
+                    &slow,
+                );
+            } else if payload_kind != kind::BOOL {
+                self.shift(out, ShiftKind::Left, unused);
+                let kept = self.copy(out);
+                self.shift(kept, ShiftKind::Arithmetic, unused);
+                self.leave_if(reg(kept), ConditionCode::NotEqual, reg(payload), &slow);
+            }
+            let unused = if matches!(payload_kind, kind::BOOL | kind::LITERAL) {
+                0
+            } else {
+                unused
+            };
+            (out, unused)
+        };
+        if back != 0 {
+            self.shift(out, ShiftKind::Right, back);
+        }
+        let marker = self.emit_imm_vreg(word::word(index, word_kind, 0) as i64);
+        self.emit(MachineInstruction::Add {
+            dst: reg(out),
+            src: reg(marker),
+        });
+        if payload_kind != kind::BOOL {
+            self.emit(MachineInstruction::Branch {
+                target: done.clone(),
+            });
+            self.current_block_id = self.func.create_block(&slow);
+            let made = make(self);
+            self.emit(MachineInstruction::Move {
+                dst: reg(out),
+                src: reg(made),
+            });
+            self.enter(&done);
+        }
+        out
+    }
+
+    fn shift(&mut self, value: VirtualRegister, shift: ShiftKind, bits: i64) {
+        let dst = reg(value);
+        let src = MachineOperand::Immediate(bits);
+        self.emit(match shift {
+            ShiftKind::Left => MachineInstruction::Shl { dst, src },
+            ShiftKind::Right => MachineInstruction::Shr { dst, src },
+            ShiftKind::Arithmetic => MachineInstruction::Sar { dst, src },
+        });
+    }
+
+    /// The number of the variant called `name` in words that are enum values,
+    /// if this function looks into such words.
+    fn word_variant(&self, name: &str) -> Option<u64> {
+        let is_used = self.scope.enum_words && self.can_reach_slots();
+        is_used.then(|| word::named(name)).flatten()
+    }
+
+    /// Tell the runtime what the compiler found out about enum values.
+    pub(super) fn set_up_enum_words(&mut self) {
+        if self.scope.enum_words && self.counts_owners() && self.func.name == "main" {
+            self.emit_call_with_args("aot_enum_values_are_words", &[]);
+        }
+    }
+
+    /// Whether `value` is the variant called `name`, and carries something if
+    /// that is `needed`: go to `yes` or `no`.
+    fn branch_variant(
+        &mut self,
+        value: VirtualRegister,
+        name: &str,
+        needed: bool,
+        yes: &str,
+        no: &str,
+    ) {
+        let index = self
+            .word_variant(name)
+            .filter(|&index| index != word::NONE || !needed);
+        if let Some(index) = index {
+            let prefix = |index| (word::word(index, 0, 0) >> word::VARIANT_SHIFT) as i64;
+            let found = self.copy(value);
+            self.shift(found, ShiftKind::Right, word::VARIANT_SHIFT.into());
+            self.leave_if(
+                reg(found),
+                ConditionCode::Equal,
+                MachineOperand::Immediate(prefix(index)),
+                yes,
+            );
+            // Another variant, or a value that is no word.
+            self.shift(found, ShiftKind::Right, 2);
+            self.leave_if(
+                reg(found),
+                ConditionCode::Equal,
+                MachineOperand::Immediate(prefix(0) >> 2),
+                no,
+            );
+        }
+        let variant = self.literal_address(name);
+        let needed = self.emit_imm_vreg(i64::from(needed));
+        let is = self.call_for_word("aot_enum_is", &[value, variant, needed]);
+        self.branch_if(is, yes, no);
+    }
+
+    /// The word of the number of type `ty` that `value` carries, which is the
+    /// variant called `name`.
+    fn load_number(&mut self, value: VirtualRegister, name: &str, ty: &HirType) -> VirtualRegister {
+        let Some((index, number)) = self.word_variant(name).zip(ownership::number_kind(ty)) else {
+            return self.load_payload(value, name);
+        };
+        let slow = self.fresh_label("number_load");
+        let done = self.fresh_label("number_loaded");
+        let found = self.copy(value);
+        let out = self.copy(value);
+        // The two kinds of integers differ in the last bit only.
+        let (expected, ignored) = match number {
+            kind::F64 => (word::kind::F64, 0),
+            _ => (word::kind::INT, 1),
+        };
+        let bits = i64::from(word::KIND_SHIFT) + ignored;
+        self.shift(found, ShiftKind::Right, bits);
+        let is_simple = matches!(number, kind::F64 | kind::INT | kind::I64);
+        if is_simple {
+            self.leave_if(
+                reg(found),
+                ConditionCode::NotEqual,
+                MachineOperand::Immediate((word::word(index, expected, 0) >> bits) as i64),
+                &slow,
+            );
+            let unused = i64::from(64 - word::VALUE_BITS);
+            self.shift(out, ShiftKind::Left, unused);
+            if number != kind::F64 {
+                self.shift(out, ShiftKind::Arithmetic, unused);
+            }
+            self.emit(MachineInstruction::Branch {
+                target: done.clone(),
+            });
+            self.current_block_id = self.func.create_block(&slow);
+        }
+        let loaded = self.call_for_word("aot_enum_load", &[value]);
+        let number = self.emit_imm_vreg(number as i64);
+        let owned = self.emit_imm_vreg(1);
+        let word = self.call_for_word("aot_declared_word", &[loaded, number, owned]);
+        self.emit_index_error_check_of(word);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(word),
+        });
+        self.enter(&done);
+        out
+    }
+
+    /// What `value` carries, which is the variant called `name`.
+    fn load_payload(&mut self, value: VirtualRegister, name: &str) -> VirtualRegister {
+        let Some(index) = self.word_variant(name) else {
+            return self.call_for_word("aot_enum_load", &[value]);
+        };
+        let slow = self.fresh_label("enum_load");
+        let done = self.fresh_label("enum_loaded");
+        let found = self.copy(value);
+        self.shift(found, ShiftKind::Right, i64::from(word::KIND_SHIFT) + 1);
+        // An integer: the kinds differ in the bit that is gone.
+        let integer = word::word(index, word::kind::INT, 0) >> (word::KIND_SHIFT + 1);
+        self.leave_if(
+            reg(found),
+            ConditionCode::NotEqual,
+            MachineOperand::Immediate(integer as i64),
+            &slow,
+        );
+        let out = self.copy(value);
+        let unused = i64::from(64 - word::VALUE_BITS);
+        self.shift(out, ShiftKind::Left, unused);
+        self.shift(out, ShiftKind::Arithmetic, unused);
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        self.current_block_id = self.func.create_block(&slow);
+        let loaded = self.call_for_word("aot_enum_load", &[value]);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(loaded),
+        });
+        self.enter(&done);
+        out
     }
 
     /// An enum value in the table of the JIT.
@@ -94,26 +339,79 @@ impl<'a> FunctionLoweringContext<'a> {
     /// questions about an arm outside of it.
     pub(super) fn with_arm_names<T>(
         &self,
+        target: &HirExpr,
         pattern: &HirPattern,
         ask: impl FnOnce(&Self) -> T,
     ) -> T {
+        let mut names = Vec::new();
+        collect_names(pattern, &mut names);
+        let ty = match pattern {
+            HirPattern::EnumVariant(..) if !names.is_empty() => {
+                self.payload_type(self.infer_expr_type(target).as_ref(), pattern)
+            }
+            _ => None,
+        };
         let mark = self.arm_names.borrow().len();
-        collect_names(pattern, &mut self.arm_names.borrow_mut());
+        let names = names.into_iter().map(|name| {
+            let ty = ty.clone().filter(|_| !self.boxed_vars.contains(&name));
+            (name, ty)
+        });
+        self.arm_names.borrow_mut().extend(names);
         let answer = ask(self);
         self.arm_names.borrow_mut().truncate(mark);
         answer
     }
 
+    /// The number that the name in `pattern` stands for, if a value of type
+    /// `ty` says so: `Option<i64>` or `Result<f64, string>`.
+    fn payload_type(&self, ty: Option<&HirType>, pattern: &HirPattern) -> Option<HirType> {
+        let HirPattern::EnumVariant(variant, parts) = pattern else {
+            return None;
+        };
+        let [HirPattern::Variable(_)] = parts.as_slice() else {
+            return None;
+        };
+        let Some(HirType::Class(name)) = ty else {
+            return None;
+        };
+        self.word_variant("Some")?;
+        let arguments = |of: &str| name.strip_prefix(of)?.strip_suffix('>');
+        let (_, variant) = Self::split_variant_key(variant);
+        let declared = match variant.as_str() {
+            "Some" => arguments("Option<")?,
+            "Ok" => arguments("Result<")?.split_once(',')?.0,
+            "Err" => arguments("Result<")?.rsplit_once(',')?.1,
+            _ => return None,
+        };
+        let ty = crate::parsing::hir_lower::type_from_annotation(declared);
+        let ty = if ty == HirType::Float {
+            HirType::F64
+        } else {
+            ty
+        };
+        ownership::number_kind(&ty).map(|_| ty)
+    }
+
     /// The static type of a `match`, if one of its arms is always taken and
     /// all of them have it.
-    pub(super) fn match_type(&self, arms: &[(HirPattern, HirExpr)]) -> Option<HirType> {
+    pub(super) fn match_type(
+        &self,
+        target: &HirExpr,
+        arms: &[(HirPattern, HirExpr)],
+    ) -> Option<HirType> {
         let (last, _) = arms.last()?;
         if !matches!(last, HirPattern::Wildcard | HirPattern::Variable(_)) {
             return None;
         }
-        let mut types = arms
-            .iter()
-            .map(|(pattern, arm)| self.with_arm_names(pattern, |this| this.infer_expr_type(arm)));
+        // What lowering adds after the pattern that it has checked before is
+        // not reached.
+        let is_reached = |pattern: &HirPattern| !matches!(pattern, HirPattern::Variable(name) if name == UNREACHED);
+        let mut types =
+            arms.iter()
+                .filter(|(pattern, _)| is_reached(pattern))
+                .map(|(pattern, arm)| {
+                    self.with_arm_names(target, pattern, |this| this.infer_expr_type(arm))
+                });
         let first = types.next()??;
         types.all(|ty| ty.as_ref() == Some(&first)).then_some(first)
     }
@@ -273,19 +571,17 @@ impl<'a> FunctionLoweringContext<'a> {
                     ));
                 }
                 let (_, variant) = Self::split_variant_key(name);
-                let variant = self.literal_address(&variant);
-                let needs_payload = self.emit_imm_vreg(i64::from(!parts.is_empty()));
-                let is = self.call_for_word("aot_enum_is", &[value, variant, needs_payload]);
+                let needed = !parts.is_empty();
                 let (Some(part), Some((&slot, inner))) =
                     (nested_pattern(parts), payloads.split_first())
                 else {
-                    self.branch_if(is, matched, failed);
+                    self.branch_variant(value, &variant, needed, matched, failed);
                     return;
                 };
                 let look = self.fresh_label("match_payload");
-                self.branch_if(is, &look, failed);
+                self.branch_variant(value, &variant, needed, &look, failed);
                 self.current_block_id = self.func.create_block(&look);
-                let payload = self.call_for_word("aot_enum_load", &[value]);
+                let payload = self.load_payload(value, &variant);
                 let previous = self.load_slot(slot);
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::StackSlot(slot),
@@ -370,7 +666,7 @@ impl<'a> FunctionLoweringContext<'a> {
         payloads: &[i32],
     ) {
         let HirPattern::Variable(name) = pattern else {
-            self.bind_payload(pattern, value, payloads);
+            self.bind_payload(pattern, value, ty, payloads);
             return;
         };
         if self.boxed_vars.contains(name) {
@@ -386,14 +682,27 @@ impl<'a> FunctionLoweringContext<'a> {
         self.declare_arm_name(name, value, ty.cloned());
     }
 
-    fn bind_payload(&mut self, pattern: &HirPattern, value: VirtualRegister, payloads: &[i32]) {
-        let HirPattern::EnumVariant(_, parts) = pattern else {
+    fn bind_payload(
+        &mut self,
+        pattern: &HirPattern,
+        value: VirtualRegister,
+        ty: Option<&HirType>,
+        payloads: &[i32],
+    ) {
+        let HirPattern::EnumVariant(variant, parts) = pattern else {
             return;
         };
         match parts.as_slice() {
             [HirPattern::Variable(name)] => {
-                let payload = self.call_for_word("aot_enum_load", &[value]);
-                if self.boxed_vars.contains(name) {
+                let (_, variant) = Self::split_variant_key(variant);
+                let is_shared = self.boxed_vars.contains(name);
+                if let Some(ty) = self.payload_type(ty, pattern).filter(|_| !is_shared) {
+                    let payload = self.load_number(value, &variant, &ty);
+                    self.declare_arm_name(name, payload, Some(ty));
+                    return;
+                }
+                let payload = self.load_payload(value, &variant);
+                if is_shared {
                     let handle = self.call_for_word("aot_wrap_ptr", &[payload]);
                     self.declare_arm_name(name, handle, None);
                     self.emit_call_with_args("aot_release_handle", &[handle]);
@@ -404,7 +713,7 @@ impl<'a> FunctionLoweringContext<'a> {
             [part] => {
                 if let Some((&slot, inner)) = payloads.split_first() {
                     let payload = self.load_slot(slot);
-                    self.bind_payload(part, payload, inner);
+                    self.bind_payload(part, payload, None, inner);
                 }
             }
             _ => {}
@@ -463,5 +772,113 @@ fn nested_payloads(pattern: &HirPattern) -> usize {
             nested_pattern(parts).map_or(0, |part| 1 + nested_payloads(part))
         }
         _ => 0,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ShiftKind {
+    Left,
+    Right,
+    Arithmetic,
+}
+
+/// Whether the values of `Option` and `Result` in this program can be words
+/// without anybody noticing. A word cannot be changed in place, so nothing may
+/// store to a field that an enum value has. It is not worth it without them.
+pub(super) fn values_are_words(module: &HirModule) -> bool {
+    let mut search = EnumUse::default();
+    let mut body = |stmts: &[HirStmt], in_class: bool| {
+        search.in_class = in_class;
+        stmts.iter().for_each(|stmt| search.stmt(&mut stmt.clone()));
+    };
+    body(&module.statements, false);
+    for function in &module.functions {
+        body(&function.body, false);
+    }
+    for class in &module.classes {
+        for method in class.methods.iter().chain(&class.static_methods) {
+            body(&method.body, true);
+        }
+    }
+    search.makes && !search.stores
+}
+
+#[derive(Default)]
+struct EnumUse {
+    /// `this` is an instance, not an enum value.
+    in_class: bool,
+    makes: bool,
+    stores: bool,
+}
+
+impl EnumUse {
+    fn stmt(&mut self, stmt: &mut HirStmt) {
+        match stmt {
+            HirStmt::Assign { target, .. } => self.store(target),
+            HirStmt::FunctionDef { body, .. } => {
+                body.iter().for_each(|stmt| self.stmt(&mut stmt.clone()));
+            }
+            HirStmt::ClassDef(class) => {
+                let outside = std::mem::replace(&mut self.in_class, true);
+                for method in class.methods.iter().chain(&class.static_methods) {
+                    let body = method.body.iter();
+                    body.for_each(|stmt| self.stmt(&mut stmt.clone()));
+                }
+                self.in_class = outside;
+            }
+            HirStmt::Extend { methods, .. } => {
+                let outside = std::mem::replace(&mut self.in_class, false);
+                for method in methods {
+                    let body = method.body.iter();
+                    body.for_each(|stmt| self.stmt(&mut stmt.clone()));
+                }
+                self.in_class = outside;
+            }
+            _ => {}
+        }
+        each_part(stmt, &mut |part| match part {
+            Part::Stmt(stmt) => self.stmt(stmt),
+            Part::Expr(expr) => self.expr(expr),
+        });
+    }
+
+    fn expr(&mut self, expr: &mut HirExpr) {
+        match expr {
+            HirExpr::LoadVar(name) => {
+                self.makes |= matches!(name.as_str(), "Some" | "None" | "Ok" | "Err");
+            }
+            HirExpr::MemberAccess(owner, _) | HirExpr::MethodCall(owner, ..) if matches!(&**owner, HirExpr::LoadVar(name) if name == "Option" || name == "Result") =>
+            {
+                self.makes = true;
+            }
+            HirExpr::NewInstance(name, _) => {
+                self.makes |= name.starts_with("Option.") || name.starts_with("Result.");
+            }
+            HirExpr::SetMember(object, field, _) => self.store_field(object, field),
+            HirExpr::Update(place, ..) | HirExpr::Borrow(place, _) | HirExpr::BorrowMut(place) => {
+                self.store(place)
+            }
+            HirExpr::Lambda(_, body, _) => {
+                body.iter().for_each(|stmt| self.stmt(&mut stmt.clone()));
+            }
+            _ => {}
+        }
+        each_operand(expr, &mut |operand| self.expr(operand));
+    }
+
+    fn store(&mut self, place: &HirExpr) {
+        if let HirExpr::MemberAccess(object, field) = place {
+            self.store_field(object, field);
+        }
+    }
+
+    fn store_field(&mut self, object: &HirExpr, field: &str) {
+        let is_instance = self.in_class
+            && match object {
+                HirExpr::This => true,
+                HirExpr::LoadVar(name) => name == "this" || name == "self",
+                _ => false,
+            };
+        self.stores |= !is_instance && matches!(field, "value" | "tag" | "__tag" | "__enum");
     }
 }

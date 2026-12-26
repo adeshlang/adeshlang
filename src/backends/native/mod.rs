@@ -3,6 +3,7 @@
 mod boxing_report;
 mod checked_int;
 pub mod coroutine;
+pub(crate) mod loop_variables;
 pub mod lower;
 pub mod reg_loop_opt;
 pub(crate) mod scalar_structs;

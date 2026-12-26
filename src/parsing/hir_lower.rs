@@ -2366,7 +2366,12 @@ fn lower_leaving_match(
                 let init = if matches!(only, HirPattern::Variable(_)) {
                     HirExpr::Match(Box::new(value.clone()), vec![(only, load)])
                 } else {
-                    choose(only, load, HirExpr::Literal(HirLiteral::Null))
+                    let nothing = HirExpr::Literal(HirLiteral::Null);
+                    let other = HirPattern::Variable(UNREACHED.into());
+                    HirExpr::Match(
+                        Box::new(value.clone()),
+                        vec![(only, load), (other, nothing)],
+                    )
                 };
                 HirStmt::Let {
                     name: name.clone(),
@@ -2419,6 +2424,9 @@ fn lower_leaving_match(
     stmts.extend(rest);
     Ok(HirStmt::Block(stmts))
 }
+
+/// The pattern of an arm that is never taken. No name of a program has a dot.
+pub(crate) const UNREACHED: &str = "match.unreached";
 
 /// `pattern` with `_` in place of every name but `kept`.
 fn keep_names(pattern: &HirPattern, kept: Option<&String>) -> HirPattern {
