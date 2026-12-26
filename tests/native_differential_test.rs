@@ -429,3 +429,234 @@ fn random_programs_agree_with_the_interpreter() {
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// Writes loops over arrays whose indexes and lengths often go wrong, for the
+/// passes that leave out checks: a loop has to fail at the same access, after
+/// the same writes, on every engine. Large factors are typed, because the
+/// interpreter cannot tell whether an untyped one is a float.
+struct Loops {
+    random: Generator,
+    is_float: bool,
+    out: String,
+}
+
+impl Loops {
+    fn index(&mut self, i: &str, outer: Option<&str>) -> String {
+        let mut choices: Vec<String> = [
+            "{i}",
+            "{i}",
+            "{i} + 1",
+            "{i} - 1",
+            "{i} * 2",
+            "{i} * w",
+            "n - 1 - {i}",
+            "{i} + start",
+            "c",
+            "b[{i}]",
+            "w",
+            "7",
+            "-1",
+            "{i} % m",
+            "{i} / 2",
+            "({i} + 3) % 4",
+        ]
+        .map(|index| index.replace("{i}", i))
+        .into();
+        if let Some(outer) = outer {
+            let row = format!("{outer} * w + {i}");
+            choices.extend([row.clone(), row.clone(), row]);
+            choices.extend([format!("{i} * w + {outer}"), format!("{outer} + {i}")]);
+        }
+        choices.swap_remove(self.random.below(choices.len()))
+    }
+
+    fn statement(&mut self, i: &str, outer: Option<&str>, depth: usize) {
+        let index = self.index(i, outer);
+        let kind = self.random.below(24);
+        let line = match kind {
+            0..=6 if self.is_float => format!("f = f + a[{index}];"),
+            0..=6 => format!("s = s + a[{index}];"),
+            7..=9 => format!("s = s + b[{index}];"),
+            10..=12 if self.is_float => format!("a[{index}] = f + 0.5;"),
+            10..=12 => format!("a[{index}] = s % 9 + {i};"),
+            13 | 14 => format!("b[{index}] = c - {i};"),
+            15 if self.is_float => "a.push(1.5);".into(),
+            15 => format!("a.push({i});"),
+            16 => "if (a.length > 3) { a.pop(); }".into(),
+            17 => {
+                let leave = self.random.pick(&["break", "continue"]);
+                format!("if ({i} == {}) {{ {leave}; }}", self.random.below(9))
+            }
+            18 => format!("s = s + see({i});"),
+            19 => format!("c = c + {};", self.random.pick(&["1", "2", "-1"])),
+            20 => {
+                let by = self.random.pick(&["k3", "k31", "k1103"]);
+                let rest = self.random.pick(&["7", "10", "64", "1000003"]);
+                format!("s = (s * {by} + {i}) % {rest};")
+            }
+            21 => {
+                let by = self.random.pick(&["large", "wide", "k3"]);
+                format!("s = s + {i} * {by};")
+            }
+            22 => format!(
+                "s = s / {};",
+                self.random.pick(&["3", "8", "10", "-3", "7"])
+            ),
+            _ if depth < 2 => {
+                let whens = [
+                    "s > 5",
+                    "c < 3",
+                    "c % 2 == 0",
+                    "c < m",
+                    "{i} > 6",
+                    "{i} < 3",
+                    "{i} > 100",
+                    "{i} < m",
+                ];
+                let when = self.random.pick(&whens).replace("{i}", i);
+                self.out.push_str(&format!("if ({when}) {{\n"));
+                self.statement(i, outer, depth + 1);
+                self.out.push_str("} else {\n");
+                self.statement(i, outer, depth + 1);
+                "}".into()
+            }
+            _ => "c = c + 1; s = s + c;".into(),
+        };
+        self.out.push_str(&line);
+        self.out.push('\n');
+    }
+
+    fn a_loop(&mut self, outer: Option<&str>) {
+        let i = if outer.is_some() { "j" } else { "i" };
+        let limits = [
+            "n",
+            "n",
+            "a.length",
+            "m",
+            "b.length",
+            "n - 1",
+            "a.length + 1",
+            "9",
+            "m * 2",
+        ];
+        let limit = self.random.pick(&limits);
+        let first = self.random.pick(&["0", "0", "0", "1", "start", "-1"]);
+        let step = self.random.pick(&["1", "1", "1", "2", "3"]);
+        let head = match self.random.below(9) {
+            0..=3 => format!("for ({i} in ({first})..({limit}))"),
+            4..=6 => {
+                let to = self.random.pick(&["<", "<", "<="]);
+                format!("for (let {i}: i64 = {first}; {i} {to} {limit}; {i} = {i} + {step})")
+            }
+            _ => format!("for (let {i}: i64 = {limit}; {i} >= {first}; {i} = {i} - {step})"),
+        };
+        self.out.push_str(&head);
+        self.out
+            .push_str(" {\nc = c + 1; if (c > 400) { break; }\n");
+        for _ in 0..1 + self.random.below(3) {
+            self.statement(i, outer, 0);
+        }
+        if outer.is_none() && self.random.below(5) < 3 {
+            self.a_loop(Some(i));
+            self.statement(i, outer, 0);
+        }
+        self.out.push_str("}\n");
+    }
+
+    fn program(seed: u64) -> String {
+        let random = Generator {
+            state: seed,
+            ints: Vec::new(),
+            names: 0,
+            loops: 0,
+            in_loop: false,
+            in_try: false,
+            function: 0,
+        };
+        let mut this = Self {
+            random,
+            is_float: false,
+            out: "fn see(n: i64): i64 { if (n == 77777) { print(\"seen\"); } return n; }\n".into(),
+        };
+        let mut calls = String::new();
+        for function in 0..6 {
+            this.is_float = this.random.below(3) == 0;
+            let n = this.random.pick(&["0", "1", "2", "5", "8", "13", "20"]);
+            let m = this.random.pick(&["1", "2", "5", "8", "13"]);
+            this.out.push_str(&format!(
+                "fn t{function}(n: i64, m: i64, w: i64, start: i64) {{\n"
+            ));
+            this.out.push_str(&match this.is_float {
+                true => format!("let a: [f64] = []; let z = 0.5; for (q in 0..{n}) {{ a.push(z); z = z + 1.25; }}\n"),
+                false => format!("let a: [i64] = []; for (q in 0..{n}) {{ a.push(q * 3 % 7 + 1); }}\n"),
+            });
+            this.out.push_str(&format!(
+                "let b: [i64] = []; for (q in 0..{m}) {{ b.push(q * 5 % 11 - 3); }}\n\
+                 let s: i64 = 0; let c: i64 = 0; let f = 0.0;\n\
+                 let k3: i64 = 3; let k31: i64 = 31; let k1103: i64 = 1103;\n\
+                 let wide: i64 = 1000000000000000; let large: i64 = 4611686018427387904;\ntry {{\n"
+            ));
+            for _ in 0..1 + this.random.below(3) {
+                this.a_loop(None);
+            }
+            this.out.push_str(
+                "} catch (e) { print(\"error\"); }\nprint(s, c, a.length, b.length); print(f);\n\
+                 for (q in 0..b.length) { print(b[q]); }\nfor (q in 0..a.length) { print(a[q]); }\n}\n",
+            );
+            let width = this.random.pick(&["1", "2", "3", m]);
+            let start = this.random.pick(&["0", "0", "1", "-1", "3"]);
+            calls.push_str(&format!("t{function}({n}, {m}, {width}, {start});\n"));
+            let width = this.random.pick(&["4", "0", "-1", "9223372036854775807"]);
+            let start = this.random.pick(&["0", "2", "-2", "9223372036854775806"]);
+            calls.push_str(&format!("t{function}({n}, {m}, {width}, {start});\n"));
+        }
+        this.out + &calls
+    }
+}
+
+#[test]
+fn random_loops_fail_and_end_like_on_the_interpreter() {
+    let seeds = match std::env::var("ADESH_LOOP_SEEDS") {
+        Ok(range) => {
+            let (from, to) = range.split_once("..").expect("FROM..TO");
+            from.parse().unwrap()..to.parse().unwrap()
+        }
+        Err(_) => 1..4,
+    };
+    for seed in seeds {
+        let source = Loops::program(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program.adesh");
+        std::fs::write(&program, &source).unwrap();
+        let (dir, program) = (dir.path(), program.as_path());
+        let run = |mode: &str| match mode {
+            "-O0" | "-O2" | "-O3" => build_and_run(program, dir, mode),
+            engine => adesh()
+                .args(["run", engine, "--quiet"])
+                .arg(program)
+                .output()
+                .unwrap(),
+        };
+        let run = &run;
+        let modes = ["--backend=interpreter", "--adesh-njit", "-O0", "-O2", "-O3"];
+        let results: Vec<Output> = std::thread::scope(|scope| {
+            let runs = modes.map(|mode| scope.spawn(move || run(mode)));
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        let printed = |output: &Output| String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let expected = printed(&results[0]);
+        assert!(
+            expected.lines().count() > 24,
+            "seed {seed}: {expected}\n{source}"
+        );
+        for (mode, output) in modes.iter().zip(&results) {
+            assert!(
+                output.status.success() && printed(output) == expected,
+                "seed {seed}: {mode} differs from the interpreter\n--- program\n{source}\n\
+                 --- interpreter\n{expected}\n--- {mode}\n{}\n{}",
+                printed(output),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}

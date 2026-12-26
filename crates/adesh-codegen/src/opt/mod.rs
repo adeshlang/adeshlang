@@ -12,6 +12,7 @@ pub mod constant_folding;
 pub mod copy_prop;
 pub mod cse;
 pub mod dce;
+pub mod dead_values;
 pub mod dominance;
 pub mod float_words;
 pub mod frame_opt;
@@ -22,12 +23,14 @@ pub mod inline;
 pub mod licm;
 pub mod loop_analysis;
 pub mod loop_opt;
+pub mod loop_versions;
 pub mod lto;
 pub mod memory_effects;
 pub mod opt_level;
 pub mod pass;
 pub mod peephole;
 pub mod pgo;
+pub mod ranges;
 pub mod sccp;
 pub mod scheduler;
 pub mod scheduler_v2;
@@ -122,6 +125,9 @@ pub enum OptimizationPassKind {
     AutoVectorization,
     SlotPromotion,
     ImmediateOperands,
+    Ranges,
+    LoopVersions,
+    LoopRotation,
 }
 
 /// Policy for the shared Machine IR optimization pipeline.
@@ -161,6 +167,9 @@ impl Default for OptimizationPipelineConfig {
                 OptimizationPassKind::AutoVectorization,
                 OptimizationPassKind::SlotPromotion,
                 OptimizationPassKind::ImmediateOperands,
+                OptimizationPassKind::Ranges,
+                OptimizationPassKind::LoopVersions,
+                OptimizationPassKind::LoopRotation,
             ]),
             verify_ir: cfg!(debug_assertions),
             vector_features: CpuFeatures::detect_host(),
@@ -198,6 +207,9 @@ impl OptimizationPipelineConfig {
             OptimizationPassKind::ArrayOptimization,
             OptimizationPassKind::AutoVectorization,
             OptimizationPassKind::SlotPromotion,
+            OptimizationPassKind::Ranges,
+            OptimizationPassKind::LoopVersions,
+            OptimizationPassKind::LoopRotation,
         ] {
             config.disable(pass);
         }
@@ -254,10 +266,19 @@ fn remove_jumps_to_next_block(func: &mut MachineFunction) -> usize {
     removed
 }
 
+/// Names the pass that broke the function.
+fn verify_after(pass: &str, func: &MachineFunction) -> Result<(), CodegenError> {
+    MachineIRVerifier::verify(func).map_err(|mut error| {
+        error.reason = format!("after pass {pass}: {}", error.reason);
+        error
+    })
+}
+
 fn run_tracked_pass<P: MachinePass>(
     pass: &mut P,
     func: &mut MachineFunction,
     report: &mut OptimizationReport,
+    verify: bool,
 ) -> Result<bool, CodegenError> {
     let before = func
         .blocks
@@ -266,6 +287,9 @@ fn run_tracked_pass<P: MachinePass>(
         .sum();
     let start = Instant::now();
     let changed = pass.run_on_function(func)?;
+    if verify && changed {
+        verify_after(pass.name(), func)?;
+    }
     let after = func
         .blocks
         .iter()
@@ -492,6 +516,7 @@ impl OptimizationPipeline {
             return Ok(0);
         }
 
+        let verify = self.should_verify();
         let mut total = 0;
         let max_passes = self.opt_level.max_pass_iterations();
 
@@ -503,7 +528,12 @@ impl OptimizationPipeline {
             let mut promotion = SlotPromotionPass::new(self.config.frame_pointer);
             let private_slots = promotion.private_slots(func);
             global_copy_prop = copy_prop::GlobalCopyPropagationPass::new(private_slots.clone());
-            total += usize::from(run_tracked_pass(&mut promotion, func, &mut self.report)?);
+            total += usize::from(run_tracked_pass(
+                &mut promotion,
+                func,
+                &mut self.report,
+                verify,
+            )?);
             if let Some(frame_pointer) = self.config.frame_pointer
                 && self.opt_level.is_aggressive()
                 && self
@@ -512,11 +542,122 @@ impl OptimizationPipeline {
                 && bisect_allows("array_headers", func)
             {
                 let mut headers = array_headers::ArrayHeaderPass::new(frame_pointer, private_slots);
-                total += usize::from(run_tracked_pass(&mut headers, func, &mut self.report)?);
+                total += usize::from(run_tracked_pass(
+                    &mut headers,
+                    func,
+                    &mut self.report,
+                    verify,
+                )?);
             }
         }
 
-        for _ in 0..max_passes {
+        total += self.scalar_rounds(func, max_passes, &mut global_copy_prop)?;
+        if self.opt_level.is_aggressive() && self.config.frame_pointer.is_some() {
+            total += self.optimize_loops(func, max_passes, &mut global_copy_prop)?;
+        }
+
+        if self.should_verify() {
+            MachineIRVerifier::verify(func)?;
+        }
+        self.report.total_instructions_after = func
+            .blocks
+            .iter()
+            .map(|block| block.instructions.len())
+            .sum();
+        Ok(total)
+    }
+
+    /// Remove checks that cannot fail, and shorten the way around loops. The
+    /// rules are those of x86-64, like the frame pointer.
+    fn optimize_loops(
+        &mut self,
+        func: &mut MachineFunction,
+        rounds: usize,
+        global_copy_prop: &mut copy_prop::GlobalCopyPropagationPass,
+    ) -> Result<usize, CodegenError> {
+        let Some(frame_pointer) = self.config.frame_pointer else {
+            return Ok(0);
+        };
+        let verify = self.should_verify();
+        let mut total = 0;
+        let mut ranges = ranges::RangePass::new(frame_pointer);
+        let use_ranges = self.config.is_enabled(OptimizationPassKind::Ranges);
+        if use_ranges && bisect_allows("ranges", func) {
+            total += usize::from(run_tracked_pass(
+                &mut ranges,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
+        if use_ranges
+            && !self.opt_level.is_size_optimized()
+            && self.config.is_enabled(OptimizationPassKind::LoopVersions)
+            && bisect_allows("loop_versions", func)
+        {
+            let mut versions = loop_versions::LoopVersionPass::new(frame_pointer);
+            total += usize::from(run_tracked_pass(
+                &mut versions,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
+        if bisect_allows("join_blocks", func) && dead_values::join_blocks(func, &[]) {
+            total += 1;
+            if verify {
+                verify_after("JoinBlocks", func)?;
+            }
+        }
+        // Divisions whose dividend may be negative stay signed from here on.
+        self.strength_red.expand_signed = true;
+        let rest = self.scalar_rounds(func, rounds, global_copy_prop);
+        self.strength_red.expand_signed = false;
+        total += rest?;
+        if use_ranges && bisect_allows("ranges", func) {
+            total += usize::from(run_tracked_pass(
+                &mut ranges,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
+        if self.config.is_enabled(OptimizationPassKind::LoopRotation)
+            && bisect_allows("loop_rotation", func)
+        {
+            total += usize::from(run_tracked_pass(
+                &mut loop_versions::LoopRotationPass,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
+        if self
+            .config
+            .is_enabled(OptimizationPassKind::DeadCodeElimination)
+            && bisect_allows("dce", func)
+        {
+            total += self.dce.run(func);
+            total += usize::from(run_tracked_pass(
+                &mut dead_values::DeadValuePass,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
+        Ok(total)
+    }
+
+    /// The passes on single instructions and values, until nothing changes.
+    fn scalar_rounds(
+        &mut self,
+        func: &mut MachineFunction,
+        rounds: usize,
+        global_copy_prop: &mut copy_prop::GlobalCopyPropagationPass,
+    ) -> Result<usize, CodegenError> {
+        let verify = self.should_verify();
+        let mut total = 0;
+        for _ in 0..rounds {
             let mut pass_total = 0;
 
             // 1. Constant folding & propagation
@@ -524,7 +665,7 @@ impl OptimizationPipeline {
                 .config
                 .is_enabled(OptimizationPassKind::ConstantFolding)
                 && bisect_allows("const_folding", func)
-                && run_tracked_pass(&mut self.const_folding, func, &mut self.report)?
+                && run_tracked_pass(&mut self.const_folding, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -540,6 +681,7 @@ impl OptimizationPipeline {
                     &mut immediates::ImmediateOperandPass,
                     func,
                     &mut self.report,
+                    verify,
                 )?
             {
                 pass_total += 1;
@@ -549,7 +691,7 @@ impl OptimizationPipeline {
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::Sccp)
                 && bisect_allows("sccp", func)
-                && run_tracked_pass(&mut self.sccp, func, &mut self.report)?
+                && run_tracked_pass(&mut self.sccp, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -559,7 +701,7 @@ impl OptimizationPipeline {
                 .config
                 .is_enabled(OptimizationPassKind::CopyPropagation)
                 && bisect_allows("copy_prop", func)
-                && run_tracked_pass(&mut self.copy_prop, func, &mut self.report)?
+                && run_tracked_pass(&mut self.copy_prop, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -569,7 +711,7 @@ impl OptimizationPipeline {
                     .config
                     .is_enabled(OptimizationPassKind::CopyPropagation)
                 && bisect_allows("global_copy_prop", func)
-                && run_tracked_pass(&mut global_copy_prop, func, &mut self.report)?
+                && run_tracked_pass(global_copy_prop, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -580,7 +722,7 @@ impl OptimizationPipeline {
                     .config
                     .is_enabled(OptimizationPassKind::LoadStoreForwarding)
                 && bisect_allows("load_forwarding", func)
-                && run_tracked_pass(&mut self.load_forwarding, func, &mut self.report)?
+                && run_tracked_pass(&mut self.load_forwarding, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -591,7 +733,7 @@ impl OptimizationPipeline {
                     .config
                     .is_enabled(OptimizationPassKind::DeadStoreElimination)
                 && bisect_allows("dse", func)
-                && run_tracked_pass(&mut self.dse, func, &mut self.report)?
+                && run_tracked_pass(&mut self.dse, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -600,14 +742,14 @@ impl OptimizationPipeline {
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::LocalCse)
                 && bisect_allows("cse", func)
-                && run_tracked_pass(&mut self.cse, func, &mut self.report)?
+                && run_tracked_pass(&mut self.cse, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::Gvn)
                 && bisect_allows("gvn", func)
-                && run_tracked_pass(&mut self.gvn, func, &mut self.report)?
+                && run_tracked_pass(&mut self.gvn, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -617,7 +759,7 @@ impl OptimizationPipeline {
                 .config
                 .is_enabled(OptimizationPassKind::StrengthReduction)
                 && bisect_allows("strength_red", func)
-                && run_tracked_pass(&mut self.strength_red, func, &mut self.report)?
+                && run_tracked_pass(&mut self.strength_red, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -626,7 +768,7 @@ impl OptimizationPipeline {
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::Licm)
                 && bisect_allows("licm", func)
-                && run_tracked_pass(&mut self.licm, func, &mut self.report)?
+                && run_tracked_pass(&mut self.licm, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -637,7 +779,7 @@ impl OptimizationPipeline {
                     .config
                     .is_enabled(OptimizationPassKind::InductionVariables)
                 && bisect_allows("induction", func)
-                && run_tracked_pass(&mut self.induction, func, &mut self.report)?
+                && run_tracked_pass(&mut self.induction, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -647,7 +789,7 @@ impl OptimizationPipeline {
                 .config
                 .is_enabled(OptimizationPassKind::BranchOptimization)
                 && bisect_allows("branch_opt", func)
-                && run_tracked_pass(&mut self.branch_opt, func, &mut self.report)?
+                && run_tracked_pass(&mut self.branch_opt, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -658,7 +800,12 @@ impl OptimizationPipeline {
                     .config
                     .is_enabled(OptimizationPassKind::BranchOptimization)
                 && bisect_allows("conditions", func)
-                && run_tracked_pass(&mut conditions::ConditionBranchPass, func, &mut self.report)?
+                && run_tracked_pass(
+                    &mut conditions::ConditionBranchPass,
+                    func,
+                    &mut self.report,
+                    verify,
+                )?
             {
                 pass_total += 1;
             }
@@ -668,7 +815,12 @@ impl OptimizationPipeline {
                     .config
                     .is_enabled(OptimizationPassKind::CopyPropagation)
                 && bisect_allows("float_words", func)
-                && run_tracked_pass(&mut float_words::FloatWordPass, func, &mut self.report)?
+                && run_tracked_pass(
+                    &mut float_words::FloatWordPass,
+                    func,
+                    &mut self.report,
+                    verify,
+                )?
             {
                 pass_total += 1;
             }
@@ -678,7 +830,7 @@ impl OptimizationPipeline {
                 .config
                 .is_enabled(OptimizationPassKind::ConditionalMove)
                 && bisect_allows("cmov", func)
-                && run_tracked_pass(&mut self.cmov, func, &mut self.report)?
+                && run_tracked_pass(&mut self.cmov, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -686,7 +838,7 @@ impl OptimizationPipeline {
             // 12. Tail call optimization
             if self.config.is_enabled(OptimizationPassKind::TailCall)
                 && bisect_allows("tail_call", func)
-                && run_tracked_pass(&mut self.tail_call, func, &mut self.report)?
+                && run_tracked_pass(&mut self.tail_call, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -707,13 +859,19 @@ impl OptimizationPipeline {
                 && bisect_allows("dce", func)
             {
                 pass_total += self.dce.run(func);
+                pass_total += usize::from(run_tracked_pass(
+                    &mut dead_values::DeadValuePass,
+                    func,
+                    &mut self.report,
+                    verify,
+                )?);
             }
 
             // 15. Move coalescing
             if self.opt_level.is_aggressive()
                 && self.config.is_enabled(OptimizationPassKind::MoveCoalescing)
                 && bisect_allows("coalescing", func)
-                && run_tracked_pass(&mut self.coalescing, func, &mut self.report)?
+                && run_tracked_pass(&mut self.coalescing, func, &mut self.report, verify)?
             {
                 pass_total += 1;
             }
@@ -743,15 +901,6 @@ impl OptimizationPipeline {
                 break; // Converged
             }
         }
-
-        if self.should_verify() {
-            MachineIRVerifier::verify(func)?;
-        }
-        self.report.total_instructions_after = func
-            .blocks
-            .iter()
-            .map(|block| block.instructions.len())
-            .sum();
         Ok(total)
     }
 

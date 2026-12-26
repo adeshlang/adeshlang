@@ -170,7 +170,7 @@ struct Loop {
 }
 
 /// Whether the runtime, or anything else that is not in view, may run.
-fn may_call(inst: &Inst) -> bool {
+pub(super) fn may_call(inst: &Inst) -> bool {
     match inst {
         Inst::Call { .. } => true,
         Inst::Custom { name, .. } => !matches!(name.as_str(), "fabs" | "fsqrt"),
@@ -187,7 +187,7 @@ impl ArrayHeaderPass {
     }
 
     /// All blocks end with a jump or a return from here on.
-    fn end_blocks(func: &mut MachineFunction) {
+    pub(super) fn end_blocks(func: &mut MachineFunction) {
         for index in 0..func.blocks.len().saturating_sub(1) {
             let ends = match func.blocks[index].instructions.last() {
                 Some(Inst::Branch { .. } | Inst::Return) => true,

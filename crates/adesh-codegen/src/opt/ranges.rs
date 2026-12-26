@@ -1,0 +1,1288 @@
+//! Checks that can never fail, removed.
+//!
+//! The pass follows the values that integer registers can have along every way
+//! through a function, and three kinds of facts about them:
+//!
+//! - the smallest and the largest value of a register,
+//! - that a register is another one plus a constant,
+//! - that a register plus a constant is at most the length of an array.
+//!
+//! A conditional branch adds facts to both of its ways: after `i < n` was
+//! true, `i` is not the largest integer, so `i + 1` does not overflow. A branch
+//! that the facts decide is removed.
+//!
+//! Facts start out as strong as the first way into a block makes them and only
+//! get weaker until nothing changes, so they hold on all ways, also around
+//! loops. Registers are not in SSA form: a fact is dropped as soon as a
+//! register it is about changes.
+//!
+//! The length of an array is a field of its storage header. Only the runtime
+//! and stores to a field can change it, not stores to elements.
+
+use crate::error::CodegenError;
+use crate::machine_ir::{
+    ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
+    PhysicalRegister, RegisterClass, VirtualRegister,
+};
+use crate::opt::memory_effects::MemoryEffect;
+use crate::opt::pass::MachinePass;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+type Inst = MachineInstruction;
+type Op = MachineOperand;
+type Reg = VirtualRegister;
+
+/// The length in `adesh_runtime::typed_array::ArrayHeader`.
+pub(super) const LEN: i32 = 8;
+/// Runtime functions whose result is the header of an array.
+const HEADER_SOURCES: [&str; 2] = ["adesh_rt_array_view", "adesh_rt_array_grow"];
+/// The register with the result of a call.
+const RESULT: PhysicalRegister = PhysicalRegister(0);
+/// Changes of a block's facts after which they are only made weaker in large
+/// steps.
+const EXACT_VISITS: usize = 2;
+/// Larger functions are left alone.
+const MAX_BLOCKS: usize = 4000;
+
+/// What a sum starts from.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum Root {
+    /// Zero.
+    Constant,
+    /// The value that the register has now.
+    Register(Reg),
+}
+
+/// A root plus a constant, without overflow.
+type Sum = (Root, i64);
+/// The smallest and the largest value.
+type Range = (i64, i64);
+const ANY: Range = (i64::MIN, i64::MAX);
+
+/// One side of a comparison.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Term {
+    reg: Option<Reg>,
+    range: Range,
+    sum: Option<Sum>,
+    /// The header, if this is the length in it.
+    length_of: Option<Reg>,
+}
+
+impl Term {
+    /// All the sums that the value is.
+    fn sums(&self) -> impl Iterator<Item = Sum> + use<> {
+        let (low, high) = self.range;
+        let constant = (low == high).then_some((Root::Constant, low));
+        let other = self.sum.filter(|(root, _)| *root != Root::Constant);
+        constant.into_iter().chain(other)
+    }
+
+    fn constant(&self) -> Option<i64> {
+        (self.range.0 == self.range.1).then_some(self.range.0)
+    }
+}
+
+/// What the condition flags are about.
+#[derive(Clone, PartialEq, Debug)]
+enum Flags {
+    Compare(Term, Term),
+    /// The exact result of an operation on `reg`, which may not fit.
+    Result {
+        reg: Reg,
+        range: (i128, i128),
+        sum: Option<Sum>,
+    },
+}
+
+/// The facts at one point.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(super) struct State {
+    ranges: BTreeMap<Reg, Range>,
+    sums: BTreeMap<Reg, Sum>,
+    /// `(root, header) -> k`: `root + k` is at most the length.
+    lengths: BTreeMap<(Root, Reg), i64>,
+    flags: Option<Flags>,
+}
+
+fn register(op: &Op) -> Option<Reg> {
+    match op {
+        Op::Register(MachineRegister::Virtual(reg)) => Some(*reg),
+        _ => None,
+    }
+}
+
+fn narrow(range: (i128, i128)) -> Option<Range> {
+    Some((range.0.try_into().ok()?, range.1.try_into().ok()?))
+}
+
+impl State {
+    fn range(&self, reg: Reg) -> Range {
+        self.ranges.get(&reg).copied().unwrap_or(ANY)
+    }
+
+    pub(super) fn sum(&self, reg: Reg) -> Sum {
+        let (low, high) = self.range(reg);
+        if low == high {
+            return (Root::Constant, low);
+        }
+        self.symbol(reg)
+    }
+
+    /// The sum in terms of a register, also if the value is known: it may not
+    /// be in the next round of a loop.
+    fn symbol(&self, reg: Reg) -> Sum {
+        let own = (Root::Register(reg), 0);
+        self.sums.get(&reg).copied().unwrap_or(own)
+    }
+
+    fn term(&self, op: &Op, facts: &Facts) -> Term {
+        let mut term = Term {
+            reg: None,
+            range: ANY,
+            sum: None,
+            length_of: None,
+        };
+        match op {
+            Op::Immediate(value) => {
+                term.range = (*value, *value);
+                term.sum = Some((Root::Constant, *value));
+            }
+            Op::Register(MachineRegister::Virtual(reg)) if facts.is_word(*reg) => {
+                term.reg = Some(*reg);
+                term.range = self.range(*reg);
+                term.sum = Some(self.symbol(*reg));
+            }
+            _ => {
+                if let Some(header) = facts.length(op) {
+                    term.range = (0, i64::MAX);
+                    term.length_of = Some(self.header(header));
+                }
+            }
+        }
+        term
+    }
+
+    /// The register that stands for this header and its copies.
+    pub(super) fn header(&self, reg: Reg) -> Reg {
+        match self.sums.get(&reg) {
+            Some((Root::Register(root), 0)) => *root,
+            _ => reg,
+        }
+    }
+
+    /// `reg` gets a new value.
+    fn define(&mut self, reg: Reg, range: Range, sum: Option<Sum>) {
+        // Its old value is the new one less `step`.
+        let step = match sum {
+            Some((Root::Register(root), step)) if root == reg => Some(step),
+            _ => None,
+        };
+        let shift = |k: i64| k.checked_sub(step?);
+        let own = Root::Register(reg);
+        self.sums.remove(&reg);
+        self.sums
+            .retain(|_, (root, k)| *root != own || shift(*k).map(|shifted| *k = shifted).is_some());
+        self.lengths.retain(|(root, header), k| {
+            *header != reg && (*root != own || shift(*k).map(|shifted| *k = shifted).is_some())
+        });
+        if let Some(flags) = &self.flags {
+            let about = |term: &Term| {
+                term.reg == Some(reg)
+                    || term.length_of == Some(reg)
+                    || term.sum.is_some_and(|(root, _)| root == own)
+            };
+            let changed = match flags {
+                Flags::Compare(lhs, rhs) => about(lhs) || about(rhs),
+                Flags::Result { reg: of, sum, .. } => {
+                    *of == reg || sum.is_some_and(|(root, _)| root == own)
+                }
+            };
+            if changed {
+                self.flags = None;
+            }
+        }
+        if let Some(sum) = sum
+            && step.is_none()
+            // The range says so already.
+            && sum.0 != Root::Constant
+        {
+            self.sums.insert(reg, sum);
+        }
+        if range == ANY {
+            self.ranges.remove(&reg);
+        } else {
+            self.ranges.insert(reg, range);
+        }
+    }
+
+    fn unknown(&mut self, reg: Reg) {
+        self.define(reg, ANY, None);
+    }
+
+    /// Only what is known in both states.
+    fn join(&mut self, other: &State, widen: bool) -> bool {
+        let before = self.clone();
+        self.ranges.retain(|reg, range| {
+            let Some(&(low, high)) = other.ranges.get(reg) else {
+                return false;
+            };
+            if low < range.0 {
+                range.0 = match (widen, low >= 0) {
+                    (false, _) => low,
+                    (true, true) => 0,
+                    (true, false) => i64::MIN,
+                };
+            }
+            if high > range.1 {
+                range.1 = if widen { i64::MAX } else { high };
+            }
+            *range != ANY
+        });
+        self.sums
+            .retain(|reg, sum| other.sums.get(reg) == Some(sum));
+        self.lengths.retain(|key, k| {
+            let Some(&found) = other.lengths.get(key) else {
+                return false;
+            };
+            let is_weaker = found < *k;
+            *k = found.min(*k);
+            !(widen && is_weaker)
+        });
+        self.flags = None;
+        *self != before
+    }
+
+    /// Whether `term + extra` is at most the length in `header`.
+    fn fits(&self, term: &Term, extra: i64, header: Reg) -> bool {
+        let known = |root: Root| match self.lengths.get(&(root, header)) {
+            Some(k) => Some(*k),
+            None => (root == Root::Constant).then_some(0),
+        };
+        let is_within = |(root, k): Sum| {
+            known(root).is_some_and(|most| i128::from(k) + i128::from(extra) <= i128::from(most))
+        };
+        term.sum.is_some_and(is_within) || is_within((Root::Constant, term.range.1))
+    }
+
+    fn limit(&mut self, term: &Term, low: i128, high: i128) -> bool {
+        let clamp = |v: i128| v.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+        let mut apply = |reg: Reg, low: i64, high: i64| {
+            let old = self.range(reg);
+            let new = (old.0.max(low), old.1.min(high));
+            if new.0 > new.1 {
+                return false;
+            }
+            if new != ANY {
+                self.ranges.insert(reg, new);
+            }
+            true
+        };
+        if let Some((Root::Register(root), k)) = term.sum
+            && term.reg != Some(root)
+            && !apply(
+                root,
+                clamp(low - i128::from(k)),
+                clamp(high - i128::from(k)),
+            )
+        {
+            return false;
+        }
+        match term.reg {
+            Some(reg) => apply(reg, clamp(low), clamp(high)),
+            None => i128::from(term.range.0) <= high && low <= i128::from(term.range.1),
+        }
+    }
+
+    /// Add `a + gap <= b`. False if that cannot be.
+    fn assume(&mut self, a: &Term, gap: i64, b: &Term) -> bool {
+        let wide = i128::from;
+        if let Some(header) = a.length_of
+            && self.fits(b, 1 - gap, header)
+        {
+            return false;
+        }
+        // From here on `a + gap + slack` is at most the length in `header`.
+        let mut bounds = Vec::new();
+        if let Some(header) = b.length_of {
+            bounds.push((header, 0));
+        }
+        for (root, k) in b.sums() {
+            for (&(known, header), &most) in &self.lengths {
+                if known == root
+                    && let Some(slack) = most.checked_sub(k)
+                {
+                    bounds.push((header, slack));
+                }
+            }
+        }
+        for (root, k) in a.sums() {
+            for &(header, slack) in &bounds {
+                let most = k.checked_add(gap).and_then(|k| k.checked_add(slack));
+                if let Some(most) = most {
+                    let entry = self.lengths.entry((root, header)).or_insert(most);
+                    *entry = most.max(*entry);
+                }
+            }
+        }
+        self.limit(a, wide(i64::MIN), wide(b.range.1) - wide(gap))
+            && self.limit(b, wide(a.range.0) + wide(gap), wide(i64::MAX))
+    }
+
+    /// The facts where `cc` holds; `None` where it cannot hold.
+    fn when(&self, cc: ConditionCode) -> Option<State> {
+        use ConditionCode as C;
+        let mut state = self.clone();
+        let possible = match state.flags.take() {
+            None => true,
+            Some(Flags::Result { reg, range, sum }) => {
+                let fits = narrow(range).is_some();
+                let clamp = |v: i128| v.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+                match cc {
+                    C::Overflow => !fits,
+                    C::NoOverflow => {
+                        // `reg` has the exact result, which is in both ranges.
+                        let limits = (clamp(range.0), clamp(range.1));
+                        let known = i128::from(limits.0) >= range.0
+                            && i128::from(limits.1) <= range.1
+                            && limits.0 <= limits.1;
+                        // What fits is known already.
+                        if known && !fits {
+                            state.define(reg, limits, sum);
+                        }
+                        known
+                    }
+                    _ => true,
+                }
+            }
+            Some(Flags::Compare(a, b)) => {
+                let positive = |term: &Term| term.range.0 >= 0;
+                match cc {
+                    C::LessThan => state.assume(&a, 1, &b),
+                    C::LessOrEqual => state.assume(&a, 0, &b),
+                    C::GreaterThan => state.assume(&b, 1, &a),
+                    C::GreaterOrEqual => state.assume(&b, 0, &a),
+                    C::Equal | C::Zero => state.assume(&a, 0, &b) && state.assume(&b, 0, &a),
+                    C::NotEqual | C::NotZero => state.differ(&a, &b),
+                    // Unsigned: a value below a positive one is positive too.
+                    C::Below if positive(&b) => {
+                        state.limit(&a, 0, i64::MAX.into()) && state.assume(&a, 1, &b)
+                    }
+                    C::BelowOrEqual if positive(&b) => {
+                        state.limit(&a, 0, i64::MAX.into()) && state.assume(&a, 0, &b)
+                    }
+                    C::Above if positive(&a) => {
+                        state.limit(&b, 0, i64::MAX.into()) && state.assume(&b, 1, &a)
+                    }
+                    C::AboveOrEqual if positive(&a) => {
+                        state.limit(&b, 0, i64::MAX.into()) && state.assume(&b, 0, &a)
+                    }
+                    _ => true,
+                }
+            }
+        };
+        // The next branch may test the same flags.
+        state.flags = match &self.flags {
+            Some(Flags::Result { .. }) => None,
+            other => other.clone(),
+        };
+        possible.then_some(state)
+    }
+
+    fn differ(&mut self, a: &Term, b: &Term) -> bool {
+        for (this, other) in [(a, b), (b, a)] {
+            let (value, high) = other.range;
+            if value != high {
+                continue;
+            }
+            let (mut low, mut high) = (i128::from(this.range.0), i128::from(this.range.1));
+            if low == value.into() {
+                low += 1;
+            }
+            if high == value.into() {
+                high -= 1;
+            }
+            if low > high || !self.limit(this, low, high) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The value after an operation whose exact result is known.
+    fn result(&mut self, reg: Reg, range: (i128, i128), sum: Option<Sum>, sets_flags: bool) {
+        match narrow(range) {
+            Some(range) => self.define(reg, range, sum),
+            None => self.unknown(reg),
+        }
+        if sets_flags {
+            // After the change, a sum that starts from `reg` means nothing.
+            let sum = sum.filter(|(root, _)| *root != Root::Register(reg));
+            self.flags = Some(Flags::Result { reg, range, sum });
+        }
+    }
+
+    fn step(&mut self, inst: &Inst, facts: &Facts) {
+        if !inst.preserves_flags() {
+            self.flags = None;
+        }
+        if facts.may_change_lengths(inst) {
+            // A comparison with an old length says nothing about the new one.
+            self.lengths.clear();
+            self.flags = None;
+        }
+        let wide = |(low, high): Range| (i128::from(low), i128::from(high));
+        let word = |op: &Op| register(op).filter(|reg| facts.is_word(*reg));
+        match inst {
+            Inst::Move { dst, src } | Inst::Load { dst, src, size: 8 } if word(dst).is_some() => {
+                let reg = word(dst).expect("checked");
+                let term = self.term(src, facts);
+                if register(src) == Some(reg) {
+                    return;
+                }
+                self.define(reg, term.range, term.sum);
+                if let Some(header) = term.length_of.filter(|header| *header != reg) {
+                    self.lengths.insert((Root::Register(reg), header), 0);
+                }
+                return;
+            }
+            Inst::Add { dst, src } | Inst::Sub { dst, src } if word(dst).is_some() => {
+                let reg = word(dst).expect("checked");
+                let (a, b) = (self.term(dst, facts), self.term(src, facts));
+                let ((low, high), (from, to)) = (wide(a.range), wide(b.range));
+                let is_add = matches!(inst, Inst::Add { .. });
+                let range = match is_add {
+                    true => (low + from, high + to),
+                    false => (low - to, high - from),
+                };
+                let sum = match (a.sum, b.constant()) {
+                    (Some((root, k)), Some(by)) => match is_add {
+                        true => k.checked_add(by),
+                        false => k.checked_sub(by),
+                    }
+                    .map(|k| (root, k)),
+                    _ => match (a.constant(), b.sum) {
+                        (Some(by), Some((root, k))) if is_add => {
+                            k.checked_add(by).map(|k| (root, k))
+                        }
+                        _ => None,
+                    },
+                };
+                self.result(reg, range, sum, true);
+                return;
+            }
+            Inst::Mul { dst, src } if word(dst).is_some() => {
+                let reg = word(dst).expect("checked");
+                let (a, b) = (self.term(dst, facts), self.term(src, facts));
+                let ((a, b), (c, d)) = (wide(a.range), wide(b.range));
+                let corners = [a * c, a * d, b * c, b * d];
+                let low = corners.into_iter().min().expect("four");
+                let high = corners.into_iter().max().expect("four");
+                self.result(reg, (low, high), None, true);
+                return;
+            }
+            _ => {}
+        }
+        let mut found = None;
+        if let Inst::And { dst, src }
+        | Inst::Div { dst, src }
+        | Inst::UDiv { dst, src }
+        | Inst::Mod { dst, src }
+        | Inst::UMod { dst, src }
+        | Inst::Shr { dst, src }
+        | Inst::Sar { dst, src } = inst
+            && let Some(reg) = word(dst)
+            && let (by, high) = self.term(src, facts).range
+            && by == high
+        {
+            let (low, high) = self.range(reg);
+            let range = match inst {
+                Inst::And { .. } if by >= 0 => Some((0, if low >= 0 { by.min(high) } else { by })),
+                Inst::Div { .. } if by > 0 => Some((low / by, high / by)),
+                Inst::UDiv { .. } if by > 0 && low >= 0 => Some((low / by, high / by)),
+                Inst::Mod { .. } | Inst::UMod { .. } if by > 0 && low >= 0 => {
+                    Some((0, high.min(by - 1)))
+                }
+                Inst::Mod { .. } if by > 0 => Some((low.max(1 - by), high.clamp(0, by - 1))),
+                Inst::UMod { .. } if by > 0 => Some((0, by - 1)),
+                Inst::Shr { .. } if (1..64).contains(&by) && low < 0 => {
+                    Some((0, (u64::MAX >> by) as i64))
+                }
+                Inst::Shr { .. } | Inst::Sar { .. } if (0..64).contains(&by) => {
+                    Some((low >> by, high >> by))
+                }
+                _ => None,
+            };
+            found = range.map(|range| (reg, range));
+        }
+        if let Inst::SetCc { dst, .. } = inst
+            && let Some(reg) = word(dst)
+        {
+            found = Some((reg, (0, 1)));
+        }
+        for reg in inst.clobbered_vregs() {
+            self.unknown(reg);
+        }
+        if let Some((reg, range)) = found {
+            self.define(reg, range, None);
+        }
+        if let Inst::Compare { lhs, rhs } | Inst::Test { lhs, rhs } = inst {
+            let is_test = matches!(inst, Inst::Test { .. });
+            let (a, mut b) = (self.term(lhs, facts), self.term(rhs, facts));
+            if is_test {
+                // `test r, r` sets the flags like `cmp r, 0`.
+                if lhs != rhs || a.reg.is_none() {
+                    return;
+                }
+                b = self.term(&Op::Immediate(0), facts);
+            }
+            let is_known = |term: &Term| term.sum.is_some() || term.length_of.is_some();
+            if is_known(&a) && is_known(&b) {
+                self.flags = Some(Flags::Compare(a, b));
+            }
+        }
+    }
+}
+
+/// What holds everywhere in the function.
+pub(super) struct Facts {
+    /// Registers that have only part of a word, or no integer.
+    others: HashSet<Reg>,
+    /// Registers that always have the address of an array header.
+    pub(super) headers: HashSet<Reg>,
+    /// Registers that occur in only one block.
+    local: HashSet<Reg>,
+}
+
+impl Facts {
+    pub(super) fn new(func: &MachineFunction, frame_pointer: PhysicalRegister) -> Self {
+        let classes = func.vreg_classes.iter();
+        let not_integers = classes.filter(|(_, class)| **class != RegisterClass::Gpr);
+        let widths = func.vreg_widths.iter();
+        let parts = widths.filter(|(_, width)| **width != 8);
+        let vectors = func.vreg_vector_types.keys();
+        let others = not_integers.map(|(reg, _)| reg);
+        let others = others.chain(parts.map(|(reg, _)| reg)).chain(vectors);
+
+        let mut blocks: HashMap<Reg, usize> = HashMap::new();
+        let mut shared = HashSet::new();
+        for (index, block) in func.blocks.iter().enumerate() {
+            for inst in &block.instructions {
+                let used = inst.uses().into_iter().filter_map(|reg| match reg {
+                    MachineRegister::Virtual(reg) => Some(reg),
+                    MachineRegister::Physical(_) => None,
+                });
+                for reg in used.chain(inst.clobbered_vregs()) {
+                    if *blocks.entry(reg).or_insert(index) != index {
+                        shared.insert(reg);
+                    }
+                }
+            }
+        }
+        Self {
+            others: others.copied().collect(),
+            headers: headers(func, frame_pointer),
+            local: blocks.into_keys().filter(|r| !shared.contains(r)).collect(),
+        }
+    }
+
+    fn is_word(&self, reg: Reg) -> bool {
+        !self.others.contains(&reg)
+    }
+
+    /// The header that `op` is the length of.
+    pub(super) fn length(&self, op: &Op) -> Option<Reg> {
+        match op {
+            Op::Memory {
+                base: MachineRegister::Virtual(base),
+                offset: LEN,
+                index: None,
+            } => self.headers.contains(base).then_some(*base),
+            _ => None,
+        }
+    }
+
+    pub(super) fn may_change_lengths(&self, inst: &Inst) -> bool {
+        if let Inst::Store { dst, .. } | Inst::Move { dst, .. } = inst {
+            return match dst {
+                Op::Register(_) | Op::StackSlot(_) => false,
+                // Elements.
+                Op::Memory { index: Some(_), .. } => false,
+                Op::Memory {
+                    base: MachineRegister::Virtual(base),
+                    offset,
+                    ..
+                } => *offset == LEN || !self.headers.contains(base),
+                _ => true,
+            };
+        }
+        MemoryEffect::of_instruction(inst).may_write()
+    }
+
+    /// Forget what no other block can ask for.
+    fn leave_block(&self, state: &mut State) {
+        let is_local = |root: &Root| matches!(root, Root::Register(r) if self.local.contains(r));
+        state.ranges.retain(|reg, _| !self.local.contains(reg));
+        let sums = &mut state.sums;
+        sums.retain(|reg, (root, _)| !self.local.contains(reg) && !is_local(root));
+        let lengths = &mut state.lengths;
+        lengths.retain(|(root, header), _| !is_local(root) && !self.local.contains(header));
+        state.flags = None;
+    }
+}
+
+/// Where a register gets its value from.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    /// A header that the runtime returned.
+    Runtime,
+    /// The empty header in the frame.
+    Frame,
+    Copy(Reg),
+}
+
+/// The registers that only ever get the address of an array header: from the
+/// runtime, from each other, or that of the empty header in the frame.
+fn headers(func: &MachineFunction, frame_pointer: PhysicalRegister) -> HashSet<Reg> {
+    let physical = |reg| Op::Register(MachineRegister::Physical(reg));
+    let (frame, result) = (physical(frame_pointer), physical(RESULT));
+    let is_source = |inst: &Inst| matches!(inst, Inst::Call { target: Op::Symbol(name), .. } if HEADER_SOURCES.contains(&name.as_str()));
+    // `None` if there is any other kind of source.
+    let mut sources: HashMap<Reg, Option<Vec<Source>>> = HashMap::new();
+    for block in &func.blocks {
+        let insts = &block.instructions;
+        for (at, inst) in insts.iter().enumerate() {
+            let previous = at.checked_sub(1).map(|at| &insts[at]);
+            for reg in inst.clobbered_vregs() {
+                let own = Op::Register(MachineRegister::Virtual(reg));
+                // `reg = frame; reg -= depth`, seen at either of the two.
+                let is_empty_header = |first: Option<&Inst>, second: Option<&Inst>| {
+                    matches!(first, Some(Inst::Move { dst, src }) if *dst == own && *src == frame)
+                        && matches!(second, Some(Inst::Sub { dst, src: Op::Immediate(_) })
+                            if *dst == own)
+                };
+                let source = match inst {
+                    Inst::Move { src, .. } if *src == result && previous.is_some_and(is_source) => {
+                        Some(Source::Runtime)
+                    }
+                    Inst::Move { src, .. } if register(src).is_some() => {
+                        register(src).map(Source::Copy)
+                    }
+                    _ => (is_empty_header(Some(inst), insts.get(at + 1))
+                        || is_empty_header(previous, Some(inst)))
+                    .then_some(Source::Frame),
+                };
+                let list = sources.entry(reg).or_insert_with(|| Some(Vec::new()));
+                match (list.as_mut(), source) {
+                    (Some(list), Some(source)) => list.push(source),
+                    _ => *list = None,
+                }
+            }
+        }
+    }
+    let mut possible: HashMap<Reg, Vec<Source>> = sources
+        .into_iter()
+        .filter_map(|(reg, sources)| Some((reg, sources?)))
+        .collect();
+    loop {
+        let known: HashSet<Reg> = possible.keys().copied().collect();
+        possible.retain(|_, sources| {
+            let is_address = |source: &Source| match source {
+                Source::Copy(from) => known.contains(from),
+                _ => true,
+            };
+            sources.iter().all(is_address)
+        });
+        if possible.len() == known.len() {
+            break;
+        }
+    }
+    // Other variables in the frame also have addresses. A header variable is
+    // one that the runtime sets, too.
+    let mut found: HashSet<Reg> = HashSet::new();
+    loop {
+        let before = found.len();
+        for (reg, sources) in &possible {
+            let is_header = |source: &Source| match source {
+                Source::Runtime => true,
+                Source::Copy(from) => found.contains(from),
+                Source::Frame => false,
+            };
+            if sources.iter().any(is_header) {
+                found.insert(*reg);
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// The facts at the start of every block that can be reached.
+pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Option<State>>> {
+    if func.blocks.is_empty() || func.blocks.len() > MAX_BLOCKS {
+        return None;
+    }
+    let blocks = func.blocks.iter().enumerate();
+    let labels: HashMap<&str, usize> = blocks.map(|(i, b)| (b.label.as_str(), i)).collect();
+    // Nothing is known where control comes from the middle of a block.
+    let pads: HashSet<&str> = func
+        .blocks
+        .iter()
+        .filter_map(|block| block.eh_landing_pad.as_deref())
+        .collect();
+    let mut starts: Vec<Option<State>> = vec![None; func.blocks.len()];
+    let mut visits = vec![0usize; func.blocks.len()];
+    let order = order(func, &labels);
+    // The blocks to visit, by their place in the order.
+    let mut queue = BTreeSet::from([(order[0], 0)]);
+    starts[0] = Some(State::default());
+    for (index, block) in func.blocks.iter().enumerate() {
+        if index != 0 && (block.is_landing_pad || pads.contains(block.label.as_str())) {
+            starts[index] = Some(State::default());
+            queue.insert((order[index], index));
+        }
+    }
+    while let Some((_, index)) = queue.pop_first() {
+        let state = starts[index].clone()?;
+        for (target, mut state) in edges(func, &labels, facts, index, state) {
+            facts.leave_block(&mut state);
+            let changed = match &mut starts[target] {
+                Some(known) => {
+                    // Every way around a loop goes back in the order once.
+                    let is_back = order[target] <= order[index];
+                    let widen = is_back && visits[target] > EXACT_VISITS;
+                    known.join(&state, widen)
+                }
+                empty => {
+                    *empty = Some(state);
+                    true
+                }
+            };
+            if changed {
+                visits[target] += 1;
+                queue.insert((order[target], target));
+            }
+        }
+    }
+    Some(starts)
+}
+
+/// The place of every block in an order in which blocks come after those that
+/// lead to them, except for the ways back in loops.
+fn order(func: &MachineFunction, labels: &HashMap<&str, usize>) -> Vec<usize> {
+    let next = |index: usize| {
+        let block = &func.blocks[index];
+        let targets = block.instructions.iter().filter_map(|inst| match inst {
+            Inst::Branch { target } | Inst::BranchCc { target, .. } => Some(target.as_str()),
+            _ => None,
+        });
+        let targets = targets.chain(block.eh_landing_pad.as_deref());
+        let mut next: Vec<usize> = targets.filter_map(|l| labels.get(l).copied()).collect();
+        let last = block.instructions.last();
+        if !matches!(last, Some(Inst::Branch { .. } | Inst::Return))
+            && index + 1 < func.blocks.len()
+        {
+            next.push(index + 1);
+        }
+        next
+    };
+    let mut seen = vec![false; func.blocks.len()];
+    let mut finished = Vec::new();
+    for start in 0..func.blocks.len() {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        let mut path = vec![(start, next(start))];
+        while let Some((index, rest)) = path.last_mut() {
+            match rest.pop() {
+                Some(to) => {
+                    if !std::mem::replace(&mut seen[to], true) {
+                        path.push((to, next(to)));
+                    }
+                }
+                None => {
+                    finished.push(*index);
+                    path.pop();
+                }
+            }
+        }
+    }
+    let mut order = vec![0; func.blocks.len()];
+    for (place, index) in finished.into_iter().rev().enumerate() {
+        order[index] = place;
+    }
+    order
+}
+
+/// Where control goes from a block, with the facts there.
+fn edges(
+    func: &MachineFunction,
+    labels: &HashMap<&str, usize>,
+    facts: &Facts,
+    index: usize,
+    mut state: State,
+) -> Vec<(usize, State)> {
+    let mut found = Vec::new();
+    for inst in &func.blocks[index].instructions {
+        match inst {
+            Inst::Branch { target } => {
+                found.extend(labels.get(target.as_str()).map(|at| (*at, state)));
+                return found;
+            }
+            Inst::BranchCc { cc, target } => {
+                if let (Some(at), Some(state)) = (labels.get(target.as_str()), state.when(*cc)) {
+                    found.push((*at, state));
+                }
+                match state.when(super::BranchOptimizationPass::invert_cc(*cc)) {
+                    Some(next) => state = next,
+                    None => return found,
+                }
+            }
+            Inst::Return => return found,
+            Inst::Custom { name, .. } if name == "tail_jmp" => return found,
+            _ => state.step(inst, facts),
+        }
+    }
+    if index + 1 < func.blocks.len() {
+        found.push((index + 1, state));
+    }
+    found
+}
+
+/// Runs `visit` on every instruction that can be reached, with the facts
+/// before it.
+pub(super) fn walk(
+    func: &MachineFunction,
+    facts: &Facts,
+    starts: &[Option<State>],
+    mut visit: impl FnMut(usize, usize, &State),
+) {
+    for (index, start) in starts.iter().enumerate() {
+        let Some(mut state) = start.clone() else {
+            continue;
+        };
+        for (at, inst) in func.blocks[index].instructions.iter().enumerate() {
+            visit(index, at, &state);
+            match inst {
+                Inst::BranchCc { cc, .. } => {
+                    match state.when(super::BranchOptimizationPass::invert_cc(*cc)) {
+                        Some(next) => state = next,
+                        None => break,
+                    }
+                }
+                Inst::Branch { .. } | Inst::Return => break,
+                _ => state.step(inst, facts),
+            }
+        }
+    }
+}
+
+/// Only for 64-bit targets whose arithmetic sets the overflow flag: x86-64.
+pub struct RangePass {
+    frame_pointer: PhysicalRegister,
+}
+
+impl RangePass {
+    pub fn new(frame_pointer: PhysicalRegister) -> Self {
+        Self { frame_pointer }
+    }
+}
+
+enum Change {
+    Remove,
+    Replace(Inst),
+    /// The branch is always taken.
+    Jump(String),
+}
+
+impl MachinePass for RangePass {
+    fn name(&self) -> &'static str {
+        "Ranges"
+    }
+
+    fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
+        let facts = Facts::new(func, self.frame_pointer);
+        let Some(starts) = analyze(func, &facts) else {
+            return Ok(false);
+        };
+        let live = func.flags_live_after();
+        let mut changes: Vec<(usize, usize, Change)> = Vec::new();
+        walk(func, &facts, &starts, |block, at, state| {
+            let change = match &func.blocks[block].instructions[at] {
+                Inst::BranchCc { cc, target } => {
+                    let inverse = super::BranchOptimizationPass::invert_cc(*cc);
+                    if state.when(*cc).is_none() {
+                        Some(Change::Remove)
+                    } else if state.when(inverse).is_none() {
+                        Some(Change::Jump(target.clone()))
+                    } else {
+                        None
+                    }
+                }
+                // Division of positive numbers is simpler without signs.
+                Inst::Div {
+                    dst,
+                    src: Op::Immediate(by),
+                } if is_positive(state, dst, &facts) && *by > 0 => {
+                    Some(Change::Replace(Inst::UDiv {
+                        dst: dst.clone(),
+                        src: Op::Immediate(*by),
+                    }))
+                }
+                Inst::Mod {
+                    dst,
+                    src: Op::Immediate(by),
+                } if is_positive(state, dst, &facts) && *by > 0 => {
+                    Some(Change::Replace(Inst::UMod {
+                        dst: dst.clone(),
+                        src: Op::Immediate(*by),
+                    }))
+                }
+                inst @ (Inst::Add { dst, src } | Inst::Sub { dst, src })
+                    if !live[block][at] && matches!(src, Op::Immediate(_)) =>
+                {
+                    register(dst)
+                        .filter(|reg| facts.is_word(*reg))
+                        .and_then(|reg| same_value(state, inst, reg, &facts))
+                        .map(|from| {
+                            Change::Replace(Inst::Move {
+                                dst: dst.clone(),
+                                src: Op::Register(MachineRegister::Virtual(from)),
+                            })
+                        })
+                }
+                _ => None,
+            };
+            changes.extend(change.map(|change| (block, at, change)));
+        });
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let mut touched = BTreeSet::new();
+        for (block, at, change) in changes.into_iter().rev() {
+            let insts = &mut func.blocks[block].instructions;
+            match change {
+                Change::Remove => {
+                    insts.remove(at);
+                    touched.insert(block);
+                }
+                Change::Jump(target) => {
+                    insts.truncate(at);
+                    insts.push(Inst::Branch { target });
+                    touched.insert(block);
+                }
+                Change::Replace(inst) => insts[at] = inst,
+            }
+        }
+        // Comparisons that nothing reads any more.
+        let live = func.flags_live_after();
+        for block in touched {
+            let mut live = live[block].iter();
+            func.blocks[block].instructions.retain(|inst| {
+                let is_read = *live.next().expect("one for each");
+                is_read || !matches!(inst, Inst::Compare { .. } | Inst::Test { .. })
+            });
+        }
+        func.rebuild_cfg();
+        Ok(true)
+    }
+}
+
+fn is_positive(state: &State, op: &Op, facts: &Facts) -> bool {
+    register(op).is_some_and(|reg| facts.is_word(reg) && state.range(reg).0 >= 0)
+}
+
+/// Another register that already has the result of `inst`.
+fn same_value(state: &State, inst: &Inst, reg: Reg, facts: &Facts) -> Option<Reg> {
+    let mut after = state.clone();
+    after.step(inst, facts);
+    // The sum is that of the values before, which others are compared with.
+    let mut fresh = state.clone();
+    let (root, k) = state.symbol(reg);
+    let (Inst::Add {
+        src: Op::Immediate(by),
+        ..
+    }
+    | Inst::Sub {
+        src: Op::Immediate(by),
+        ..
+    }) = inst
+    else {
+        return None;
+    };
+    let by = match inst {
+        Inst::Add { .. } => *by,
+        _ => by.checked_neg()?,
+    };
+    // Only if the sum did not overflow.
+    if !matches!(&after.flags, Some(Flags::Result { range, .. }) if narrow(*range).is_some()) {
+        return None;
+    }
+    let wanted = (root, k.checked_add(by)?);
+    if matches!(wanted.0, Root::Constant) || by == 0 {
+        return None;
+    }
+    fresh.sums.remove(&reg);
+    let copy = fresh.sums.iter().find(|(_, sum)| **sum == wanted);
+    let copy = copy.map(|(other, _)| *other);
+    let root = match wanted {
+        (Root::Register(root), 0) if root != reg => Some(root),
+        _ => None,
+    };
+    copy.or(root).filter(|other| facts.is_word(*other))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine_ir::MachineBlock;
+
+    const FRAME: PhysicalRegister = PhysicalRegister(5);
+    /// The header of an array; the other registers are free.
+    const HEADER: u32 = 0;
+
+    fn mov(dst: u32, src: Op) -> Inst {
+        Inst::Move {
+            dst: Op::reg(dst),
+            src,
+        }
+    }
+    fn add(dst: u32, by: i64) -> Inst {
+        Inst::Add {
+            dst: Op::reg(dst),
+            src: Op::imm(by),
+        }
+    }
+    fn cmp(lhs: u32, rhs: Op) -> Inst {
+        Inst::Compare {
+            lhs: Op::reg(lhs),
+            rhs,
+        }
+    }
+    fn branch(cc: ConditionCode, target: &str) -> Inst {
+        Inst::BranchCc {
+            cc,
+            target: target.into(),
+        }
+    }
+    fn jump(target: &str) -> Inst {
+        Inst::Branch {
+            target: target.into(),
+        }
+    }
+    fn length() -> Op {
+        Op::Memory {
+            base: MachineRegister::Virtual(VirtualRegister(HEADER)),
+            offset: LEN,
+            index: None,
+        }
+    }
+    /// A bounds check that leaves for `fail<n>`.
+    fn check(index: u32, n: u32) -> [Inst; 2] {
+        [
+            cmp(index, length()),
+            branch(ConditionCode::AboveOrEqual, &format!("fail{n}")),
+        ]
+    }
+    fn store(base: u32, offset: i32, index: Option<u32>) -> Inst {
+        Inst::Store {
+            dst: Op::Memory {
+                base: MachineRegister::Virtual(VirtualRegister(base)),
+                offset,
+                index: index.map(|index| (MachineRegister::Virtual(VirtualRegister(index)), 8)),
+            },
+            src: Op::reg(9),
+            size: 8,
+        }
+    }
+
+    /// The branches that are left in a function that starts with an array
+    /// header in register 0. Every `fail<n>` returns.
+    fn left(blocks: Vec<(&str, Vec<Inst>)>) -> Vec<String> {
+        let mut func = MachineFunction::new("f");
+        for _ in 0..12 {
+            func.alloc_vreg();
+        }
+        func.blocks[0].instructions = vec![
+            Inst::Call {
+                target: Op::Symbol("adesh_rt_array_view".into()),
+                num_args: 0,
+            },
+            mov(HEADER, Op::Register(MachineRegister::Physical(RESULT))),
+            jump(blocks[0].0),
+        ];
+        for (label, insts) in blocks {
+            let mut block = MachineBlock::new(0, label);
+            block.instructions = insts;
+            func.blocks.push(block);
+        }
+        for n in 0..9 {
+            let mut block = MachineBlock::new(0, format!("fail{n}"));
+            block.instructions = vec![Inst::Return];
+            func.blocks.push(block);
+        }
+        for (id, block) in func.blocks.iter_mut().enumerate() {
+            block.id = id as u32;
+        }
+        func.split_side_exits();
+        func.rebuild_cfg();
+        RangePass::new(FRAME).run_on_function(&mut func).unwrap();
+        let insts = func.blocks.iter().flat_map(|block| &block.instructions);
+        insts
+            .filter_map(|inst| match inst {
+                Inst::BranchCc { target, .. } => Some(target.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn straight(insts: impl IntoIterator<Item = Vec<Inst>>) -> Vec<String> {
+        let mut insts: Vec<Inst> = insts.into_iter().flatten().collect();
+        insts.push(Inst::Return);
+        left(vec![("body", insts)])
+    }
+
+    #[test]
+    fn a_check_is_not_repeated() {
+        let twice = straight([
+            check(1, 0).into(),
+            vec![store(2, 0, Some(1))],
+            check(1, 1).into(),
+        ]);
+        assert_eq!(twice, ["fail0"]);
+    }
+
+    #[test]
+    fn a_smaller_index_needs_its_own_check_unless_it_is_positive() {
+        // `i + 1` is within the array, which says nothing about a negative `i`.
+        let next = vec![
+            mov(2, Op::reg(1)),
+            add(2, 1),
+            branch(ConditionCode::Overflow, "fail2"),
+        ];
+        let unknown = straight([next.clone(), check(2, 0).into(), check(1, 1).into()]);
+        assert_eq!(unknown, ["fail2", "fail0", "fail1"]);
+        let sign = vec![cmp(1, Op::imm(0)), branch(ConditionCode::LessThan, "fail3")];
+        let positive = straight([sign, next.clone(), check(2, 0).into(), check(1, 1).into()]);
+        assert_eq!(positive, ["fail3", "fail2", "fail0"]);
+        // The other way round, `i + 1` may be the length.
+        let larger = straight([check(1, 1).into(), next, check(2, 0).into()]);
+        assert_eq!(larger, ["fail1", "fail0"]);
+    }
+
+    #[test]
+    fn what_may_change_the_length_ends_what_is_known() {
+        for change in [
+            store(HEADER, LEN, None),
+            store(3, 16, None),
+            Inst::Call {
+                target: Op::Symbol("push".into()),
+                num_args: 0,
+            },
+        ] {
+            let checks = straight([check(1, 0).into(), vec![change], check(1, 1).into()]);
+            assert_eq!(checks, ["fail0", "fail1"]);
+        }
+        // Another index, and another array.
+        let index = straight([check(1, 0).into(), vec![add(1, 1)], check(1, 1).into()]);
+        assert_eq!(index, ["fail0", "fail1"]);
+        let source = [
+            Inst::Call {
+                target: Op::Symbol("adesh_rt_array_view".into()),
+                num_args: 0,
+            },
+            mov(HEADER, Op::Register(MachineRegister::Physical(RESULT))),
+        ];
+        let array = straight([check(1, 0).into(), source.into(), check(1, 1).into()]);
+        assert_eq!(array, ["fail0", "fail1"]);
+    }
+
+    /// `for (i = first; i < limit; i += step) { body }`
+    fn counted(first: Op, limit: Op, step: i64, body: Vec<Inst>) -> Vec<String> {
+        let mut body = body;
+        body.extend([
+            add(1, step),
+            branch(ConditionCode::Overflow, "fail8"),
+            jump("loop"),
+        ]);
+        left(vec![
+            (
+                "before",
+                vec![mov(1, first), mov(4, length()), jump("loop")],
+            ),
+            (
+                "loop",
+                vec![
+                    cmp(1, limit),
+                    branch(ConditionCode::GreaterOrEqual, "fail7"),
+                    jump("body"),
+                ],
+            ),
+            ("body", body),
+        ])
+    }
+
+    #[test]
+    fn a_loop_up_to_the_length_needs_no_checks() {
+        assert_eq!(
+            counted(Op::imm(0), Op::reg(4), 1, check(1, 0).into()),
+            ["fail7"]
+        );
+        // The index may start below zero, or goes past the limit.
+        assert_eq!(
+            counted(Op::reg(6), Op::reg(4), 1, check(1, 0).into()),
+            ["fail7", "fail0"]
+        );
+        let next = [vec![mov(2, Op::reg(1)), add(2, 1)], check(2, 0).into()].concat();
+        assert_eq!(counted(Op::imm(0), Op::reg(4), 1, next), ["fail7", "fail0"]);
+        // The limit is another number.
+        assert_eq!(
+            counted(Op::imm(0), Op::reg(5), 1, check(1, 0).into()),
+            ["fail7", "fail0"]
+        );
+        // The array may become shorter on the way.
+        let shrink = [check(1, 0).into(), vec![store(HEADER, LEN, None)]].concat();
+        assert_eq!(
+            counted(Op::imm(0), Op::reg(4), 1, shrink),
+            ["fail7", "fail0"]
+        );
+    }
+
+    #[test]
+    fn counters_overflow_only_with_larger_steps() {
+        assert_eq!(counted(Op::imm(0), Op::reg(5), 1, vec![]), ["fail7"]);
+        assert_eq!(
+            counted(Op::imm(0), Op::reg(5), 2, vec![]),
+            ["fail7", "fail8"]
+        );
+        assert_eq!(counted(Op::imm(0), Op::imm(1000), 2, vec![]), ["fail7"]);
+    }
+
+    #[test]
+    fn unsigned_comparisons_with_unknown_numbers_say_little() {
+        // `i` below `n` as unsigned numbers: `i` may be anything.
+        let checks = straight([
+            vec![
+                cmp(1, Op::reg(2)),
+                branch(ConditionCode::AboveOrEqual, "fail0"),
+            ],
+            vec![cmp(1, Op::imm(0)), branch(ConditionCode::LessThan, "fail1")],
+        ]);
+        assert_eq!(checks, ["fail0", "fail1"]);
+    }
+
+    #[test]
+    fn a_result_that_overflowed_is_unknown() {
+        // Without a check, the sum wraps around.
+        let checks = straight([
+            vec![cmp(1, Op::imm(0)), branch(ConditionCode::LessThan, "fail0")],
+            vec![
+                add(1, 1),
+                cmp(1, Op::imm(0)),
+                branch(ConditionCode::LessThan, "fail1"),
+            ],
+        ]);
+        assert_eq!(checks, ["fail0", "fail1"]);
+    }
+}

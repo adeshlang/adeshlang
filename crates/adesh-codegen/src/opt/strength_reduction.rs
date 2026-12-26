@@ -54,10 +54,134 @@ pub fn magic_u64(d: u64) -> (u64, u32, bool) {
     (m_full as u64, shift, add_indicator)
 }
 
+/// The multiplier and shift for signed 64-bit division by `d >= 3`.
+///
+/// Hacker's Delight, 10-1: with the smallest `p >= 64` for which
+/// `2^p > nc * (d - 2^p mod d)`, `n / d` is the high word of `n * M`, shifted
+/// right by `p - 64`, plus one if `n` is negative.
+fn magic_i64(d: u64) -> (u64, u32) {
+    let d = u128::from(d);
+    let two63 = 1u128 << 63;
+    let nc = two63 - 1 - two63 % d;
+    let mut p = 64;
+    loop {
+        let power = 1u128 << p;
+        let missing = d - power % d;
+        if power > nc * missing {
+            return (((power + missing) / d) as u64, p - 64);
+        }
+        p += 1;
+    }
+}
+
+/// `n / d`, or `n % d`, rounded towards zero, without a division. `n` is a
+/// register of 64 bits and `d >= 2`.
+fn signed_by_constant(
+    func: &mut MachineFunction,
+    n: &MachineOperand,
+    d: i64,
+    is_remainder: bool,
+) -> Vec<MachineInstruction> {
+    use MachineInstruction as I;
+    let mut new = || MachineOperand::Register(MachineRegister::Virtual(func.alloc_vreg()));
+    let imm = MachineOperand::Immediate;
+    let copy = |dst: &MachineOperand, src: &MachineOperand| I::Move {
+        dst: dst.clone(),
+        src: src.clone(),
+    };
+    let mut insts = Vec::new();
+    if (d as u64).is_power_of_two() {
+        // Negative numbers get `d - 1` added, which rounds towards zero.
+        let shift = i64::from(d.trailing_zeros());
+        let extra = new();
+        insts.push(copy(&extra, n));
+        insts.push(I::Sar {
+            dst: extra.clone(),
+            src: imm(63),
+        });
+        insts.push(I::Shr {
+            dst: extra.clone(),
+            src: imm(64 - shift),
+        });
+        insts.push(I::Add {
+            dst: n.clone(),
+            src: extra.clone(),
+        });
+        if is_remainder {
+            let mask = new();
+            insts.push(copy(&mask, &imm(d - 1)));
+            insts.push(I::And {
+                dst: n.clone(),
+                src: mask,
+            });
+            insts.push(I::Sub {
+                dst: n.clone(),
+                src: extra,
+            });
+        } else {
+            insts.push(I::Sar {
+                dst: n.clone(),
+                src: imm(shift),
+            });
+        }
+        return insts;
+    }
+    let (magic, shift) = magic_i64(d as u64);
+    let (quotient, sign, part) = (new(), new(), new());
+    insts.push(copy(&sign, n));
+    insts.push(I::Sar {
+        dst: sign.clone(),
+        src: imm(63),
+    });
+    insts.push(copy(&quotient, n));
+    insts.push(I::UMulHigh {
+        dst: quotient.clone(),
+        src: imm(magic as i64),
+    });
+    // The unsigned product is too large by `magic` for a negative `n`. If
+    // `magic` counts as negative itself, the two corrections by `n` cancel out.
+    insts.push(copy(&part, &imm(magic as i64)));
+    insts.push(I::And {
+        dst: part.clone(),
+        src: sign.clone(),
+    });
+    insts.push(I::Sub {
+        dst: quotient.clone(),
+        src: part,
+    });
+    if shift > 0 {
+        insts.push(I::Sar {
+            dst: quotient.clone(),
+            src: imm(i64::from(shift)),
+        });
+    }
+    insts.push(I::Sub {
+        dst: quotient.clone(),
+        src: sign,
+    });
+    if is_remainder {
+        insts.push(I::Mul {
+            dst: quotient.clone(),
+            src: imm(d),
+        });
+        insts.push(I::Sub {
+            dst: n.clone(),
+            src: quotient,
+        });
+    } else {
+        insts.push(copy(n, &quotient));
+    }
+    insts
+}
+
 #[derive(Default)]
 pub struct StrengthReductionPass {
     /// Native register width in bytes, when the target is known.
     word_bytes: Option<u8>,
+    /// Whether to replace divisions of numbers that may be negative. They are
+    /// longer than those of positive ones, so the pipeline first finds out
+    /// which numbers are positive.
+    pub(super) expand_signed: bool,
 }
 
 impl StrengthReductionPass {
@@ -66,7 +190,10 @@ impl StrengthReductionPass {
     }
 
     pub fn with_word_bytes(word_bytes: Option<u8>) -> Self {
-        Self { word_bytes }
+        Self {
+            word_bytes,
+            expand_signed: false,
+        }
     }
 }
 
@@ -210,6 +337,53 @@ impl MachinePass for StrengthReductionPass {
                                 });
                             }
                         }
+                        changed = true;
+                    }
+                    // umod r, d -> r - r / d * d
+                    MachineInstruction::UMod {
+                        dst: dst @ MachineOperand::Register(MachineRegister::Virtual(dividend)),
+                        src: MachineOperand::Immediate(val),
+                    } if self.expand_signed
+                        && val >= 3
+                        && !(val as u64).is_power_of_two()
+                        && !func.vreg_widths.contains_key(&dividend) =>
+                    {
+                        let quotient =
+                            MachineOperand::Register(MachineRegister::Virtual(func.alloc_vreg()));
+                        rewritten.push(MachineInstruction::Move {
+                            dst: quotient.clone(),
+                            src: dst.clone(),
+                        });
+                        // Becomes a multiplication in the next round.
+                        rewritten.push(MachineInstruction::UDiv {
+                            dst: quotient.clone(),
+                            src: MachineOperand::Immediate(val),
+                        });
+                        rewritten.push(MachineInstruction::Mul {
+                            dst: quotient.clone(),
+                            src: MachineOperand::Immediate(val),
+                        });
+                        rewritten.push(MachineInstruction::Sub { dst, src: quotient });
+                        changed = true;
+                    }
+                    MachineInstruction::Div {
+                        dst: dst @ MachineOperand::Register(MachineRegister::Virtual(dividend)),
+                        src: MachineOperand::Immediate(val),
+                    } if self.expand_signed
+                        && val >= 2
+                        && !func.vreg_widths.contains_key(&dividend) =>
+                    {
+                        rewritten.extend(signed_by_constant(func, &dst, val, false));
+                        changed = true;
+                    }
+                    MachineInstruction::Mod {
+                        dst: dst @ MachineOperand::Register(MachineRegister::Virtual(dividend)),
+                        src: MachineOperand::Immediate(val),
+                    } if self.expand_signed
+                        && val >= 2
+                        && !func.vreg_widths.contains_key(&dividend) =>
+                    {
+                        rewritten.extend(signed_by_constant(func, &dst, val, true));
                         changed = true;
                     }
                     // mod/umod r, 1 -> mov r, 0 (exact identity)

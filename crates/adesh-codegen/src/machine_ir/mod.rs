@@ -1457,8 +1457,13 @@ impl MachineFunction {
     /// Whether a plain `Move` between the two registers copies the whole value:
     /// same register class and no recorded width difference.
     pub fn is_full_copy(&self, dst: VirtualRegister, src: VirtualRegister) -> bool {
+        // Floats without a recorded width have eight bytes, like recorded ones.
+        let width = |reg| match self.vreg_class(reg) {
+            RegisterClass::Float => Some(self.vreg_width(reg, 8)),
+            _ => self.vreg_widths.get(&reg).copied(),
+        };
         self.vreg_class(dst) == self.vreg_class(src)
-            && self.vreg_widths.get(&dst) == self.vreg_widths.get(&src)
+            && width(dst) == width(src)
             && self.vreg_vector_types.get(&dst) == self.vreg_vector_types.get(&src)
     }
 
