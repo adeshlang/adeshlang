@@ -118,6 +118,9 @@ impl Exec {
                     })?;
 
                     // Use unified runtime ABI for consistent semantics
+                    use crate::execution::runtime_core::interpreter::{
+                        language_integer_div, language_integer_rem,
+                    };
                     use crate::parsing::ast::TokenKind;
                     use crate::runtime::abi::{abi_add, abi_div, abi_mod, abi_mul, abi_sub};
                     use crate::runtime::abi::{
@@ -128,8 +131,14 @@ impl Exec {
                         TokenKind::Plus => abi_add(&left, &right).map_err(|e| e.message)?,
                         TokenKind::Minus => abi_sub(&left, &right).map_err(|e| e.message)?,
                         TokenKind::Star => abi_mul(&left, &right).map_err(|e| e.message)?,
-                        TokenKind::Slash => abi_div(&left, &right).map_err(|e| e.message)?,
-                        TokenKind::Percent => abi_mod(&left, &right).map_err(|e| e.message)?,
+                        TokenKind::Slash => match language_integer_div(&left, &right) {
+                            Some(result) => result?,
+                            None => abi_div(&left, &right).map_err(|e| e.message)?,
+                        },
+                        TokenKind::Percent => match language_integer_rem(&left, &right) {
+                            Some(result) => result?,
+                            None => abi_mod(&left, &right).map_err(|e| e.message)?,
+                        },
                         TokenKind::Less => abi_cmp_lt(&left, &right).map_err(|e| e.message)?,
                         TokenKind::LessEqual => abi_cmp_le(&left, &right).map_err(|e| e.message)?,
                         TokenKind::Greater => abi_cmp_gt(&left, &right).map_err(|e| e.message)?,

@@ -15741,6 +15741,26 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                     return out_reg;
                 }
+                if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+                    && self.is_bigint_expr(lhs) != self.is_bigint_expr(rhs)
+                {
+                    // A large number takes the type of the other operand.
+                    let is_left = self.is_bigint_expr(lhs);
+                    let other = if is_left { rhs } else { lhs };
+                    let ty = self.infer_expr_type(other);
+                    if let Some(ty) = ty.filter(is_word_int_type)
+                        && !self.is_untyped_value(other)
+                    {
+                        let typed = |side: &HirExpr| {
+                            Box::new(HirExpr::Cast(Box::new(side.clone()), ty.clone()))
+                        };
+                        let (l, r) = match is_left {
+                            true => (typed(lhs), rhs.clone()),
+                            false => (lhs.clone(), typed(rhs)),
+                        };
+                        return self.lower_expression(&HirExpr::BinaryOp(l, op.clone(), r));
+                    }
+                }
                 if matches!(
                     op,
                     BinOp::Add

@@ -414,6 +414,28 @@ pub(super) fn check_fits(
     raise_if(lir, func, ctx, failed, message)
 }
 
+/// A BigInt in a bit operation takes the type of the other operand.
+pub(super) fn fit_large(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    left: (&HirExpr, ValueId),
+    right: (&HirExpr, ValueId),
+) -> Result<(), String> {
+    let is_big = |value: &ValueId| ctx.big_values.contains(value);
+    match (is_big(&left.1), is_big(&right.1)) {
+        (true, false) => {
+            let ty = operand_type(ctx, right);
+            check_fits(lir, func, ctx, left.1, ty)
+        }
+        (false, true) => {
+            let ty = operand_type(ctx, left);
+            check_fits(lir, func, ctx, right.1, ty)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Lower `left.wrapping_add(right)` and its relatives.
 pub(super) fn emit_explicit(
     lir: &mut LirModule,

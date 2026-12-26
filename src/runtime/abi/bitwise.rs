@@ -161,6 +161,26 @@ pub fn checked_shift(count: i64, width: u32) -> Result<u32, String> {
 }
 
 pub fn binary(op: BitOp, lhs: &Value, rhs: &Value) -> Result<Value, String> {
+    // A large number takes the type of the other operand, like a small one.
+    if let (Value::BigInt(large), other) | (other, Value::BigInt(large)) = (lhs, rhs)
+        && matches!(op, BitOp::And | BitOp::Or | BitOp::Xor)
+        && let Ok(typed) = Integer::read(other)
+        && !typed.dynamic
+        && let Some(value) = large.to_i128()
+    {
+        let large = Integer {
+            bits: value as u128,
+            width: 128,
+            signed: true,
+            dynamic: true,
+        };
+        let (a, b) = typed.compatible(large)?;
+        return Ok(typed.value(match op {
+            BitOp::And => a.bits & b.bits,
+            BitOp::Or => a.bits | b.bits,
+            _ => a.bits ^ b.bits,
+        }));
+    }
     if let Value::BigInt(a) = lhs {
         if matches!(op, BitOp::Shl | BitOp::Shr) {
             let n = usize::try_from(count(rhs)?).map_err(|_| "invalid shift amount")?;

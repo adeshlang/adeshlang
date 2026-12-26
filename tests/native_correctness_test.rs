@@ -4392,3 +4392,106 @@ fn searching_compares_what_values_hold() {
         "true true true true true true false false",
     );
 }
+
+/// A number too large for a float is a big number, but in a bit operation it
+/// takes the type of the other operand if it fits. Its handle was used before.
+#[test]
+fn large_numbers_in_bit_operations_take_the_other_type() {
+    assert_prints(
+        r#"fn main() { let x: i64 = 123456789012345678; let s: i64 = 5; let u: u64 = 7;
+print(s ^ (x / 1000000000000000000), s ^ (x % 1000000000000000000));
+print(s ^ 1000000000000000000, s & 999999999999999999, 1000000000000000000 | s);
+print(u ^ 11400714819323198485); }
+"#,
+        "5 123456789012345675\n1000000000000000005 5 1000000000000000005\n11400714819323198482",
+    );
+    assert_prints(
+        r#"fn main() { let s: i64 = 5; try { print(s ^ 11400714819323198485); } catch (e) { print("error"); } }
+"#,
+        "error",
+    );
+}
+
+/// The interpreter divided these as floats.
+#[test]
+fn division_of_large_integers_is_exact() {
+    assert_prints(
+        r#"fn main() { let x: i64 = 123456789012345678; let y: i64 = -987654321098765432; let z: i64 = 4611686018427387904;
+print(x / 9 * 3, y / 9, y % 1000, y / 9 * 3 + y % 9);
+print((z / 1) + 1, z / 1000, z % 1000003); }
+"#,
+        "41152263004115226 -109739369010973936 -432 -329218107032921816\n4611686018427387905 4611686018427387 837674",
+    );
+}
+
+/// Division by a constant is a multiplication in optimized code.
+#[test]
+fn division_by_constants_rounds_towards_zero() {
+    let mut source = String::from("fn show(x: i64) {\n");
+    let by: [i64; 12] = [
+        1,
+        2,
+        3,
+        5,
+        7,
+        10,
+        64,
+        100,
+        641,
+        1000003,
+        4294967297,
+        i64::MAX,
+    ];
+    for by in by {
+        source.push_str(&format!(
+            "print(x / {by} == quotient(x, {by}), x % {by} == rest(x, {by}));\n"
+        ));
+    }
+    source.push_str("}\nfn quotient(x: i64, by: i64): i64 { return x / by; }\nfn rest(x: i64, by: i64): i64 { return x % by; }\n");
+    let values = [
+        0,
+        1,
+        -1,
+        9,
+        -9,
+        99,
+        100,
+        -100,
+        1 << 40,
+        i64::MAX,
+        -i64::MAX,
+        123456789012345678,
+    ];
+    for value in values {
+        source.push_str(&format!("show({value});\n"));
+    }
+    source.push_str("let low: i64 = -9223372036854775807; show(low - 1);\n");
+    let expected = vec!["true true"; by.len() * (values.len() + 1)].join("\n");
+    assert_prints(&source, &expected);
+}
+
+/// The checks of these loops are decided in front of them. When one fails, it
+/// has to fail at the same access, after everything before it was done.
+#[test]
+fn loops_fail_at_the_access_that_is_wrong() {
+    assert_prints(
+        r#"fn fill(a: [i64], n: i64, w: i64, row: i64): i64 {
+  let done: i64 = 0;
+  try { for (i in 0..n) { a[row * w + i] = i + 10; done = done + 1; } } catch (e) { print("error"); }
+  return done;
+}
+fn total(a: [i64], first: i64, end: i64, by: i64): i64 {
+  let s: i64 = 0;
+  try { for (let i: i64 = first; i < end; i = i + 2) { s = s + a[i * by]; } } catch (e) { print("error"); }
+  return s;
+}
+let a: [i64] = [1, 2, 3, 4, 5, 6];
+print(fill(a, 3, 3, 1)); print(a);
+print(fill(a, 3, 2, 2)); print(a);
+print(fill(a, 3, 9223372036854775807, 2)); print(fill(a, 3, 3, -1));
+print(total(a, 0, 6, 1), total(a, 0, 3, 2));
+print(total(a, 0, 4, 2)); print(total(a, -2, 3, 1)); print(total(a, 0, 6, 4611686018427387904));
+"#,
+        "3\n[1, 2, 3, 10, 11, 12]\nerror\n2\n[1, 2, 3, 10, 10, 11]\nerror\n0\nerror\n0\n14 11\n11\n14\nerror\n1",
+    );
+}

@@ -1071,7 +1071,9 @@ pub(in crate::execution::runtime_core) fn language_integer(v: &Value) -> Option<
 }
 
 fn language_integer_result(n: i64) -> Value {
-    if exact_i64(n as f64) == Some(n) {
+    // Some larger numbers are exact as well, but what is computed from them
+    // is not.
+    if n.unsigned_abs() <= 9_007_199_254_740_991 {
         Value::Number(n as f64)
     } else {
         Value::I64(n)

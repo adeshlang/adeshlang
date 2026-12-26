@@ -1256,9 +1256,20 @@ fn lower_expr_parts(
                     ctx.value_types.insert(result, LirType::Bool);
                     return Ok(result);
                 }
-                BinOp::BitAnd => LirInst::BitAnd(result, left_val, right_val),
-                BinOp::BitOr => LirInst::BitOr(result, left_val, right_val),
-                BinOp::BitXor => LirInst::BitXor(result, left_val, right_val),
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    super::checked_int::fit_large(
+                        lir,
+                        func,
+                        ctx,
+                        (left, left_val),
+                        (right, right_val),
+                    )?;
+                    match op {
+                        BinOp::BitAnd => LirInst::BitAnd(result, left_val, right_val),
+                        BinOp::BitOr => LirInst::BitOr(result, left_val, right_val),
+                        _ => LirInst::BitXor(result, left_val, right_val),
+                    }
+                }
                 BinOp::ShiftLeft | BinOp::ShiftRight => {
                     super::checked_int::check_shift(
                         lir,
