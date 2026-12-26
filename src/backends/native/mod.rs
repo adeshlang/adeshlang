@@ -6,6 +6,7 @@ pub mod coroutine;
 pub mod lower;
 pub mod reg_loop_opt;
 pub(crate) mod scalar_structs;
+pub(crate) mod struct_params;
 mod throw_analysis;
 pub mod vir_lower;
 

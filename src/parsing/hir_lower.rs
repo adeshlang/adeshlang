@@ -1919,12 +1919,12 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
 
         ExprKind::Try(inner) => lower_expr(inner),
 
-        ExprKind::Update(is_increment, is_prefix, target) => {
+        ExprKind::Update(is_increment, is_postfix, target) => {
             let hir_target = lower_expr(target)?;
             Ok(HirExpr::Update(
                 Box::new(hir_target),
                 *is_increment,
-                *is_prefix,
+                !*is_postfix,
             ))
         }
 

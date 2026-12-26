@@ -179,6 +179,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 .common_ownership(arms.iter().map(|(pattern, arm)| {
                     self.with_arm_names(pattern, |this| this.ownership(arm))
                 })),
+            HirExpr::Call(callee, args, _)
+                if super::super::struct_params::copied_argument(callee, args).is_some() =>
+            {
+                Owned
+            }
             HirExpr::Call(callee, ..) => match &**callee {
                 HirExpr::LoadVar(name)
                     if !self.local_vars.contains_key(name)
@@ -219,6 +224,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 _ => Unknown,
             },
             HirExpr::NonNull(inner) => self.ownership(inner),
+            HirExpr::Update(target, _, is_prefix)
+                if self.may_be_handle(self.infer_expr_type(target).as_ref()) =>
+            {
+                match self.ownership(target) {
+                    Borrowed if !*is_prefix => Owned,
+                    either => either,
+                }
+            }
             HirExpr::Move(inner) => match &**inner {
                 // The declaration or assignment that moves clears the source.
                 HirExpr::LoadVar(name)

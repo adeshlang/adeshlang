@@ -740,3 +740,26 @@ fn loops_release_large_integers() {
         "for (w in [9223372036854775807 - i, 4]) { if (i == 3) { continue; } }",
     ]);
 }
+
+/// A function that changes a struct argument owns the copy it works on.
+#[test]
+fn copies_of_struct_arguments_are_released() {
+    assert_flat_with(
+        r#"
+class Item { a; b; constructor(a, b) { this.a = a; this.b = b; } }
+struct Holder { x: i64; item: Item; }
+fn change(s: Holder) { s.x = 5; s.item = null; return s; }
+fn untyped(s) { s.x++; let t = s; return t.x; }
+fn fails(s: Holder) { s.x = 1; throw "x"; }
+"#,
+        &[
+            "let q = new Item(i, i); let s = Holder { x: i, item: q }; \
+             let t = change(s); let u = change(t).x;",
+            "let q = new Item(i, i); let s = Holder { x: i, item: q }; \
+             let r = untyped(s); untyped(s);",
+            "let q = new Item(i, i); let s = Holder { x: i, item: q }; \
+             try { fails(s); } catch (e) { }",
+            "let q = new Item(i, 1.5); q.a++; q.b--; let y = q.a++; let z = q.b++;",
+        ],
+    );
+}

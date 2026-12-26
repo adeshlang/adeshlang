@@ -8804,6 +8804,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 None
             }
+            HirExpr::Update(target, ..) => self.infer_expr_type(target),
             HirExpr::MethodCall(target, method, _)
                 if matches!(&**target, HirExpr::LoadVar(name) if name == "Date")
                     && method == "now" =>
@@ -8921,6 +8922,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 rets.all(|r| r.as_ref() == Some(&first)).then_some(first)
             }
             HirExpr::Call(callee, args, type_args) => {
+                if let Some(argument) = super::struct_params::copied_argument(callee, args) {
+                    return self.infer_expr_type(argument);
+                }
                 if let Some(instance) = self.generic_instance(callee, args, type_args) {
                     return instance.ret;
                 }
@@ -10741,6 +10745,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 ..
             } if self.try_lower_index_store(container, index, value) => {}
             HirStmt::Expr(expr) if self.try_lower_push(expr) => {}
+            HirStmt::Expr(HirExpr::Update(target, is_increment, _))
+                if !self.steps_word(target)
+                    && let Some(store) = target.step(*is_increment) =>
+            {
+                // Nobody looks at the old or the new value.
+                self.lower_statement(&store);
+            }
             HirStmt::Let {
                 name,
                 ty,
@@ -11686,7 +11697,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_try_exception_check();
                 }
                 self.emit_defers_since(0);
-                let ret_var_name = self.transferred_name(expr_opt.as_ref());
+                // A number made from what the variable holds leaves it here.
+                let ret_var_name = (!is_converted)
+                    .then(|| self.transferred_name(expr_opt.as_ref()))
+                    .flatten();
                 self.emit_exit_scopes_down_to_non_destructive(0, ret_var_name);
                 if self.func.name == "main" {
                     self.emit_uncaught_exception_exit();
@@ -12421,6 +12435,19 @@ impl<'a> FunctionLoweringContext<'a> {
 
     fn declares_number(&self) -> bool {
         self.func_ret_type.as_ref().is_some_and(is_number_type)
+    }
+
+    /// Whether `++` and `--` can work on the word of `target`: its type is an
+    /// integer, or nothing says that it is something else.
+    fn steps_word(&self, target: &HirExpr) -> bool {
+        let ty = self.infer_expr_type(target);
+        match target {
+            HirExpr::LoadVar(_) => ty.as_ref().is_some_and(is_word_int_type),
+            HirExpr::Index(..) => {
+                ty.as_ref().is_some_and(is_word_int_type) || target.step(true).is_none()
+            }
+            _ => false,
+        }
     }
 
     fn try_lower_tail_call(&mut self, expr: &HirExpr) -> bool {
@@ -14904,6 +14931,21 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.current_block_id = self.func.create_block(&end_lbl);
                 out_reg
             }
+            HirExpr::Update(inner, is_inc, is_prefix)
+                if !self.steps_word(inner)
+                    && let Some(store) = inner.step(*is_inc) =>
+            {
+                let old = (!*is_prefix).then(|| {
+                    let old = self.lower_expression(inner);
+                    // The assignment releases what the variable held.
+                    if self.ownership(inner) == ownership::Ownership::Borrowed {
+                        self.own_stored(inner, old);
+                    }
+                    old
+                });
+                self.lower_statement(&store);
+                old.unwrap_or_else(|| self.lower_expression(inner))
+            }
             HirExpr::Update(inner, is_inc, is_prefix) => {
                 if let HirExpr::LoadVar(name) = &**inner {
                     if self.boxed_vars.contains(name)
@@ -15021,7 +15063,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_index_error_check();
                     if *is_prefix { new_reg } else { val_reg }
                 } else {
-                    self.emit_abort_with_msg("panic: ++/-- target must be a variable or index");
+                    self.unsupported("`++` and `--` of this expression");
                     let out_reg = self.func.alloc_vreg();
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
@@ -16222,6 +16264,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.fn_signatures.insert(instance.name.clone(), signature);
                     let callee = Box::new(HirExpr::LoadVar(instance.name));
                     return self.lower_expression(&HirExpr::Call(callee, args.clone(), Vec::new()));
+                }
+                if let Some(argument) = super::struct_params::copied_argument(callee, args) {
+                    let value = self.lower_expression(argument);
+                    let ty = self.infer_expr_type(argument);
+                    if !self.may_be_handle(ty.as_ref()) {
+                        return value;
+                    }
+                    return self.call_for_word("aot_struct_copy", &[value]);
                 }
                 let out_reg = self.func.alloc_vreg();
 
@@ -22110,6 +22160,10 @@ fn lower_hir_module_internal(
         target.architecture,
         Architecture::X86_64 | Architecture::AArch64 | Architecture::RiscV64
     );
+    let copying = (has_wide_registers && target.arch_descriptor().runtime_capabilities.allocation)
+        .then(|| super::struct_params::copy_changed_structs(hir))
+        .flatten();
+    let hir = copying.as_ref().unwrap_or(hir);
     let replaced = has_wide_registers
         .then(|| super::scalar_structs::replace_local_structs(hir))
         .flatten();

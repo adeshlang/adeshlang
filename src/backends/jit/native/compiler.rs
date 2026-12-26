@@ -4645,6 +4645,24 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, AotValueType::Handle);
                         }
                     }
+                    crate::backends::native::struct_params::COPY => {
+                        let argument = args.first().copied().unwrap_or(*dst);
+                        let value = value_map
+                            .get(&argument)
+                            .copied()
+                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let ty = value_types.get(&argument).cloned();
+                        // A float in a register is no struct.
+                        let result = if builder.func.dfg.value_type(value) == types::I64 {
+                            Self::call_runtime_fn_1(builder, module, "jit_struct_copy", value)?
+                        } else {
+                            value
+                        };
+                        value_map.insert(*dst, result);
+                        if let Some(ty) = ty {
+                            value_types.insert(*dst, ty);
+                        }
+                    }
                     "aot_release_handle" | "value_drop" => {
                         // Owned aggregate / string handle teardown. `value_drop`
                         // is kept as an alias for older LIR fixtures.

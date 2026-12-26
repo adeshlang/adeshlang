@@ -305,13 +305,13 @@ fn field_store(expr: &mut HirExpr) -> Option<(HirExpr, &mut HirExpr)> {
     }
 }
 
-enum Part<'a> {
+pub(super) enum Part<'a> {
     Stmt(&'a mut HirStmt),
     Expr(&'a mut HirExpr),
 }
 
 /// Statements that hold code of other functions or modules.
-fn is_opaque(stmt: &HirStmt) -> bool {
+pub(super) fn is_opaque(stmt: &HirStmt) -> bool {
     matches!(
         stmt,
         HirStmt::FunctionDef { .. }
@@ -365,7 +365,7 @@ fn pattern_names(pattern: &HirPattern, names: &mut Vec<String>) {
 }
 
 /// The direct parts of a statement that is not [`is_opaque`].
-fn each_part(stmt: &mut HirStmt, visit: &mut dyn FnMut(Part)) {
+pub(super) fn each_part(stmt: &mut HirStmt, visit: &mut dyn FnMut(Part)) {
     match stmt {
         HirStmt::Let { init, .. } | HirStmt::LetTuple { init, .. } => {
             if let Some(init) = init {
@@ -509,7 +509,7 @@ fn rename_uses(expr: &mut HirExpr, names: &[String], id: usize) {
 }
 
 /// The direct operands of an expression. The body of a lambda is not one.
-fn each_operand(expr: &mut HirExpr, visit: &mut dyn FnMut(&mut HirExpr)) {
+pub(super) fn each_operand(expr: &mut HirExpr, visit: &mut dyn FnMut(&mut HirExpr)) {
     match expr {
         HirExpr::Literal(_)
         | HirExpr::LoadVar(_)
@@ -580,13 +580,13 @@ fn each_operand(expr: &mut HirExpr, visit: &mut dyn FnMut(&mut HirExpr)) {
 }
 
 /// Every identifier in the code of `stmt`, whatever it stands for.
-fn mentioned(stmt: &HirStmt, names: &mut HashSet<String>) {
+pub(super) fn mentioned(stmt: &HirStmt, names: &mut HashSet<String>) {
     // The debug form names every variable as a quoted string, including in
     // constructs added later. Extra names only prevent a replacement.
     quoted(&format!("{stmt:?}"), names);
 }
 
-fn mentioned_in(expr: &HirExpr, names: &mut HashSet<String>) {
+pub(super) fn mentioned_in(expr: &HirExpr, names: &mut HashSet<String>) {
     quoted(&format!("{expr:?}"), names);
 }
 

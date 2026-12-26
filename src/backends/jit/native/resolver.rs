@@ -345,6 +345,10 @@ impl StandardHostSymbolResolver {
         // function in a separate runtime crate), because all boxing helpers
         // above allocate handles in this bridge's table.
         symbols.insert(
+            "aot_struct_copy".to_string(),
+            crate::backends::aot::runtime_bridge::aot_struct_copy as *const u8,
+        );
+        symbols.insert(
             "aot_release_handle".to_string(),
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
         );

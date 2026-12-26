@@ -477,6 +477,32 @@ impl Default for HirModule {
     }
 }
 
+impl HirExpr {
+    /// `self = self + 1`, or `- 1`: what `++` and `--` do. `None` if evaluating
+    /// `self` twice could have an effect, or if it is no place.
+    pub fn step(&self, is_increment: bool) -> Option<HirStmt> {
+        fn is_pure(expr: &HirExpr) -> bool {
+            match expr {
+                HirExpr::LoadVar(_) | HirExpr::This | HirExpr::Literal(_) => true,
+                HirExpr::MemberAccess(object, _) => is_pure(object),
+                HirExpr::Index(a, b) | HirExpr::BinaryOp(a, _, b) => is_pure(a) && is_pure(b),
+                _ => false,
+            }
+        }
+        let is_place = matches!(
+            self,
+            HirExpr::LoadVar(_) | HirExpr::MemberAccess(..) | HirExpr::Index(..)
+        );
+        let op = if is_increment { BinOp::Add } else { BinOp::Sub };
+        let one = HirExpr::Literal(HirLiteral::Int(1));
+        (is_place && is_pure(self)).then(|| HirStmt::Assign {
+            target: self.clone(),
+            value: HirExpr::BinaryOp(Box::new(self.clone()), op, Box::new(one)),
+            is_move: false,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

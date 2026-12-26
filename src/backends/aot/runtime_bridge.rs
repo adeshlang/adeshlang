@@ -558,6 +558,18 @@ fn try_unpack_packed_enum(raw: u64) -> Option<RuntimeValue> {
     Some(RuntimeValue::Object(map))
 }
 
+/// A copy of `value` if it is a struct, else `value` itself.
+pub extern "C" fn aot_struct_copy(value: u64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(value) {
+        return adesh_runtime::native_abi::aot_struct_copy(value);
+    }
+    let copy = aot_with_value_ref(value, |value| match value {
+        RuntimeValue::Object(fields) if fields.contains_key("__struct") => Some(value.clone()),
+        _ => None,
+    });
+    copy.flatten().map_or(value, aot_store_value)
+}
+
 pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     // Real `null` is a tagged handle from `aot_make_null()`, not the raw word 0.
     // Treating 0 as Null broke `fn f(off) { … }` / `MemoryWriter.write(buf, 0, n)`
@@ -4094,7 +4106,15 @@ fn numeric_binop(
     let result = match (whole_number(left), whole_number(right)) {
         (Some(a), Some(b)) => match int_op(a, b) {
             Some(n) if i64::try_from(n).is_ok() => RuntimeValue::Int(n as i64),
-            Some(n) if u64::try_from(n).is_ok() => RuntimeValue::U64(n as u64),
+            // Only a value of an unsigned type may leave the signed range.
+            Some(n)
+                if u64::try_from(n).is_ok()
+                    && [left, right]
+                        .iter()
+                        .any(|v| matches!(v, RuntimeValue::U64(_))) =>
+            {
+                RuntimeValue::U64(n as u64)
+            }
             _ => return raise_index_error("integer overflow"),
         },
         _ => match (element_as_f64(left), element_as_f64(right)) {

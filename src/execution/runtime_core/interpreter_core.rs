@@ -10510,28 +10510,31 @@ impl Interpreter {
                 if *is_post { Ok(cur) } else { Ok(nv) }
             }
             ExprKind::Get(obj, key) => {
-                let ov = self.eval_expr(obj, env, loader)?;
+                let mut ov = self.eval_expr(obj, env, loader)?;
                 let cur = self.get_prop(ov.clone(), key)?;
                 let nv = step_value(&cur, *is_inc)?;
-                set_object_prop(env, ov, key.clone(), nv.clone())?;
+                self.set_prop(&mut ov, key, nv.clone(), Some(env))?;
+                self.write_back(env, loader, obj, ov)?;
                 if *is_post { Ok(cur) } else { Ok(nv) }
             }
             ExprKind::Index(obj, idx) => {
                 let ov = self.eval_expr(obj, env, loader)?;
                 let iv = self.eval_expr(idx, env, loader)?;
-                let cur = match (&ov, iv.clone()) {
-                    (Value::Object(m), Value::Str(k)) => m.get(&k).cloned().unwrap_or(Value::Null),
-                    (Value::Array(a), Value::Number(n)) => {
-                        if (n - n.trunc()).abs() > 1e-12 {
-                            return Err(err_with_span("index must be integer", &e.span));
-                        }
-                        let i = n as usize;
-                        a.get(i).cloned().unwrap_or(Value::Null)
-                    }
-                    _ => Value::Null,
+                let literal = |value: &Value, of: &Expr| {
+                    Box::new(Expr {
+                        kind: ExprKind::Literal(value.clone()),
+                        ..of.clone()
+                    })
                 };
+                // Both parts were evaluated, and must not be again.
+                let element = Expr {
+                    kind: ExprKind::Index(literal(&ov, obj), literal(&iv, idx)),
+                    ..(**target).clone()
+                };
+                let cur = self.eval_index_expr(&element, env, loader)?;
                 let nv = step_value(&cur, *is_inc)?;
-                set_index_prop(env, ov, iv, nv.clone())?;
+                let modified = set_index_prop(env, ov, iv, nv.clone())?;
+                self.write_back(env, loader, obj, modified)?;
                 if *is_post { Ok(cur) } else { Ok(nv) }
             }
             _ => Err(err("invalid update target")),

@@ -307,7 +307,15 @@ fn numeric_binop(
     let result = match (whole_number(left), whole_number(right)) {
         (Some(a), Some(b)) => match int_op(a, b) {
             Some(n) if i64::try_from(n).is_ok() => RuntimeValue::Int(n as i64),
-            Some(n) if u64::try_from(n).is_ok() => RuntimeValue::U64(n as u64),
+            // Only a value of an unsigned type may leave the signed range.
+            Some(n)
+                if u64::try_from(n).is_ok()
+                    && [left, right]
+                        .iter()
+                        .any(|v| matches!(v, RuntimeValue::U64(_))) =>
+            {
+                RuntimeValue::U64(n as u64)
+            }
             _ => return crate::fail_invalid_index("integer overflow"),
         },
         _ => match (runtime_as_f64(left), runtime_as_f64(right)) {
@@ -1191,6 +1199,28 @@ pub extern "C" fn aot_release_handle(handle: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_retain_handle(handle: u64) {
     crate::retain_value(handle);
+}
+
+/// What a function that changes its parameter works on: a copy if the argument
+/// is a struct, else the argument itself. The caller owns the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_struct_copy(value: u64) -> u64 {
+    if let Some(copy) = crate::instance_slots::copy_struct(value) {
+        return copy;
+    }
+    let copy = crate::with_value(value, |value| match value {
+        RuntimeValue::Object(fields) if fields.contains_key(crate::STRUCT_TAG_KEY) => {
+            Some(value.clone())
+        }
+        _ => None,
+    });
+    match copy.flatten() {
+        Some(copy) => crate::aot_store_value(copy),
+        None => {
+            crate::retain_value(value);
+            value
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

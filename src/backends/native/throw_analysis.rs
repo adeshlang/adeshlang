@@ -134,6 +134,9 @@ impl Check<'_> {
             HirExpr::UnaryOp(_, e) => self.expr(e),
             HirExpr::Conditional(c, a, b) => self.expr(c) && self.expr(a) && self.expr(b),
             HirExpr::Call(callee, args, _) => {
+                if super::struct_params::copied_argument(callee, args).is_some() {
+                    return true;
+                }
                 let HirExpr::LoadVar(name) = &**callee else {
                     return false;
                 };

@@ -1281,6 +1281,19 @@ pub(super) fn lower_expr(
         HirExpr::Call(callee, args, type_args) => {
             let result = func.alloc_value();
 
+            use crate::backends::native::struct_params;
+            if let Some(argument) = struct_params::copied_argument(&callee, &args) {
+                let argument = lower_expr(lir, func, ctx, argument)?;
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(result, struct_params::COPY.to_string(), vec![argument]),
+                );
+                if let Some(ty) = ctx.value_types.get(&argument).cloned() {
+                    ctx.value_types.insert(result, ty);
+                }
+                return Ok(result);
+            }
+
             // Constructor chaining: `super(args)` → Parent___ctor__(this, args)
             if is_super_expr(callee.as_ref()) {
                 return lower_super_call(lir, func, ctx, "__ctor__", args);
@@ -2913,6 +2926,21 @@ pub(super) fn lower_expr(
                 LirInst::CallBuiltin(result, "nonnull".to_string(), vec![inner_val]),
             );
             Ok(result)
+        }
+
+        HirExpr::Update(target, is_increment, is_prefix)
+            if !matches!(**target, HirExpr::LoadVar(_)) =>
+        {
+            let Some(store) = target.step(*is_increment) else {
+                return Err("`++` and `--` of this expression are not supported".to_string());
+            };
+            let old = lower_expr(lir, func, ctx, target)?;
+            super::statements::lower_stmt(lir, func, ctx, &store, "", None)?;
+            if *is_prefix {
+                lower_expr(lir, func, ctx, target)
+            } else {
+                Ok(old)
+            }
         }
 
         HirExpr::Update(target, is_increment, is_prefix) => {

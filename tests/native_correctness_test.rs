@@ -2666,3 +2666,131 @@ caught stop
 1000",
     );
 }
+
+/// A struct is a value: what a function does to its argument stays there.
+#[test]
+fn functions_get_their_own_copy_of_a_struct() {
+    assert_prints(
+        r#"
+struct S { x: i64; y: f64; }
+struct T { s: S; n: i64; }
+class C { fn m(s: S) { s.x = 11; return s.x; } }
+class Q { s; constructor(s) { this.s = s; } }
+class N { n: i64 = 1; }
+fn typed(s: S) { s.x = 9; return s.x; }
+fn untyped(s) { s.x = 8; return s.x; }
+fn deep(t: T) { t.s.x = 5; t.n = 6; return t.s.x + t.n; }
+fn give(s: S): S { s.x = 77; return s; }
+fn same(s: S): S { return s; }
+fn alias(s: S) { let t = s; t.x = 31; return t.x; }
+fn rebind(s: S) { s = S { x: 4, y: 1.0 }; s.x = 44; return s.x; }
+fn pass(s: S) { return typed(s) * 100 + s.x; }
+fn branch(s: S, yes: bool) { if (yes) { s.x = 6; } for (i in 0..2) { s.y = 1.5; } return s.y; }
+fn fails(s: S) { s.x = 3; throw "stop"; }
+fn shared(c) { c.n = 5; return c.n; }
+let a = S { x: 1, y: 2.0 };
+print(typed(a), untyped(a), new C().m(a), rebind(a), pass(a), branch(a, true), a.x, a.y);
+let b = S { x: 1, y: 2.0 };
+let t = T { s: b, n: 2 };
+print(deep(t), t.s.x, t.n);
+let d = S { x: 1, y: 2.0 };
+let e = give(d);
+print(e.x, d.x);
+let f = S { x: 1, y: 2.0 };
+let g = same(f);
+g.x = 40;
+print(g.x, f.x);
+let h = S { x: 1, y: 2.0 };
+print(alias(h), h.x);
+let l = fn(s) { s.x = 12; return s.x; };
+let k = S { x: 1, y: 2.0 };
+print(l(k), k.x);
+try { fails(k); } catch (error) { print(error, k.x); }
+let q = new Q(k);
+k.x = 50;
+print(q.s.x);
+let n = new N();
+print(shared(n), n.n);
+"#,
+        "9 8 11 44 901 1.5 1 2.0\n11 1 2\n77 1\n40 1\n31 1\n12 1\nstop 1\n1\n5 5",
+    );
+}
+
+#[test]
+fn increments_give_the_right_value_everywhere() {
+    assert_prints(
+        r#"
+struct S { x: i64; y: f64; }
+class C {
+    n: i64 = 0; f: f64 = 1.5; s;
+    constructor() { this.n++; }
+    fn next() { this.n++; return this.n; }
+    fn old() { return this.n++; }
+}
+fn bump(s: S) { s.x++; s.y++; ++s.x; return s.x; }
+fn half(x: f64) { let y = x++; return y + x; }
+let z = 5;
+let a = ++z;
+let b = z++;
+print(a, b, z);
+let s = S { x: 1, y: 2.5 };
+print(bump(s), s.x);
+s.x++; s.y--;
+print(s.x, s.y);
+let c = new C();
+print(c.n, c.next(), c.old(), c.n);
+c.f++;
+let d = c.n++; let e = ++c.n; let f = c.f--;
+print(d, e, f, c.n, c.f);
+c.s = S { x: 7, y: 0.5 };
+c.s.x++;
+print(c.s.x);
+let g = 1.5;
+let h = g++;
+print(g, h, half(1.5));
+let l = [1.5, 2.5];
+l[0]++;
+let m = l[1]--;
+print(l[0], l[1], m);
+let i = [1, 2];
+i[1]++;
+let j = i[0]++;
+print(i[0], i[1], j);
+let o = {"k": 1};
+o["k"]++;
+print(o["k"]);
+let w: i32 = 5;
+w++;
+let v = ++w;
+print(w, v);
+"#,
+        "6 6 7\n3 1\n2 1.5\n1 2 2 3\n3 5 2.5 5 1.5\n8\n2.5 1.5 4.0\n2.5 1.5 2.5\n2 3 1\n2\n7 7",
+    );
+}
+
+/// The largest numbers, in places without a static type. The interpreter and
+/// `--njit` continue with a larger number instead.
+#[test]
+fn untyped_sums_do_not_wrap() {
+    assert_prints_except(
+        "--backend=interpreter --njit",
+        r#"
+class C { n: i64 = 0; u = 0; }
+fn field(c: C) { return c.n + 1; }
+fn stored(c: C) { c.n = c.n + 1; return c.n; }
+fn step(c: C) { c.n++; return c.n; }
+fn untyped(c) { return c.u + 1; }
+fn argument(x) { return x + 1; }
+let c = new C();
+c.n = 9223372036854775807;
+c.u = 9223372036854775807;
+try { print(field(c)); } catch (e) { print(e); }
+try { print(stored(c)); } catch (e) { print(e); }
+try { print(step(c)); } catch (e) { print(e); }
+try { print(untyped(c)); } catch (e) { print(e); }
+try { print(argument(9223372036854775807)); } catch (e) { print(e); }
+print(c.n);
+"#,
+        "integer overflow\ninteger overflow\ninteger overflow\ninteger overflow\ninteger overflow\n9223372036854775807",
+    );
+}

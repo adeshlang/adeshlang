@@ -240,6 +240,7 @@ fn conversions_leave_no_handles() {
         r#"let a: f64 = id(0.1); a = id(0.7);"#,
         r#"n = id(9000000000000); n = id(n);"#,
         r#"let t = takes(id(i), id(0.1)) + give(0.1);"#,
+        r#"let a = local(0.1);"#,
         r#"let s = id(null) ?? "longer than five";"#,
         r#"let s = id("longer than five") ?? id("longer than six");"#,
         r#"let s = id(null) ?? 0.1;"#,
@@ -266,6 +267,7 @@ struct P { x: i64; f: f64; };
 class C { let v = 0; constructor(v) { this.v = v; } fn m(a) { return a; } }
 fn id(x) { return x; }
 fn give(x): f64 { return x; }
+fn local(x): f64 { let y = x; return y; }
 fn takes(n: i64, f: f64): f64 { return f + n; }
 "#,
     );

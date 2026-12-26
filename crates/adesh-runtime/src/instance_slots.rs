@@ -385,6 +385,40 @@ fn create_as(class: *const std::ffi::c_char, kind: Kind) -> Option<u64> {
     Some(slots.allocate(shape, parent_complete)?.0)
 }
 
+/// A copy of the struct `handle`. `None` if there is no struct in a slot.
+pub(crate) fn copy_struct(handle: u64) -> Option<u64> {
+    if !may_be_in_slot(handle) || !may_use_slots() {
+        return None;
+    }
+    let mut slots = SLOTS.lock();
+    let index = slots.index(handle)?;
+    let shape = slots.slots[index].shape;
+    if slots.shapes[shape as usize].kind != Kind::Struct {
+        return None;
+    }
+    let (copy, _) = slots.allocate(shape, true)?;
+    let to = slots.index(copy)?;
+    for at in 0..usize::from(slots.slots[index].written) {
+        let field = match &slots.slots[index].fields[at] {
+            Field::Absent => Field::Absent,
+            Field::Null => Field::Null,
+            Field::Bool(value) => Field::Bool(*value),
+            Field::Int(value) => Field::Int(*value),
+            Field::I64(value) => Field::I64(*value),
+            Field::F64(value) => Field::F64(*value),
+            // Shares the contents, which are copied when one of them changes.
+            Field::Other(value) => Field::Other(value.clone()),
+            &Field::Instance { shape, handle } => {
+                slots.add_owner(handle);
+                Field::Instance { shape, handle }
+            }
+        };
+        slots.slots[to].fields[at] = field;
+    }
+    slots.slots[to].written = slots.slots[index].written;
+    Some(copy)
+}
+
 /// Destructors, and resources bound to objects, are run by the general code.
 #[inline]
 fn may_use_slots() -> bool {
@@ -1057,6 +1091,12 @@ mod tests {
             assert!(store(handle, "x", RuntimeValue::F64(1.5)).is_ok());
             assert!(!contains(handle) && class_of(handle).is_none() && share(handle).is_none());
         }
+        let copy = copy_struct(object).unwrap();
+        assert!(store(copy, "x", RuntimeValue::F64(2.5)).is_ok());
+        assert_eq!(crate::native_abi::aot_value_eq(object, copy), 0);
+        assert_eq!(crate::native_abi::aot_value_eq(object, other), 1);
+        crate::release_value(copy);
+
         // A field copies a struct, so it does not keep the handle.
         let holder = instance("SlotsHolder").unwrap();
         assert!(store_instance(holder, "point", object, false).is_none());

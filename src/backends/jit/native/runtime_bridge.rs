@@ -3456,6 +3456,17 @@ pub extern "C" fn jit_release_handle(handle: u64) -> u64 {
     0
 }
 
+/// A copy of `value` if it is a struct, else `value` itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_struct_copy(value: u64) -> u64 {
+    match get_value(value) {
+        Some(RuntimeValue::Object(fields)) if fields.contains_key("__struct") => {
+            store_value(RuntimeValue::Object(fields.clone()))
+        }
+        _ => value,
+    }
+}
+
 /// Set constructor argument on a newly instantiated class
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_new_class_arg(inst_handle: u64, idx: i64, val: u64, tag: i64) -> u64 {
@@ -6268,6 +6279,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
             jit_abort_class_if_exception as *const u8,
         ),
         ("jit_release_handle", jit_release_handle as *const u8),
+        ("jit_struct_copy", jit_struct_copy as *const u8),
         ("jit_new_class_arg", jit_new_class_arg as *const u8),
         ("jit_get_method", jit_get_method as *const u8),
         ("jit_parse_args", jit_parse_args as *const u8),

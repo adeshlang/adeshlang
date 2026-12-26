@@ -592,6 +592,8 @@ pub enum ExprKind {
     OptCall(Box<Expr>, Vec<Expr>, Vec<String>),
     Try(Box<Expr>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `x++`: whether it adds (or else subtracts) one, and whether the
+    /// operator follows its operand.
     Update(bool, bool, Box<Expr>),
     Match(Box<Expr>, Vec<(Pattern, Expr)>),
     /// Format expression: expr with format specifier string (e.g., `${x:>10}`, `${n:hex}`)
