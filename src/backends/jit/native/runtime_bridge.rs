@@ -918,6 +918,11 @@ pub extern "C" fn jit_date_now() -> i64 {
 /// Create a RuntimeValue handle from a Unicode scalar code point
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_wrap_char(value: i64) -> u64 {
+    if let Some(held) = get_value(value as u64) {
+        return store_value(crate::backends::common::builtins::conversion::runtime_char(
+            &[held],
+        ));
+    }
     let ch = char::from_u32(value as u32).unwrap_or('\0');
     store_value(RuntimeValue::Char(ch))
 }
@@ -5244,7 +5249,15 @@ fn untyped_number(
     right: u64,
     operation: impl FnOnce(&[RuntimeValue; 2]) -> Result<RuntimeValue, String>,
 ) -> u64 {
-    match operation(&[unpack_jit_arg(left), unpack_jit_arg(right)]) {
+    let operands = [unpack_jit_arg(left), unpack_jit_arg(right)];
+    // A character is a text, and no number to compute with.
+    let is_joined = (operands.iter()).any(|v| matches!(v, RuntimeValue::String(_)));
+    let character = operands.iter().find(|v| matches!(v, RuntimeValue::Char(_)));
+    if let (false, Some(character)) = (is_joined, character) {
+        set_pending_exception(format!("Expected number, got: '{}'", character.as_string()));
+        return store_value(RuntimeValue::Null);
+    }
+    match operation(&operands) {
         // An integer is its own word, unless it looks like a handle.
         Ok(RuntimeValue::Int(number)) if (number as u64) >> 62 != 1 => number as u64,
         Ok(value) => store_value(value),

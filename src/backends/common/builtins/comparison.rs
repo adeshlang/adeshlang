@@ -6,17 +6,32 @@
 
 use super::RuntimeValue;
 
+/// The order of two texts, each a string or a character.
+pub(crate) fn text_order(left: &RuntimeValue, right: &RuntimeValue) -> Option<std::cmp::Ordering> {
+    let (mut left_char, mut right_char) = ([0; 4], [0; 4]);
+    fn text<'a>(value: &'a RuntimeValue, buffer: &'a mut [u8; 4]) -> Option<&'a str> {
+        match value {
+            RuntimeValue::String(text) => Some(text),
+            RuntimeValue::Char(c) => Some(c.encode_utf8(buffer)),
+            _ => None,
+        }
+    }
+    Some(text(left, &mut left_char)?.cmp(text(right, &mut right_char)?))
+}
+
 fn numeric_cmp(
     args: &[RuntimeValue],
     int_cmp: fn(i64, i64) -> bool,
     float_cmp: fn(f64, f64) -> bool,
-    str_cmp: fn(&str, &str) -> bool,
+    text_cmp: fn(std::cmp::Ordering) -> bool,
 ) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(false);
     }
+    if let Some(order) = text_order(&args[0], &args[1]) {
+        return RuntimeValue::Bool(text_cmp(order));
+    }
     let res = match (&args[0], &args[1]) {
-        (RuntimeValue::String(a), RuntimeValue::String(b)) => str_cmp(a, b),
         (RuntimeValue::Int(a), RuntimeValue::Int(b)) => int_cmp(*a, *b),
         _ => match (args[0].as_float(), args[1].as_float()) {
             (Some(a), Some(b)) => float_cmp(a, b),
@@ -30,19 +45,19 @@ fn numeric_cmp(
 }
 
 pub(crate) fn runtime_lt(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_cmp(args, |a, b| a < b, |a, b| a < b, |a, b| a < b)
+    numeric_cmp(args, |a, b| a < b, |a, b| a < b, |o| o.is_lt())
 }
 
 pub(crate) fn runtime_le(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_cmp(args, |a, b| a <= b, |a, b| a <= b, |a, b| a <= b)
+    numeric_cmp(args, |a, b| a <= b, |a, b| a <= b, |o| o.is_le())
 }
 
 pub(crate) fn runtime_gt(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_cmp(args, |a, b| a > b, |a, b| a > b, |a, b| a > b)
+    numeric_cmp(args, |a, b| a > b, |a, b| a > b, |o| o.is_gt())
 }
 
 pub(crate) fn runtime_ge(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_cmp(args, |a, b| a >= b, |a, b| a >= b, |a, b| a >= b)
+    numeric_cmp(args, |a, b| a >= b, |a, b| a >= b, |o| o.is_ge())
 }
 
 /// Loose equality operator (==).
@@ -154,6 +169,9 @@ pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
     }
     if let (Some(x), Some(y)) = (numeric_f64(a), numeric_f64(b)) {
         return x == y;
+    }
+    if let Some(order) = text_order(a, b) {
+        return order.is_eq();
     }
     match (a, b) {
         (RuntimeValue::Int(x), RuntimeValue::Int(y)) => x == y,

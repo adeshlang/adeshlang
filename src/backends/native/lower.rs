@@ -10188,6 +10188,17 @@ impl<'a> FunctionLoweringContext<'a> {
             )
     }
 
+    /// The Adesh JIT keeps characters in containers as handles. Where the type
+    /// is known, the code point is the value.
+    fn character_to_word(&mut self, expr: &HirExpr, value: VirtualRegister) -> VirtualRegister {
+        let may_be_handle = !matches!(expr, HirExpr::Literal(_) | HirExpr::Cast(..));
+        if !may_be_handle || !matches!(self.infer_expr_type(expr), Some(HirType::Char)) {
+            return value;
+        }
+        let kind = self.emit_imm_vreg(adesh_runtime::words::kind::CHAR as i64);
+        self.call_for_word("aot_word_of_kind", &[value, kind])
+    }
+
     /// The caller of a closure knows that the result is a boolean or character.
     fn closure_result_to_word(&mut self, call: &HirExpr) {
         let ty = self.infer_expr_type(call);
@@ -12955,7 +12966,8 @@ impl<'a> FunctionLoweringContext<'a> {
             None
         };
         let out_reg = if self.uses_jit_values() {
-            self.lower_expression_in_jit(expr)
+            let value = self.lower_expression_in_jit(expr);
+            self.character_to_word(expr, value)
         } else {
             self.lower_expression_inner(expr)
         };

@@ -328,8 +328,8 @@ fn namespace_result_type(name: &str) -> LirType {
     }
 }
 
-/// `/` or `%` on values whose type only shows when the program runs.
-fn emit_dynamic_division(
+/// An operator on values whose type only shows when the program runs.
+fn emit_dynamic_operation(
     lir: &mut LirModule,
     func: &mut LirFunction,
     ctx: &mut LowerCtx,
@@ -608,7 +608,7 @@ fn lower_expr_parts(
                         ctx.current_block,
                         LirInst::CallBuiltin(val, "char".to_string(), vec![str_val]),
                     );
-                    ctx.value_types.insert(val, LirType::I64);
+                    ctx.value_types.insert(val, LirType::Ptr);
                 }
                 HirLiteral::BigInt(bi) => {
                     func.push_to_block(ctx.current_block, LirInst::ConstBigInt(val, bi.clone()));
@@ -866,16 +866,13 @@ fn lower_expr_parts(
                     if is_string_or_unknown {
                         // Use polymorphic str_concat builtin for string concatenation
                         // This also handles numeric values by converting them to strings
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                result,
-                                "add".to_string(),
-                                vec![left_val, right_val],
-                            ),
+                        return emit_dynamic_operation(
+                            lir,
+                            func,
+                            ctx,
+                            "add",
+                            [left_val, right_val],
                         );
-                        ctx.value_types.insert(result, LirType::Ptr);
-                        return Ok(result);
                     }
 
                     if !is_float {
@@ -899,16 +896,13 @@ fn lower_expr_parts(
                 }
                 BinOp::Sub => {
                     if matches!(left_type, LirType::Ptr) || matches!(right_type, LirType::Ptr) {
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                result,
-                                "sub".to_string(),
-                                vec![left_val, right_val],
-                            ),
+                        return emit_dynamic_operation(
+                            lir,
+                            func,
+                            ctx,
+                            "sub",
+                            [left_val, right_val],
                         );
-                        ctx.value_types.insert(result, LirType::Ptr);
-                        return Ok(result);
                     }
                     if !is_float {
                         let result = emit_int_binary(
@@ -931,16 +925,13 @@ fn lower_expr_parts(
                 }
                 BinOp::Mul => {
                     if matches!(left_type, LirType::Ptr) || matches!(right_type, LirType::Ptr) {
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                result,
-                                "mul".to_string(),
-                                vec![left_val, right_val],
-                            ),
+                        return emit_dynamic_operation(
+                            lir,
+                            func,
+                            ctx,
+                            "mul",
+                            [left_val, right_val],
                         );
-                        ctx.value_types.insert(result, LirType::Ptr);
-                        return Ok(result);
                     }
                     if !is_float {
                         let result = emit_int_binary(
@@ -1007,7 +998,7 @@ fn lower_expr_parts(
                         return Ok(result);
                     }
                     if !is_float {
-                        return emit_dynamic_division(
+                        return emit_dynamic_operation(
                             lir,
                             func,
                             ctx,
@@ -1050,7 +1041,7 @@ fn lower_expr_parts(
                 BinOp::Mod
                     if matches!(left_type, LirType::Ptr) || matches!(right_type, LirType::Ptr) =>
                 {
-                    return emit_dynamic_division(
+                    return emit_dynamic_operation(
                         lir,
                         func,
                         ctx,
@@ -1319,12 +1310,7 @@ fn lower_expr_parts(
             {
                 let minus_one = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::ConstI64(minus_one, -1));
-                func.push_to_block(
-                    ctx.current_block,
-                    LirInst::CallBuiltin(result, "mul".to_string(), vec![operand_val, minus_one]),
-                );
-                ctx.value_types.insert(result, LirType::Ptr);
-                return Ok(result);
+                return emit_dynamic_operation(lir, func, ctx, "mul", [operand_val, minus_one]);
             }
             if matches!(op, UnaryOp::Neg) {
                 spread_bigint(ctx, result, &[operand_val]);
@@ -3066,15 +3052,8 @@ fn lower_expr_parts(
                 result
             } else if ctx.value_types.get(&target_val) == Some(&LirType::Ptr) {
                 // Any value, as in `x + 1`.
-                let result = func.alloc_value();
                 let name = if *is_increment { "add" } else { "sub" };
-                func.push_to_block(
-                    ctx.current_block,
-                    LirInst::CallBuiltin(result, name.to_string(), vec![target_val, one_val]),
-                );
-                ctx.value_types.insert(result, LirType::Ptr);
-                insert_exception_check(lir, func, ctx)?;
-                result
+                emit_dynamic_operation(lir, func, ctx, name, [target_val, one_val])?
             } else {
                 let ty = ctx
                     .int_values

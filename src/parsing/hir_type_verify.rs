@@ -832,8 +832,8 @@ impl<'a> HirTypeVerifier<'a> {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::IntDiv
                 ) && let (Some(lt), Some(rt)) =
                     (self.infer_expr_type(l, env), self.infer_expr_type(r, env))
-                    && !matches!(op, BinOp::Add)
                     && (!is_numeric_like(&lt) || !is_numeric_like(&rt))
+                    && (!matches!(op, BinOp::Add) || adds_character(&lt, &rt))
                 {
                     self.push_err(
                         "HIR-T015",
@@ -1356,6 +1356,13 @@ fn is_bigint_type(ty: &HirType) -> bool {
         HirType::Class(n) | HirType::Instance(n)
             if n.eq_ignore_ascii_case("bigint") || n == "BigInt"
     )
+}
+
+/// Whether an addition has a character and no text to join it with.
+fn adds_character(left: &HirType, right: &HirType) -> bool {
+    let is_char = |ty: &HirType| matches!(ty, HirType::Char);
+    is_char(left) && (is_char(right) || is_numeric_like(right))
+        || is_char(right) && is_numeric_like(left)
 }
 
 fn is_numeric_like(ty: &HirType) -> bool {

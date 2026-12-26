@@ -3876,3 +3876,49 @@ t([1], [2]); t(null, 1); t("a", 1); t("a", "b"); t(1.5, 2);
         "no order\nno order\nno order\ntrue\ntrue",
     );
 }
+
+/// Characters keep their type in variables, containers, fields and calls. They
+/// compare as texts and are no numbers.
+#[test]
+fn characters_are_texts_on_every_engine() {
+    assert_prints(
+        r#"fn l(x, y) { return x < y; } print(l('a', 'b'), l('b', 'a')); print(l('a', "b"), l("b", 'a'), l('a', 'a')); fn g(x, y) { return [x > y, x >= y, x <= y, x == y, x != y]; } print(g('a', 'b'), g('b', 'b')); print(g("b", 'b'));
+"#,
+        "true false\ntrue false false\n[false, false, true, false, true] [false, true, true, true, false]\n[false, true, true, true, false]",
+    );
+    assert_prints(
+        r#"let l = ['c', 'a', 'b']; let m = l[0]; for c in l { if (c < m) { print(c); } } print(m); fn f(x) { try { print(x < 1); } catch (e) { print("no order"); } } f('a'); let a: char = 'x'; let b: char = 'y'; print(a < b, a >= b, a < l[0]);
+"#,
+        "a\nb\nc\nno order\ntrue false false",
+    );
+    assert_prints(
+        r#"let s = "hello"; let n = 0; for c in s { if (c > "h") { n += 1; } } print(n); print('a' < 'b', "a" < 'b', 'z' > "b"); fn h(c) { return c >= 'a' && c <= 'z'; } print(h('q'), h('Q'), h("q"));
+"#,
+        "3\ntrue true true\ntrue false true",
+    );
+    assert_prints(
+        r#"let l = ['c', 'a']; print(l[0]); let m = l[0]; print(m); for c in l { print(c); } fn main() { let l = ['c', 'a']; let m = l[0]; print(m, l[1]); for c in l { print(c); } let t: [char] = ['q']; let u = t[0]; print(u, t[0]); } main();
+"#,
+        "c\nc\nc\na\nc a\nc\na\nq q",
+    );
+    assert_prints(
+        r#"fn f(c: char): char { return c; } print(f('a')); let x = f('b'); print(x); class K { let c: char = 'k'; fn g(): char { return this.c; } } let k = new K(); print(k.c, k.g()); let y = k.c; print(y, y == 'k'); let a: char = 'x'; print(a, a == 'x', a < 'y');
+"#,
+        "a\nb\nk k\nk true\nx true true",
+    );
+    assert_prints(
+        r#"struct T { c: char, n: int } let t = T { c: 'x', n: 1 }; print(t.c, t); let z = t.c; print(z); let h = fn(c: char): bool { return c > 'm'; }; print(h('z'), h('a')); for c in "hi" { let d: char = 'h'; print(c == d); }
+"#,
+        "x {__struct: \"T\", c: 'x', n: 1}\nx\ntrue false\ntrue\nfalse",
+    );
+    assert_prints(
+        r#"print('a' + "b", "a" + 'b', 'a' == 'a', 'a' == "a", "a" == 'a', 'a' != 'b'); let c = 'x'; print(c, c + "y", typeof(c)); let l = [c, 'y']; print(l, l.indexOf('y'), l.includes('x')); let d = {"k": 'z'}; print(d, d["k"] == 'z');
+"#,
+        "ab ab true true true true\nx xy char\n['x', 'y'] 1 true\n{k: 'z'} true",
+    );
+    assert_prints(
+        r#"fn p(x, y) { return x + y; } fn m(x, y) { return x * y; } fn s(x, y) { return x - y; } print(p('a', "b"), p("a", 'b')); try { print(p('a', 1)); } catch (e) { print("err"); } try { print(m('a', 2)); } catch (e) { print("err"); } try { print(s('b', 'a')); } catch (e) { print("err"); } try { print(p('a', 'b')); } catch (e) { print("err"); }
+"#,
+        "ab ab\nerr\nerr\nerr\nerr",
+    );
+}

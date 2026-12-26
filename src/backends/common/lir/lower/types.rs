@@ -284,6 +284,7 @@ pub(super) fn apply_type_conversion(
                 _ctx.current_block,
                 LirInst::CallBuiltin(result, "str".to_string(), vec![val]),
             );
+            _ctx.value_types.insert(result, LirType::Ptr);
             Ok(result)
         }
         HirType::Char => {
@@ -292,6 +293,7 @@ pub(super) fn apply_type_conversion(
                 _ctx.current_block,
                 LirInst::CallBuiltin(result, "char".to_string(), vec![val]),
             );
+            _ctx.value_types.insert(result, LirType::Ptr);
             Ok(result)
         }
         HirType::Bool => {

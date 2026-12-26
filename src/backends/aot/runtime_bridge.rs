@@ -4299,11 +4299,11 @@ fn expected_number(value: &RuntimeValue) -> u64 {
 /// Order two dynamic numbers or two strings: -1, 0 or 1, or 2 if they are
 /// unordered (NaN). Anything else is an error, as in the interpreter.
 pub extern "C" fn aot_value_compare(left_handle: u64, right_handle: u64) -> i64 {
-    use crate::backends::common::builtins::comparison::{numeric_f64, whole_number};
+    use crate::backends::common::builtins::comparison::{numeric_f64, text_order, whole_number};
     let left = unpack_aot_arg(left_handle);
     let right = unpack_aot_arg(right_handle);
-    if let (RuntimeValue::String(a), RuntimeValue::String(b)) = (&left, &right) {
-        return a.cmp(b) as i64;
+    if let Some(order) = text_order(&left, &right) {
+        return order as i64;
     }
     for value in [&left, &right] {
         if numeric_f64(value).is_none() {

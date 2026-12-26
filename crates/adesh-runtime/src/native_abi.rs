@@ -575,6 +575,19 @@ fn expected_number(value: &RuntimeValue) -> u64 {
     crate::fail_invalid_index(&format!("Expected number, got: {shown}"))
 }
 
+/// The order of two texts, each a string or a character.
+pub(crate) fn text_order(left: &RuntimeValue, right: &RuntimeValue) -> Option<std::cmp::Ordering> {
+    let (mut left_char, mut right_char) = ([0; 4], [0; 4]);
+    fn text<'a>(value: &'a RuntimeValue, buffer: &'a mut [u8; 4]) -> Option<&'a str> {
+        match value {
+            RuntimeValue::String(text) => Some(text),
+            RuntimeValue::Char(c) => Some(c.encode_utf8(buffer)),
+            _ => None,
+        }
+    }
+    Some(text(left, &mut left_char)?.cmp(text(right, &mut right_char)?))
+}
+
 /// Order two dynamic numbers or two strings: -1, 0 or 1, or 2 if they are
 /// unordered (NaN). Anything else is an error, as in the interpreter.
 #[unsafe(no_mangle)]
@@ -593,8 +606,8 @@ pub extern "C" fn aot_value_compare(left_handle: u64, right_handle: u64) -> i64 
 
 /// [`aot_value_compare`] for the values themselves.
 pub(crate) fn order_values(left: &RuntimeValue, right: &RuntimeValue) -> i64 {
-    if let (RuntimeValue::String(a), RuntimeValue::String(b)) = (left, right) {
-        return a.cmp(b) as i64;
+    if let Some(order) = text_order(left, right) {
+        return order as i64;
     }
     for value in [left, right] {
         if number(value).is_none() {
@@ -1255,6 +1268,10 @@ pub(crate) fn values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
                     .all(|(k, v)| y.get(k).is_some_and(|w| values_equal(v, w)))
         }
         (V::Enum(x), V::Enum(y)) => x.equals(y, values_equal),
+        // A character equals the string of that character.
+        (V::Char(_), V::String(_)) | (V::String(_), V::Char(_)) => {
+            text_order(a, b).is_some_and(|order| order.is_eq())
+        }
         _ => match (whole_number(a), whole_number(b)) {
             // Not through f64, which merges neighbours above 2^53.
             (Some(x), Some(y)) => x == y,
