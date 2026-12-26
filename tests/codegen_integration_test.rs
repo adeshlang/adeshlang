@@ -111,6 +111,11 @@ fn test_binary_optimization_and_size_reduction() {
         dst: MachineOperand::Register(MachineRegister::Virtual(dead_r)),
         src: MachineOperand::Immediate(500),
     });
+    // The product has to be used, or all of this is dead.
+    block.push(MachineInstruction::Move {
+        dst: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        src: MachineOperand::Register(MachineRegister::Virtual(r0)),
+    });
     block.push(MachineInstruction::Return);
 
     let mut pipeline = OptimizationPipeline::new(OptLevel::O3);
