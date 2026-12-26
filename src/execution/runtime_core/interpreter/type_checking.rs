@@ -1034,7 +1034,7 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
 pub(in crate::execution::runtime_core) fn untyped_integer(v: Value) -> Value {
     match v {
         Value::Number(n) if exact_i64(n).is_some() => Value::Number(n),
-        Value::I64(n) if exact_i64(n as f64) == Some(n) => Value::Number(n as f64),
+        Value::I64(n) => language_integer_result(n),
         other => other,
     }
 }
@@ -1043,7 +1043,8 @@ fn exact_i64(n: f64) -> Option<i64> {
     if n.is_finite()
         && n.fract() == 0.0
         && n >= i64::MIN as f64
-        && n <= i64::MAX as f64
+        // The largest integer itself is rounded up.
+        && n < i64::MAX as f64
         && (n as i64) as f64 == n
     {
         Some(n as i64)

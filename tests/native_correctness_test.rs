@@ -4593,3 +4593,184 @@ caught three
 4/null 5/null"#,
     );
 }
+
+/// A sum in a loop is only checked for overflow where it can be too large, and
+/// then in the round in which it is.
+#[test]
+fn sums_in_loops_overflow_when_they_should() {
+    assert_prints(
+        r#"fn small(n: i64): i64 {
+    let s: i64 = 0;
+    for (i in 0..1000) { s = s + (i & 3); }
+    for (i in 0..40) { s = s + n; }
+    return s;
+}
+fn near(start: i64): i64 {
+    let s = start;
+    for (i in 0..1000) { s = s + (i & 3); }
+    return s;
+}
+fn down(start: i64): i64 {
+    let s = start;
+    for (i in 0..1000) { s = s - (i & 7); }
+    return s;
+}
+fn nested(big: i64): i64 {
+    let s: i64 = 0;
+    for (i in 0..100) {
+        for (j in 0..100) { s = s + (i ^ j); }
+        s = s + big;
+    }
+    return s;
+}
+fn whiles(limit: i64, start: i64): i64 {
+    let s = start;
+    let i: i64 = 0;
+    while (i < limit) {
+        s = s + (i & 1);
+        i = i + 1;
+    }
+    return s;
+}
+fn mixed(n: i64): i64 {
+    let s: i64 = 0;
+    for (i in 0..200) {
+        s = s + (i & 15);
+        if (i == n) { s = 9223372036854775000; }
+    }
+    return s;
+}
+fn constant(): i64 {
+    let s: i64 = 0;
+    for (i in 0..10) { s = s + 1000000000000000000; }
+    return s;
+}
+fn seen(): i64 {
+    let s: i64 = 0;
+    let t: i64 = 0;
+    for (i in 0..100) { s = s + (i & 7); t = t ^ s; }
+    return s * 1000 + t;
+}
+fn backwards(): i64 {
+    let s: i64 = 0;
+    let i: i64 = 500;
+    while (i > 0) { s = s + (i & 6); i = i - 3; }
+    return s;
+}
+fn try_it(name: string, f: fn(): i64) {
+    try { print(name, f()); } catch (e) { print(name, "failed"); }
+}
+try_it("small", fn(): i64 { return small(5); });
+try_it("small big", fn(): i64 { return small(230584300921369395); });
+try_it("near", fn(): i64 { return near(9223372036854774307); });
+try_it("near over", fn(): i64 { return near(9223372036854774308); });
+try_it("down", fn(): i64 { return down(-9223372036854772308); });
+try_it("down over", fn(): i64 { return down(-9223372036854772309); });
+try_it("nested", fn(): i64 { return nested(3); });
+try_it("nested over", fn(): i64 { return nested(92233720368547758); });
+try_it("whiles", fn(): i64 { return whiles(1001, 7); });
+try_it("whiles over", fn(): i64 { return whiles(1001, 9223372036854775308); });
+try_it("mixed", fn(): i64 { return mixed(500); });
+try_it("mixed late", fn(): i64 { return mixed(199); });
+try_it("mixed over", fn(): i64 { return mixed(3); });
+try_it("constant", constant);
+try_it("seen", seen);
+try_it("backwards", backwards);"#,
+        "small 1700
+small big failed
+near 9223372036854775807
+near over failed
+down -9223372036854775808
+down over failed
+nested 597444
+nested over failed
+whiles 507
+whiles over failed
+mixed 1468
+mixed late 9223372036854775000
+mixed over failed
+constant failed
+seen 342452
+backwards 498",
+    );
+}
+
+/// Functions of the module are no variables that a literal has to capture.
+#[test]
+fn function_literals_use_functions_of_the_module() {
+    assert_prints(
+        r#"fn twice(f: fn(): i64): i64 { return f() + f(); }
+fn main2() {
+    let k: i64 = 3;
+    let g = fn(): i64 { return late(k) + one(); };
+    print(g(), twice(g));
+    let one = fn(): i64 { return late(10); };
+    let h = fn(): i64 { return one(); };
+    print(h());
+    let v = fn() { return late; };
+    print(v()(9));
+    fn inner(x: i64): i64 { return late(x) * 2; }
+    let w = fn(): i64 { return inner(4) + rec(3); };
+    print(w());
+}
+fn hidden(one: fn(): i64): i64 { let q = fn(): i64 { return one(); }; return q(); }
+fn one(): i64 { return 1; }
+fn late(x: i64): i64 { return x * 10; }
+fn rec(n: i64): i64 { if (n == 0) { return 0; } return n + rec(n - 1); }
+main2();
+print(hidden(fn(): i64 { return late(55); }), hidden(one));
+print(twice(fn(): i64 { return one() + late(1); }));
+print([1, 2, 3].map(fn(x: i64): i64 { return late(x); }));
+let text = fn(s: string): string { return s + str(one()); };
+print(text("a"));"#,
+        r#"31 62
+100
+90
+86
+550 1
+22
+[10, 20, 30]
+a1"#,
+    );
+}
+
+#[test]
+fn functions_are_values_before_their_declaration_and_more_than_once() {
+    assert_prints(
+        r#"fn main2() {
+    let v = late; print(v(9));
+    let w = fn() { return late; }; print(w()(4));
+    print([1, 2].map(late));
+    let h = half; print(h(5.0));
+    print(run(late, 7), late(1));
+}
+fn run(f: fn(i64): i64, x: i64): i64 { return f(x); }
+fn half(x: f64): f64 { return x / 2.0; }
+fn late(x: i64): i64 { return x * 10; }
+main2();
+let a = late; let b = late; print(a(1), b(2), late(3));"#,
+        r#"90
+40
+[10, 20]
+2.5
+70 10
+10 20 30"#,
+    );
+}
+
+/// The largest integer is no float, although it has the same bits as one after
+/// it was rounded up and cut off again.
+#[test]
+fn the_largest_integer_stays_an_integer() {
+    assert_prints(
+        r#"fn a(start: i64) {
+    let t = start + 1; print(t, t - 1);
+    let u = start; u = u + 1; print(u);
+    let v: i64 = start + 1; print(v, v == t);
+}
+a(9223372036854775806);"#,
+        r#"9223372036854775807 9223372036854775806
+9223372036854775807
+9223372036854775807 true"#,
+    );
+}

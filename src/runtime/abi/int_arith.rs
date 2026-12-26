@@ -110,10 +110,10 @@ pub fn checked_int_op(op: TokenKind, left: &Value, right: &Value) -> Option<Resu
         return None;
     }
     let (l, r) = (integer(left), integer(right));
-    let (a, b, both_typed) = match (l, r) {
-        (Some(a), Some(b)) => (a, b, true),
-        (Some(a), None) => (a, exact_number(right)?, false),
-        (None, Some(b)) => (exact_number(left)?, b, false),
+    let (a, b) = match (l, r) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, exact_number(right)?),
+        (None, Some(b)) => (exact_number(left)?, b),
         (None, None) => return None,
     };
     let result = match apply(op, a, b) {
@@ -143,12 +143,8 @@ pub fn checked_int_op(op: TokenKind, left: &Value, right: &Value) -> Option<Resu
             return Some(Ok(Value::U64(n)));
         }
     }
-    if both_typed {
-        return Some(Err(INTEGER_OVERFLOW.into()));
-    }
-    // An untyped operand can be the result of float arithmetic, which has no
-    // integer range.
-    None
+    // Floats have a type of their own, so an untyped operand is an integer.
+    Some(Err(INTEGER_OVERFLOW.into()))
 }
 
 /// `x++` and `x--`.

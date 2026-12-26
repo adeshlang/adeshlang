@@ -190,6 +190,9 @@ pub(in crate::execution::runtime_core) fn is_copy_value(v: &Value) -> bool {
         | Value::F64(_)
         // Enum constructors (like Some, None) are copyable
         | Value::EnumCtor(_, _) => true,
+        // A declared function is not owned by its name, unlike a literal, which
+        // may have variables of its own.
+        Value::UserFunction(function) => function.name != "<anon>",
         Value::LazyRange(..) => false,
         // Everything else considered move-only by default
         _ => false,

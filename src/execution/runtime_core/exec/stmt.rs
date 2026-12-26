@@ -35,6 +35,9 @@ pub fn is_copy_value(v: &Value) -> bool {
         Value::F32(_) | Value::F64(_) |
         // Enum constructors (like Some, None) are copyable
         Value::EnumCtor(_, _) => true,
+        // A declared function is not owned by its name, unlike a literal, which
+        // may have variables of its own.
+        Value::UserFunction(function) => function.name != "<anon>",
         // Everything else considered move-only by default
         _ => false,
     }
