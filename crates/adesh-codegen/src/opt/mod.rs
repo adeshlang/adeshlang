@@ -1,5 +1,6 @@
 //! Binary & Machine IR Optimization Pipeline for Adesh.
 
+mod accumulators;
 pub mod alias_analysis;
 pub mod analysis;
 pub mod array_headers;
@@ -20,6 +21,7 @@ pub mod gvn;
 pub mod immediates;
 pub mod induction;
 pub mod inline;
+mod known_flags;
 pub mod licm;
 pub mod loop_analysis;
 pub mod loop_opt;
@@ -35,6 +37,7 @@ pub mod sccp;
 pub mod scheduler;
 pub mod scheduler_v2;
 pub mod slot_promotion;
+mod split_sums;
 pub mod strength_reduction;
 pub mod switch_lowering;
 pub mod tail_call;
@@ -128,6 +131,8 @@ pub enum OptimizationPassKind {
     Ranges,
     LoopVersions,
     LoopRotation,
+    SplitSums,
+    KnownFlags,
 }
 
 /// Policy for the shared Machine IR optimization pipeline.
@@ -170,6 +175,8 @@ impl Default for OptimizationPipelineConfig {
                 OptimizationPassKind::Ranges,
                 OptimizationPassKind::LoopVersions,
                 OptimizationPassKind::LoopRotation,
+                OptimizationPassKind::SplitSums,
+                OptimizationPassKind::KnownFlags,
             ]),
             verify_ir: cfg!(debug_assertions),
             vector_features: CpuFeatures::detect_host(),
@@ -210,6 +217,8 @@ impl OptimizationPipelineConfig {
             OptimizationPassKind::Ranges,
             OptimizationPassKind::LoopVersions,
             OptimizationPassKind::LoopRotation,
+            OptimizationPassKind::SplitSums,
+            OptimizationPassKind::KnownFlags,
         ] {
             config.disable(pass);
         }
@@ -632,6 +641,16 @@ impl OptimizationPipeline {
                 verify,
             )?);
         }
+        if self.config.is_enabled(OptimizationPassKind::KnownFlags)
+            && bisect_allows("known_flags", func)
+        {
+            total += usize::from(run_tracked_pass(
+                &mut known_flags::KnownFlagsPass,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
         if self
             .config
             .is_enabled(OptimizationPassKind::DeadCodeElimination)
@@ -640,6 +659,17 @@ impl OptimizationPipeline {
             total += self.dce.run(func);
             total += usize::from(run_tracked_pass(
                 &mut dead_values::DeadValuePass,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
+        if !self.opt_level.is_size_optimized()
+            && self.config.is_enabled(OptimizationPassKind::SplitSums)
+            && bisect_allows("split_sums", func)
+        {
+            total += usize::from(run_tracked_pass(
+                &mut split_sums::SplitSumsPass,
                 func,
                 &mut self.report,
                 verify,

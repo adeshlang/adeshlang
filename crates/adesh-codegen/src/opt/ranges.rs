@@ -24,6 +24,8 @@ use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     PhysicalRegister, RegisterClass, VirtualRegister,
 };
+use crate::opt::accumulators;
+use crate::opt::dominance::DominatorTree;
 use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -41,6 +43,10 @@ const RESULT: PhysicalRegister = PhysicalRegister(0);
 /// Changes of a block's facts after which they are only made weaker in large
 /// steps.
 const EXACT_VISITS: usize = 2;
+/// How often facts are made more exact at the end.
+const NARROWING: usize = 2;
+/// With more limits than this, finding the ranges could take long.
+const MAX_LIMITS: usize = 32;
 /// Larger functions are left alone.
 const MAX_BLOCKS: usize = 4000;
 
@@ -220,22 +226,28 @@ impl State {
         self.define(reg, ANY, None);
     }
 
-    /// Only what is known in both states.
-    fn join(&mut self, other: &State, widen: bool) -> bool {
+    /// Only what is known in both states. With `limits`, which are in order, a
+    /// range that grows grows up to the next of them, or as far as possible.
+    fn join(&mut self, other: &State, limits: Option<&[i64]>) -> bool {
+        let widen = limits.is_some();
         let before = self.clone();
         self.ranges.retain(|reg, range| {
             let Some(&(low, high)) = other.ranges.get(reg) else {
                 return false;
             };
             if low < range.0 {
-                range.0 = match (widen, low >= 0) {
-                    (false, _) => low,
-                    (true, true) => 0,
-                    (true, false) => i64::MIN,
+                let next = |limits: &[i64]| {
+                    let below = limits.partition_point(|limit| *limit <= low);
+                    below.checked_sub(1).map_or(i64::MIN, |at| limits[at])
                 };
+                range.0 = limits.map_or(low, next);
             }
             if high > range.1 {
-                range.1 = if widen { i64::MAX } else { high };
+                let next = |limits: &[i64]| {
+                    let below = limits.partition_point(|limit| *limit < high);
+                    limits.get(below).copied().unwrap_or(i64::MAX)
+                };
+                range.1 = limits.map_or(high, next);
             }
             *range != ANY
         });
@@ -407,6 +419,22 @@ impl State {
             }
         }
         true
+    }
+
+    /// If `inst` adds to a register: which one, its range before, and that of
+    /// what is added.
+    pub(super) fn growth(&self, inst: &Inst, facts: &Facts) -> Option<(Reg, Range, (i128, i128))> {
+        let (Inst::Add { dst, src } | Inst::Sub { dst, src }) = inst else {
+            return None;
+        };
+        let reg = register(dst).filter(|reg| facts.is_word(*reg) && register(src) != Some(*reg))?;
+        let (low, high) = self.term(src, facts).range;
+        let (low, high) = (i128::from(low), i128::from(high));
+        let by = match inst {
+            Inst::Add { .. } => (low, high),
+            _ => (-high, -low),
+        };
+        Some((reg, self.range(reg), by))
     }
 
     /// The value after an operation whose exact result is known.
@@ -718,13 +746,30 @@ fn headers(func: &MachineFunction, frame_pointer: PhysicalRegister) -> HashSet<R
     }
 }
 
+/// Where the ranges of counters may end: zero, and what they are compared with.
+fn limits(func: &MachineFunction) -> Vec<i64> {
+    let mut found = BTreeSet::from([0]);
+    for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
+        if let Inst::Compare {
+            rhs: Op::Immediate(limit),
+            ..
+        } = inst
+        {
+            found.insert(*limit);
+        }
+        if found.len() > MAX_LIMITS {
+            return vec![0];
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// The facts at the start of every block that can be reached.
 pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Option<State>>> {
     if func.blocks.is_empty() || func.blocks.len() > MAX_BLOCKS {
         return None;
     }
-    let blocks = func.blocks.iter().enumerate();
-    let labels: HashMap<&str, usize> = blocks.map(|(i, b)| (b.label.as_str(), i)).collect();
+    let labels = labels(func);
     // Nothing is known where control comes from the middle of a block.
     let pads: HashSet<&str> = func
         .blocks
@@ -734,6 +779,7 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
     let mut starts: Vec<Option<State>> = vec![None; func.blocks.len()];
     let mut visits = vec![0usize; func.blocks.len()];
     let order = order(func, &labels);
+    let limits = limits(func);
     // The blocks to visit, by their place in the order.
     let mut queue = BTreeSet::from([(order[0], 0)]);
     starts[0] = Some(State::default());
@@ -752,7 +798,7 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
                     // Every way around a loop goes back in the order once.
                     let is_back = order[target] <= order[index];
                     let widen = is_back && visits[target] > EXACT_VISITS;
-                    known.join(&state, widen)
+                    known.join(&state, widen.then_some(&limits))
                 }
                 empty => {
                     *empty = Some(state);
@@ -765,28 +811,73 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
             }
         }
     }
+    // A limit that is tested at the end of a loop was passed in large steps.
+    // What is known where control can come from holds where it goes, so one
+    // more look at the ways into every block only finds more.
+    let mut sources: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); func.blocks.len()];
+    for index in 0..func.blocks.len() {
+        for target in successors(func, &labels, index) {
+            sources[target].insert(index);
+        }
+    }
+    let mut sorted: Vec<usize> = (0..func.blocks.len()).collect();
+    sorted.sort_by_key(|index| order[*index]);
+    for _ in 0..NARROWING {
+        for &index in &sorted {
+            let block = &func.blocks[index];
+            let is_entry = index == 0 || block.is_landing_pad;
+            if is_entry || pads.contains(block.label.as_str()) || starts[index].is_none() {
+                continue;
+            }
+            let mut better: Option<State> = None;
+            for &source in &sources[index] {
+                let Some(state) = starts[source].clone() else {
+                    continue;
+                };
+                for (target, mut state) in edges(func, &labels, facts, source, state) {
+                    if target != index {
+                        continue;
+                    }
+                    facts.leave_block(&mut state);
+                    match &mut better {
+                        Some(known) => {
+                            known.join(&state, None);
+                        }
+                        empty => *empty = Some(state),
+                    }
+                }
+            }
+            starts[index] = better;
+        }
+    }
     Some(starts)
+}
+
+fn labels(func: &MachineFunction) -> HashMap<&str, usize> {
+    let blocks = func.blocks.iter().enumerate();
+    blocks.map(|(i, b)| (b.label.as_str(), i)).collect()
+}
+
+/// Where control can go from a block, also by an exception.
+fn successors(func: &MachineFunction, labels: &HashMap<&str, usize>, index: usize) -> Vec<usize> {
+    let block = &func.blocks[index];
+    let targets = block.instructions.iter().filter_map(|inst| match inst {
+        Inst::Branch { target } | Inst::BranchCc { target, .. } => Some(target.as_str()),
+        _ => None,
+    });
+    let targets = targets.chain(block.eh_landing_pad.as_deref());
+    let mut next: Vec<usize> = targets.filter_map(|l| labels.get(l).copied()).collect();
+    let last = block.instructions.last();
+    if !matches!(last, Some(Inst::Branch { .. } | Inst::Return)) && index + 1 < func.blocks.len() {
+        next.push(index + 1);
+    }
+    next
 }
 
 /// The place of every block in an order in which blocks come after those that
 /// lead to them, except for the ways back in loops.
 fn order(func: &MachineFunction, labels: &HashMap<&str, usize>) -> Vec<usize> {
-    let next = |index: usize| {
-        let block = &func.blocks[index];
-        let targets = block.instructions.iter().filter_map(|inst| match inst {
-            Inst::Branch { target } | Inst::BranchCc { target, .. } => Some(target.as_str()),
-            _ => None,
-        });
-        let targets = targets.chain(block.eh_landing_pad.as_deref());
-        let mut next: Vec<usize> = targets.filter_map(|l| labels.get(l).copied()).collect();
-        let last = block.instructions.last();
-        if !matches!(last, Some(Inst::Branch { .. } | Inst::Return))
-            && index + 1 < func.blocks.len()
-        {
-            next.push(index + 1);
-        }
-        next
-    };
+    let next = |index: usize| successors(func, labels, index);
     let mut seen = vec![false; func.blocks.len()];
     let mut finished = Vec::new();
     for start in 0..func.blocks.len() {
@@ -813,6 +904,33 @@ fn order(func: &MachineFunction, labels: &HashMap<&str, usize>) -> Vec<usize> {
         order[index] = place;
     }
     order
+}
+
+/// Whether every cycle goes through the start of a loop, so that a block runs
+/// at most once in each round of the innermost loop around it.
+pub(super) fn is_reducible(func: &MachineFunction, dom: &DominatorTree) -> bool {
+    let labels = labels(func);
+    let order = order(func, &labels);
+    func.blocks.iter().enumerate().all(|(index, block)| {
+        let next = successors(func, &labels, index);
+        next.into_iter()
+            .filter(|to| order[*to] <= order[index])
+            .all(|to| dom.dominates(func.blocks[to].id, block.id))
+    })
+}
+
+/// The range of `reg` on every way from the block `from` to the block `to`.
+pub(super) fn ranges_into(
+    func: &MachineFunction,
+    facts: &Facts,
+    from: usize,
+    state: State,
+    to: usize,
+    reg: Reg,
+) -> Vec<Range> {
+    let found = edges(func, &labels(func), facts, from, state).into_iter();
+    let found = found.filter(|(target, _)| *target == to);
+    found.map(|(_, state)| state.range(reg)).collect()
 }
 
 /// Where control goes from a block, with the facts there.
@@ -907,12 +1025,21 @@ impl MachinePass for RangePass {
             return Ok(false);
         };
         let live = func.flags_live_after();
+        let sums = accumulators::that_fit(func, &facts, &starts);
+        // Whether the flags that a branch reads are those of such a sum.
+        let fits = |block: usize, at: usize| {
+            let mut before = func.blocks[block].instructions[..at].iter();
+            let last = before.rposition(|inst| !inst.preserves_flags());
+            last.is_some_and(|last| sums.contains(&(block, last)))
+        };
         let mut changes: Vec<(usize, usize, Change)> = Vec::new();
         walk(func, &facts, &starts, |block, at, state| {
             let change = match &func.blocks[block].instructions[at] {
                 Inst::BranchCc { cc, target } => {
                     let inverse = super::BranchOptimizationPass::invert_cc(*cc);
-                    if state.when(*cc).is_none() {
+                    if state.when(*cc).is_none()
+                        || *cc == ConditionCode::Overflow && fits(block, at)
+                    {
                         Some(Change::Remove)
                     } else if state.when(inverse).is_none() {
                         Some(Change::Jump(target.clone()))
@@ -1247,6 +1374,148 @@ mod tests {
             counted(Op::imm(0), Op::reg(4), 1, shrink),
             ["fail7", "fail0"]
         );
+    }
+
+    fn masked(mask: i64) -> Vec<Inst> {
+        let and = Inst::And {
+            dst: Op::reg(3),
+            src: Op::imm(mask),
+        };
+        vec![mov(3, Op::reg(7)), and]
+    }
+
+    #[test]
+    fn a_sum_of_small_numbers_in_a_bounded_loop_fits() {
+        let start = |insts: Vec<Inst>, limit: Op, mask: i64, extra: Vec<Inst>| {
+            let mut body = masked(mask);
+            body.push(Inst::Add {
+                dst: Op::reg(2),
+                src: Op::reg(3),
+            });
+            body.push(branch(ConditionCode::Overflow, "fail1"));
+            body.extend(extra);
+            body.extend([
+                add(1, 1),
+                branch(ConditionCode::Overflow, "fail8"),
+                jump("loop"),
+            ]);
+            let mut before = insts;
+            before.extend([mov(1, Op::imm(0)), jump("loop")]);
+            let head = vec![
+                cmp(1, limit),
+                branch(ConditionCode::GreaterOrEqual, "fail7"),
+                jump("body"),
+            ];
+            left(vec![("before", before), ("loop", head), ("body", body)])
+        };
+        let zero = || vec![mov(2, Op::imm(0))];
+        assert_eq!(start(zero(), Op::imm(1000), 3, vec![]), ["fail7"]);
+        // It is unknown before the loop.
+        assert_eq!(start(vec![], Op::imm(1000), 3, vec![]), ["fail7", "fail1"]);
+        // The rounds are not known, or the numbers are too large.
+        assert_eq!(start(zero(), Op::reg(5), 3, vec![]), ["fail7", "fail1"]);
+        assert_eq!(
+            start(zero(), Op::imm(1000), i64::MAX, vec![]),
+            ["fail7", "fail1"]
+        );
+        // It starts too close to the end.
+        let close = vec![mov(2, Op::imm(i64::MAX - 2000))];
+        assert_eq!(start(close, Op::imm(1000), 3, vec![]), ["fail7", "fail1"]);
+        // Something else happens to it, or to the counter.
+        let other = vec![mov(2, Op::reg(6))];
+        assert_eq!(start(zero(), Op::imm(1000), 3, other), ["fail7", "fail1"]);
+        let back = vec![mov(1, Op::reg(6))];
+        assert_eq!(
+            start(zero(), Op::imm(1000), 3, back),
+            ["fail7", "fail1", "fail8"]
+        );
+    }
+
+    /// As the lowering unrolls a loop, with the test at its end.
+    #[test]
+    fn a_loop_with_several_steps_in_each_round_is_bounded() {
+        let unrolled = |last: i64, second: i64| {
+            let sum = || {
+                let add = Inst::Add {
+                    dst: Op::reg(2),
+                    src: Op::reg(3),
+                };
+                let mut insts = masked(3);
+                insts.extend([add, branch(ConditionCode::Overflow, "fail1")]);
+                insts
+            };
+            let next = vec![
+                mov(5, Op::reg(1)),
+                add(5, 7),
+                branch(ConditionCode::Overflow, "fail2"),
+            ];
+            let test = vec![
+                cmp(1, Op::imm(last)),
+                branch(ConditionCode::LessOrEqual, "loop"),
+                jump("fail7"),
+            ];
+            let body = [
+                sum(),
+                next,
+                vec![add(1, 1)],
+                sum(),
+                vec![add(1, second)],
+                test,
+            ];
+            left(vec![
+                (
+                    "before",
+                    vec![mov(2, Op::imm(0)), mov(1, Op::imm(0)), jump("loop")],
+                ),
+                ("loop", body.concat()),
+            ])
+        };
+        assert_eq!(unrolled(996, 1), ["loop"]);
+        // The counter ends every round at zero, so they do not end.
+        assert_eq!(unrolled(996, -1), ["fail1", "fail1"]);
+        assert_eq!(
+            unrolled(i64::MAX - 1, 1),
+            ["fail1", "fail2", "fail1", "loop"]
+        );
+    }
+
+    #[test]
+    fn a_sum_in_nested_loops_counts_the_rounds_of_both() {
+        let nested = |outer: i64, inner: i64, mask: i64| {
+            let mut body = masked(mask);
+            body.push(Inst::Add {
+                dst: Op::reg(2),
+                src: Op::reg(3),
+            });
+            body.extend([
+                branch(ConditionCode::Overflow, "fail1"),
+                add(4, 1),
+                jump("inner"),
+            ]);
+            let test = |reg: u32, limit: i64, out: &str, next: &str| {
+                vec![
+                    cmp(reg, Op::imm(limit)),
+                    branch(ConditionCode::GreaterOrEqual, out),
+                    jump(next),
+                ]
+            };
+            left(vec![
+                (
+                    "before",
+                    vec![mov(2, Op::imm(0)), mov(1, Op::imm(0)), jump("outer")],
+                ),
+                ("outer", test(1, outer, "fail7", "start")),
+                ("start", vec![mov(4, Op::imm(0)), jump("inner")]),
+                ("inner", test(4, inner, "next", "body")),
+                ("body", body),
+                ("next", vec![add(1, 1), jump("outer")]),
+            ])
+        };
+        assert_eq!(nested(4500, 4500, 1), ["fail7", "next"]);
+        // The sum of either loop alone would fit.
+        let large = 1 << 31;
+        assert_eq!(nested(large, large, 1), ["fail7", "next"]);
+        assert_eq!(nested(large, large, 7), ["fail7", "next", "fail1"]);
     }
 
     #[test]

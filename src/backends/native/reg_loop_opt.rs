@@ -693,11 +693,7 @@ fn normalize_unroll_factor(requested: usize) -> usize {
     }
 }
 
-fn select_unroll_factor(
-    body: &HirStmt,
-    reduction: Option<&ReductionSpec>,
-    vreg_count: usize,
-) -> usize {
+fn select_unroll_factor(body: &HirStmt, reduction: Option<&ReductionSpec>) -> usize {
     let requested = unroll_factor_for_opt_level();
     if requested <= 1 {
         return 1;
@@ -716,11 +712,6 @@ fn select_unroll_factor(
     // cap unless their body is very small.
     if reduction.is_none() && !body_is_small {
         factor = factor.min(2);
-    }
-    if vreg_count > 48 {
-        factor = factor.min(2);
-    } else if vreg_count > 32 {
-        factor = factor.min(4);
     }
     factor
 }
@@ -1469,8 +1460,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             None
         };
-        let factor =
-            select_unroll_factor(body, reduction.as_ref(), self.ctx.func.vreg_count as usize);
+        let factor = select_unroll_factor(body, reduction.as_ref());
         let mut budget = 8usize;
         let can_unroll = factor > 1 && is_unrollable_body(body, &mut budget);
 
