@@ -6974,11 +6974,15 @@ pub unsafe extern "C" fn adesh_rt_enum_check_tag(enum_ptr: *const i64, max_varia
 // ============================================================================
 
 #[cfg(test)]
+mod test_process;
+
+#[cfg(test)]
 mod audit_tests {
     use super::*;
+    use crate::test_process::alone;
 
-    // The handle store and ARC map are process-global; tests touching them
-    // run under this lock so their exact-count assertions stay deterministic.
+    // The handle store and ARC map are process-global. Tests that count what is
+    // in them run `alone`: tests of other modules do not take this lock.
     static TEST_LOCK: RuntimeMutex<()> = RuntimeMutex::new(());
 
     fn locked<R>(body: impl FnOnce() -> R) -> R {
@@ -6996,7 +7000,7 @@ mod audit_tests {
 
     #[test]
     fn audit_sharded_store_free_range_and_live_handles() {
-        locked(|| {
+        alone(|| {
             // Integers this wide are table entries; small ones are immediates.
             let wide = |n: i64| RuntimeValue::Int(i64::MAX - n);
             let base = aot_live_handles();
@@ -7042,7 +7046,7 @@ mod audit_tests {
 
     #[test]
     fn element_access_neither_copies_nor_stores() {
-        locked(|| {
+        alone(|| {
             let array = aot_store_value(ints(1000));
             let before = elements(array);
             let live = aot_live_handles();
@@ -7179,7 +7183,7 @@ mod audit_tests {
 
     #[test]
     fn audit_arc_weak_protocol() {
-        locked(|| {
+        alone(|| {
             let base = aot_live_handles();
             let v = int_handle(42);
             let strong = adesh_rt_arc_new(v);
@@ -7414,7 +7418,7 @@ mod audit_tests {
 
     #[test]
     fn index_access_outside_an_array_is_an_error_for_every_element_type() {
-        locked(|| {
+        alone(|| {
             let arrays = [
                 vec![RuntimeValue::Int(1), RuntimeValue::Int(2)],
                 vec![RuntimeValue::F64(1.5), RuntimeValue::F64(2.5)],

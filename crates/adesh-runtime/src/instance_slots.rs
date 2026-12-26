@@ -938,252 +938,264 @@ pub(crate) fn store_word(handle: u64, name: u64, word: u64, kind: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_process::alone;
 
-    /// The other tests of this process may register destructors.
-    fn instance(class: &'static str) -> Option<u64> {
+    /// Slots are off once the process has a destructor or a second thread, so
+    /// each test has a process of its own.
+    fn instance(class: &'static str) -> u64 {
         let class = std::ffi::CString::new(class).unwrap();
-        create(Box::leak(class.into_boxed_c_str()).as_ptr())
+        create(Box::leak(class.into_boxed_c_str()).as_ptr()).expect("a new process uses slots")
     }
 
     #[test]
     fn a_handle_dies_with_its_instance() {
-        let Some(first) = instance("SlotsA") else {
-            return;
-        };
-        assert!(contains(first));
-        assert!(retain(first));
-        assert!(release(first));
-        assert!(contains(first));
-        assert!(release(first));
-        assert!(!contains(first) && !retain(first) && !release(first));
-        assert!(load(first, "x").is_none());
-        let second = instance("SlotsA").unwrap();
-        assert_ne!(first, second);
-        assert!(!contains(first));
-        assert!(release(second));
+        alone(|| {
+            let first = instance("SlotsA");
+            assert!(contains(first));
+            assert!(retain(first));
+            assert!(release(first));
+            assert!(contains(first));
+            assert!(release(first));
+            assert!(!contains(first) && !retain(first) && !release(first));
+            assert!(load(first, "x").is_none());
+            let second = instance("SlotsA");
+            assert_ne!(first, second);
+            assert!(!contains(first));
+            assert!(release(second));
+        });
     }
 
     /// Compiled code relies on all of this.
     #[test]
     fn a_slot_looks_as_compiled_code_expects() {
-        let Some(object) = instance("SlotsLayout") else {
-            return;
-        };
-        let name = c"y".as_ptr() as u64;
-        // SAFETY: a literal, and a store of a word that is a number.
-        unsafe {
-            crate::words::aot_field_store(object, name, 2.5f64.to_bits(), crate::words::kind::F64)
-        };
-        let mut cache = FieldCache {
-            shape: layout::NO_SHAPE,
-            offset: 0,
-            at: 0,
-        };
-        // SAFETY: a literal and a cache of our own.
-        unsafe { remember(object, name, &mut cache) };
-        assert_ne!(cache.shape, layout::NO_SHAPE);
+        alone(|| {
+            let object = instance("SlotsLayout");
+            let name = c"y".as_ptr() as u64;
+            // SAFETY: a literal, and a store of a word that is a number.
+            unsafe {
+                crate::words::aot_field_store(
+                    object,
+                    name,
+                    2.5f64.to_bits(),
+                    crate::words::kind::F64,
+                )
+            };
+            let mut cache = FieldCache {
+                shape: layout::NO_SHAPE,
+                offset: 0,
+                at: 0,
+            };
+            // SAFETY: a literal and a cache of our own.
+            unsafe { remember(object, name, &mut cache) };
+            assert_ne!(cache.shape, layout::NO_SHAPE);
 
-        let slots = SLOTS.lock();
-        let index = (object & 0xffff_ffff) as usize;
-        let slot = &slots.slots[index];
-        let base = std::ptr::from_ref(slot).cast::<u8>();
-        assert_eq!(
-            base as usize,
-            slots.slots.as_ptr() as usize + (index << layout::SLOT_SHIFT)
-        );
-        // SAFETY: all of it lies in the slot, whose lock is held.
-        let read = |at: i32| unsafe { base.offset(at as isize).cast::<u64>().read() };
-        let read_half = |at: i32| unsafe { base.offset(at as isize).cast::<u32>().read() };
-        assert_eq!(read(layout::HANDLE), object);
-        assert_eq!(u64::from(read_half(layout::SHAPE)), cache.shape);
-        assert_eq!(read_half(layout::OWNERS), 1);
-        let field = cache.offset as i32;
-        assert_eq!(i64::from(read_half(field + layout::TAG)), layout::F64);
-        assert_eq!(read(field + layout::WORD), 2.5f64.to_bits());
-        let read_byte = |at: i32| unsafe { base.offset(at as isize).read() };
-        assert_eq!(cache.at + 1, u64::from(read_byte(layout::WRITTEN)));
-        assert_eq!(read_byte(layout::IS_CLASS), 1);
-        assert_eq!(read(field + 16) as u32, layout::ABSENT as u32);
-        drop(slots);
-        let child = instance("SlotsLayoutChild").unwrap();
-        drop(store_instance(object, "z", child, true).unwrap());
-        assert!(complete(object, true));
-        let slots = SLOTS.lock();
-        let shape = slots.slots[(child & 0xffff_ffff) as usize].shape;
-        let field = field + 16;
-        assert_eq!(i64::from(read_half(field)), layout::INSTANCE);
-        assert_eq!(read_half(field + 4), shape);
-        assert_eq!(read(field + layout::WORD), child);
-        assert_eq!(read_byte(layout::COMPLETE), 1);
-        assert_eq!(read_byte(layout::COMPLETE + 1), 1);
-        drop(slots);
+            let slots = SLOTS.lock();
+            let index = (object & 0xffff_ffff) as usize;
+            let slot = &slots.slots[index];
+            let base = std::ptr::from_ref(slot).cast::<u8>();
+            assert_eq!(
+                base as usize,
+                slots.slots.as_ptr() as usize + (index << layout::SLOT_SHIFT)
+            );
+            // SAFETY: all of it lies in the slot, whose lock is held.
+            let read = |at: i32| unsafe { base.offset(at as isize).cast::<u64>().read() };
+            let read_half = |at: i32| unsafe { base.offset(at as isize).cast::<u32>().read() };
+            assert_eq!(read(layout::HANDLE), object);
+            assert_eq!(u64::from(read_half(layout::SHAPE)), cache.shape);
+            assert_eq!(read_half(layout::OWNERS), 1);
+            let field = cache.offset as i32;
+            assert_eq!(i64::from(read_half(field + layout::TAG)), layout::F64);
+            assert_eq!(read(field + layout::WORD), 2.5f64.to_bits());
+            let read_byte = |at: i32| unsafe { base.offset(at as isize).read() };
+            assert_eq!(cache.at + 1, u64::from(read_byte(layout::WRITTEN)));
+            assert_eq!(read_byte(layout::IS_CLASS), 1);
+            assert_eq!(read(field + 16) as u32, layout::ABSENT as u32);
+            drop(slots);
+            let child = instance("SlotsLayoutChild");
+            drop(store_instance(object, "z", child, true).unwrap());
+            assert!(complete(object, true));
+            let slots = SLOTS.lock();
+            let shape = slots.slots[(child & 0xffff_ffff) as usize].shape;
+            let field = field + 16;
+            assert_eq!(i64::from(read_half(field)), layout::INSTANCE);
+            assert_eq!(read_half(field + 4), shape);
+            assert_eq!(read(field + layout::WORD), child);
+            assert_eq!(read_byte(layout::COMPLETE), 1);
+            assert_eq!(read_byte(layout::COMPLETE + 1), 1);
+            drop(slots);
 
-        assert!(release(object));
-        // Another test may have the slot by now, but under another handle.
-        assert_ne!(SLOTS.lock().slots[index].handle, object);
-        // A handle that is gone teaches nothing.
-        cache.shape = layout::NO_SHAPE;
-        // SAFETY: as above.
-        unsafe { remember(object, name, &mut cache) };
-        assert_eq!(cache.shape, layout::NO_SHAPE);
+            assert!(release(object));
+            // Another test may have the slot by now, but under another handle.
+            assert_ne!(SLOTS.lock().slots[index].handle, object);
+            // A handle that is gone teaches nothing.
+            cache.shape = layout::NO_SHAPE;
+            // SAFETY: as above.
+            unsafe { remember(object, name, &mut cache) };
+            assert_eq!(cache.shape, layout::NO_SHAPE);
+        });
     }
 
     #[test]
     fn the_general_code_finds_the_same_instance() {
-        let Some(child) = instance("SlotsChild") else {
-            return;
-        };
-        let parent = instance("SlotsParent").unwrap();
-        drop(store(parent, "n", RuntimeValue::Int(7)));
-        drop(store_instance(parent, "child", child, true).unwrap());
-        // Reads through the table, which moves the parent there.
-        let fields = crate::aot_get_value(parent).unwrap();
-        assert!(!contains(parent) && contains(child));
-        let RuntimeValue::Object(fields) = &fields else {
-            panic!("expected an object, got {fields:?}");
-        };
-        assert_eq!(fields.get("n"), Some(&RuntimeValue::Int(7)));
-        let Some(RuntimeValue::Instance(found)) = fields.get("child") else {
-            panic!("expected an instance");
-        };
-        assert_eq!(found.handle(), child);
-        assert_eq!(found.class_name(), "SlotsChild");
-        assert!(crate::object_lifetime::is_class_object(parent));
-        let _ = fields;
+        alone(|| {
+            let child = instance("SlotsChild");
+            let parent = instance("SlotsParent");
+            drop(store(parent, "n", RuntimeValue::Int(7)));
+            drop(store_instance(parent, "child", child, true).unwrap());
+            // Reads through the table, which moves the parent there.
+            let fields = crate::aot_get_value(parent).unwrap();
+            assert!(!contains(parent) && contains(child));
+            let RuntimeValue::Object(fields) = &fields else {
+                panic!("expected an object, got {fields:?}");
+            };
+            assert_eq!(fields.get("n"), Some(&RuntimeValue::Int(7)));
+            let Some(RuntimeValue::Instance(found)) = fields.get("child") else {
+                panic!("expected an instance");
+            };
+            assert_eq!(found.handle(), child);
+            assert_eq!(found.class_name(), "SlotsChild");
+            assert!(crate::object_lifetime::is_class_object(parent));
+            let _ = fields;
+        });
     }
 
     #[test]
     fn a_long_chain_does_not_use_the_stack() {
-        let Some(mut head) = instance("SlotsLink") else {
-            return;
-        };
-        let first = head;
-        for _ in 0..200_000 {
-            let link = instance("SlotsLink").unwrap();
-            drop(store_instance(link, "next", head, true).unwrap());
-            head = link;
-        }
-        assert!(contains(first));
-        assert!(release(head));
-        assert!(!contains(first) && !contains(head));
+        alone(|| {
+            let mut head = instance("SlotsLink");
+            let first = head;
+            for _ in 0..200_000 {
+                let link = instance("SlotsLink");
+                drop(store_instance(link, "next", head, true).unwrap());
+                head = link;
+            }
+            assert!(contains(first));
+            assert!(release(head));
+            assert!(!contains(first) && !contains(head));
+        });
     }
 
     #[test]
     fn fields_out_of_order_or_too_many_go_to_the_table() {
-        let Some(one) = instance("SlotsOrder") else {
-            return;
-        };
-        assert!(store(one, "a", RuntimeValue::Int(1)).is_ok());
-        assert!(store(one, "b", RuntimeValue::Int(2)).is_ok());
-        assert!(store(one, "a", RuntimeValue::Int(3)).is_ok());
-        let two = instance("SlotsOrder").unwrap();
-        assert!(store(two, "b", RuntimeValue::Int(1)).is_err());
-        assert!(load(two, "b").is_none());
-        for name in ["c", "d", "e", "f"] {
-            assert!(store(one, name, RuntimeValue::Null).is_ok());
-        }
-        assert!(store(one, "g", RuntimeValue::Null).is_err());
-        assert!(release(one) && release(two));
+        alone(|| {
+            let one = instance("SlotsOrder");
+            assert!(store(one, "a", RuntimeValue::Int(1)).is_ok());
+            assert!(store(one, "b", RuntimeValue::Int(2)).is_ok());
+            assert!(store(one, "a", RuntimeValue::Int(3)).is_ok());
+            let two = instance("SlotsOrder");
+            assert!(store(two, "b", RuntimeValue::Int(1)).is_err());
+            assert!(load(two, "b").is_none());
+            for name in ["c", "d", "e", "f"] {
+                assert!(store(one, name, RuntimeValue::Null).is_ok());
+            }
+            assert!(store(one, "g", RuntimeValue::Null).is_err());
+            assert!(release(one) && release(two));
+        });
     }
 
     #[test]
     fn structs_are_values() {
-        let Some(object) = create_struct(c"SlotsPoint".as_ptr()) else {
-            return;
-        };
-        let other = create_struct(c"SlotsPoint".as_ptr()).unwrap();
-        for handle in [object, other] {
-            assert!(store(handle, "x", RuntimeValue::F64(1.5)).is_ok());
-            assert!(!contains(handle) && class_of(handle).is_none() && share(handle).is_none());
-        }
-        let copy = copy_struct(object).unwrap();
-        assert!(store(copy, "x", RuntimeValue::F64(2.5)).is_ok());
-        assert_eq!(crate::native_abi::aot_value_eq(object, copy), 0);
-        assert_eq!(crate::native_abi::aot_value_eq(object, other), 1);
-        crate::release_value(copy);
+        alone(|| {
+            let Some(object) = create_struct(c"SlotsPoint".as_ptr()) else {
+                return;
+            };
+            let other = create_struct(c"SlotsPoint".as_ptr()).unwrap();
+            for handle in [object, other] {
+                assert!(store(handle, "x", RuntimeValue::F64(1.5)).is_ok());
+                assert!(!contains(handle) && class_of(handle).is_none() && share(handle).is_none());
+            }
+            let copy = copy_struct(object).unwrap();
+            assert!(store(copy, "x", RuntimeValue::F64(2.5)).is_ok());
+            assert_eq!(crate::native_abi::aot_value_eq(object, copy), 0);
+            assert_eq!(crate::native_abi::aot_value_eq(object, other), 1);
+            crate::release_value(copy);
 
-        // A field copies a struct, so it does not keep the handle.
-        let holder = instance("SlotsHolder").unwrap();
-        assert!(store_instance(holder, "point", object, false).is_none());
-        assert!(release(holder));
+            // A field copies a struct, so it does not keep the handle.
+            let holder = instance("SlotsHolder");
+            assert!(store_instance(holder, "point", object, false).is_none());
+            assert!(release(holder));
 
-        assert_eq!(crate::native_abi::aot_value_eq(object, other), 1);
-        let Some(RuntimeValue::Object(fields)) = crate::aot_get_value(object) else {
-            panic!("no object");
-        };
-        let tag = RuntimeValue::String("SlotsPoint".into());
-        assert_eq!(fields.get(STRUCT_TAG_KEY), Some(&tag));
-        assert!(fields.get(CLASS_TAG_KEY).is_none());
-        crate::release_value(object);
-        crate::release_value(other);
-        assert!(crate::aot_get_value(object).is_none());
+            assert_eq!(crate::native_abi::aot_value_eq(object, other), 1);
+            let Some(RuntimeValue::Object(fields)) = crate::aot_get_value(object) else {
+                panic!("no object");
+            };
+            let tag = RuntimeValue::String("SlotsPoint".into());
+            assert_eq!(fields.get(STRUCT_TAG_KEY), Some(&tag));
+            assert!(fields.get(CLASS_TAG_KEY).is_none());
+            crate::release_value(object);
+            crate::release_value(other);
+            assert!(crate::aot_get_value(object).is_none());
+        });
     }
 
     #[test]
     fn enum_values_are_values() {
-        // SAFETY: literals are static.
-        let name = |text: &'static std::ffi::CStr| unsafe { EnumName::new(text.as_ptr() as u64) };
-        let (tree, leaf, node) = (name(c"SlotsTree"), name(c"Leaf"), name(c"Node"));
-        let Ok(one) = create_variant(tree, node, Some(RuntimeValue::Int(4))) else {
-            return;
-        };
-        let two = create_variant(tree, leaf, None).unwrap();
-        assert_eq!(is_variant(one, node, true), Some(true));
-        assert_eq!(is_variant(one, leaf, false), Some(false));
-        assert_eq!(is_variant(two, leaf, false), Some(true));
-        assert_eq!(is_variant(two, leaf, true), Some(false));
-        assert_eq!(payload(one), Some(RuntimeValue::Int(4)));
-        // It is no instance, and has no fields that slots know.
-        assert!(!contains(one) && share(one).is_none() && load(one, "value").is_none());
-        assert!(store(one, "value", RuntimeValue::Null).is_err());
-        assert!(!store_word(one, node.address(), 1, crate::words::kind::INT));
-        assert!(retain(one));
-        assert_eq!(
-            crate::aot_get_value(one).unwrap().as_string(),
-            r#"{tag: "Node", value: 4, __enum: "SlotsTree"}"#
-        );
-        // It moved with both of its owners.
-        assert_eq!(is_variant(one, node, true), None);
-        crate::release_value(one);
-        assert!(crate::aot_get_value(one).is_some());
-        crate::release_value(one);
-        assert!(crate::aot_get_value(one).is_none());
+        alone(|| {
+            // SAFETY: literals are static.
+            let name =
+                |text: &'static std::ffi::CStr| unsafe { EnumName::new(text.as_ptr() as u64) };
+            let (tree, leaf, node) = (name(c"SlotsTree"), name(c"Leaf"), name(c"Node"));
+            let Ok(one) = create_variant(tree, node, Some(RuntimeValue::Int(4))) else {
+                return;
+            };
+            let two = create_variant(tree, leaf, None).unwrap();
+            assert_eq!(is_variant(one, node, true), Some(true));
+            assert_eq!(is_variant(one, leaf, false), Some(false));
+            assert_eq!(is_variant(two, leaf, false), Some(true));
+            assert_eq!(is_variant(two, leaf, true), Some(false));
+            assert_eq!(payload(one), Some(RuntimeValue::Int(4)));
+            // It is no instance, and has no fields that slots know.
+            assert!(!contains(one) && share(one).is_none() && load(one, "value").is_none());
+            assert!(store(one, "value", RuntimeValue::Null).is_err());
+            assert!(!store_word(one, node.address(), 1, crate::words::kind::INT));
+            assert!(retain(one));
+            assert_eq!(
+                crate::aot_get_value(one).unwrap().as_string(),
+                r#"{tag: "Node", value: 4, __enum: "SlotsTree"}"#
+            );
+            // It moved with both of its owners.
+            assert_eq!(is_variant(one, node, true), None);
+            crate::release_value(one);
+            assert!(crate::aot_get_value(one).is_some());
+            crate::release_value(one);
+            assert!(crate::aot_get_value(one).is_none());
 
-        let object = instance("SlotsNode").unwrap();
-        let value = crate::stored_value(object);
-        let holder = create_variant(tree, node, Some(value)).unwrap();
-        assert!(release(object) && contains(object));
-        assert!(matches!(payload(holder), Some(RuntimeValue::Instance(_))));
-        assert!(release(holder) && !contains(object));
-        assert!(release(two) && !release(two));
+            let object = instance("SlotsNode");
+            let value = crate::stored_value(object);
+            let holder = create_variant(tree, node, Some(value)).unwrap();
+            assert!(release(object) && contains(object));
+            assert!(matches!(payload(holder), Some(RuntimeValue::Instance(_))));
+            assert!(release(holder) && !contains(object));
+            assert!(release(two) && !release(two));
+        });
     }
 
     #[test]
     fn words_and_values_agree() {
-        use crate::words::kind;
-        let Some(object) = instance("SlotsWords") else {
-            return;
-        };
-        let name = |text: &'static std::ffi::CStr| text.as_ptr() as u64;
-        let text = |text: &'static std::ffi::CStr| text.to_str().unwrap();
-        // The first write of a name goes through the general code.
-        assert!(!store_word(object, name(c"a"), 5, kind::INT));
-        assert!(store(object, text(c"a"), RuntimeValue::Int(1)).is_ok());
-        assert_eq!(load_word(object, name(c"a"), 0), Some(1));
-        assert!(store_word(object, name(c"a"), 5, kind::INT));
-        assert_eq!(load_word(object, name(c"a"), 0), Some(5));
-        assert_eq!(load_word(object, name(c"b"), 0), None);
+        alone(|| {
+            use crate::words::kind;
+            let object = instance("SlotsWords");
+            let name = |text: &'static std::ffi::CStr| text.as_ptr() as u64;
+            let text = |text: &'static std::ffi::CStr| text.to_str().unwrap();
+            // The first write of a name goes through the general code.
+            assert!(!store_word(object, name(c"a"), 5, kind::INT));
+            assert!(store(object, text(c"a"), RuntimeValue::Int(1)).is_ok());
+            assert_eq!(load_word(object, name(c"a"), 0), Some(1));
+            assert!(store_word(object, name(c"a"), 5, kind::INT));
+            assert_eq!(load_word(object, name(c"a"), 0), Some(5));
+            assert_eq!(load_word(object, name(c"b"), 0), None);
 
-        let child = instance("SlotsWordsChild").unwrap();
-        assert!(store_word(object, name(c"a"), child, kind::BORROWED));
-        assert!(release(child) && contains(child));
-        // Overwriting the field gives up the last owner.
-        let null = crate::immediate::NULL_WORD;
-        assert!(store_word(object, name(c"a"), null, kind::BORROWED));
-        assert!(!contains(child));
-        assert_eq!(load_word(object, name(c"a"), 0), Some(null));
-        assert!(!store_word(object, name(c"a"), child, kind::OWNED));
-        assert!(release(object));
-        assert!(!store_word(object, name(c"a"), 1, kind::INT));
+            let child = instance("SlotsWordsChild");
+            assert!(store_word(object, name(c"a"), child, kind::BORROWED));
+            assert!(release(child) && contains(child));
+            // Overwriting the field gives up the last owner.
+            let null = crate::immediate::NULL_WORD;
+            assert!(store_word(object, name(c"a"), null, kind::BORROWED));
+            assert!(!contains(child));
+            assert_eq!(load_word(object, name(c"a"), 0), Some(null));
+            assert!(!store_word(object, name(c"a"), child, kind::OWNED));
+            assert!(release(object));
+            assert!(!store_word(object, name(c"a"), 1, kind::INT));
+        });
     }
 }

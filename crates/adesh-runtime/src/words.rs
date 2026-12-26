@@ -1107,25 +1107,27 @@ mod tests {
 
     #[test]
     fn dynamic_arithmetic_gives_up_its_operands() {
-        let store = |text: &str| aot_store_value(RuntimeValue::String(text.into()));
-        let run = |op, left, right, left_kind| {
-            // SAFETY: neither operand is a literal.
-            unsafe { aot_words_arith(left, right, arith::encode(op, left_kind, kind::INT)) }
-        };
-        let before = crate::aot_live_handles();
-        let joined = run(arith::ADD, store("n"), 5, kind::OWNED);
-        assert!(matches!(aot_get_value(joined), Some(RuntimeValue::String(s)) if s == "n5"));
-        aot_release_handle(joined);
-        // Also if it fails.
-        run(arith::SUB, store("n"), 5, kind::OWNED);
-        crate::aot_clear_exception();
-        assert_eq!(crate::aot_live_handles(), before);
-        // A word that looks like a handle stays boxed.
-        let large = run(arith::ADD, 1 << 61, 1 << 61, kind::INT);
-        assert!(matches!(aot_get_value(large), Some(RuntimeValue::Int(n)) if n == 1 << 62));
-        assert_eq!(aot_word_of_kind(large, kind::BORROWED), large);
-        assert_eq!(aot_word_of_kind(large, kind::INT), 1 << 62);
-        aot_release_handle(large);
+        crate::test_process::alone(|| {
+            let store = |text: &str| aot_store_value(RuntimeValue::String(text.into()));
+            let run = |op, left, right, left_kind| {
+                // SAFETY: neither operand is a literal.
+                unsafe { aot_words_arith(left, right, arith::encode(op, left_kind, kind::INT)) }
+            };
+            let before = crate::aot_live_handles();
+            let joined = run(arith::ADD, store("n"), 5, kind::OWNED);
+            assert!(matches!(aot_get_value(joined), Some(RuntimeValue::String(s)) if s == "n5"));
+            aot_release_handle(joined);
+            // Also if it fails.
+            run(arith::SUB, store("n"), 5, kind::OWNED);
+            crate::aot_clear_exception();
+            assert_eq!(crate::aot_live_handles(), before);
+            // A word that looks like a handle stays boxed.
+            let large = run(arith::ADD, 1 << 61, 1 << 61, kind::INT);
+            assert!(matches!(aot_get_value(large), Some(RuntimeValue::Int(n)) if n == 1 << 62));
+            assert_eq!(aot_word_of_kind(large, kind::BORROWED), large);
+            assert_eq!(aot_word_of_kind(large, kind::INT), 1 << 62);
+            aot_release_handle(large);
+        });
     }
 
     #[test]
