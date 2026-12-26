@@ -5399,6 +5399,36 @@ pub extern "C" fn jit_call_method(
     a3: u64,
     argc: u64,
 ) -> u64 {
+    let args = [a0, a1, a2, a3];
+    let count = (argc as usize).min(args.len());
+    call_method(obj_handle, method_name_ptr_or_handle, &args[..count])
+}
+
+/// A method: the receiver and [`MAX_METHOD_ARGS`] arguments.
+type MethodFunction<R> = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64) -> R;
+
+/// A method call can have this many arguments at most.
+pub const MAX_METHOD_ARGS: usize = 8;
+
+/// [`jit_call_method`] with the `argc` arguments in memory at `args`.
+///
+/// # Safety
+/// `args` must be valid for reads of `argc` words.
+pub unsafe extern "C" fn jit_call_method_args(
+    obj_handle: u64,
+    method_name: u64,
+    args: *const u64,
+    argc: u64,
+) -> u64 {
+    // SAFETY: guaranteed by the caller.
+    let args = unsafe { std::slice::from_raw_parts(args, argc as usize) };
+    call_method(obj_handle, method_name, args)
+}
+
+fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) -> u64 {
+    let argc = args.len();
+    let argument = |at: usize| args.get(at).copied().unwrap_or(0);
+    let [a0, a1] = [argument(0), argument(1)];
     let method_name = if let Some(s) = get_string_val(method_name_ptr_or_handle) {
         s
     } else {
@@ -5410,10 +5440,8 @@ pub extern "C" fn jit_call_method(
         && let Some(crate::parsing::ast::Value::Function(crate::parsing::ast::NativeFn(f))) =
             methods.get(&method_name)
     {
-        let raw_args = [a0, a1, a2, a3];
-        let count = (argc as usize).min(4);
-        let mut ast_args = Vec::with_capacity(count);
-        for &arg_handle in &raw_args[..count] {
+        let mut ast_args = Vec::with_capacity(argc);
+        for &arg_handle in args {
             // Match `aot_std_call`: untyped Int must stay width-64 (I64/Number),
             // not shrink via `infer_int_value_type` (204 → U8 breaks rotate /
             // leading_zeros / bit_test on the `std` bit-intrinsic module).
@@ -5492,31 +5520,31 @@ pub extern "C" fn jit_call_method(
         if let Some(mangled) = find_method_name(&obj, &method_name) {
             let func_ptr = JIT_FUNCTIONS.with(|funcs| *funcs.borrow().get(&mangled).unwrap_or(&0));
             if func_ptr != 0 {
-                let [a0, a1, a2, a3] = [a0, a1, a2, a3].map(bigint_argument);
+                // A function ignores the arguments after its last parameter, in
+                // every calling convention that the JIT has.
+                let w: [u64; MAX_METHOD_ARGS] =
+                    std::array::from_fn(|at| bigint_argument(argument(at)));
                 let is_void = JIT_VOID_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
                 if is_void {
-                    let f_void: extern "C" fn(u64, u64, u64, u64, u64) =
-                        unsafe { std::mem::transmute(func_ptr) };
-                    f_void(obj_handle, a0, a1, a2, a3);
+                    let f_void: MethodFunction<()> = unsafe { std::mem::transmute(func_ptr) };
+                    f_void(obj_handle, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
                     return store_value(RuntimeValue::Null);
                 }
                 let is_f64 = JIT_F64_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
                 if is_f64 {
-                    let f_f64: extern "C" fn(u64, u64, u64, u64, u64) -> f64 =
-                        unsafe { std::mem::transmute(func_ptr) };
-                    let ret = f_f64(obj_handle, a0, a1, a2, a3);
+                    let f_f64: MethodFunction<f64> = unsafe { std::mem::transmute(func_ptr) };
+                    let ret = f_f64(obj_handle, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
                     return store_value(RuntimeValue::Float(ret));
                 }
                 let is_f32 = JIT_F32_FUNCTIONS.with(|f| f.borrow().contains(&mangled));
                 if is_f32 {
-                    let f_f32: extern "C" fn(u64, u64, u64, u64, u64) -> f32 =
-                        unsafe { std::mem::transmute(func_ptr) };
-                    let ret = f_f32(obj_handle, a0, a1, a2, a3);
-                    return store_value(RuntimeValue::Float(ret as f64));
+                    // Every float is returned as an `f64`.
+                    let f_f32: MethodFunction<f64> = unsafe { std::mem::transmute(func_ptr) };
+                    let ret = f_f32(obj_handle, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+                    return store_value(RuntimeValue::Float(ret));
                 }
-                let f: extern "C" fn(u64, u64, u64, u64, u64) -> u64 =
-                    unsafe { std::mem::transmute(func_ptr) };
-                let raw_ret = f(obj_handle, a0, a1, a2, a3);
+                let f: MethodFunction<u64> = unsafe { std::mem::transmute(func_ptr) };
+                let raw_ret = f(obj_handle, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
                 // A closure is no value of the table; its word is all there is.
                 if JIT_CLOSURES.with(|closures| closures.borrow().contains_key(&raw_ret)) {
                     return raw_ret;
@@ -5628,8 +5656,8 @@ pub extern "C" fn jit_call_method(
     }
 
     // Build args list for runtime_call_method: [obj, method_name, arg0, arg1, ...]
-    let raw_args = [a0, a1, a2, a3];
-    let count = (argc as usize).min(4);
+    let raw_args = args;
+    let count = argc;
 
     // Zero-arg method call on a plain data field (e.g. CommandResult.success /
     // stdoutText from Process.run) → return the field value. CallBuiltin stdlib
@@ -6387,6 +6415,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_pop", jit_pop as *const u8),
         // Unified method & builtin dispatch
         ("jit_call_method", jit_call_method as *const u8),
+        ("jit_call_method_args", jit_call_method_args as *const u8),
         ("jit_is_truthy", jit_is_truthy as *const u8),
         ("jit_is_null", jit_is_null as *const u8),
         ("jit_call_builtin", jit_call_builtin as *const u8),

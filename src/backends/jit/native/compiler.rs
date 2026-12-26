@@ -862,6 +862,13 @@ impl NativeJitCompiler {
                         crate::backends::common::lir::LirType::Ptr => AotValueType::Handle, // Ptr params are objects/strings/pointers
                         _ => AotValueType::Int,
                     };
+                    // A caller that does not know the function passes a boolean as
+                    // a handle.
+                    let param_value = if aot_type == AotValueType::Bool {
+                        Self::untyped_word_is_truthy(&mut builder, module, param_value)?
+                    } else {
+                        param_value
+                    };
                     // Store in value_map using the variable's mapped value ID from var_map
                     if let Some(value_id) = func.get_var(param_name) {
                         value_map.insert(value_id, param_value);
@@ -2806,7 +2813,14 @@ impl NativeJitCompiler {
                             value_map.insert(*dst, zero);
                             value_types.insert(*dst, AotValueType::Handle);
                         } else {
-                            let mut words = [builder.ins().iconst(types::I64, 0); 6];
+                            const MOST: usize = super::runtime_bridge::MAX_METHOD_ARGS;
+                            if args.len() > 2 + MOST {
+                                return Err(format!(
+                                    "a method call has {} arguments; this backend supports {MOST}",
+                                    args.len() - 2
+                                ));
+                            }
+                            let mut words = [builder.ins().iconst(types::I64, 0); 2 + MOST];
                             for (word, id) in words.iter_mut().zip(args) {
                                 let Some(&value) = value_map.get(id) else {
                                     continue;
@@ -2814,23 +2828,44 @@ impl NativeJitCompiler {
                                 *word =
                                     Self::bridge_word(builder, module, value, value_types.get(id))?;
                             }
-                            let [obj, method_name, a0, a1, a2, a3] = words;
+                            let [obj, method_name, a0, a1, a2, a3, ..] = words;
                             let argc = builder
                                 .ins()
                                 .iconst(types::I64, (args.len().saturating_sub(2)) as i64);
 
-                            let res = Self::call_runtime_fn_7(
-                                builder,
-                                module,
-                                "jit_call_method",
-                                obj,
-                                method_name,
-                                a0,
-                                a1,
-                                a2,
-                                a3,
-                                argc,
-                            )?;
+                            let res = if args.len() > 6 {
+                                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                                    StackSlotKind::ExplicitSlot,
+                                    (MOST * 8) as u32,
+                                    3,
+                                ));
+                                for (at, &word) in words[2..args.len()].iter().enumerate() {
+                                    builder.ins().stack_store(word, slot, at as i32 * 8);
+                                }
+                                let address = builder.ins().stack_addr(types::I64, slot, 0);
+                                Self::call_runtime_fn_4(
+                                    builder,
+                                    module,
+                                    "jit_call_method_args",
+                                    obj,
+                                    method_name,
+                                    address,
+                                    argc,
+                                )?
+                            } else {
+                                Self::call_runtime_fn_7(
+                                    builder,
+                                    module,
+                                    "jit_call_method",
+                                    obj,
+                                    method_name,
+                                    a0,
+                                    a1,
+                                    a2,
+                                    a3,
+                                    argc,
+                                )?
+                            };
                             value_map.insert(*dst, res);
                             value_types.insert(*dst, AotValueType::Handle);
                         }
