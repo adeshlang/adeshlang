@@ -1436,6 +1436,11 @@ impl NativeJitCompiler {
                     let is_scalar = MixedValues::kind(value_types.get(value_id), false)
                         & (MixedValues::INT | MixedValues::BOOL)
                         != 0;
+                    // A value without a static type has the type `Int` too.
+                    let may_be_handle = matches!(
+                        value_types.get(value_id),
+                        Some(AotValueType::Handle | AotValueType::Int)
+                    ) && actual_ty == types::I64;
                     let final_val = if expected_ty == types::I64
                         && func.ret_type == crate::backends::common::lir::LirType::Ptr
                         && is_scalar
@@ -1462,9 +1467,7 @@ impl NativeJitCompiler {
                         } else {
                             Self::call_wrap_f64(builder, module, ret_val)?
                         }
-                    } else if expected_ty.is_float()
-                        && matches!(value_types.get(value_id), Some(AotValueType::Handle))
-                    {
+                    } else if expected_ty.is_float() && may_be_handle {
                         // A boxed number: read it, do not convert the handle.
                         let value = Self::call_runtime_fn_1_ret_f64(
                             builder,
@@ -1484,12 +1487,11 @@ impl NativeJitCompiler {
                     } else if expected_ty == types::F64 {
                         Self::to_f64(builder, ret_val)
                     } else if expected_ty == types::I8 {
-                        let i64_val =
-                            if matches!(value_types.get(value_id), Some(AotValueType::Handle)) {
-                                Self::call_runtime_fn_1(builder, module, "jit_is_truthy", ret_val)?
-                            } else {
-                                Self::to_i64_signed(builder, ret_val)
-                            };
+                        let i64_val = if may_be_handle {
+                            Self::call_runtime_fn_1(builder, module, "jit_is_truthy", ret_val)?
+                        } else {
+                            Self::to_i64_signed(builder, ret_val)
+                        };
                         builder.ins().ireduce(types::I8, i64_val)
                     } else {
                         ret_val

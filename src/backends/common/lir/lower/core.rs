@@ -433,7 +433,10 @@ fn is_float(expr: &HirExpr, floats: &FastSet<String>) -> bool {
 /// Main entry point: Convert HIR module to LIR module
 pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     let copying = crate::backends::native::struct_params::copy_changed_structs(hir);
-    let hir = copying.as_ref().unwrap_or(hir);
+    // A function of this representation has one variable for each name.
+    let mut renamed = copying.unwrap_or_else(|| hir.clone());
+    crate::backends::native::scalar_structs::rename_hiding_in_module(&mut renamed);
+    let hir = &renamed;
     let mut lir = LirModule::new();
 
     // Collect global variables from top-level statements

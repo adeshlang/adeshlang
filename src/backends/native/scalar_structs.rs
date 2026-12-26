@@ -10,7 +10,9 @@
 //! its fields, all fields are numbers or booleans, and no closure sees it.
 //! Anything the pass does not know counts as a use of the whole variable.
 
-use crate::parsing::hir::{HirExpr, HirFunction, HirModule, HirPattern, HirStmt, HirType};
+use crate::parsing::hir::{
+    HirClass, HirExpr, HirFunction, HirModule, HirPattern, HirStmt, HirType,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -442,50 +444,24 @@ pub(crate) fn leaves_iteration(stmt: &HirStmt) -> bool {
 
 /// Give the names that `pattern` binds names of their own, in the pattern and
 /// in its arm, so that binding them does not touch the variables around the
-/// `match`. An arm that declares one of the names again in a lambda is left as
-/// it is: the caller must cope.
+/// `match`. An arm with a function or class that mentions one of them is left
+/// as it is: the caller must cope.
 pub(crate) fn rename_arm(pattern: &mut HirPattern, arm: &mut HirExpr, id: usize) {
     let mut names = Vec::new();
     pattern_names(pattern, &mut names);
-    if names.is_empty() || lambda_declares(arm, &names) {
+    if names.is_empty() || names.iter().any(|name| names_in_lambda(arm, name)) {
         return;
     }
-    rename_pattern(pattern, id);
-    rename_uses(arm, &names, id);
+    let id = format!(".{id}");
+    rename_pattern(pattern, &id);
+    rename_uses(arm, &names, &id);
 }
 
-fn renamed(name: &str, id: usize) -> String {
-    format!("{name}.{id}")
+fn renamed(name: &str, id: &str) -> String {
+    format!("{name}{id}")
 }
 
-/// Whether a lambda in `expr` declares one of `names`, or has code in which
-/// that is not known.
-fn lambda_declares(expr: &mut HirExpr, names: &[String]) -> bool {
-    fn in_stmt(stmt: &mut HirStmt, names: &[String]) -> bool {
-        let mut found = is_opaque(stmt) || declared_names(stmt).iter().any(|n| names.contains(n));
-        each_part(stmt, &mut |part| {
-            found = found
-                || match part {
-                    Part::Stmt(stmt) => in_stmt(stmt, names),
-                    Part::Expr(expr) => lambda_declares(expr, names),
-                };
-        });
-        found
-    }
-    let mut found = false;
-    if let HirExpr::Lambda(params, body, _) = expr {
-        found = params.iter().any(|(name, _)| names.contains(name))
-            || std::sync::Arc::make_mut(body)
-                .iter_mut()
-                .any(|stmt| in_stmt(stmt, names));
-    }
-    each_operand(expr, &mut |operand| {
-        found = found || lambda_declares(operand, names)
-    });
-    found
-}
-
-fn rename_pattern(pattern: &mut HirPattern, id: usize) {
+fn rename_pattern(pattern: &mut HirPattern, id: &str) {
     match pattern {
         HirPattern::Literal(_) | HirPattern::Wildcard => {}
         HirPattern::Variable(name) => *name = renamed(name, id),
@@ -497,7 +473,7 @@ fn rename_pattern(pattern: &mut HirPattern, id: usize) {
     }
 }
 
-fn rename_uses(expr: &mut HirExpr, names: &[String], id: usize) {
+fn rename_uses(expr: &mut HirExpr, names: &[String], id: &str) {
     let rename = |name: &mut String| {
         if names.contains(name) {
             *name = renamed(name, id);
@@ -525,10 +501,10 @@ fn rename_uses(expr: &mut HirExpr, names: &[String], id: usize) {
             }
             return;
         }
-        // It declares none of the names itself, see `lambda_declares`.
-        HirExpr::Lambda(_, body, _) => {
-            for stmt in std::sync::Arc::make_mut(body) {
-                rename_in_stmt(stmt, names, id);
+        HirExpr::Lambda(params, body, _) => {
+            params.iter_mut().for_each(|(name, _)| rename(name));
+            for stmt in Arc::make_mut(body) {
+                rename_everywhere(stmt, names, id);
             }
         }
         _ => {}
@@ -536,9 +512,172 @@ fn rename_uses(expr: &mut HirExpr, names: &[String], id: usize) {
     each_operand(expr, &mut |operand| rename_uses(operand, names, id));
 }
 
-fn rename_in_stmt(stmt: &mut HirStmt, names: &[String], id: usize) {
+/// Apply [`rename_hiding`] to all code of `module`.
+pub(crate) fn rename_hiding_in_module(module: &mut HirModule) {
+    let globals: HashSet<String> = module.statements.iter().flat_map(declared_names).collect();
+    let method_code = |class: &mut HirClass, globals: &HashSet<String>| {
+        for method in class.methods.iter_mut().chain(&mut class.static_methods) {
+            let mut names = globals.clone();
+            names.extend(method.params.iter().map(|(name, _)| name.clone()));
+            rename_hiding(Arc::make_mut(&mut method.body).as_mut_slice(), &names);
+        }
+    };
+    let function_code = |function: &mut HirFunction, globals: &HashSet<String>| {
+        let mut names = globals.clone();
+        names.extend(function.params.iter().map(|(name, ..)| name.clone()));
+        rename_hiding(Arc::make_mut(&mut function.body).as_mut_slice(), &names);
+    };
+    for function in &mut module.functions {
+        function_code(function, &globals);
+    }
+    for class in &mut module.classes {
+        method_code(class, &globals);
+    }
+    for stmt in &mut module.statements {
+        match stmt {
+            HirStmt::ClassDef(class) => method_code(class, &globals),
+            HirStmt::Extend { methods, .. } => {
+                for method in methods {
+                    function_code(method, &globals);
+                }
+            }
+            HirStmt::FunctionDef { params, body, .. } => {
+                let mut names = globals.clone();
+                names.extend(params.iter().map(|(name, ..)| name.clone()));
+                rename_hiding(Arc::make_mut(body).as_mut_slice(), &names);
+            }
+            _ => {}
+        }
+    }
+    rename_hiding(&mut module.statements, &HashSet::new());
+}
+
+/// Give the variables of inner blocks that hide another one of the function
+/// names of their own. For backends that keep one variable for each name.
+/// `names` are the names around `stmts`, such as the parameters. The
+/// declaration of a name that code of another function mentions stays.
+fn rename_hiding(stmts: &mut [HirStmt], names: &HashSet<String>) {
+    let mut names = names.clone();
+    for stmt in stmts.iter() {
+        names.extend(declared_names(stmt));
+    }
+    for stmt in stmts {
+        rename_inside(stmt, &mut names);
+    }
+}
+
+/// `names` are all names that the function has used so far.
+fn rename_inside(stmt: &mut HirStmt, names: &mut HashSet<String>) {
+    if is_opaque(stmt) {
+        return;
+    }
+    // The variable of a `for` loop is an existing one of the name if there is.
+    if let HirStmt::TryCatch {
+        error_name,
+        catch_block,
+        ..
+    } = stmt
+    {
+        rename_declared(error_name, &mut [&mut **catch_block], names);
+    }
+    if let HirStmt::Block(stmts) = stmt {
+        for index in 0..stmts.len() {
+            let (before, rest) = stmts.split_at_mut(index + 1);
+            let mut rest: Vec<_> = rest.iter_mut().collect();
+            match &mut before[index] {
+                HirStmt::Let { name, .. } => rename_declared(name, &mut rest, names),
+                HirStmt::LetTuple { names: parts, .. } => {
+                    for name in parts.iter_mut().filter(|name| !name.starts_with("...")) {
+                        rename_declared(name, &mut rest, names);
+                    }
+                }
+                _ => {}
+            }
+            rename_inside(&mut before[index], names);
+        }
+        return;
+    }
     each_part(stmt, &mut |part| match part {
-        Part::Stmt(stmt) => rename_in_stmt(stmt, names, id),
+        Part::Stmt(stmt) => rename_inside(stmt, names),
+        Part::Expr(expr) => rename_in_lambdas(expr, names),
+    });
+}
+
+fn rename_in_lambdas(expr: &mut HirExpr, names: &HashSet<String>) {
+    if let HirExpr::Lambda(params, body, _) = expr {
+        let mut names = names.clone();
+        names.extend(params.iter().map(|(name, _)| name.clone()));
+        rename_hiding(Arc::make_mut(body).as_mut_slice(), &names);
+    }
+    each_operand(expr, &mut |operand| rename_in_lambdas(operand, names));
+}
+
+/// Rename a variable whose declaration is `name` and that is visible in
+/// `scope`, if the function has used the name before.
+fn rename_declared(name: &mut String, scope: &mut [&mut HirStmt], names: &mut HashSet<String>) {
+    if names.contains(name) && !scope.iter_mut().any(|stmt| names_in_opaque(stmt, name)) {
+        let hiding = [name.clone()];
+        let id = (1..)
+            .map(|count| format!(":{count}"))
+            .find(|id| !names.contains(&renamed(name, id)))
+            .unwrap_or_default();
+        *name = renamed(name, &id);
+        for stmt in scope {
+            rename_everywhere(stmt, &hiding, &id);
+        }
+    }
+    names.insert(name.clone());
+}
+
+/// Whether a function or class inside of `stmt` mentions `name`.
+fn names_in_opaque(stmt: &mut HirStmt, name: &str) -> bool {
+    if is_opaque(stmt) {
+        let mut names = HashSet::new();
+        mentioned(stmt, &mut names);
+        return names.contains(name);
+    }
+    let mut found = false;
+    each_part(stmt, &mut |part| {
+        found = found
+            || match part {
+                Part::Stmt(stmt) => names_in_opaque(stmt, name),
+                Part::Expr(expr) => names_in_lambda(expr, name),
+            };
+    });
+    found
+}
+
+fn names_in_lambda(expr: &mut HirExpr, name: &str) -> bool {
+    let mut found = false;
+    if let HirExpr::Lambda(_, body, _) = expr {
+        let body = Arc::make_mut(body);
+        found = body.iter_mut().any(|stmt| names_in_opaque(stmt, name));
+    }
+    each_operand(expr, &mut |operand| {
+        found = found || names_in_lambda(operand, name)
+    });
+    found
+}
+
+/// Rename the uses of `names` in `stmt` and also their declarations, which
+/// hide the renamed variable as they did before.
+fn rename_everywhere(stmt: &mut HirStmt, names: &[String], id: &str) {
+    let rename = |name: &mut String| {
+        if names.contains(name) {
+            *name = renamed(name, id);
+        }
+    };
+    match stmt {
+        HirStmt::Let { name, .. }
+        | HirStmt::ForIn { var: name, .. }
+        | HirStmt::TryCatch {
+            error_name: name, ..
+        } => rename(name),
+        HirStmt::LetTuple { names, .. } => names.iter_mut().for_each(rename),
+        _ => {}
+    }
+    each_part(stmt, &mut |part| match part {
+        Part::Stmt(stmt) => rename_everywhere(stmt, names, id),
         Part::Expr(expr) => rename_uses(expr, names, id),
     });
 }
