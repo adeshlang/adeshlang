@@ -427,6 +427,16 @@ fn dot(a: [[f64]], b: [[f64]], i: i64, n: i64): f64 {
     for (k in 0..n) { s = s + a[i][k] * b[k][i]; }
     return s;
 }
+fn clamp(x: i64, low: i64, high: i64): i64 {
+    if (x < low) { return low; }
+    if (x > high) { return high; }
+    return x + 1;
+}
+fn helped(n: i64): i64 {
+    let s: i64 = 0;
+    for (i in 0..n) { s = s + clamp(i, 2, 5) * clamp(s, 0, 9); }
+    return s;
+}
 fn smooth(a: [[i64]], i: i64): i64 {
     for (let k = 1; k < a[i].length; k++) { a[i][k] = a[i - 1][k] + a[i][k - 1]; }
     return a[i][1];
@@ -437,7 +447,7 @@ fn main() {
     println(sum(a, 10), scale(f, 2), update(5), largest(a), largest(f));
     let b: [u8] = [1, 2]; let c: [bool] = [true, false]; let d: [i32] = [-1, 5];
     let m: [[f64]] = [[1.0, 2.0], [3.0, 4.0]]; let g: [[i64]] = [[1, 2], [3, 4]];
-    println(dot(m, m, 0, 2), smooth(g, 1));
+    println(dot(m, m, 0, 2), smooth(g, 1), helped(9));
     println(mask(b, 2), cross_out(c, 2), total(d, 2));
 }
 main();
@@ -463,6 +473,7 @@ main();
         "total",
         "dot",
         "smooth",
+        "helped",
     ];
     let instances = ["largest__of_i64", "largest__of_f64"];
     for function in functions.into_iter().chain(instances) {

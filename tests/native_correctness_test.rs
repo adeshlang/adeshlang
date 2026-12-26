@@ -3000,3 +3000,41 @@ let sum = 0.0; let n2: [[f64]] = [[0.5, 1.5]]; fn add(m2: [[f64]]) { for (let r 
         "6.0 4 4.5 4.5\na012\n2.0\n4.5",
     );
 }
+
+/// `-O2` and `-O3` put the bodies of small functions in the place of calls.
+#[test]
+fn small_functions_do_the_same_inside_their_callers() {
+    assert_prints(
+        r#"
+struct P { x: f64, y: f64 }
+class Box { v: i64; constructor(v: i64) { this.v = v; } held(): i64 { return this.v; } bump(by: i64) { this.v = this.v + by; } }
+fn clamp3(x: i64, lo: i64, hi: i64): i64 { if (x < lo) { return lo; } if (x > hi) { return hi; } return x; }
+fn sign(x: f64): f64 { if (x < 0.0) { return -1.0; } else if (x > 0.0) { return 1.0; } return 0.0; }
+fn pick(n: i64, i: i64): i64 { let a: [i64] = [n, n + 1, n * 2]; a[1] = a[1] + a[0]; return a[i]; }
+fn norm(p: P): f64 { return p.x * p.x + p.y * p.y; }
+fn collatz(n: i64): i64 { let c = 0; let x = n; while (x != 1) { if (x % 2 == 0) { x = x / 2; } else { x = 3 * x + 1; } c = c + 1; } return c; }
+fn check(x: i64): i64 { if (x == 13) { throw "unlucky"; } return x + 1; }
+fn twice(x: i64): i64 { return check(x) + check(x + 1); }
+fn even(n: i64): bool { if (n == 0) { return true; } return odd(n - 1); }
+fn odd(n: i64): bool { if (n == 0) { return false; } return even(n - 1); }
+fn small(x: i64): u8 { return (x & 255) as u8; }
+fn name(x: i64): string { if (x > 2) { return "big"; } return "small" + x; }
+fn swap(a: i64, b: i64): i64 { return a * 10 - b; }
+fn note(x: i64) { if (x == 3) { print("three"); } }
+fn main() {
+    let a: [i64] = [5, 1, 4, 2, 3]; let s = 0; let f = 0.0;
+    for (let i = 0; i < 5; i++) { s = s + clamp3(a[i], 2, 4) * pick(i, i % 3) * swap(i, swap(i, 1)); f = f + sign(f - 1.5) + sign(i as f64); a[i] = s + 0; note(i); }
+    print(s, f, a);
+    let p = P { x: 1.5, y: 2.0 }; for (let i = 0; i < 3; i++) { p.x = p.x + norm(p) * 0.5; } print(p.x);
+    let t = 0; for (let n = 1; n < 30; n++) { t = t + collatz(n) - (small(n * 100) as i64); } print(t);
+    for (let i = 10; i < 14; i++) { try { print(i, twice(i)); } catch (e) { print("caught", i, e); } }
+    print(even(10), odd(7), even(3));
+    let b = new Box(4); for (let i = 0; i < 4; i++) { b.bump(b.held() + i); } print(b.held());
+    for (let i = 1; i < 5; i++) { let n = name(i); print(n, n.length); }
+    try { print(pick(1, 5)); } catch (e) { print("range"); }
+    try { let big = 4611686018427387904; print(swap(big, 1)); } catch (e) { print("overflow"); }
+}
+"#,
+        "three\n55 -1.0 [0, 6, 22, 28, 55]\n169.31692504882813\n-3397\n10 23\n11 25\ncaught 12 unlucky\ncaught 13 unlucky\ntrue true false\n75\nsmall1 6\nsmall2 6\nbig 3\nbig 3\nrange\noverflow",
+    );
+}

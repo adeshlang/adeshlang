@@ -14,6 +14,7 @@ pub mod dominance;
 pub mod frame_opt;
 pub mod gvn;
 pub mod induction;
+pub mod inline;
 pub mod licm;
 pub mod loop_analysis;
 pub mod loop_opt;
@@ -423,22 +424,38 @@ impl OptimizationPipeline {
         &mut self,
         module: &mut NativeModule,
     ) -> Result<usize, CodegenError> {
-        if self.opt_level.is_aggressive() && !self.opt_level.is_size_optimized() {
-            // Keep inlining policy proportional to the requested optimization
-            // level.  The old fixed threshold made O3 effectively behave like
-            // O2 and left profitable tiny wrappers/cold-path helpers as calls.
-            // These limits are deliberately bounded: unbounded inlining can
-            // make compile time and instruction-cache pressure worse.
-            let inline_limit = self.opt_level.inline_instruction_budget();
-            if inline_limit != 0 {
-                LtoEngine::inline_small_functions(module, inline_limit);
-            }
-        }
+        // Keep inlining policy proportional to the requested optimization level.
+        // The limits are deliberately bounded: unbounded inlining makes compile
+        // time and instruction-cache pressure worse.
+        let budget = if self.opt_level.is_aggressive() && !self.opt_level.is_size_optimized() {
+            self.opt_level.inline_instruction_budget()
+        } else {
+            0
+        };
         let mut total_improvements = 0;
         let mut accumulated_vec = VectorizationStats::default();
-        for func in &mut module.functions {
-            total_improvements += self.optimize_function_pre_alloc(func)?;
-            accumulated_vec.merge(&self.report.vectorization);
+        let frame_pointer = self.config.frame_pointer.filter(|_| budget != 0);
+        if let Some(frame_pointer) = frame_pointer {
+            let mut candidates = std::collections::HashMap::new();
+            for index in inline::bottom_up_order(module) {
+                let func = &mut module.functions[index];
+                if bisect_allows("inline", func) {
+                    total_improvements += inline::inline_calls(func, &candidates, frame_pointer);
+                }
+                total_improvements += self.optimize_function_pre_alloc(func)?;
+                accumulated_vec.merge(&self.report.vectorization);
+                if let Some(candidate) = inline::Candidate::new(func, budget, frame_pointer) {
+                    candidates.insert(func.name.clone(), candidate);
+                }
+            }
+        } else {
+            if budget != 0 {
+                LtoEngine::inline_small_functions(module, budget);
+            }
+            for func in &mut module.functions {
+                total_improvements += self.optimize_function_pre_alloc(func)?;
+                accumulated_vec.merge(&self.report.vectorization);
+            }
         }
         self.report.vectorization = accumulated_vec;
         Ok(total_improvements)
