@@ -18438,7 +18438,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 let cls_reg = self.lower_literal(&HirLiteral::String(cls_name.to_string()));
                 let obj_handle = self.func.alloc_vreg();
                 if self.counts_owners() {
-                    self.emit_call_with_args("aot_new_instance", &[cls_reg]);
+                    let fields = self.scope.class_fields.get(cls_name);
+                    let count = self.emit_imm_vreg(fields.map_or(0, Vec::len) as i64);
+                    self.emit_call_with_args("aot_new_instance", &[cls_reg, count]);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
                         src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
@@ -18490,6 +18492,11 @@ impl<'a> FunctionLoweringContext<'a> {
                         };
                         let declared = self.scope.struct_fields.get(cls_name);
                         let declared = declared.and_then(|fields| fields.get(&fname)).cloned();
+                        if self.counts_owners() && self.coro_frame_slot.is_none() {
+                            let (word, kind) = self.lower_operand(&init_expr, declared.as_ref());
+                            self.store_field_word(obj_handle, &fname, word, kind);
+                            continue;
+                        }
                         let val_handle = self.lower_field_handle(&init_expr, declared.as_ref());
                         let str_idx = self.module.add_string(&fname);
                         let sym_name = format!("__str_{}", str_idx);
@@ -22733,8 +22740,12 @@ fn lower_hir_module_internal(
         struct_fields.insert(st.name.clone(), fmap);
     }
     // Reads and stores have to agree on the form of a float field of a class.
+    let mut undeclared = crate::parsing::float_fields::float_fields(hir);
     for class in &hir.classes {
-        let fields = float_fields_of(&hir.classes, class);
+        let mut fields = float_fields_of(&hir.classes, class);
+        for field in undeclared.remove(&class.name).into_iter().flatten() {
+            fields.entry(field).or_insert(HirType::F64);
+        }
         if !fields.is_empty() {
             struct_fields.entry(class.name.clone()).or_insert(fields);
         }

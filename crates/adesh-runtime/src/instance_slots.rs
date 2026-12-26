@@ -5,6 +5,10 @@
 //! position, so instances hold no names. Creating or destroying one allocates
 //! nothing: slots are used again.
 //!
+//! An instance with more fields than a slot has gets several slots in a row.
+//! The first one is the instance. The others only have fields, and are free as
+//! far as their handle and owners go.
+//!
 //! The handle of an instance is the number of its slot and the generation of
 //! that slot, which changes when the instance leaves. An old handle, or an
 //! integer that looks like a handle, therefore matches nothing.
@@ -41,7 +45,19 @@ use crate::{CLASS_TAG_KEY, HANDLE_TAG, RuntimeMutex, RuntimeValue, STRUCT_TAG_KE
 const IN_SLOT: u64 = HANDLE_TAG | 0x1800_0000_0000_0000;
 const IN_SLOT_MASK: u64 = 0xF800_0000_0000_0000;
 const GENERATION_BITS: u32 = 27;
-const MAX_FIELDS: usize = 6;
+/// The fields in one slot.
+const SLOT_FIELDS: usize = 6;
+/// An instance has at most this many slots.
+const MAX_SPAN: usize = 8;
+
+/// Instances with more fields are in the handle table.
+pub const MAX_FIELDS: usize = MAX_SPAN * SLOT_FIELDS;
+
+/// The slots that an instance with `fields` fields needs.
+const fn span_for(fields: usize) -> usize {
+    let span = fields.div_ceil(SLOT_FIELDS);
+    if span == 0 { 1 } else { span }
+}
 
 /// Whether `handle` can be the handle of a slot.
 #[inline]
@@ -184,6 +200,10 @@ struct Shape {
     class: &'static str,
     kind: Kind,
     fields: Vec<&'static str>,
+    /// How many slots each of its instances has. This never changes: compiled
+    /// code relies on the shape alone when it reaches for a field. A class that
+    /// turns out to need more gets another shape.
+    span: usize,
 }
 
 #[repr(C, align(128))]
@@ -200,7 +220,9 @@ pub struct Slot {
     /// Not a struct or an enum value.
     is_class: bool,
     complete: Complete,
-    fields: [Field; MAX_FIELDS],
+    /// One less than the slots in this row. This never changes.
+    more: u8,
+    fields: [Field; SLOT_FIELDS],
 }
 
 /// How far the constructors of an instance got.
@@ -213,13 +235,14 @@ struct Complete {
 
 struct Slots {
     slots: Vec<Slot>,
-    unused: Vec<u32>,
+    /// The free slots, by their span less one.
+    unused: [Vec<u32>; MAX_SPAN],
     shapes: Vec<Shape>,
 }
 
 static SLOTS: RuntimeMutex<Slots> = RuntimeMutex::new(Slots {
     slots: Vec::new(),
-    unused: Vec::new(),
+    unused: [const { Vec::new() }; MAX_SPAN],
     shapes: Vec::new(),
 });
 
@@ -231,8 +254,7 @@ fn same(a: &str, b: &str) -> bool {
 
 /// Contents of a slot that is free again.
 struct Taken {
-    fields: [Field; MAX_FIELDS],
-    written: usize,
+    fields: Vec<Field>,
 }
 
 impl Slots {
@@ -256,42 +278,63 @@ impl Slots {
         self.slots[index].is_class.then_some(index)
     }
 
-    fn shape(&mut self, class: &'static str, kind: Kind) -> Option<u32> {
+    fn field(&self, index: usize, at: usize) -> &Field {
+        &self.slots[index + at / SLOT_FIELDS].fields[at % SLOT_FIELDS]
+    }
+
+    fn field_mut(&mut self, index: usize, at: usize) -> &mut Field {
+        &mut self.slots[index + at / SLOT_FIELDS].fields[at % SLOT_FIELDS]
+    }
+
+    /// The number of the shape, which is new if nothing had it before. Its
+    /// instances mostly have `fields` fields.
+    fn shape(&mut self, class: &'static str, kind: Kind, fields: usize) -> Option<u32> {
         let known = self
             .shapes
             .iter()
-            .position(|shape| shape.kind == kind && same(shape.class, class));
+            .rposition(|shape| shape.kind == kind && same(shape.class, class));
         let shape = known.unwrap_or_else(|| {
             self.shapes.push(Shape {
                 class,
                 kind,
                 fields: Vec::new(),
+                span: span_for(fields).min(MAX_SPAN),
             });
             self.shapes.len() - 1
         });
         u32::try_from(shape).ok()
     }
 
+    /// The number of the first one of `span` new slots in a row.
+    #[cold]
+    #[inline(never)]
+    fn add_slots(&mut self, span: usize) -> Option<u32> {
+        let index = u32::try_from(self.slots.len()).ok()?;
+        // The numbers of all of them have to fit in a handle.
+        index.checked_add(span as u32)?;
+        self.slots.extend((0..span).map(|_| Slot {
+            handle: 0,
+            generation: 0,
+            owners: 0,
+            shape: 0,
+            written: 0,
+            is_class: false,
+            complete: Complete::default(),
+            more: (span - 1) as u8,
+            fields: Default::default(),
+        }));
+        self.publish();
+        Some(index)
+    }
+
     /// The handle of a slot with one owner and without fields.
+    #[inline(always)]
     fn allocate(&mut self, shape: u32, parent_complete: bool) -> Option<(u64, &mut Slot)> {
-        let is_class = self.shapes.get(shape as usize)?.kind == Kind::Class;
-        let index = match self.unused.pop() {
+        let known = self.shapes.get(shape as usize)?;
+        let (is_class, span) = (known.kind == Kind::Class, known.span);
+        let index = match self.unused[span - 1].pop() {
             Some(index) => index,
-            None => {
-                let index = u32::try_from(self.slots.len()).ok()?;
-                self.slots.push(Slot {
-                    handle: 0,
-                    generation: 0,
-                    owners: 0,
-                    shape: 0,
-                    written: 0,
-                    is_class: false,
-                    complete: Complete::default(),
-                    fields: Default::default(),
-                });
-                self.publish();
-                index
-            }
+            None => self.add_slots(span)?,
         };
         let slot = &mut self.slots[index as usize];
         slot.owners = 1;
@@ -319,16 +362,17 @@ impl Slots {
 
     /// Move the fields out and free the slot. The handle dies.
     fn take(&mut self, index: usize) -> Taken {
-        let slot = &mut self.slots[index];
+        let written = usize::from(self.slots[index].written);
+        let fields = (0..written).map(|at| std::mem::take(self.field_mut(index, at)));
         let taken = Taken {
-            fields: std::mem::take(&mut slot.fields),
-            written: usize::from(slot.written),
+            fields: fields.collect(),
         };
         self.free(index);
         taken
     }
 
     /// Make the slot available again. Its fields were taken before.
+    #[inline(always)]
     fn free(&mut self, index: usize) {
         let slot = &mut self.slots[index];
         slot.handle = 0;
@@ -337,7 +381,7 @@ impl Slots {
         // A slot whose generations are used up stays free for ever, so that no
         // handle is given out twice.
         if slot.generation < 1 << GENERATION_BITS {
-            self.unused.push(index as u32);
+            self.unused[usize::from(slot.more) % MAX_SPAN].push(index as u32);
         }
     }
 
@@ -354,29 +398,31 @@ impl Slots {
 
 /// A new instance of the class whose name is the literal at `class`, without
 /// fields, or `None` if it has to be in the table.
-pub(crate) fn create(class: *const std::ffi::c_char) -> Option<u64> {
-    create_as(class, Kind::Class)
+/// `fields` is how many it will mostly get.
+pub(crate) fn create(class: *const std::ffi::c_char, fields: usize) -> Option<u64> {
+    create_as(class, Kind::Class, fields)
 }
 
 /// [`create`] for a struct.
-pub(crate) fn create_struct(name: *const std::ffi::c_char) -> Option<u64> {
-    create_as(name, Kind::Struct)
+pub(crate) fn create_struct(name: *const std::ffi::c_char, fields: usize) -> Option<u64> {
+    create_as(name, Kind::Struct, fields)
 }
 
 #[inline]
-fn create_as(class: *const std::ffi::c_char, kind: Kind) -> Option<u64> {
-    if !may_use_slots() {
+fn create_as(class: *const std::ffi::c_char, kind: Kind, fields: usize) -> Option<u64> {
+    if fields > MAX_FIELDS || !may_use_slots() {
         return None;
     }
     let mut slots = SLOTS.lock();
-    // A literal of the program has one address, so no text is compared.
+    // A literal of the program has one address, so no text is compared. The last
+    // shape of a class has the most room.
     let known = slots
         .shapes
         .iter()
-        .position(|shape| std::ptr::eq(shape.class.as_ptr(), class.cast()) && shape.kind == kind);
+        .rposition(|shape| std::ptr::eq(shape.class.as_ptr(), class.cast()) && shape.kind == kind);
     let shape = match known {
         Some(shape) => u32::try_from(shape).ok()?,
-        None => slots.shape(crate::field_name(class)?, kind)?,
+        None => slots.shape(crate::field_name(class)?, kind, fields)?,
     };
     let class = slots.shapes[shape as usize].class;
     // The table of parents has a lock of its own, and takes no other.
@@ -396,10 +442,12 @@ pub(crate) fn copy_struct(handle: u64) -> Option<u64> {
     if slots.shapes[shape as usize].kind != Kind::Struct {
         return None;
     }
-    let (copy, _) = slots.allocate(shape, true)?;
+    let written = slots.slots[index].written;
+    let (copy, slot) = slots.allocate(shape, true)?;
+    slot.written = written;
     let to = slots.index(copy)?;
-    for at in 0..usize::from(slots.slots[index].written) {
-        let field = match &slots.slots[index].fields[at] {
+    for at in 0..usize::from(written) {
+        let field = match slots.field(index, at) {
             Field::Absent => Field::Absent,
             Field::Null => Field::Null,
             Field::Bool(value) => Field::Bool(*value),
@@ -413,9 +461,8 @@ pub(crate) fn copy_struct(handle: u64) -> Option<u64> {
                 Field::Instance { shape, handle }
             }
         };
-        slots.slots[to].fields[at] = field;
+        *slots.field_mut(to, at) = field;
     }
-    slots.slots[to].written = slots.slots[index].written;
     Some(copy)
 }
 
@@ -444,7 +491,7 @@ pub(crate) fn create_variant(
     });
     let shape = match known {
         Some(shape) => u32::try_from(shape).ok(),
-        None => slots.shape(variant.text(), kind),
+        None => slots.shape(variant.text(), kind, 1),
     };
     let Some((handle, slot)) = shape.and_then(|shape| slots.allocate(shape, true)) else {
         return Err(payload);
@@ -517,8 +564,7 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     let class = slots.shapes[shape].class;
     let kind = slots.shapes[shape].kind;
     if let Kind::Variant(enum_name, variant) = kind {
-        let payload =
-            (taken.written != 0).then(|| slots.value(std::mem::take(&mut taken.fields[0])));
+        let payload = taken.fields.pop().map(|payload| slots.value(payload));
         let value = EnumValue::new(enum_name, variant, payload);
         return Some(Moved::Variant { value, owners });
     }
@@ -532,9 +578,9 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     fields.insert(tag, RuntimeValue::String(class.to_string()));
     let mut record =
         (!is_struct).then(|| ObjectRecord::new(class, complete.construction, complete.parent));
-    for at in 0..taken.written {
+    for (at, field) in taken.fields.into_iter().enumerate() {
         let name = slots.shapes[shape].fields[at];
-        let value = slots.value(std::mem::take(&mut taken.fields[at]));
+        let value = slots.value(field);
         if let Some(record) = &mut record {
             record.note_field(&Name::Static(name));
         }
@@ -617,13 +663,21 @@ pub(crate) fn release(handle: u64) -> bool {
                     slot.owners -= 1;
                 }
             } else {
-                for field in &mut slot.fields[..usize::from(slot.written)] {
-                    // Compiled code takes what is not absent for written.
-                    if matches!(field, Field::Instance { .. } | Field::Other(_)) {
-                        rest.push(Dropped(std::mem::take(field)));
-                    } else {
-                        // The rest owns nothing.
-                        *field = Field::Absent;
+                let mut left = usize::from(slot.written);
+                for slot in &mut slots.slots[index..] {
+                    let here = left.min(SLOT_FIELDS);
+                    for field in &mut slot.fields[..here] {
+                        // Compiled code takes what is not absent for written.
+                        if matches!(field, Field::Instance { .. } | Field::Other(_)) {
+                            rest.push(Dropped(std::mem::take(field)));
+                        } else {
+                            // The rest owns nothing.
+                            *field = Field::Absent;
+                        }
+                    }
+                    left -= here;
+                    if left == 0 {
+                        break;
                     }
                 }
                 slots.free(index);
@@ -689,7 +743,7 @@ pub(crate) fn load(handle: u64, name: &str) -> Option<Loaded> {
     let at = names[..written.min(names.len())]
         .iter()
         .position(|field| same(field, name))?;
-    let value = match &slot.fields[at] {
+    let value = match slots.field(index, at) {
         Field::Absent => return None,
         Field::Null => RuntimeValue::Null,
         Field::Bool(value) => RuntimeValue::Bool(*value),
@@ -724,6 +778,25 @@ impl Slots {
         }
     }
 
+    /// Give the next instances more room than those of this shape.
+    #[cold]
+    fn grow(&mut self, shape: usize) {
+        let Shape {
+            class, kind, span, ..
+        } = self.shapes[shape];
+        let mut later = self.shapes[shape + 1..].iter();
+        let has_grown = later.any(|later| later.kind == kind && same(later.class, class));
+        if span < MAX_SPAN && !has_grown {
+            let fields = self.shapes[shape].fields.clone();
+            self.shapes.push(Shape {
+                class,
+                kind,
+                fields,
+                span: span + 1,
+            });
+        }
+    }
+
     /// The position to write `name` at, or `None` if it does not fit.
     fn position(&mut self, index: usize, name: &'static str) -> Option<usize> {
         let slot = &mut self.slots[index];
@@ -742,7 +815,11 @@ impl Slots {
             }
             return Some(at);
         }
-        if written != names.len() || written == MAX_FIELDS || name == CLASS_TAG_KEY {
+        if written != names.len() || name == CLASS_TAG_KEY {
+            return None;
+        }
+        if written == shape.span * SLOT_FIELDS {
+            self.grow(self.slots[index].shape as usize);
             return None;
         }
         names.push(name);
@@ -767,7 +844,7 @@ pub(crate) fn store(
     let Some(at) = slots.position(index, name) else {
         return Err(value);
     };
-    let field = &mut slots.slots[index].fields[at];
+    let field = slots.field_mut(index, at);
     Ok(Dropped(std::mem::replace(field, Field::new(value))))
 }
 
@@ -789,7 +866,7 @@ pub(crate) fn store_instance(
     if !owned {
         slots.add_owner(child);
     }
-    let field = &mut slots.slots[index].fields[at];
+    let field = slots.field_mut(index, at);
     Some(Dropped(std::mem::replace(
         field,
         Field::Instance {
@@ -815,7 +892,7 @@ pub(crate) fn load_word(handle: u64, name: u64, form: u64) -> Option<u64> {
         .iter()
         .take(usize::from(slot.written))
         .position(|field| field.as_ptr() as u64 == name)?;
-    match slot.fields[at] {
+    match *slots.field(index, at) {
         Field::Null => Some(crate::immediate::NULL_WORD),
         Field::Int(value) | Field::I64(value) => {
             let word = value as u64;
@@ -834,13 +911,14 @@ pub(crate) fn load_float(handle: u64, name: u64) -> Option<u64> {
         return None;
     }
     let slots = SLOTS.lock();
-    let slot = &slots.slots[slots.index(handle)?];
+    let index = slots.index(handle)?;
+    let slot = &slots.slots[index];
     let names = &slots.shapes[slot.shape as usize].fields;
     let at = names
         .iter()
         .take(usize::from(slot.written))
         .position(|field| field.as_ptr() as u64 == name)?;
-    match slot.fields[at] {
+    match *slots.field(index, at) {
         Field::F64(value) => Some(value.to_bits()),
         _ => None,
     }
@@ -870,7 +948,8 @@ pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
     // A variant has no names.
     let known = names.iter().position(|field| field.as_ptr() as u64 == name);
     if let Some(at) = known.filter(|_| !matches!(kind, Kind::Variant(..))) {
-        let offset = layout::FIELDS + at * size_of::<Field>();
+        let (slot, in_slot) = (at / SLOT_FIELDS, at % SLOT_FIELDS);
+        let offset = (slot << layout::SLOT_SHIFT) + layout::FIELDS + in_slot * size_of::<Field>();
         // SAFETY: guaranteed by the caller. A position in a shape never changes.
         unsafe {
             cache.write(FieldCache {
@@ -930,7 +1009,7 @@ pub(crate) fn store_word(handle: u64, name: u64, word: u64, kind: u64) -> bool {
     }
     let slot = &mut slots.slots[index];
     slot.written = slot.written.max(at as u8 + 1);
-    let old = Dropped(std::mem::replace(&mut slot.fields[at], new));
+    let old = Dropped(std::mem::replace(slots.field_mut(index, at), new));
     drop(slots);
     drop(old);
     true
@@ -945,7 +1024,7 @@ mod tests {
     /// each test has a process of its own.
     fn instance(class: &'static str) -> u64 {
         let class = std::ffi::CString::new(class).unwrap();
-        create(Box::leak(class.into_boxed_c_str()).as_ptr()).expect("a new process uses slots")
+        create(Box::leak(class.into_boxed_c_str()).as_ptr(), 2).expect("a new process uses slots")
     }
 
     #[test]
@@ -963,6 +1042,84 @@ mod tests {
             assert_ne!(first, second);
             assert!(!contains(first));
             assert!(release(second));
+        });
+    }
+
+    fn literal(text: &str) -> &'static std::ffi::CStr {
+        Box::leak(std::ffi::CString::new(text).unwrap().into_boxed_c_str())
+    }
+
+    fn put(object: u64, name: &'static std::ffi::CStr, number: i64) {
+        let name = name.as_ptr() as u64;
+        // SAFETY: a literal, and a store of a word that is a number.
+        unsafe {
+            crate::words::aot_field_store(object, name, number as u64, crate::words::kind::INT)
+        };
+    }
+
+    fn number(object: u64, name: &str) -> Option<i64> {
+        match load(object, name) {
+            Some(Loaded::Value(RuntimeValue::Int(value))) => Some(value),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_instance_with_many_fields_has_slots_in_a_row() {
+        alone(|| {
+            let names: Vec<_> = (0..20).map(|i| literal(&format!("f{i}"))).collect();
+            let create = || create(c"SlotsLarge".as_ptr(), names.len()).unwrap();
+            let (first, neighbor) = (create(), create());
+            for (i, name) in names.iter().enumerate() {
+                put(first, name, i as i64);
+                put(neighbor, name, 100 + i as i64);
+            }
+            for (i, name) in names.iter().enumerate() {
+                let name = name.to_str().unwrap();
+                assert_eq!(number(first, name), Some(i as i64));
+                assert_eq!(number(neighbor, name), Some(100 + i as i64));
+            }
+            assert_eq!(count(), 2);
+            // No other slot of an instance is one.
+            let slots = SLOTS.lock().slots.len() as u64;
+            for index in 0..slots {
+                let handle = IN_SLOT | index;
+                assert_eq!(exists(handle), handle == first || handle == neighbor);
+            }
+            assert!(release(first));
+            let again = create();
+            assert_eq!(again as u32, first as u32, "the slots are used again");
+            assert_eq!(number(again, "f0"), None);
+            assert_eq!(number(neighbor, "f19"), Some(119));
+            assert!(release(again) && release(neighbor));
+            assert_eq!(count(), 0);
+        });
+    }
+
+    /// An access that knows the larger shape must not reach past the end of an
+    /// instance of the smaller one.
+    #[test]
+    fn a_class_that_needs_more_room_gets_another_shape() {
+        alone(|| {
+            let names: Vec<_> = (0..8).map(|i| literal(&format!("g{i}"))).collect();
+            let small = instance("SlotsGrow");
+            for name in &names[..SLOT_FIELDS] {
+                put(small, name, 1);
+            }
+            let first = instance("SlotsGrow");
+            for name in &names {
+                put(first, name, 2);
+            }
+            assert!(!contains(first), "it did not fit and moved to the table");
+            let large = instance("SlotsGrow");
+            for name in &names {
+                put(large, name, 3);
+            }
+            assert!(contains(large) && contains(small));
+            assert_eq!(number(large, "g7"), Some(3));
+            let slots = SLOTS.lock();
+            let shape = |handle| slots.slots[slots.index(handle).unwrap()].shape;
+            assert_ne!(shape(small), shape(large));
         });
     }
 
@@ -1097,10 +1254,10 @@ mod tests {
     #[test]
     fn structs_are_values() {
         alone(|| {
-            let Some(object) = create_struct(c"SlotsPoint".as_ptr()) else {
+            let Some(object) = create_struct(c"SlotsPoint".as_ptr(), 2) else {
                 return;
             };
-            let other = create_struct(c"SlotsPoint".as_ptr()).unwrap();
+            let other = create_struct(c"SlotsPoint".as_ptr(), 2).unwrap();
             for handle in [object, other] {
                 assert!(store(handle, "x", RuntimeValue::F64(1.5)).is_ok());
                 assert!(!contains(handle) && class_of(handle).is_none() && share(handle).is_none());

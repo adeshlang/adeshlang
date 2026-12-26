@@ -695,18 +695,19 @@ impl<'a> FunctionLoweringContext<'a> {
         clean_name: &str,
         fields: &[(String, HirExpr)],
     ) -> Option<VirtualRegister> {
-        // More go to the handle table, where storing them at once is cheaper.
-        const MOST_FIELDS: usize = 6;
         if !self.counts_owners()
             || self.coro_frame_slot.is_some()
-            || fields.len() > MOST_FIELDS
+            || fields.len() > adesh_runtime::instance_slots::MAX_FIELDS
             || fields.iter().any(|(field, _)| field == "...")
         {
             return None;
         }
         let declared = self.scope.struct_fields.get(name).cloned();
         let clean_name = self.literal_address(clean_name);
-        let object = self.call_for_word("aot_new_struct", &[clean_name]);
+        let object = {
+            let count = self.emit_imm_vreg(fields.len() as i64);
+            self.call_for_word("aot_new_struct", &[clean_name, count])
+        };
         // An exception in the value of a field releases the struct.
         let mut guards = Vec::new();
         self.push_guard(object, &mut guards);

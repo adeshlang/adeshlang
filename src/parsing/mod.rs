@@ -33,6 +33,7 @@ pub mod decorator_registry;
 pub mod drop_insertion;
 pub mod error;
 pub mod escape_analysis;
+pub mod float_fields;
 pub mod hir;
 pub mod hir_lower;
 pub mod hir_passes;

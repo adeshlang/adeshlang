@@ -1074,10 +1074,11 @@ pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
     obj
 }
 
-/// A new instance of the class `name`, without fields. The caller owns it.
+/// A new instance of the class `name`, without fields. It will mostly get
+/// `fields` of them. The caller owns it.
 #[unsafe(no_mangle)]
-pub extern "C" fn aot_new_instance(name: *const c_char) -> u64 {
-    if let Some(handle) = crate::instance_slots::create(name) {
+pub extern "C" fn aot_new_instance(name: *const c_char, fields: u64) -> u64 {
+    if let Some(handle) = crate::instance_slots::create(name, fields as usize) {
         return handle;
     }
     let object =
@@ -1085,10 +1086,11 @@ pub extern "C" fn aot_new_instance(name: *const c_char) -> u64 {
     aot_set_class_tag(object, name)
 }
 
-/// A new struct without fields. `name` is a literal. The caller owns it.
+/// A new struct without fields, which will get `fields` of them. `name` is a
+/// literal. The caller owns it.
 #[unsafe(no_mangle)]
-pub extern "C" fn aot_new_struct(name: *const c_char) -> u64 {
-    if let Some(handle) = crate::instance_slots::create_struct(name) {
+pub extern "C" fn aot_new_struct(name: *const c_char, fields: u64) -> u64 {
+    if let Some(handle) = crate::instance_slots::create_struct(name, fields as usize) {
         return handle;
     }
     let mut fields = crate::fields::FieldMap::new();
