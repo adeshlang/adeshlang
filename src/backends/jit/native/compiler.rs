@@ -4700,6 +4700,22 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, ty);
                         }
                     }
+                    "aot_retain_instance" | "aot_release_instance" => {
+                        let value = args.first().and_then(|id| value_map.get(id).copied());
+                        // A number in a register is no instance.
+                        if let Some(value) = value
+                            && builder.func.dfg.value_type(value) == types::I64
+                        {
+                            let symbol = match builtin_name.as_str() {
+                                "aot_retain_instance" => "jit_retain_instance",
+                                _ => "jit_release_instance",
+                            };
+                            Self::call_runtime_fn_1(builder, module, symbol, value)?;
+                        }
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        value_map.insert(*dst, zero);
+                        value_types.insert(*dst, AotValueType::Int);
+                    }
                     "aot_release_handle" | "value_drop" => {
                         // Owned aggregate / string handle teardown. `value_drop`
                         // is kept as an alias for older LIR fixtures.

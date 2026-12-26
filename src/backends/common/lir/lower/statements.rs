@@ -18,6 +18,7 @@ use super::memory::{
     emit_drops_for_location_except, emit_scope_defers, record_var_kind,
 };
 use super::types::{apply_type_conversion, hir_type_to_lir};
+use crate::backends::common::instance_readers;
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirStmt, HirType};
 use crate::parsing::hir_lower::clean_type_name;
@@ -39,6 +40,26 @@ fn nonnegative_range_count(func: &mut LirFunction, ctx: &mut LowerCtx, count: Va
 }
 
 pub(super) fn lower_stmt(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    stmt: &HirStmt,
+    loc: &str,
+    drop_plan: Option<&DropPlan>,
+) -> Result<(), String> {
+    let parts = instance_readers::parts_of_statement(stmt, |_, method| {
+        super::expressions::method_kind(lir, method)
+    });
+    if parts.is_empty() {
+        return lower_stmt_parts(lir, func, ctx, stmt, loc, drop_plan);
+    }
+    ctx.readers.enter(&parts);
+    let result = lower_stmt_parts(lir, func, ctx, stmt, loc, drop_plan);
+    super::expressions::release_readers(func, ctx);
+    result
+}
+
+fn lower_stmt_parts(
     lir: &mut LirModule,
     func: &mut LirFunction,
     ctx: &mut LowerCtx,
@@ -1312,6 +1333,7 @@ pub(super) fn lower_stmt(
                 int_vars: std::collections::HashMap::new(),
                 big_values: std::collections::HashSet::new(),
                 big_vars: std::collections::HashSet::new(),
+                readers: Default::default(),
                 int_values: std::collections::HashMap::new(),
             };
 

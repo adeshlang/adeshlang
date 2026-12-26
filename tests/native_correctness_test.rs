@@ -1307,7 +1307,7 @@ fn assert_executables_print(source: &str, expected: &str) {
 
 #[test]
 fn containers_and_variables_share_an_instance() {
-    assert_executables_print(
+    assert_prints(
         r#"
 class Node { let v = 0; let next = null; constructor(v) { this.v = v; } fn bump() { this.v = this.v + 1; } }
 fn main() {
@@ -3701,4 +3701,42 @@ main();
         source,
         "2.5 0.5 false 5\n7 0.1 text of the second null\nthird 2.5 1.5 true 6\n3.5 8 third 2.5 text of the second! true\n2.5 1.5 [1] a x\nno method",
     );
+}
+
+/// Elements of containers are the instances themselves, however they are read.
+#[test]
+fn every_way_to_read_an_element_gives_the_instance() {
+    let source = r#"
+class A { let l = []; let n = 1; fn me() { return this; } fn add(k) { this.n = this.n + k; return this; } }
+fn same(d: A) { return d; }
+fn main() {
+    let d = {"k": new A()}; d["k"].n = 2; d.k.add(3);
+    print(d.k.n, d["k"].me().n);
+    let m = [[new A()], [new A()]]; m[0][0].n = 6; m[1][0].add(1).add(2);
+    print(m[0][0].n, m[1][0].n);
+    let q = [1, 2].map(fn(x) { return new A(); }); q[0].n = 7;
+    let e = q.filter(fn(x) { return x.n == 7; }); e[0].n = 8;
+    print(q[0].n, q[1].n, e.length);
+    let a = same(q[1]); a.n = 9; print(q[1].n);
+    let own = new A(); own.l.push(own); own.n = 4; print(own.l[0].l[0].n);
+}
+main();
+"#;
+    assert_prints(source, "5 5\n6 4\n8 1 1\n9\n4");
+}
+
+/// A container keeps its instances alive, and reading one does not.
+#[test]
+fn containers_decide_when_their_instances_are_destroyed() {
+    let class =
+        "class D { constructor(n: int) { this.n = n; } fn drop() { print(\"drop\", this.n); } }\n";
+    let pushed = "fn f() { let l = []; let a = new D(1); l.push(a); print(\"in\", l[0].n); return 1; }\nf(); print(\"after\");\n";
+    assert_prints(&format!("{class}{pushed}"), "in 1\ndrop 1\nafter");
+    // Returning the container is no reason to destroy what it holds.
+    let returned = "fn f() { let a = new D(1); let l = [a]; print(\"in\", l[0].n); return l; }\nlet k = f(); print(\"after\", k[0].n);\n";
+    for (engine, output) in on_every_engine(&format!("{class}{returned}")) {
+        let out = text(&output.stdout);
+        assert!(out.starts_with("in 1\nafter 1"), "{engine}:\n{out}");
+        assert!(output.status.success(), "{engine}: {:?}", output.status);
+    }
 }

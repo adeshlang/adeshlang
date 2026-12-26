@@ -962,6 +962,7 @@ pub(super) fn lower_hir_function(
         int_vars: std::collections::HashMap::new(),
         big_values: std::collections::HashSet::new(),
         big_vars: std::collections::HashSet::new(),
+        readers: Default::default(),
         int_values: std::collections::HashMap::new(),
     };
     ctx.boxed_vars = compute_boxed_vars(&hir_func.body);
@@ -970,6 +971,13 @@ pub(super) fn lower_hir_function(
     for (param_name, param_type, _) in &hir_func.params {
         if let Some(ty) = param_type {
             record_var_kind(&mut ctx, param_name, ty);
+            // An instance is a handle, also for the caller of a function that
+            // returns it.
+            if let HirType::Instance(class) | HirType::Class(class) = ty
+                && lir.class_names.contains(class)
+            {
+                ctx.var_types.insert(param_name.clone(), LirType::Ptr);
+            }
             // In its cell, a value that is no scalar stays a handle.
             let is_scalar = declared_int(ty).is_some()
                 || matches!(

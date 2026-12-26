@@ -353,6 +353,14 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
         );
         symbols.insert(
+            "aot_retain_instance".to_string(),
+            crate::backends::aot::runtime_bridge::aot_retain_instance as *const u8,
+        );
+        symbols.insert(
+            "aot_release_instance".to_string(),
+            crate::backends::aot::runtime_bridge::aot_release_instance as *const u8,
+        );
+        symbols.insert(
             "aot_finish_class_object".to_string(),
             crate::backends::aot::runtime_bridge::aot_finish_class_object as *const u8,
         );

@@ -5,6 +5,7 @@
 //! string pool `.rodata` emission, composite data construction (objects, arrays, tuples, sets),
 //! rich pretty-printing options, and branch/call relocation generation.
 
+use crate::backends::common::instance_readers::{self, Readers};
 use crate::parsing::hir::{
     BinOp, HirExpr, HirFunction, HirLiteral, HirModule, HirPattern, HirStmt, HirType, UnaryOp,
 };
@@ -509,6 +510,9 @@ pub struct FunctionLoweringContext<'a> {
     pub current_let_non_escaping: bool,
     /// Slots that own their value although their static type is not known.
     pub owned_slots: HashSet<i32>,
+    /// Instances that the expressions being compiled own only while they run, in
+    /// the JIT.
+    pub(super) readers: Readers<VirtualRegister>,
     /// Names that patterns bind in an arm that is looked at from outside.
     arm_names: RefCell<Vec<String>>,
     /// While lowering a `match`: (raw scrutinee vreg, boxed handle vreg) used
@@ -2967,6 +2971,7 @@ impl<'a> FunctionLoweringContext<'a> {
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             owned_slots: HashSet::new(),
+            readers: Default::default(),
             arm_names: RefCell::default(),
             match_scrutinee_handle: None,
             match_scrutinee_enum: None,
@@ -3065,6 +3070,7 @@ impl<'a> FunctionLoweringContext<'a> {
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             owned_slots: HashSet::new(),
+            readers: Default::default(),
             arm_names: RefCell::default(),
             match_scrutinee_handle: None,
             match_scrutinee_enum: None,
@@ -5292,6 +5298,8 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_weak_clone"
                 | "adesh_rt_weak_drop"
                 | "aot_release_handle"
+                | "aot_release_instance"
+                | "aot_retain_instance"
                 | "adesh_rt_array_view"
                 | "adesh_rt_array_grow"
                 | "aot_len"
@@ -11098,6 +11106,22 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     pub fn lower_statement(&mut self, stmt: &HirStmt) {
+        let parts = if self.uses_jit_values() {
+            instance_readers::parts_of_statement(stmt, |call, method| {
+                self.method_in_jit(call, method)
+            })
+        } else {
+            Vec::new()
+        };
+        if parts.is_empty() {
+            return self.lower_statement_inner(stmt);
+        }
+        self.readers.enter(&parts);
+        self.lower_statement_inner(stmt);
+        self.release_readers();
+    }
+
+    fn lower_statement_inner(&mut self, stmt: &HirStmt) {
         match stmt {
             HirStmt::Assign {
                 target: HirExpr::LoadVar(name),
@@ -12921,7 +12945,11 @@ impl<'a> FunctionLoweringContext<'a> {
         } else {
             None
         };
-        let out_reg = self.lower_expression_inner(expr);
+        let out_reg = if self.uses_jit_values() {
+            self.lower_expression_in_jit(expr)
+        } else {
+            self.lower_expression_inner(expr)
+        };
         if self.call_may_throw(expr) {
             self.emit_callee_exception_check();
         }
@@ -12931,7 +12959,7 @@ impl<'a> FunctionLoweringContext<'a> {
         out_reg
     }
 
-    fn lower_expression_inner(&mut self, expr: &HirExpr) -> VirtualRegister {
+    pub(super) fn lower_expression_inner(&mut self, expr: &HirExpr) -> VirtualRegister {
         if self.target.architecture == Architecture::X86 {
             let ty = self.normalize_target_int_type(expr, self.infer_expr_type(expr));
             if FunctionLoweringContext::is_wide_integer_type(ty.as_ref()) {

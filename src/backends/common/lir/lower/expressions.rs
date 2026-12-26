@@ -9,6 +9,7 @@ use super::core::{LowerCtx, has_return, is_builtin, is_namespace, next_lambda_na
 use super::functions::{collect_free_vars, insert_exception_check};
 use super::statements::lower_stmt;
 use super::types::{elem_size_from_hir_type, join_types};
+use crate::backends::common::instance_readers::{self, Method};
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirPattern, HirStmt, HirType, UnaryOp};
 use crate::parsing::hir_lower::clean_type_name;
 use std::collections::HashSet;
@@ -413,7 +414,57 @@ fn inherited_defaults(lir: &LirModule, class: &str) -> Vec<(String, HirExpr)> {
     defaults.flatten().cloned().collect()
 }
 
+/// What is known about the methods called `method`.
+pub(super) fn method_kind(lir: &LirModule, method: &str) -> Method {
+    let mut classes = lir.class_methods.values();
+    if classes.any(|names| names.contains(method)) {
+        Method::Declared
+    } else {
+        Method::BuiltIn
+    }
+}
+
+/// Give the instances up that [`instance_readers`] noted for this expression or
+/// statement.
+pub(super) fn release_readers(func: &mut LirFunction, ctx: &mut LowerCtx) {
+    for (value, symbol) in ctx.readers.leave() {
+        let unused = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::CallBuiltin(unused, symbol.to_string(), vec![value]),
+        );
+    }
+}
+
 pub(super) fn lower_expr(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    expr: &HirExpr,
+) -> Result<ValueId, String> {
+    let parts = instance_readers::parts_of(expr, |_, method| method_kind(lir, method));
+    let has_parts = !parts.is_empty();
+    if has_parts {
+        ctx.readers.enter(&parts);
+    }
+    let value = lower_expr_parts(lir, func, ctx, expr);
+    if let Ok(value) = value {
+        if instance_readers::reads_part(expr) {
+            let unused = func.alloc_value();
+            func.push_to_block(
+                ctx.current_block,
+                LirInst::CallBuiltin(unused, "aot_retain_instance".to_string(), vec![value]),
+            );
+        }
+        ctx.readers.note(expr, value);
+    }
+    if has_parts {
+        release_readers(func, ctx);
+    }
+    value
+}
+
+fn lower_expr_parts(
     lir: &mut LirModule,
     func: &mut LirFunction,
     ctx: &mut LowerCtx,
@@ -1488,6 +1539,7 @@ pub(super) fn lower_expr(
                             int_vars: std::collections::HashMap::new(),
                             big_values: std::collections::HashSet::new(),
                             big_vars: std::collections::HashSet::new(),
+                            readers: Default::default(),
                             int_values: std::collections::HashMap::new(),
                         };
 
@@ -2316,6 +2368,7 @@ pub(super) fn lower_expr(
                 int_vars: std::collections::HashMap::new(),
                 big_values: std::collections::HashSet::new(),
                 big_vars: std::collections::HashSet::new(),
+                readers: Default::default(),
                 int_values: std::collections::HashMap::new(),
             };
             for (name, value, ty) in capture_types {
@@ -2834,6 +2887,7 @@ pub(super) fn lower_expr(
                 ctx.current_block,
                 LirInst::LoadVar(result, "this".to_string()),
             );
+            ctx.value_types.insert(result, LirType::Ptr);
             Ok(result)
         }
 

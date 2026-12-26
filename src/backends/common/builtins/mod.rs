@@ -12,6 +12,7 @@ mod collections;
 pub(crate) mod comparison;
 mod datetime;
 mod environment;
+pub mod instance_ref;
 mod json;
 mod math;
 pub mod net_bridge;
@@ -174,6 +175,8 @@ use control::{
     runtime_has_exception, runtime_is_null, runtime_nonnull, runtime_throw,
 };
 
+use instance_ref::InstanceRef;
+
 /// Function pointer type for runtime builtins
 pub type BuiltinFn = fn(&[RuntimeValue]) -> RuntimeValue;
 
@@ -193,6 +196,8 @@ pub enum RuntimeValue {
     Promise(PromiseId),
     /// Function reference for callbacks/handlers
     Function(CallableFunction),
+    /// A class instance in a container
+    Instance(InstanceRef),
     /// Arbitrary precision integer for large numbers
     BigInt(BigInt),
     // Fixed-width integer types (unsigned)
@@ -223,6 +228,14 @@ pub enum RuntimeValue {
 }
 
 impl RuntimeValue {
+    /// The value itself, or the fields of the instance that it refers to.
+    pub fn resolved(&self) -> std::borrow::Cow<'_, RuntimeValue> {
+        match self {
+            RuntimeValue::Instance(instance) => std::borrow::Cow::Owned(instance.read()),
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
     pub fn as_int(&self) -> Option<i64> {
         match self {
             RuntimeValue::Int(n) => Some(*n),
@@ -401,6 +414,7 @@ impl RuntimeValue {
         }
 
         match self {
+            RuntimeValue::Instance(instance) => instance.read().as_string_with_depth(depth + 1),
             RuntimeValue::Int(n) => {
                 // Fast path for integers using itoa
                 itoa::Buffer::new().format(*n).to_string()

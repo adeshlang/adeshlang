@@ -163,6 +163,7 @@ pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
         (RuntimeValue::Bool(x), RuntimeValue::Bool(y)) => x == y,
         (RuntimeValue::String(x), RuntimeValue::String(y)) => x == y,
         (RuntimeValue::Null, RuntimeValue::Null) => true,
+        (RuntimeValue::Instance(x), RuntimeValue::Instance(y)) => x == y,
         (RuntimeValue::Char(x), RuntimeValue::Char(y)) => x == y,
         (RuntimeValue::BigInt(x), RuntimeValue::BigInt(y)) => x == y,
         (RuntimeValue::Array(x), RuntimeValue::Array(y))
@@ -231,6 +232,7 @@ pub(crate) fn is_identity_value(v: &RuntimeValue) -> bool {
             | RuntimeValue::Tuple(_)
             | RuntimeValue::Set(_)
             | RuntimeValue::Object(_)
+            | RuntimeValue::Instance(_)
             | RuntimeValue::Function(_)
     )
 }
@@ -313,7 +315,7 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(false);
     }
-    let instance = &args[0];
+    let instance = &*args[0].resolved();
     let type_check = &args[1];
 
     // For class instances (Object with __class__), compare the constructor
@@ -374,7 +376,7 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
             RuntimeValue::Array(_) => "array",
             RuntimeValue::Set(_) => "set",
             RuntimeValue::Tuple(_) => "tuple",
-            RuntimeValue::Object(_) => "object",
+            RuntimeValue::Object(_) | RuntimeValue::Instance(_) => "object",
             RuntimeValue::Promise(_) => "promise",
             RuntimeValue::Function(_) => "function",
             RuntimeValue::BigInt(_) => "bigint",

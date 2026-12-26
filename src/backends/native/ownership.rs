@@ -18,6 +18,7 @@
 //! the plain calls.
 
 use super::*;
+use crate::backends::common::instance_readers::{self, Method};
 use adesh_runtime::words::{form, kind};
 
 /// What lowering an expression leaves in its register.
@@ -76,6 +77,48 @@ impl<'a> FunctionLoweringContext<'a> {
                 .arch_descriptor()
                 .runtime_capabilities
                 .allocation
+    }
+
+    /// What is known about the methods that `call` can reach.
+    pub(super) fn method_in_jit(&self, call: &HirExpr, method: &str) -> Method {
+        if !self.scope.method_owners.contains_key(method) {
+            Method::BuiltIn
+        } else if self
+            .infer_expr_type(call)
+            .is_some_and(|ty| !self.may_be_handle(Some(&ty)))
+        {
+            Method::DeclaredPlain
+        } else {
+            Method::Declared
+        }
+    }
+
+    /// Lower `expr` in the JIT, and give the instances up that only `expr`
+    /// needs.
+    pub(super) fn lower_expression_in_jit(&mut self, expr: &HirExpr) -> VirtualRegister {
+        let parts =
+            instance_readers::parts_of(expr, |call, method| self.method_in_jit(call, method));
+        let has_parts = !parts.is_empty();
+        if has_parts {
+            self.readers.enter(&parts);
+        }
+        let value = self.lower_expression_inner(expr);
+        if self.func.vreg_class(value) != RegisterClass::Float {
+            if instance_readers::reads_part(expr) {
+                self.emit_call_with_args("aot_retain_instance", &[value]);
+            }
+            self.readers.note(expr, value);
+        }
+        if has_parts {
+            self.release_readers();
+        }
+        value
+    }
+
+    pub(super) fn release_readers(&mut self) {
+        for (value, symbol) in self.readers.leave() {
+            self.emit_call_with_args(symbol, &[value]);
+        }
     }
 
     /// Whether values are in the table of the JIT, which counts no owners.

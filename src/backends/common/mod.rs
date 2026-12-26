@@ -18,6 +18,7 @@ pub mod concurrency;
 pub mod escape;
 pub mod ffi;
 pub mod heap;
+pub mod instance_readers;
 pub mod leak;
 pub mod lir;
 pub mod ml;

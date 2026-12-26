@@ -4,6 +4,7 @@
 //! context structures, and core initialization logic.
 
 use super::super::{BlockId, LirFunction, LirInst, LirModule, LirType, ValueId};
+use crate::backends::common::instance_readers::Readers;
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirMethod, HirModule, HirStmt};
 use crate::parsing::hir_passes::plan_function_drops;
@@ -123,6 +124,8 @@ pub(super) struct LowerCtx {
     /// Values and variables that can hold a BigInt instead of a word.
     pub(super) big_values: HashSet<ValueId>,
     pub(super) big_vars: HashSet<String>,
+    /// Instances that the expressions being compiled own only while they run.
+    pub(super) readers: Readers<ValueId>,
 }
 
 pub(super) fn default_enum_variants() -> std::collections::HashMap<String, (String, String)> {
@@ -643,6 +646,7 @@ fn lower_main(
         int_vars: std::collections::HashMap::new(),
         big_values: std::collections::HashSet::new(),
         big_vars: std::collections::HashSet::new(),
+        readers: Readers::default(),
         int_values: std::collections::HashMap::new(),
     };
 

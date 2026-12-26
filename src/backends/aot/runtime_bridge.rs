@@ -27,6 +27,7 @@
 //! invariants maintained by AOT codegen and its lowering.
 
 use crate::backends::common::builtins::RuntimeValue;
+use crate::backends::common::builtins::instance_ref::{InstanceRef, InstanceTable, Owners};
 use crate::parsing::ast::Value;
 use crate::utils::collections::FastMap;
 use rustc_hash::FxHashMap;
@@ -291,7 +292,60 @@ pub fn aot_store_value(value: RuntimeValue) -> u64 {
     if matches!(value, RuntimeValue::Null) {
         return adesh_runtime::immediate::NULL_WORD;
     }
+    if let RuntimeValue::Instance(instance) = value {
+        // Whoever gets the handle is an owner now.
+        return instance.into_handle();
+    }
     with_aot_runtime_values(|values| values.insert(value))
+}
+
+/// The instances of the table of this JIT.
+struct BridgeInstances;
+
+static BRIDGE_INSTANCES: BridgeInstances = BridgeInstances;
+
+impl InstanceTable for BridgeInstances {
+    fn read(&self, handle: u64) -> Option<RuntimeValue> {
+        aot_get_value(handle)
+    }
+
+    fn with_owners(&self, action: &mut dyn FnMut(&mut Owners)) {
+        static OWNERS: OnceLock<Mutex<Owners>> = OnceLock::new();
+        action(&mut lock_store(&OWNERS, Owners::default));
+    }
+}
+
+/// Take one owner of `handle` away. True if it was the last one.
+fn release_owner(handle: u64) -> bool {
+    let mut was_last = false;
+    BRIDGE_INSTANCES.with_owners(&mut |owners| was_last = owners.release(handle));
+    was_last
+}
+
+/// Destroy the instances whose last owner was a container that is gone.
+fn destroy_unowned() {
+    loop {
+        let mut next = None;
+        BRIDGE_INSTANCES.with_owners(&mut |owners| next = owners.next_unowned());
+        let Some(handle) = next else {
+            return;
+        };
+        aot_remove_value(handle);
+    }
+}
+
+fn is_class_instance(value: &RuntimeValue) -> bool {
+    matches!(value, RuntimeValue::Object(fields)
+        if fields.contains_key("__class") || fields.contains_key("__class__"))
+}
+
+/// What a container holds for `word`: a reference to a class instance, else a
+/// copy of the value.
+fn element_word(word: u64) -> RuntimeValue {
+    if aot_with_value_ref(word, is_class_instance) == Some(true) {
+        return RuntimeValue::Instance(InstanceRef::new(word, &BRIDGE_INSTANCES));
+    }
+    unpack_aot_arg(word)
 }
 
 #[inline]
@@ -396,6 +450,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
 
 pub(crate) fn bridge_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
     match v {
+        RuntimeValue::Instance(instance) => instance.convert(bridge_rv_to_adesh_rv),
         RuntimeValue::Int(n) => adesh_runtime::RuntimeValue::Int(*n),
         RuntimeValue::Float(f) => adesh_runtime::RuntimeValue::Float(*f),
         RuntimeValue::Bool(b) => adesh_runtime::RuntimeValue::Bool(*b),
@@ -797,6 +852,9 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
     }
 
     match rv {
+        RuntimeValue::Instance(instance) => {
+            instance.convert(|value| runtime_value_to_ast_value_impl(value, depth, max_depth))
+        }
         RuntimeValue::Int(i) => infer_int_value_type(*i),
         RuntimeValue::Float(f) => Value::F64(*f),
         RuntimeValue::Bool(b) => Value::Bool(*b),
@@ -918,8 +976,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
                 },
             };
             // Get value
-            let value = aot_get_value(val_handle).unwrap_or_else(|| unpack_aot_arg(val_handle));
-            obj.insert(key, value);
+            obj.insert(key, element_word(val_handle));
         }
     }
 
@@ -1737,7 +1794,7 @@ pub unsafe extern "C" fn aot_call_method(
     method_args.push(obj);
     method_args.push(RuntimeValue::String(method_name.clone()));
     for &arg_handle in raw_args {
-        method_args.push(unpack_aot_arg(arg_handle));
+        method_args.push(element_word(arg_handle));
     }
 
     let res = crate::backends::common::builtins::objects::runtime_call_method(&method_args);
@@ -2193,7 +2250,7 @@ pub unsafe extern "C" fn aot_array_map(target_handle: u64, cb_ptr: u64) -> u64 {
             return adesh_runtime::INDEX_ERROR_WORD;
         }
         // Prefer bridge lookup; otherwise treat as raw int word.
-        out.push(unpack_aot_arg(mapped));
+        out.push(element_word(mapped));
     }
     let (element_type, concrete_type) =
         crate::backends::common::builtins::arrays::infer_array_type(&out);
@@ -2269,7 +2326,7 @@ pub unsafe extern "C" fn aot_set_index(
     set_index_value(
         container_handle,
         &unpack_index(index_handle),
-        unpack_aot_arg(val_handle),
+        element_word(val_handle),
     )
 }
 
@@ -2393,7 +2450,7 @@ pub unsafe extern "C" fn aot_set_index_i64(
     set_index_value(
         container_handle,
         &RuntimeValue::Int(idx),
-        unpack_aot_arg(val_handle),
+        element_word(val_handle),
     )
 }
 
@@ -2541,7 +2598,7 @@ pub extern "C" fn aot_last(arr_handle: u64) -> u64 {
 /// `arr` (method form `arr.push(val)` still updates in place via aot_call_method).
 pub extern "C" fn aot_push(arr_handle: u64, val_handle: u64) -> u64 {
     let arr = unpack_aot_arg(arr_handle);
-    let val = unpack_aot_arg(val_handle);
+    let val = element_word(val_handle);
     let res = crate::backends::common::builtins::arrays::runtime_push(&[arr, val]);
     aot_store_value(res)
 }
@@ -2564,7 +2621,7 @@ pub extern "C" fn aot_pop(arr_handle: u64) -> u64 {
 pub extern "C" fn aot_insert(arr_handle: u64, idx_handle: u64, val_handle: u64) -> u64 {
     let arr = unpack_aot_arg(arr_handle);
     let idx = unpack_aot_arg(idx_handle);
-    let val = unpack_aot_arg(val_handle);
+    let val = element_word(val_handle);
     let res = crate::backends::common::builtins::arrays::runtime_insert(&[arr, idx, val]);
     aot_store_value(res)
 }
@@ -2579,7 +2636,7 @@ pub extern "C" fn aot_remove(arr_handle: u64, idx_handle: u64) -> u64 {
 
 /// Free-function `reverse(val)` — returns reversed array or string handle.
 pub extern "C" fn aot_reverse(val_handle: u64) -> u64 {
-    let val = unpack_aot_arg(val_handle);
+    let val = element_word(val_handle);
     let res = crate::backends::common::builtins::arrays::runtime_reverse(&[val]);
     aot_store_value(res)
 }
@@ -2610,7 +2667,7 @@ pub unsafe extern "C" fn aot_make_array(args_ptr: *const u64, arg_count: usize) 
 
     let mut arr = Vec::new();
     for &handle in args {
-        arr.push(unpack_aot_arg(handle));
+        arr.push(element_word(handle));
     }
 
     let (elem_ty, concrete_ty) = crate::backends::common::builtins::arrays::infer_array_type(&arr);
@@ -2631,7 +2688,7 @@ pub unsafe extern "C" fn aot_make_plain_array(args_ptr: *const u64, arg_count: u
     let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
     let mut arr = Vec::with_capacity(args.len());
     for &handle in args {
-        arr.push(unpack_aot_arg(handle));
+        arr.push(element_word(handle));
     }
     aot_store_value(RuntimeValue::Array(arr))
 }
@@ -2783,7 +2840,7 @@ pub unsafe extern "C" fn aot_make_tuple(args_ptr: *const u64, arg_count: usize) 
     // not store handles. `aot_resolve_value` mapped those to Null and broke
     // `return (first, second)` for generic helpers.
     for &handle in args {
-        arr.push(unpack_aot_arg(handle));
+        arr.push(element_word(handle));
     }
     aot_store_value(RuntimeValue::Tuple(arr))
 }
@@ -2796,7 +2853,7 @@ pub unsafe extern "C" fn aot_make_set(args_ptr: *const u64, arg_count: usize) ->
     let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
     let mut arr = Vec::with_capacity(arg_count);
     for &handle in args {
-        arr.push(unpack_aot_arg(handle));
+        arr.push(element_word(handle));
     }
     aot_store_value(RuntimeValue::Set(arr))
 }
@@ -3349,8 +3406,25 @@ pub unsafe extern "C" fn aot_print_with_options(
 }
 
 /// Free a runtime value by its handle
+/// Make the caller an owner of `value` if it is a class instance.
+pub extern "C" fn aot_retain_instance(value: u64) {
+    if aot_with_value_ref(value, is_class_instance) == Some(true) {
+        BRIDGE_INSTANCES.with_owners(&mut |owners| owners.retain(value));
+    }
+}
+
+/// Undo [`aot_retain_instance`].
+pub extern "C" fn aot_release_instance(value: u64) {
+    if aot_with_value_ref(value, is_class_instance) == Some(true) {
+        aot_free_handle(value);
+    }
+}
+
 pub extern "C" fn aot_free_handle(handle: u64) {
-    aot_remove_value(handle);
+    if release_owner(handle) {
+        aot_remove_value(handle);
+        destroy_unowned();
+    }
 }
 
 // ============================================================================
@@ -4459,7 +4533,7 @@ pub extern "C" fn aot_matches_variant(val_handle: u64, tag_handle: u64) -> i64 {
 /// AOT container `in` check bridge
 pub extern "C" fn aot_contains(container_handle: u64, elem_handle: u64) -> i64 {
     let container = unpack_aot_arg(container_handle);
-    let elem = unpack_aot_arg(elem_handle);
+    let elem = element_word(elem_handle);
 
     match container {
         RuntimeValue::Array(arr)
@@ -4608,7 +4682,7 @@ pub extern "C" fn aot_make_enum_object(
     map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
     map.insert("tag".to_string(), RuntimeValue::String(variant));
     if has_payload != 0 {
-        map.insert("value".to_string(), unpack_aot_arg(payload));
+        map.insert("value".to_string(), element_word(payload));
     }
     aot_store_value(RuntimeValue::Object(map))
 }
@@ -4756,7 +4830,7 @@ pub unsafe extern "C" fn aot_make_array_spread(
     let mut result = Vec::new();
     for (i, &v) in values.iter().enumerate() {
         let is_spread = flags.get(i).copied().unwrap_or(0) != 0;
-        let val = unpack_aot_arg(v);
+        let val = element_word(v);
         if is_spread {
             match val {
                 RuntimeValue::Array(items)
@@ -4804,7 +4878,7 @@ pub extern "C" fn aot_slice_array(arr_handle: u64, start: i64, end: i64) -> u64 
 
 /// Initialize an array with `count` copies of `elem_handle`
 pub extern "C" fn aot_array_init(elem_handle: u64, count: i64) -> u64 {
-    let elem = unpack_aot_arg(elem_handle);
+    let elem = element_word(elem_handle);
     let count = count.max(0) as usize;
     let arr = vec![elem; count];
     aot_store_value(RuntimeValue::Array(arr))

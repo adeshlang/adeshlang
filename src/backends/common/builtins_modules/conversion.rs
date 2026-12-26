@@ -439,7 +439,9 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {
         return RuntimeValue::String("undefined".to_string());
     }
-    let type_name = match &args[0] {
+    let type_name = match &*args[0].resolved() {
+        // An instance that was destroyed.
+        RuntimeValue::Instance(_) => "null",
         RuntimeValue::Int(n) => {
             if *n >= 0 {
                 if *n <= u8::MAX as i64 {
@@ -568,6 +570,7 @@ pub(crate) fn runtime_sizeof(args: &[RuntimeValue]) -> RuntimeValue {
 #[allow(dead_code)]
 pub(crate) fn sizeof_value(value: &RuntimeValue) -> usize {
     match value {
+        RuntimeValue::Instance(instance) => instance.convert(sizeof_value),
         RuntimeValue::Int(n) => {
             if *n >= 0 {
                 if *n <= u8::MAX as i64 {
