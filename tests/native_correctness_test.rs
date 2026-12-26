@@ -2522,3 +2522,38 @@ main();
         assert_eq!(text(&output.stdout), "42\n6\ntrue", "{opt}");
     }
 }
+
+/// Tables with a random order must not decide about registers or imports.
+#[test]
+fn repeated_builds_give_the_same_files() {
+    let source = r#"
+fn f(a: i64, b: i64, c: i64): i64 {
+    let x = a; let y = b; let z = c; let i = 0;
+    while (i < 100) { x = x + y % 7; y = y + z; z = z + x % 3; i = i + 1; }
+    return x + y + z;
+}
+let names = ["b", "a"]; names.push("c");
+for (n in names) { print(n, f(1, 2, 3), 1.5); }
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for kind in ["--emit=obj", "--emit=exe"] {
+        let build = || {
+            let file = dir.path().join("output");
+            let output = adesh()
+                .args(["build", "-O2", kind])
+                .arg(&program)
+                .arg("-o")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", text(&output.stderr));
+            std::fs::read(&file).unwrap()
+        };
+        let first = build();
+        for _ in 0..5 {
+            assert!(build() == first, "{kind} differs");
+        }
+    }
+}

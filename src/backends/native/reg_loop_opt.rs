@@ -8,7 +8,7 @@
 //! loop, updated strictly in registers inside the loop, and written back once
 //! to its `StackSlot` on loop exit.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use adesh_codegen::machine_ir::{
     ConditionCode, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
@@ -64,7 +64,8 @@ fn extract_int_lit(lit: &HirLiteral) -> Option<i64> {
 struct Analyzer<'a, 'b> {
     ctx: &'a FunctionLoweringContext<'b>,
     /// Variables read or written inside the loop (excluding loop-local headers).
-    outer_vars: HashMap<String, i32>,
+    /// Ordered: registers are numbered in this order.
+    outer_vars: BTreeMap<String, i32>,
     /// Variables written inside the loop (must be flushed back on exit).
     written_vars: HashSet<String>,
     /// Induction variables introduced by `ForIn(Range)` inside the loop.
@@ -79,7 +80,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     fn new(ctx: &'a FunctionLoweringContext<'b>) -> Self {
         Self {
             ctx,
-            outer_vars: HashMap::new(),
+            outer_vars: BTreeMap::new(),
             written_vars: HashSet::new(),
             loop_locals: HashSet::new(),
             visible: HashSet::new(),
