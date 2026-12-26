@@ -352,7 +352,7 @@ fn declared_names(stmt: &HirStmt) -> Vec<String> {
     }
 }
 
-fn pattern_names(pattern: &HirPattern, names: &mut Vec<String>) {
+pub(crate) fn pattern_names(pattern: &HirPattern, names: &mut Vec<String>) {
     match pattern {
         HirPattern::Literal(_) | HirPattern::Wildcard => {}
         HirPattern::Variable(name) => names.push(name.clone()),
@@ -442,11 +442,12 @@ pub(crate) fn leaves_iteration(stmt: &HirStmt) -> bool {
 
 /// Give the names that `pattern` binds names of their own, in the pattern and
 /// in its arm, so that binding them does not touch the variables around the
-/// `match`. An arm with a lambda is left as it is: the caller must cope.
+/// `match`. An arm that declares one of the names again in a lambda is left as
+/// it is: the caller must cope.
 pub(crate) fn rename_arm(pattern: &mut HirPattern, arm: &mut HirExpr, id: usize) {
     let mut names = Vec::new();
     pattern_names(pattern, &mut names);
-    if names.is_empty() || has_lambda(arm) {
+    if names.is_empty() || lambda_declares(arm, &names) {
         return;
     }
     rename_pattern(pattern, id);
@@ -457,9 +458,30 @@ fn renamed(name: &str, id: usize) -> String {
     format!("{name}.{id}")
 }
 
-fn has_lambda(expr: &mut HirExpr) -> bool {
-    let mut found = matches!(expr, HirExpr::Lambda(..));
-    each_operand(expr, &mut |operand| found |= has_lambda(operand));
+/// Whether a lambda in `expr` declares one of `names`, or has code in which
+/// that is not known.
+fn lambda_declares(expr: &mut HirExpr, names: &[String]) -> bool {
+    fn in_stmt(stmt: &mut HirStmt, names: &[String]) -> bool {
+        let mut found = is_opaque(stmt) || declared_names(stmt).iter().any(|n| names.contains(n));
+        each_part(stmt, &mut |part| {
+            found = found
+                || match part {
+                    Part::Stmt(stmt) => in_stmt(stmt, names),
+                    Part::Expr(expr) => lambda_declares(expr, names),
+                };
+        });
+        found
+    }
+    let mut found = false;
+    if let HirExpr::Lambda(params, body, _) = expr {
+        found = params.iter().any(|(name, _)| names.contains(name))
+            || std::sync::Arc::make_mut(body)
+                .iter_mut()
+                .any(|stmt| in_stmt(stmt, names));
+    }
+    each_operand(expr, &mut |operand| {
+        found = found || lambda_declares(operand, names)
+    });
     found
 }
 
@@ -503,9 +525,22 @@ fn rename_uses(expr: &mut HirExpr, names: &[String], id: usize) {
             }
             return;
         }
+        // It declares none of the names itself, see `lambda_declares`.
+        HirExpr::Lambda(_, body, _) => {
+            for stmt in std::sync::Arc::make_mut(body) {
+                rename_in_stmt(stmt, names, id);
+            }
+        }
         _ => {}
     }
     each_operand(expr, &mut |operand| rename_uses(operand, names, id));
+}
+
+fn rename_in_stmt(stmt: &mut HirStmt, names: &[String], id: usize) {
+    each_part(stmt, &mut |part| match part {
+        Part::Stmt(stmt) => rename_in_stmt(stmt, names, id),
+        Part::Expr(expr) => rename_uses(expr, names, id),
+    });
 }
 
 /// The direct operands of an expression. The body of a lambda is not one.

@@ -3922,3 +3922,64 @@ fn characters_are_texts_on_every_engine() {
         "ab ab\nerr\nerr\nerr\nerr",
     );
 }
+
+/// `Option<T>` is the type of `Some(value)` and `None`, as in the language
+/// reference.
+#[test]
+fn options_and_results_can_be_declared() {
+    assert_prints(
+        r#"fn find_index(array: [i64], target: i64): Option<i64> { for (let i = 0; i < array.length; i++) { if (array[i] == target) { return Some(i); } } return None; } print(find_index([4, 5], 5), find_index([4, 5], 6)); let r: Result<string, i64> = Ok("s"); print(r);
+"#,
+        "{tag: \"Some\", value: 1, __enum: \"Option\"} {tag: \"None\", __enum: \"Option\"}\n{tag: \"Ok\", value: \"s\", __enum: \"Result\"}",
+    );
+    assert_prints(
+        r#"let m: Option<i32> = Some(42); match m { Some(x) => print(x), None => print("no value") } let k: Option<i64> = None; print(k); k = Some(3); print(k); fn g(o: Option<i64>): i64 { let r: i64 = -1; match o { Some(v) => { r = v; }, None => {} } return r; } print(g(k), g(None), g(Some(9)));
+"#,
+        "42\n{tag: \"None\", __enum: \"Option\"}\n{tag: \"Some\", value: 3, __enum: \"Option\"}\n3 -1 9",
+    );
+    assert_prints(
+        r#"fn w(s: string): Option<string> { if (s == "") { return None; } return Some(s + "!"); } match w("a") { Some(t) => { print(t); }, None => {} } fn main() { let m: Option<i64> = None; print(m); m = Some(3); print(m); m = None; print(m); } main();
+"#,
+        "a!\n{tag: \"None\", __enum: \"Option\"}\n{tag: \"Some\", value: 3, __enum: \"Option\"}\n{tag: \"None\", __enum: \"Option\"}",
+    );
+    assert_prints(
+        r#"fn pick(n: i64): Result<Option<i64>, string> { if (n < 0) { return Err("neg"); } if (n == 0) { return Ok(None); } return Ok(Some(n)); } print(pick(-1), pick(0), pick(3)); class C { let o: Option<i64> = None; fn set(v: i64) { this.o = Some(v); } } let c = new C(); print(c.o); c.set(4); print(c.o); print(Some(1) == Some(1), None == None, Some(1) == None);
+"#,
+        "{tag: \"Err\", value: \"neg\", __enum: \"Result\"} {tag: \"Ok\", value: {tag: \"None\", __enum: \"Option\"}, __enum: \"Result\"} {tag: \"Ok\", value: {tag: \"Some\", value: 3, __enum: \"Option\"}, __enum: \"Result\"}\n{tag: \"None\", __enum: \"Option\"}\n{tag: \"Some\", value: 4, __enum: \"Option\"}\ntrue true false",
+    );
+    assert_prints(
+        r#"fn t(o: Option<bool>) { match o { Some(b) => { if (b) { print("t"); } else { print("f"); } }, None => { print("n"); } } } t(Some(true)); t(Some(false)); t(None); fn h(o: Option<f64>): f64 { let r = 0.5; match o { Some(v) => { r = v * 2.0; }, None => {} } return r; } print(h(Some(1.5)), h(None));
+"#,
+        "t\nf\nn\n3.0 0.5",
+    );
+    assert_prints(
+        r#"fn main() { let s = "none"; let o: Option<string> = Some("a" + "b"); match o { Some(t) => { s = t; }, None => {} } print(s); let v = 5; let r = 0; match Some(8) { Some(v) => { r = v; }, None => {} } print(v, r); r = v; print(r); } main();
+"#,
+        "ab\n5 8\n5",
+    );
+}
+
+/// The names of a `match` arm do not touch the variables that they hide.
+#[test]
+fn names_of_match_arms_hide_other_variables() {
+    assert_prints(
+        r#"let v = 5; let r = 0; match Some(8) { Some(v) => { r = v; }, None => {} } print(v, r); fn f() { match Some(7) { Some(v) => { print(v); }, None => {} } print(v); } f(); print(v);
+"#,
+        "5 8\n7\n5\n5",
+    );
+    assert_prints(
+        r#"fn g(v) { let k = 1.5; match Some("x") { Some(k) => { print(k); }, None => {} } print(k, v); match v { Some(v) => { print(v); }, None => { print("none"); } } print(v); for (let i = 0; i < 2; i++) { match Some(i * 10) { Some(i) => { print(i); }, None => {} } } } g(Some(3)); g(None);
+"#,
+        "x\n1.5 {tag: \"Some\", value: 3, __enum: \"Option\"}\n3\n{tag: \"Some\", value: 3, __enum: \"Option\"}\n0\n10\nx\n1.5 {tag: \"None\", __enum: \"Option\"}\nnone\n{tag: \"None\", __enum: \"Option\"}\n0\n10",
+    );
+    assert_prints(
+        r#"fn h(v) { let add = fn(x) { return x + v; }; match Some(100) { Some(v) => { print(v); let q = fn() { return v; }; print(q()); }, None => {} } print(add(1), v); match None { Some(v) => { print("bad"); }, None => { print(v); } } } h(2);
+"#,
+        "100\n100\n3 2\n2",
+    );
+    assert_prints(
+        r#"let v = 5; match Some(1) { Some(v) => { let v = 2; print(v); }, None => {} } print(v); fn f(v) { match v { Some(v) => { v += 1; print(v); }, None => {} } print(v); } f(Some(3)); match Some([1, 2]) { Some(l) => { l.push(3); print(l, l.length); }, None => {} } match Some(2) { Some(n) => print([1, 2, 3].map(fn(x) { return x * n; })), None => print(0) }
+"#,
+        "2\n5\n4\n{tag: \"Some\", value: 3, __enum: \"Option\"}\n[1, 2, 3] 3\n[2, 4, 6]",
+    );
+}

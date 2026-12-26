@@ -3289,6 +3289,23 @@ fn lower_expr_parts(
     }
 }
 
+/// Give variables the value and type back that they had before an arm of a
+/// `match` used their names.
+fn restore_hidden(
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    hidden: &[(String, ValueId, Option<LirType>)],
+) {
+    for (name, value, ty) in hidden {
+        func.push_to_block(ctx.current_block, LirInst::StoreVar(name.clone(), *value));
+        func.set_var(name.clone(), *value);
+        match ty {
+            Some(ty) => ctx.var_types.insert(name.clone(), *ty),
+            None => ctx.var_types.remove(name),
+        };
+    }
+}
+
 fn lower_match_expr(
     lir: &mut LirModule,
     func: &mut LirFunction,
@@ -3318,6 +3335,23 @@ fn lower_match_expr(
         );
         let next_check_block = func.create_block(format!("match_next_{}", idx));
 
+        // An arm that could not be renamed keeps its names, so that what they
+        // hide has to be put back.
+        let mut names = Vec::new();
+        crate::backends::native::scalar_structs::pattern_names(&pattern, &mut names);
+        let mut hidden = Vec::new();
+        for name in names {
+            if func.get_var(&name).is_some() {
+                let value = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::LoadVar(value, name.clone()));
+                let ty = ctx.var_types.get(&name).copied();
+                if let Some(ty) = ty {
+                    ctx.value_types.insert(value, ty);
+                }
+                hidden.push((name, value, ty));
+            }
+        }
+
         lower_pattern_match(
             func,
             ctx,
@@ -3329,12 +3363,14 @@ fn lower_match_expr(
 
         ctx.current_block = arm_body_block;
         let arm_val = lower_expr(lir, func, ctx, &arm_expr)?;
+        restore_hidden(func, ctx, &hidden);
         let arm_end_block = ctx.current_block;
         func.push_to_block(ctx.current_block, LirInst::Jump(merge_block));
         phi_sources.push((arm_end_block, arm_val));
         arm_types.push(ctx.value_types.get(&arm_val).copied());
 
         ctx.current_block = next_check_block;
+        restore_hidden(func, ctx, &hidden);
     }
 
     // Fallback when no arm matched at runtime
