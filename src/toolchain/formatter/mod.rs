@@ -1508,13 +1508,14 @@ impl Formatter {
                 self.output.push_str(" : ");
                 self.format_expr(else_expr);
             }
-            ExprKind::Update(pre, inc, target) => {
-                if *pre {
-                    self.output.push_str(if *inc { "++" } else { "--" });
+            ExprKind::Update(is_increment, is_postfix, target) => {
+                let operator = if *is_increment { "++" } else { "--" };
+                if *is_postfix {
                     self.format_expr(target);
+                    self.output.push_str(operator);
                 } else {
+                    self.output.push_str(operator);
                     self.format_expr(target);
-                    self.output.push_str(if *inc { "++" } else { "--" });
                 }
             }
             ExprKind::Match(scrutinee, arms) => {
@@ -1728,6 +1729,12 @@ mod tests {
         assert!(formatted.contains("x /= 5;"));
         assert!(formatted.contains("x %= 6;"));
         assert!(!formatted.contains("?="));
+    }
+
+    #[test]
+    fn increments_keep_their_meaning() {
+        let source = "let x = 1;\nx++;\nx--;\n++x;\nlet y = --x;\n";
+        assert_eq!(format_source(source, None).unwrap(), source);
     }
 
     #[test]
