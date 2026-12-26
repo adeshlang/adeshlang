@@ -10,9 +10,7 @@ use super::core::{
 };
 use super::core::{track_drop_var, untrack_drop_var};
 use super::expressions::lower_expr;
-use super::functions::{
-    collect_free_vars, insert_exception_check, lower_class_def, lower_hir_function,
-};
+use super::functions::{insert_exception_check, lower_class_def, lower_hir_function};
 use super::memory::{
     emit_all_defers, emit_defers_until_depth, emit_drops_for_location,
     emit_drops_for_location_except, emit_scope_defers, record_var_kind,
@@ -1260,7 +1258,8 @@ fn lower_stmt_parts(
                 .iter()
                 .map(|(n, ty, _default)| (n.clone(), ty.clone()))
                 .collect();
-            let captured_vars = collect_free_vars(&param_names, body);
+            let captured_vars =
+                super::expressions::captured_vars(lir, func, ctx, &param_names, body);
 
             // Create LIR parameters - captured vars come first as hidden params
             let mut lir_params: Vec<(String, LirType)> = captured_vars

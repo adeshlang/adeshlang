@@ -4878,7 +4878,7 @@ impl<'a> FunctionLoweringContext<'a> {
         };
         let callee = match callable {
             _ if let Some(adapter) = &adapter => self.lower_expression(adapter),
-            HirExpr::LoadVar(name) if self.module.functions.iter().any(|f| f.name == *name) => {
+            HirExpr::LoadVar(name) if self.is_function(name) => {
                 let function = self.func.alloc_vreg();
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(function)),
@@ -8345,6 +8345,12 @@ impl<'a> FunctionLoweringContext<'a> {
             || self.captured_vars.contains_key(name)
             || self.param_names.contains(name)
             || self.global_for(name).is_some()
+    }
+
+    /// Whether `name` is a function, also if it is declared further down.
+    fn is_function(&self, name: &str) -> bool {
+        self.scope.borrowed_params.contains_key(name)
+            || self.module.functions.iter().any(|f| f.name == name)
     }
 
     /// A closure that calls the function `name`, if the function takes or
@@ -13422,7 +13428,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     });
                 } else if let Some(adapter) = self.function_as_closure(name) {
                     return self.lower_expression(&adapter);
-                } else if self.module.functions.iter().any(|f| f.name == *name) {
+                } else if self.is_function(name) {
                     if self.counts_owners() {
                         self.current_let_non_escaping = false;
                         return self.static_closure(name);
@@ -17034,7 +17040,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let is_shadowed_by_user = self.local_vars.contains_key(fn_name)
                         || self.captured_vars.contains_key(fn_name)
                         || self.global_for(fn_name).is_some()
-                        || self.module.functions.iter().any(|f| f.name == *fn_name);
+                        || self.is_function(fn_name);
                     if !is_shadowed_by_user
                         && (self.scope.oop_named_members.contains_key(fn_name)
                             || self

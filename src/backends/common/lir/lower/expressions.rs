@@ -436,6 +436,30 @@ pub(super) fn release_readers(func: &mut LirFunction, ctx: &mut LowerCtx) {
     }
 }
 
+/// The variables around a function literal that it uses. The functions of the
+/// module are none, unless a variable hides them.
+pub(super) fn captured_vars(
+    lir: &LirModule,
+    func: &LirFunction,
+    ctx: &LowerCtx,
+    params: &[(String, Option<HirType>)],
+    body: &[HirStmt],
+) -> Vec<String> {
+    let mut found = collect_free_vars(params, body);
+    let is_top_level = func.name == "__top_level_wrapper";
+    found.retain(|name| {
+        !lir.function_names.contains(name)
+            || ctx.boxed_vars.contains(name)
+            || ctx.loop_vars.contains(name)
+            || lir.globals.contains_key(name)
+            || !is_top_level
+                && (func.get_var(name).is_some()
+                    || func.params.iter().any(|(param, _)| param == name)
+                    || ctx.var_types.contains_key(name))
+    });
+    found
+}
+
 pub(super) fn lower_expr(
     lir: &mut LirModule,
     func: &mut LirFunction,
@@ -692,7 +716,8 @@ fn lower_expr_parts(
             if !ctx.var_types.contains_key(name)
                 && !ctx.boxed_vars.contains(name)
                 && func.get_var(name).is_none()
-                && lir.functions.iter().any(|f| f.name == *name)
+                && (lir.function_names.contains(name)
+                    || lir.functions.iter().any(|f| f.name == *name))
             {
                 let v = func.alloc_value();
                 func.push_to_block(
@@ -1471,7 +1496,7 @@ fn lower_expr_parts(
                         let executor_name = next_lambda_name();
 
                         // Collect free variables that need to be captured
-                        let captured_vars = collect_free_vars(params, body);
+                        let captured_vars = captured_vars(lir, func, ctx, params, body);
 
                         // Create LIR parameters - captured vars come first as hidden params
                         let mut lir_params: Vec<(String, LirType)> = captured_vars
@@ -2264,9 +2289,9 @@ fn lower_expr_parts(
             // Variables of the module have one place, which every function
             // reads and writes.
             let is_top_level = func.name == "__top_level_wrapper";
-            let (captured_vars, module_vars): (Vec<_>, Vec<_>) = collect_free_vars(params, body)
-                .into_iter()
-                .partition(|name| {
+            let captured = captured_vars(lir, func, ctx, params, body);
+            let (captured_vars, module_vars): (Vec<_>, Vec<_>) =
+                captured.into_iter().partition(|name| {
                     !lir.globals.contains_key(name)
                         || ctx.boxed_vars.contains(name)
                         || !is_top_level && func.get_var(name).is_some()
