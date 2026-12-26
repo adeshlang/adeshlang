@@ -6,9 +6,9 @@
 //! [`crate::elf::dynamic::ElfLinkInfo`] produced during layout.
 //!
 //! Invariant used throughout: every allocated byte satisfies
-//! `file_offset = virtual_address - image_base`, so `.bss` VA ranges appear
-//! as zero-filled file holes and the loader's VA-based pointers always match
-//! the file contents.
+//! `file_offset = virtual_address - image_base`, so the loader's VA-based
+//! pointers always match the file contents. Only what follows a `.bss` section
+//! of at least a page is nearer to the start of the file, see [`Tail`].
 
 use crate::elf::dynamic::{ElfDynamicRelocKind, ElfLinkInfo, GnuHashTable};
 use crate::elf::header::*;
@@ -23,6 +23,44 @@ use std::fs;
 use std::path::Path;
 
 pub struct ElfWriter;
+
+/// What is loaded after a `.bss` section, in a segment of its own so that the
+/// zeros of `.bss` are not in the file.
+#[derive(Debug, Clone, Copy)]
+struct Tail {
+    va: u64,
+    /// How much nearer to the start of the file it is than its address says.
+    gap: u64,
+}
+
+impl Tail {
+    /// The part after the last `.bss` section with something after it: other
+    /// sections, or the tables for the dynamic loader. `None` if it does not
+    /// start on a page of its own or if this would save no page.
+    fn find(sections: &[MergedSection], target: &Target, is_dynamic: bool) -> Option<Self> {
+        let page = target.page_size;
+        let placed = || {
+            let placed = |sec: &&MergedSection| sec.is_alloc() && sec.virtual_address != 0;
+            sections.iter().filter(placed)
+        };
+        let end = |sec: &MergedSection| sec.virtual_address + sec.size.max(sec.data.len() as u64);
+        let tables = is_dynamic.then(|| placed().map(end).max().map(|va| align_to(va, page)));
+        let (bss, va) = placed()
+            .filter(|sec| sec.kind == SectionKind::Bss)
+            .filter_map(|bss| {
+                let after = placed().filter(|sec| sec.virtual_address >= end(bss) && sec.size > 0);
+                let after = after.map(|sec| sec.virtual_address).min();
+                Some((bss, after.or(tables.flatten())?))
+            })
+            .max_by_key(|(bss, _)| bss.virtual_address)?;
+        let before = placed().filter(|sec| sec.kind != SectionKind::Bss);
+        let before = before.filter(|sec| sec.virtual_address < bss.virtual_address);
+        let before = before.map(|sec| sec.virtual_address + sec.data.len() as u64);
+        let file_end = align_to(before.max()?, page);
+        let gap = va.checked_sub(file_end)?;
+        (va % page == 0 && gap > 0).then_some(Self { va, gap })
+    }
+}
 
 /// Placement record for a file/VA region.
 #[derive(Debug, Clone, Copy, Default)]
@@ -324,6 +362,14 @@ impl ElfWriter {
         if has_eh_frame_hdr {
             phnum += 1; // PT_GNU_EH_FRAME
         }
+        let tail = Tail::find(merged_sections, target, is_dynamic);
+        if tail.is_some() {
+            phnum += 1; // PT_LOAD(RW) of what follows `.bss`
+        }
+        let file_offset = |va: u64| {
+            let gap = tail.filter(|tail| va >= tail.va).map_or(0, |tail| tail.gap);
+            va - target.image_base - gap
+        };
         let headers_size = ehdr_size + phnum * phdr_size;
         output.resize(headers_size, 0);
 
@@ -427,6 +473,8 @@ impl ElfWriter {
 
         let mut rw_file_size = 0u64;
         let mut rw_mem_size = 0u64;
+        // The segment of `tail`.
+        let (mut tail_file_end, mut tail_mem_end) = (0u64, 0u64);
         for &sec_idx in &rw_sections {
             let sec = &merged_sections[sec_idx];
             let aligned_offset = align_to(current_offset, sec.alignment);
@@ -449,7 +497,8 @@ impl ElfWriter {
         }
 
         // 3b. Authoritative placement when the layout engine assigned VAs.
-        // File offsets derive from VAs (off = va - image_base).
+        // File offsets derive from VAs (off = va - image_base, less the gap
+        // that `Tail` leaves out).
         let non_alloc_sections: Vec<usize> = merged_sections
             .iter()
             .enumerate()
@@ -500,18 +549,7 @@ impl ElfWriter {
                         ),
                     ));
                 }
-                let off = sec
-                    .virtual_address
-                    .checked_sub(target.image_base)
-                    .ok_or_else(|| {
-                        LinkError::new(
-                            ErrorCode::InvalidSection,
-                            format!(
-                                "section `{}` virtual address 0x{:x} underflows image base 0x{:x}",
-                                sec.name, sec.virtual_address, target.image_base
-                            ),
-                        )
-                    })?;
+                let off = file_offset(sec.virtual_address);
                 sec_vaddrs[idx] = sec.virtual_address;
                 sec_offsets[idx] = off;
 
@@ -561,6 +599,9 @@ impl ElfWriter {
                 if is_rx {
                     rx_file_end = rx_file_end.max(off + file_len);
                     rx_mem_end = rx_mem_end.max(off + mem_len);
+                } else if tail.is_some_and(|tail| sec.virtual_address >= tail.va) {
+                    tail_file_end = tail_file_end.max(off + file_len);
+                    tail_mem_end = tail_mem_end.max(sec.virtual_address + mem_len);
                 } else {
                     rw_off_min = Some(rw_off_min.map_or(off, |m| m.min(off)));
                     rw_va_min =
@@ -1026,7 +1067,7 @@ impl ElfWriter {
             // 4e. Compute placements (sizes are final now), then build
             // `.dynamic` with the resolved VAs.
             let region_va = align_to(current_va, target.page_size);
-            let mut cursor = (region_va - target.image_base, region_va);
+            let mut cursor = (file_offset(region_va), region_va);
 
             let mut dynamic_entries: Vec<Elf64_Dyn> = Vec::new();
             if !rela_dyn_bytes.is_empty() {
@@ -1183,15 +1224,21 @@ impl ElfWriter {
 
             // Patch GOT[0] = &_DYNAMIC.
             if let Some(got) = got_sec {
-                let slot0_off = (got.virtual_address - target.image_base) as usize;
+                let slot0_off = file_offset(got.virtual_address) as usize;
                 if slot0_off + 8 <= output.len() {
                     output[slot0_off..slot0_off + 8].copy_from_slice(&bo.write_u64(dynamic.va));
                 }
             }
 
             // 4f. Extend the RW segment over the dynamic region.
-            rw_file_size = rw_file_size.max(dynamic.offset + dynamic.size - rw_file_offset_start);
-            rw_mem_size = rw_mem_size.max(dynamic.va + dynamic.size - rw_vaddr_start);
+            if tail.is_some() {
+                tail_file_end = dynamic.offset + dynamic.size;
+                tail_mem_end = dynamic.va + dynamic.size;
+            } else {
+                rw_file_size =
+                    rw_file_size.max(dynamic.offset + dynamic.size - rw_file_offset_start);
+                rw_mem_size = rw_mem_size.max(dynamic.va + dynamic.size - rw_vaddr_start);
+            }
 
             // 4g. PT_GNU_RELRO: cover `.got` (page-aligned by the layout
             // engine) plus the whole dynamic region, making the relocation
@@ -1731,6 +1778,19 @@ impl ElfWriter {
             p_memsz: rw_mem_size,
             p_align: target.page_size,
         });
+        if let Some(tail) = tail {
+            let offset = file_offset(tail.va);
+            phdrs.push(Elf64_Phdr {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: offset,
+                p_vaddr: tail.va,
+                p_paddr: tail.va,
+                p_filesz: tail_file_end.saturating_sub(offset),
+                p_memsz: tail_mem_end - tail.va,
+                p_align: target.page_size,
+            });
+        }
         if let Some((offset, vaddr, filesz, memsz, align)) = tls_phdr_info {
             phdrs.push(Elf64_Phdr {
                 p_type: PT_TLS,
@@ -1758,7 +1818,7 @@ impl ElfWriter {
                 phdrs.push(Elf64_Phdr {
                     p_type: PT_GNU_RELRO,
                     p_flags: PF_R,
-                    p_offset: relro_start - target.image_base,
+                    p_offset: file_offset(relro_start),
                     p_vaddr: relro_start,
                     p_paddr: relro_start,
                     p_filesz: relro_end - relro_start,
