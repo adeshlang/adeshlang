@@ -343,6 +343,24 @@ impl PeWriter {
         let mut current_seq_rva = align_to(headers_size as u64, section_alignment as u64) as u32;
         let mut current_file_offset = headers_size;
 
+        // The format cannot describe more, and the sums below are 32-bit.
+        const MAX_IMAGE: u64 = 1 << 31;
+        let image_size = merged_sections.iter().try_fold(0u64, |total, sec| {
+            let size = align_to(
+                sec.size.max(sec.data.len() as u64),
+                section_alignment as u64,
+            );
+            let end = sec.virtual_address.saturating_sub(target.image_base);
+            let total = total.checked_add(size)?;
+            (end.checked_add(size)? < MAX_IMAGE && total < MAX_IMAGE).then_some(total)
+        });
+        if image_size.is_none() {
+            return Err(LinkError::new(
+                ErrorCode::InvalidSection,
+                "the sections of a PE image may not take more than 2 GiB",
+            ));
+        }
+
         let mut section_headers = Vec::with_capacity(num_sections as usize);
         let mut size_of_code = 0u32;
         let mut size_of_init_data = 0u32;

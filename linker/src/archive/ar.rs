@@ -54,11 +54,20 @@ impl Archive {
             let header_offset = offset;
             let header = &bytes[offset..offset + 60];
             let name_raw = std::str::from_utf8(&header[0..16]).unwrap_or("").trim_end();
-            let size_str = std::str::from_utf8(&header[48..58]).unwrap_or("0").trim();
-            let size: usize = size_str.parse().unwrap_or(0);
+            let size = std::str::from_utf8(&header[48..58]).ok();
+            let size = size.and_then(|size| size.trim().parse::<usize>().ok());
+            let size = size.ok_or_else(|| {
+                LinkError::new(
+                    ErrorCode::InvalidArchive,
+                    format!(
+                        "archive member `{name_raw}` in `{}` has no valid size",
+                        path.display()
+                    ),
+                )
+            })?;
 
             offset += 60;
-            if offset + size > bytes.len() {
+            if size > bytes.len() - offset {
                 return Err(LinkError::new(
                     ErrorCode::InvalidArchive,
                     format!(
