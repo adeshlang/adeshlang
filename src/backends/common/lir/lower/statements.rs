@@ -138,6 +138,17 @@ fn lower_stmt_parts(
                     lower_expr(lir, func, ctx, init_expr)?
                 };
 
+                let val = if matches!(ty, Some(HirType::F64 | HirType::Float))
+                    && (super::checked_int::is_int(ctx, val) || ctx.big_values.contains(&val))
+                {
+                    let number = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::I64ToF64(number, val));
+                    ctx.value_types.insert(number, LirType::F64);
+                    number
+                } else {
+                    val
+                };
+
                 ctx.big_vars.remove(name);
                 match declared {
                     Some(int) => {
