@@ -4973,6 +4973,9 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
         .flatten();
     let (result, handle) = match in_place {
         Some(result) => (result, arr_handle),
+        None if is_raw_block(arr_handle) => {
+            return jit_ptr_set_index(arr_handle, idx, val_handle);
+        }
         None => {
             let mut container = unpack_jit_arg(arr_handle);
             let result = try_set_index(&mut container, &index_val, val);
@@ -5016,6 +5019,9 @@ pub extern "C" fn jit_get_index(arr_handle: u64, idx: i64) -> u64 {
             // unwraps handles via `jit_unwrap_i64` in the compiler.
             return store_value(elem);
         }
+    }
+    if is_raw_block(arr_handle) {
+        return jit_ptr_get_index(arr_handle, idx);
     }
     let arr = unpack_jit_arg(arr_handle);
     let res = crate::backends::common::builtins::arrays::runtime_get_index(&[arr, index_val]);
@@ -5449,23 +5455,36 @@ fn runtime_value_type_name(v: &RuntimeValue) -> &'static str {
     }
 }
 
+/// Whether `word` is a pointer that `alloc` returned and `free` did not end.
+/// The compiler loses its type where it goes through a call.
+fn is_raw_block(word: u64) -> bool {
+    crate::backends::unsafe_heap::elem_size_of_ptr(word).is_ok()
+}
+
+/// An index that a variable without a static type holds comes as a handle. As a
+/// number, a handle is far outside of any block.
+fn pointer_index(index: i64) -> Result<usize, String> {
+    let index = match index as u64 {
+        word if adesh_runtime::is_handle_tagged(word) => {
+            runtime_value_as_i64(&unpack_jit_arg(word))
+                .ok_or_else(|| "pointer index must be a number".to_string())?
+        }
+        _ => index,
+    };
+    usize::try_from(index).map_err(|_| "index must be non-negative".to_string())
+}
+
 /// Validated element load shared by `jit_load_typed` and `jit_ptr_get_index`.
 fn pointer_load_typed(ptr: u64, index: i64) -> Result<i64, String> {
-    if index < 0 {
-        return Err("index must be non-negative".to_string());
-    }
-    let bytes = crate::backends::unsafe_heap::load_typed(ptr, index as usize)?;
+    let bytes = crate::backends::unsafe_heap::load_typed(ptr, pointer_index(index)?)?;
     Ok(crate::backends::unsafe_heap::unpack_typed_bytes(&bytes))
 }
 
 /// Validated element store shared by `jit_store_typed` and `jit_ptr_set_index`.
 /// Byte elements demand 0..255, wider elements take the bytes using the target endianness.
 fn pointer_store_typed(ptr: u64, index: i64, value: i64) -> Result<(), String> {
-    if index < 0 {
-        return Err("index must be non-negative".to_string());
-    }
+    let idx = pointer_index(index)?;
     let elem_size = crate::backends::unsafe_heap::elem_size_of_ptr(ptr)?;
-    let idx = index as usize;
     if elem_size == 1 {
         if !(0..=255).contains(&value) {
             return Err(format!("value {} out of range for byte element", value));

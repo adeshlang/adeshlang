@@ -6613,3 +6613,42 @@ fn both_branches_can_move_a_value() {
         "a p\nb q\nr",
     );
 }
+
+/// `alloc(n)` reserves bytes, and an index counts bytes. Executables and the
+/// Adesh JIT stored words, past the end of the block.
+#[test]
+fn raw_memory_is_checked_byte_by_byte() {
+    assert_prints(
+        r#"unsafe {
+            let p = alloc(4);
+            for (i in 0..4) { p[i] = i * 80; }
+            print(p[0], p[1], p[2], p[3]);
+            for (i in [4, -1, 1000000]) {
+                try { p[i] = 1; print("wrote"); } catch (e) { print("no store"); }
+                try { print(p[i]); } catch (e) { print("no load"); }
+            }
+            try { p[0] = 256; print("wrote"); } catch (e) { print("no byte"); }
+            print(p[0], p[3]);
+            free(p);
+        }"#,
+        "0 80 160 240\nno store\nno load\nno store\nno load\nno store\nno load\nno byte\n0 240",
+    );
+}
+
+/// The block was freed when the function returned, and then used.
+#[test]
+fn a_function_can_return_raw_memory() {
+    for alloc in ["alloc(n)", "alloc<u8>(n)"] {
+        let source = format!(
+            r#"fn make(n: int): *u8 {{ unsafe {{
+                let p = {alloc}; for (i in 0..n) {{ p[i] = i + 1; }} return p;
+            }} }}
+            fn last(p: *u8, n: int): int {{ unsafe {{ p[0] = 9; return p[n - 1]; }} }}
+            unsafe {{
+                let a = make(3); let b = make(5);
+                print(a[0], a[2], b[4]); free(a); print(last(b, 5));
+            }}"#
+        );
+        assert_prints(&source, "1 3 5\n5");
+    }
+}

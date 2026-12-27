@@ -57,6 +57,7 @@ pub mod object_lifetime;
 pub mod panic;
 pub mod platform;
 pub mod plugin;
+pub mod raw_memory;
 pub mod resource_trace;
 pub mod sanitizer_rt;
 pub(crate) mod sequence_methods;

@@ -283,6 +283,8 @@ impl StandardHostSymbolResolver {
             aot_get_index_i64_unboxed,
             aot_get_index_f64_bits,
             aot_get_index_int,
+            aot_pointer_load,
+            aot_pointer_store,
             aot_get_index_f32_bits,
             aot_unbox_f32_bits,
             aot_set_index,
@@ -780,6 +782,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "adesh_rt_scope_exit".to_string(),
             adesh_runtime::adesh_rt_scope_exit as *const u8,
+        );
+        symbols.insert(
+            "adesh_rt_keep_tracked".to_string(),
+            adesh_runtime::raw_memory::adesh_rt_keep_tracked as *const u8,
         );
         symbols.insert(
             "adesh_rt_alloc_tracked".to_string(),

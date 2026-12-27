@@ -1063,6 +1063,10 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Make the caller an owner of a returned value. A local that is returned
     /// gives its own share.
     pub(super) fn own_returned(&mut self, expr: &HirExpr, value: VirtualRegister) {
+        // The caller gets the block, which would end with a scope of this one.
+        if self.is_byte_pointer(expr) && self.is_raw_pointer_expr(expr) {
+            self.emit_call_with_args("adesh_rt_keep_tracked", &[value]);
+        }
         let is_transferred = match expr {
             HirExpr::LoadVar(name) => {
                 self.local_vars.contains_key(name)

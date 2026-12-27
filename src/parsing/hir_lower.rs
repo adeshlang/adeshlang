@@ -1745,6 +1745,11 @@ fn lower_expr_kind(expr: &Expr) -> Result<HirExpr, String> {
                 {
                     let elem_type = type_from_annotation(&type_args[0]);
                     let count = lower_expr(&args[0])?;
+                    // As many bytes as elements: the same as `alloc(count)`.
+                    if matches!(elem_type, HirType::U8) {
+                        let callee = Box::new(lower_expr(callee)?);
+                        return Ok(HirExpr::Call(callee, vec![count], Vec::new()));
+                    }
                     return Ok(HirExpr::Alloc(Box::new(elem_type), Box::new(count)));
                 }
 

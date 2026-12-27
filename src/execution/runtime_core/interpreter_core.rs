@@ -373,6 +373,16 @@ use crate::parsing::ast::BuiltinEnv;
 use chrono::{Datelike, Timelike};
 use std::io::Read;
 
+/// The size that a program passes to `alloc`, as a number of any type.
+fn alloc_size(size: &Value) -> Result<usize, String> {
+    let size = match size {
+        Value::Str(_) | Value::Bool(_) => None,
+        size => crate::execution::runtime_core::ops::to_i64_index(size).ok(),
+    }
+    .ok_or("alloc expects numeric size")?;
+    usize::try_from(size).map_err(|_| "alloc size must be non-negative".to_string())
+}
+
 impl BuiltinEnv for Interpreter {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
@@ -4132,25 +4142,7 @@ impl Interpreter {
                     "Heap allocation is disabled by memory policy (embedded mode)",
                 ));
             }
-            let size_u = match &args[0] {
-                Value::Number(n) => {
-                    if *n >= 0.0 {
-                        *n as usize
-                    } else {
-                        return Err(err("alloc size must be non-negative"));
-                    }
-                }
-                Value::U64(n) => *n as usize,
-                Value::U32(n) => *n as usize,
-                Value::I64(n) => {
-                    if *n >= 0 {
-                        *n as usize
-                    } else {
-                        return Err(err("alloc size must be non-negative"));
-                    }
-                }
-                _ => return Err(err("alloc expects numeric size")),
-            };
+            let size_u = alloc_size(&args[0])?;
             let elem_size = GENERIC_TYPE_CONTEXT.with(|ctx| {
                 ctx.borrow()
                     .first()
@@ -4177,25 +4169,7 @@ impl Interpreter {
                     "Heap allocation is disabled by memory policy (embedded mode)".to_string(),
                 );
             }
-            let size_u = match &args[0] {
-                Value::Number(n) => {
-                    if *n >= 0.0 {
-                        *n as usize
-                    } else {
-                        return Err("alloc size must be non-negative".to_string());
-                    }
-                }
-                Value::U64(n) => *n as usize,
-                Value::U32(n) => *n as usize,
-                Value::I64(n) => {
-                    if *n >= 0 {
-                        *n as usize
-                    } else {
-                        return Err("alloc size must be non-negative".to_string());
-                    }
-                }
-                _ => return Err("alloc expects numeric size".to_string()),
-            };
+            let size_u = alloc_size(&args[0])?;
             let elem_size = if let Some(Value::Str(type_name)) = args.get(1) {
                 crate::backends::unsafe_heap::elem_size_of(type_name)
             } else {

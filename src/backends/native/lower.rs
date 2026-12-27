@@ -2725,13 +2725,12 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
                     return Some(HirType::U8);
                 }
                 if matches!(fn_name.as_str(), "__alloc") {
-                    // Raw memory: `alloc(n)` yields a pointer to n bytes of
-                    // heap storage indexed in i64 slots (matching `Deref`'s
-                    // 8-byte memory access). Use `*i64` (raw pointer type)
-                    // rather than `ArrayKind::Raw` so runtime-managed
-                    // `[T; raw]` arrays (`RuntimeValue::RawArray` handles)
-                    // still route through `aot_get_index` / `aot_set_index`.
-                    return Some(HirType::Class("*i64".to_string()));
+                    // Raw memory: `alloc(n)` yields a pointer to n bytes. Use a
+                    // raw pointer type rather than `ArrayKind::Raw` so
+                    // runtime-managed `[T; raw]` arrays
+                    // (`RuntimeValue::RawArray` handles) still route through
+                    // `aot_get_index` / `aot_set_index`.
+                    return Some(HirType::Class("*u8".to_string()));
                 }
                 if matches!(
                     fn_name.as_str(),
@@ -5611,6 +5610,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_scope_exit_i686"
                 | "adesh_rt_alloc_tracked"
                 | "adesh_rt_free_tracked"
+                | "adesh_rt_keep_tracked"
                 | "adesh_rt_arc_new"
                 | "adesh_rt_arc_clone"
                 | "adesh_rt_arc_drop"
@@ -9768,6 +9768,76 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Whether `expr` is a pointer to the bytes of an `alloc`. The runtime
+    /// checks each access then. An array in the stack frame has words, and a
+    /// target without the runtime has no blocks to look up.
+    pub(super) fn is_byte_pointer(&self, expr: &HirExpr) -> bool {
+        let is_frame_array =
+            matches!(expr, HirExpr::LoadVar(name) if self.unboxed_raw_arrays.contains_key(name));
+        self.is_raw_memory(expr)
+            && !is_frame_array
+            && self.scalar_slot_size() == 8
+            && self
+                .target
+                .arch_descriptor()
+                .runtime_capabilities
+                .exceptions
+    }
+
+    fn lower_int(&mut self, expr: &HirExpr) -> VirtualRegister {
+        let word = self.lower_expression(expr);
+        if is_float_type(self.infer_expr_type(expr).as_ref()) {
+            self.unsupported("a float as an index or a byte of raw memory".to_string());
+            return self.emit_imm_vreg(0);
+        }
+        if self.has_no_static_type(expr) {
+            return self.untyped_to_number(expr, word, adesh_runtime::words::kind::INT);
+        }
+        word
+    }
+
+    /// The address that `pointer` holds, or the variable that it borrows.
+    fn lower_byte_pointer(&mut self, pointer: &HirExpr) -> VirtualRegister {
+        let word = self.lower_expression(pointer);
+        if self.is_raw_pointer_expr(pointer) {
+            return word;
+        }
+        let address = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Load {
+            dst: MachineOperand::Register(MachineRegister::Virtual(address)),
+            src: MachineOperand::Memory {
+                base: MachineRegister::Virtual(word),
+                offset: 0,
+                index: None,
+            },
+            size: self.scalar_slot_size() as u8,
+        });
+        address
+    }
+
+    /// `pointer[index]`, or `*pointer` without an index.
+    fn lower_byte_load(&mut self, pointer: &HirExpr, index: Option<&HirExpr>) -> VirtualRegister {
+        let address = self.lower_byte_pointer(pointer);
+        let index = match index {
+            Some(index) => self.lower_int(index),
+            None => self.emit_imm_vreg(0),
+        };
+        let byte = self.call_for_word("aot_pointer_load", &[address, index]);
+        self.emit_index_error_check_of(byte);
+        byte
+    }
+
+    fn lower_byte_store(&mut self, pointer: &HirExpr, index: Option<&HirExpr>, value: &HirExpr) {
+        let address = self.lower_byte_pointer(pointer);
+        let index = match index {
+            Some(index) => self.lower_int(index),
+            None => self.emit_imm_vreg(0),
+        };
+        let value = self.lower_int(value);
+        self.emit_call_with_args("aot_pointer_store", &[address, index, value]);
+        self.emit_index_error_check();
+    }
+
     /// Emit `base + index * 8` into a fresh register for raw i64-slot memory
     /// indexing. Uses explicit arithmetic (Mul/Add with register sources,
     /// the forms the backends' instruction selection supports) instead of a
@@ -11585,6 +11655,18 @@ impl<'a> FunctionLoweringContext<'a> {
                 value,
                 ..
             } if self.try_lower_update_in_place(name, value) => {}
+            HirStmt::Assign {
+                target: HirExpr::Index(container, index),
+                value,
+                ..
+            } if self.is_byte_pointer(container) => {
+                self.lower_byte_store(container, Some(index), value);
+            }
+            HirStmt::Assign {
+                target: HirExpr::Deref(pointer),
+                value,
+                ..
+            } if self.is_byte_pointer(pointer) => self.lower_byte_store(pointer, None, value),
             HirStmt::Assign {
                 target: HirExpr::Index(container, index),
                 value,
@@ -14549,6 +14631,12 @@ impl<'a> FunctionLoweringContext<'a> {
                     return self.bitcast_gpr_bits_to_fp(bits_reg);
                 }
                 out_reg
+            }
+            HirExpr::Index(pointer, index) if self.is_byte_pointer(pointer) => {
+                self.lower_byte_load(pointer, Some(index))
+            }
+            HirExpr::Deref(pointer) if self.is_byte_pointer(pointer) => {
+                self.lower_byte_load(pointer, None)
             }
             HirExpr::Index(target, index_expr) => {
                 if let Some(element) = self.try_lower_index_load(target, index_expr) {

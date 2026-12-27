@@ -29,6 +29,8 @@ At `8f0cc1d`, struct update took 3.8 s, binary trees 6.7 s and calls 58 ms, wher
 
 Errors are instances of the class `Error` or a class that extends it, also of the program, on every engine. `catch` gets the thrown value with its fields and class; before, the interpreter gave a record with the message only. A failed `assert` is an exception in executables, where it ended the process before. Calling a class without `new` is a compile error on every engine. Known differences: a raw pointer from `alloc` is printed as an empty text by `--adesh-njit`; a `*u8` parameter cannot be indexed in the JITs and executables; if two modules of a program have an enum of the same name, `__enum` shows an internal name in compiled code.
 
+Raw memory from `alloc(n)` is `n` bytes on every engine, and each access is checked against the block. Before, `--adesh-njit` wrote words, past the end of the block, and executables lost a store without an error or failed on a load. A function can return a block; before, compiled code freed it when the function returned.
+
 **Release build (2026-12-27, Linux x86-64 only):** the compiler and the runtime build in the release profile. In the first test against that build, 107 of 372 tests failed: a thrown exception ended the process of an executable, because it passed through a Rust function, which `panic = "abort"` forbids. This is fixed, all 372 tests in 13 suites pass, and the programs above take 0.98 to 1.52 times as long as with `rustc -O`. `scripts/check-panic-abort.sh` tests for this without a release build. Release builds for Windows and macOS have not been tested. Details, benchmarks, limits and the procedure for changes: `docs/NATIVE_QUALITY_GUIDE.md`.
 
 # Phase 29 — Ownership and memory safety (in progress)

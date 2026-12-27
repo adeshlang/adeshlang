@@ -2424,6 +2424,18 @@ pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i
     }
 }
 
+/// See the runtime crate, which leaves its errors where JIT code does not look.
+pub extern "C" fn aot_pointer_load(pointer: u64, index: i64) -> u64 {
+    adopt_runtime_index_error(adesh_runtime::raw_memory::aot_pointer_load(pointer, index))
+}
+
+/// See [`aot_pointer_load`].
+pub extern "C" fn aot_pointer_store(pointer: u64, index: i64, value: i64) -> u64 {
+    adopt_runtime_index_error(adesh_runtime::raw_memory::aot_pointer_store(
+        pointer, index, value,
+    ))
+}
+
 /// Element read for elements that are declared as integers; see the runtime
 /// crate.
 pub extern "C" fn aot_get_index_int(container_handle: u64, idx: i64) -> u64 {
