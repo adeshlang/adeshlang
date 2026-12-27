@@ -1239,12 +1239,18 @@ impl LayoutEngine {
                             || reloc.kind == RelocationKind::AArch64Ld64GotLo12
                             || reloc.kind == RelocationKind::RiscvGotHi20
                     })
-                    .map(|reloc| reloc.symbol_name.clone())
+                    .map(|reloc| reloc.symbol_name.as_str())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
                     .filter(|name| {
                         !name.is_empty()
-                            && !elf_imports.contains(name)
-                            && name != "_GLOBAL_OFFSET_TABLE_"
+                            && *name != "_GLOBAL_OFFSET_TABLE_"
+                            // Sorted above.
+                            && elf_imports
+                                .binary_search_by(|import| import.as_str().cmp(name))
+                                .is_err()
                     })
+                    .map(str::to_string)
                     .collect()
             } else {
                 std::collections::BTreeSet::new()
@@ -2418,7 +2424,8 @@ impl LayoutEngine {
             // general-/local-dynamic relaxation below. The sequences'
             // own `__tls_get_addr` call-site relocations land inside
             // them and must not be applied afterwards.
-            let mut relaxed_tls_ranges: Vec<(u64, u64)> = Vec::new();
+            // The end of each range by its start. They do not overlap.
+            let mut relaxed_tls_ranges = std::collections::BTreeMap::<u64, u64>::new();
 
             // RISC-V psABI label convention: a `PCREL_LO12_*` names the local
             // label at its paired `PCREL_HI20`'s AUIPC, so the low half must be
@@ -2601,8 +2608,9 @@ impl LayoutEngine {
                     continue;
                 }
                 if relaxed_tls_ranges
-                    .iter()
-                    .any(|(lo, hi)| reloc.offset >= *lo && reloc.offset < *hi)
+                    .range(..=reloc.offset)
+                    .next_back()
+                    .is_some_and(|(_, end)| reloc.offset < *end)
                 {
                     // Absorbed by a relaxed TLS sequence rewrite.
                     continue;
@@ -2650,16 +2658,17 @@ impl LayoutEngine {
                 // `__gnu_`, `R_`, ...), which could swallow a genuine undefined
                 // application symbol and zero-fill or trap-stub it instead of
                 // reporting a link error.
-                let is_weak_or_internal =
+                let is_weak_or_internal = || {
                     resolver.weak_undefined_symbols.contains(&reloc.symbol_name)
-                        || is_known_internal_stub(&reloc.symbol_name);
+                        || is_known_internal_stub(&reloc.symbol_name)
+                };
 
                 let place_va = merged.virtual_address + reloc.offset;
 
                 let (sym_va, routed_to_trap) = match sym_va_opt {
                     Some(va) => (va, false),
                     None => {
-                        if is_weak_or_internal {
+                        if is_weak_or_internal() {
                             // PC-relative references in executable sections are
                             // almost certainly call sites. Zero-filling them
                             // produces `call $+5`, which pushes a bogus return
@@ -3568,7 +3577,7 @@ impl LayoutEngine {
                                 merged.data[gd_start + 7..gd_start + 16].copy_from_slice(&[
                                     0x64, 0x48, 0x03, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00,
                                 ]);
-                                relaxed_tls_ranges.push((gd_start as u64, (gd_start + 16) as u64));
+                                relaxed_tls_ranges.insert(gd_start as u64, (gd_start + 16) as u64);
                                 continue;
                             }
                             if ld_ok {
@@ -3577,7 +3586,7 @@ impl LayoutEngine {
                                 ]);
                                 merged.data[ld_start + 9..ld_start + 12]
                                     .copy_from_slice(&[0x0f, 0x1f, 0x00]);
-                                relaxed_tls_ranges.push((ld_start as u64, (ld_start + 12) as u64));
+                                relaxed_tls_ranges.insert(ld_start as u64, (ld_start + 12) as u64);
                                 continue;
                             }
                             return Err(LinkError::new(
@@ -3934,7 +3943,7 @@ impl LayoutEngine {
                     Err(e) => {
                         let is_overflow =
                             matches!(e.code, crate::error::ErrorCode::RelocationOverflow);
-                        if is_overflow && is_weak_or_internal {
+                        if is_overflow && is_weak_or_internal() {
                             let off = usize::try_from(reloc.offset).unwrap_or(usize::MAX);
                             let sz = reloc.kind.size_in_bytes();
                             if off.checked_add(sz).is_some_and(|e| e <= merged.data.len()) {
@@ -3974,7 +3983,7 @@ impl LayoutEngine {
                 let off = (*slot_va - got_base) as usize;
                 if off + got_slot_size <= got_len {
                     let got_sec = &mut merged_list[got_idx];
-                    if elf_imports.contains(name) {
+                    if elf_imports.binary_search(name).is_ok() {
                         // Dynamic imports use a PLT-stub initial value; the
                         // loader replaces it through JUMP_SLOT before entry.
                         let stub_va = symbol_va_map.get(name).copied().unwrap_or(0);
