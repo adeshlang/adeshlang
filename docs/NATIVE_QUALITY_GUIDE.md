@@ -137,8 +137,9 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    compiled code; the interpreter chooses between methods by their arguments.
 3. The differences between engines in `CURRENT_STATE.md`: destructors
    that do not run in some cases, and the order of dictionaries.
-4. Endless recursion ends the process in the JITs and executables. Instances
-   that refer to each other in a circle are never freed.
+4. Instances that refer to each other in a circle are never freed. Endless
+   recursion can be caught, but in executables only on Linux x86-64: elsewhere
+   it still ends the process.
 5. Fast arrays and slots end when a program starts a thread. A change here must
    show that no data race is possible.
 6. `split`, `throw` and `catch`, and untyped arrays and dictionaries are slow.
@@ -246,8 +247,14 @@ and measures time, and exits with 1 if a limit is exceeded. It needs `rustc` and
 | nbody | 20,000 | 15.40 | 1.8 |
 | string_scan | 20,000 | 1.26 | 1.5 |
 | struct_update | 2,000,000 | 20.44 | 1.4 |
-| calls | 32 | 74.62 | 1.5 |
+| calls | 32 | 78.26 | 1.5 |
 | binary_trees | 14 | 41.31 | 1.7 |
+
+The count of `calls` went up from 74.62 to 78.26 on 2026-12-27, on purpose: a
+function that can call itself compares the stack pointer with a limit (two
+instructions for each call that is left), so that endless recursion is an error
+and not a crash. `rustc` has no such check. Its time went from about 1.08 to
+1.15 times `rustc -O`.
 
 | Metric | Good | Look into it | Failure |
 |---|---|---|---|

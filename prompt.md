@@ -71,25 +71,14 @@ compile. After a change to exceptions or the runtime:
 
 ## Group A: before PR #104 is merged
 
-A1. **Endless recursion must raise an error that can be caught.** The interpreter
-says `stack overflow: too many nested calls in f`; the JITs and executables crash.
-Try: `fn f(n: int): int { return f(n + 1) + 1; } try { print(f(0)); } catch (e) { print(e); } print("after");`
-
-Plan, not started:
-- Only functions that can call themselves, directly or through others, need a
-  check. Find cycles in the call graph of the HIR. Calls of values, methods and
-  constructors count as calls of everything they could reach.
-- At entry, after the parameters are stored, take the address of a stack slot.
-  Compare `address - low` with `span`, unsigned, for one pair of globals in the
-  runtime that describes the main program's stack without a reserve of 256 KiB.
-  Outside of that range, on other threads too, a cold block calls a helper that
-  asks `adesh_runtime::stack::remaining()` and raises only if little is left. So no
-  thread-local storage is needed in generated code.
-- Raise as `emit_index_error_check` in `src/backends/native/lower.rs` does. Then
-  `src/backends/native/throw_analysis.rs` must count such functions as throwing.
-- The JITs run the program on the thread `adesh-main`: set the globals there.
-- `examples/perf/native_core/calls.adesh` must stay inside its limit.
-- Test main thread, spawned thread, mutual recursion, methods and closures.
+A1. **Endless recursion** can be caught on every engine, but in executables only on
+Linux x86-64. `src/backends/common/stack_checks.rs` puts `__check_stack("name")` into
+the HIR of functions that can call themselves, `emit_stack_check` in
+`src/backends/native/inline_fields.rs` and `CHECK_STACK` in
+`src/backends/jit/native/compiler.rs` compile it, and `crates/adesh-runtime/src/stack.rs`
+keeps the limit. Left: executables for Windows and macOS (run them there: the runtime
+avoids `thread_local!` on Mach-O), async functions, and `drop` of a very long chain of
+instances, which recurses in the runtime itself.
 
 A2. **Destructors that do not run.** No engine runs one early or twice for a thrown
 instance any more (`a_thrown_instance_is_destroyed_once`). What is left are values

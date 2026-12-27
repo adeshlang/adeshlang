@@ -1257,6 +1257,26 @@ print(is_even(4));  // true
 print(is_odd(4));   // false
 ```
 
+### Endless Recursion
+
+When too little of the stack is left for another call, the call throws. How many
+calls fit depends on the engine and on the size of the functions.
+
+```adesh
+fn forever(n: i64): i64 {
+    return forever(n + 1) + 1;
+}
+
+try {
+    forever(0);
+} catch (e) {
+    print(e);  // stack overflow: too many nested calls in forever
+}
+```
+
+Executables for targets other than Linux on x86-64 do not check this yet: there
+the program ends.
+
 ---
 
 ## Async Functions
