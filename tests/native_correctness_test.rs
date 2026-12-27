@@ -6374,11 +6374,10 @@ main();
 }
 
 /// Classes are not functions. No engine makes something up instead.
-#[test]
-fn a_class_cannot_be_called() {
+/// Every engine refuses `source` with an error that contains `message`.
+fn assert_refused(source: &str, message: &str) {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("program.adesh");
-    let source = "class M { m; constructor(m) { this.m = m; } } let a = M(1); print(a.m);";
     std::fs::write(&program, source).unwrap();
     let engines: [&[&str]; 4] = [
         &["run", "--backend=interpreter"],
@@ -6390,10 +6389,28 @@ fn a_class_cannot_be_called() {
         let output = adesh().args(engine).arg(&program).output().unwrap();
         assert!(!output.status.success(), "{engine:?}");
         let shown = text(&output.stdout) + &text(&output.stderr);
-        assert!(
-            shown.contains("cannot call class 'M' as a function"),
-            "{engine:?}: {shown}"
-        );
+        assert!(shown.contains(message), "{engine:?}: {shown}");
+    }
+}
+
+#[test]
+fn a_class_cannot_be_called() {
+    assert_refused(
+        "class M { m; constructor(m) { this.m = m; } } let a = M(1); print(a.m);",
+        "cannot call class 'M' as a function",
+    );
+}
+
+/// A branch may have moved the value, or not: it is gone after both.
+#[test]
+fn a_value_that_one_branch_moves_is_gone_after_it() {
+    for branches in [
+        "if (c == 1) { let a: string = s; print(a); }",
+        "if (c == 1) { let a: string = s; print(a); } else { print(1); }",
+        "if (c == 1) { print(1); } else { let a: string = s; print(a); }",
+    ] {
+        let source = format!("fn f(c: int, s: string) {{ {branches} print(s); }} f(1, \"p\");");
+        assert_refused(&source, "use of moved value `s`");
     }
 }
 
@@ -6541,4 +6558,58 @@ fn an_error_of_a_deferred_block_reaches_the_next_catch() {
     for (source, expected) in programs {
         assert_prints(source, expected);
     }
+}
+
+#[test]
+fn the_number_of_arguments_selects_an_overload() {
+    let programs = [
+        (
+            r#"class A { n: int;
+                constructor() { this.n = 1; } constructor(n: int) { this.n = n; }
+                fn f() { return "A0"; } fn f(x: int) { return "A1"; }
+                fn both() { return this.f() + this.f(1); } }
+            class B extends A { }
+            class D extends A { constructor(x: int) { super(x * 2); } fn f(x: int) { return "D1"; } }
+            print(new A().n, new B().n, new B(3).n, new D(4).n);
+            let b = new B(); print(b.f(), b.f(1), b.both()); let d = new D(1); print(d.f(1));"#,
+            "1 1 3 8\nA0 A1 A0A1\nD1",
+        ),
+        // Parameters of different types at one place, and a default value.
+        (
+            r#"class C { s: string; n: int;
+                constructor(s: string = "none") { this.s = s; this.n = 0; }
+                constructor(n: int, s: string) { this.n = n; this.s = s; } }
+            let a = new C("x"); let b = new C(4, "y"); let c = new C();
+            print(a.s, a.n, b.s, b.n, c.s);"#,
+            "x 0 y 4 none",
+        ),
+        (
+            r#"class C { fn m(a) { return a; } fn m(a, b, c) { return a + b + c; } }
+            let c = new C(); print(c.m(1), c.m(1, 2, 3));
+            try { print(c.m(1, 2)); } catch (e) { print(e); }"#,
+            "1 6\nNo overload matches 2 arguments",
+        ),
+        (
+            r#"class R { n: int; constructor(n: int) { this.n = n; } constructor() { this.n = 0; }
+                fn drop() { print("drop", this.n); } }
+            fn f() { let a = new R(1); let b = new R(); } f(); print("end");"#,
+            "drop 0\ndrop 1\nend",
+        ),
+    ];
+    for (source, expected) in programs {
+        assert_prints(source, expected);
+    }
+}
+
+/// Only one of the branches runs.
+#[test]
+fn both_branches_can_move_a_value() {
+    assert_prints(
+        r#"fn f(c: int, s: string) {
+            if (c == 1) { let a: string = s; print("a", a); }
+            else if (c == 2) { let b: string = s; print("b", b); }
+            else { print(s); }
+        } f(1, "p"); f(2, "q"); f(3, "r");"#,
+        "a p\nb q\nr",
+    );
 }

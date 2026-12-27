@@ -102,8 +102,12 @@ its way, the interpreter and the JITs go on with the newer error; executables st
 (`phase19_5_elf_unwind_double_exception_in_cleanup_aborts`), so ask the user before
 changing it.
 
-A5. **Overloads** of functions, methods and constructors are a compile error in
-compiled code. Choose one by its arguments at compile time in `ast_to_hir`.
+A5. **Overloads** of methods and constructors work on every engine if the number of
+arguments selects one (`src/parsing/overloads.rs`, tests
+`the_number_of_arguments_selects_an_overload`). Left: overloads with as many parameters
+but of other types (a compile error in compiled code; in the interpreter, a literal like
+`1` counts as `f64` and does not match `int`), and overloaded functions outside of
+classes, which no engine has: the last declaration wins in the type checker.
 
 A6. **Raw pointers**: a `*u8` parameter cannot be indexed in compiled code, and
 `--adesh-njit` prints a pointer from `alloc` as an empty text. See

@@ -245,8 +245,9 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
     // callable, `__decorated_original_name` is the undecorated body.
     rewrite_runtime_decorators(&mut module);
     validate_extend_stmts(stmts, &mut module);
+    let overloaded = super::overloads::separate(&mut module);
     super::inherited_constructors::add(&mut module);
-    super::missing_arguments::complete(&mut module);
+    super::missing_arguments::complete(&mut module, overloaded)?;
     super::user_functions::rename(&mut module);
     super::copied_assignments::mark(&mut module);
     crate::backends::common::stack_checks::insert(&mut module);

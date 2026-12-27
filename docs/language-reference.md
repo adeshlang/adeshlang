@@ -1344,27 +1344,34 @@ async fn safe_fetch(url: string): Result<string, string> {
 
 ---
 
-## Function Overloading
+## Overloading
 
-AdeshLang supports type-based function overloading:
+A class can have several methods or constructors with one name. The number of
+arguments of the call selects one:
 
 ```adesh
-fn process(value: i64): string {
-    return "Integer: " + string(value);
+class Point {
+    x: float;
+    y: float;
+
+    constructor() { this.x = 0.0; this.y = 0.0; }
+    constructor(x: float, y: float) { this.x = x; this.y = y; }
+
+    fn move(by: float): float { return this.x + by; }
+    fn move(x: float, y: float): float { return this.x + x + this.y + y; }
 }
 
-fn process(value: string): string {
-    return "String: " + value;
-}
-
-fn process(value: f64): string {
-    return "Float: " + string(value);
-}
-
-print(process(42));      // "Integer: 42"
-print(process("hello")); // "String: hello"
-print(process(3.14));    // "Float: 3.14"
+let p = new Point(1.0, 2.0);
+print(p.move(1.0));       // 2.0
+print(p.move(1.0, 1.0));  // 5.0
 ```
+
+A call with a number of arguments that fits none throws "No overload matches 3
+arguments". In compiled code, overloads need different numbers of arguments: two that
+take as many are a compile error. So is a call through `...`, or of an object whose
+class the compiler does not know if the name can mean something else.
+
+Functions outside of classes cannot be overloaded yet: use one name for each type.
 
 ---
 

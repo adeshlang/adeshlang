@@ -413,10 +413,10 @@ impl Exec {
             }
         }
         if let Value::Super(parent_box, inst_box) = cal.clone() {
-            let target = parent_box
-                .methods
-                .get(CONSTRUCTOR_SLOT)
-                .and_then(|fns| fns.first().cloned());
+            let target = match parent_box.methods.get(CONSTRUCTOR_SLOT) {
+                Some(all) if all.len() > 1 => Some(select_best_overload(all, &av)?),
+                all => all.and_then(|all| all.first().cloned()),
+            };
             if let Some(u) = target {
                 let (_ret, updated_val) =
                     self._call_user_fn_with_this(&u, av, Value::Instance((*inst_box).clone()))?;

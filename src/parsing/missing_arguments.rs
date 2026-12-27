@@ -16,11 +16,12 @@ use crate::parsing::hir::{
 use crate::parsing::hir_lower::literal_of_type;
 use crate::parsing::inherited_constructors::CONSTRUCTOR;
 use crate::parsing::kept_values::{children, expressions_of, names_in, statements_of};
+use crate::parsing::overloads::COUNT;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-type Parameter = (String, Option<HirType>, Option<HirExpr>);
+pub(super) type Parameter = (String, Option<HirType>, Option<HirExpr>);
 
 /// Methods of built-in values, separated by spaces. A call of one of them is
 /// left alone unless the object is known to be an instance of a class.
@@ -94,13 +95,17 @@ pub(super) fn note_closure(body: &Arc<Vec<HirStmt>>, defaults: Vec<Option<HirExp
 }
 
 /// The name of the version of a function for calls with `count` arguments.
-fn short_name(name: &str, count: usize) -> String {
+pub(super) fn short_name(name: &str, count: usize) -> String {
     format!("{name}${count}")
 }
 
 /// Add the missing arguments to every call of `module`.
-pub(super) fn complete(module: &mut HirModule) {
-    let mut pass = Complete::default();
+/// `separated` are the methods whose overloads have names of their own.
+pub(super) fn complete(module: &mut HirModule, separated: HashSet<String>) -> Result<(), String> {
+    let mut pass = Complete {
+        separated,
+        ..Default::default()
+    };
     pass.scan(module);
     // Variables of the module are visible in all of it.
     for statement in &module.statements {
@@ -117,6 +122,7 @@ pub(super) fn complete(module: &mut HirModule) {
         pass.class(class);
     }
     pass.add_versions(module);
+    pass.error.map_or(Ok(()), Err)
 }
 
 /// What is known about the value of a variable.
@@ -164,6 +170,9 @@ struct Complete {
     /// of classes that are declared in a function.
     other_members: HashSet<String>,
     overloaded: HashSet<String>,
+    separated: HashSet<String>,
+    /// The first call that means one of several methods, but not which one.
+    error: Option<String>,
     variables: Vec<(String, Known)>,
     /// How many of the variables belong to the module.
     module_variables: usize,
@@ -183,7 +192,7 @@ fn required(params: &[Parameter]) -> usize {
     params.len() - params.iter().filter(is_rest).count()
 }
 
-fn parameters(method: &HirMethod) -> Vec<Parameter> {
+pub(super) fn parameters(method: &HirMethod) -> Vec<Parameter> {
     let defaults = method
         .defaults
         .iter()
@@ -256,7 +265,11 @@ fn declarations(params: &[Parameter], count: usize) -> Vec<HirStmt> {
 }
 
 /// The body of the version of a function for calls with `count` arguments.
-fn short_body(params: &[Parameter], count: usize, body: &[HirStmt]) -> Arc<Vec<HirStmt>> {
+pub(super) fn short_body(
+    params: &[Parameter],
+    count: usize,
+    body: &[HirStmt],
+) -> Arc<Vec<HirStmt>> {
     if let Some(error) = missing_argument(params, count) {
         return Arc::new(vec![error]);
     }
@@ -459,6 +472,39 @@ impl Complete {
         true
     }
 
+    /// Whether `params` belong to a constructor that stands for several. If so,
+    /// `args` get the number of arguments, and a value for each that is left out.
+    fn choose_constructor(&mut self, params: &[Parameter], args: &mut Vec<HirExpr>) {
+        let is_count = |arg: &HirExpr| matches!(arg, HirExpr::LoadVar(name) if name == COUNT);
+        if params.first().is_none_or(|param| param.0 != COUNT) || args.first().is_some_and(is_count)
+        {
+            return;
+        }
+        if args.iter().any(|arg| matches!(arg, HirExpr::Spread(_))) {
+            self.fail("a constructor with overloads cannot be called with `...`".to_string());
+            return;
+        }
+        let count = args.len();
+        // Nothing reads the values.
+        let left_out = params.iter().skip(count + 1);
+        args.extend(left_out.map(|(_, ty, _)| {
+            HirExpr::Literal(match type_without_null(ty.as_ref()) {
+                None => HirLiteral::Null,
+                Some("bool") => HirLiteral::Bool(false),
+                Some("string") => HirLiteral::String(String::new()),
+                Some("char") => HirLiteral::Char(' '),
+                Some("float" | "f32" | "f64") => HirLiteral::Float(0.0),
+                Some(_) => HirLiteral::Int(0),
+            })
+        }));
+        args.truncate(params.len() - 1);
+        args.insert(0, HirExpr::Literal(HirLiteral::Int(count as i64)));
+    }
+
+    fn fail(&mut self, error: String) {
+        self.error.get_or_insert(error);
+    }
+
     /// Complete a call. Returns the name of the method of the parent that it has
     /// to call instead, if it is one of `super(...)`.
     fn call(&mut self, callee: &mut HirExpr, args: &mut Vec<HirExpr>) -> Option<String> {
@@ -471,7 +517,14 @@ impl Complete {
             let class = self.current_class.as_ref();
             let parent = class.and_then(|class| self.classes.get(class)?.parent.as_ref());
             let params = parent.and_then(|parent| self.method_of(parent, CONSTRUCTOR));
-            if let Some(params) = params
+            let params = params.cloned();
+            if let Some(params) = &params {
+                self.choose_constructor(params, args);
+            }
+            if args.iter().any(|arg| matches!(arg, HirExpr::Spread(_))) {
+                return None;
+            }
+            if let Some(params) = &params
                 && args.len() < required(params)
                 && !self.add_arguments(params, args)
             {
@@ -545,6 +598,12 @@ impl Complete {
             let short = short_name(name, args.len());
             self.wanted_methods.push((name.clone(), args.len()));
             *name = short;
+        } else if self.separated.contains(name) && self.class_of(target).is_none() {
+            self.fail(format!(
+                "a call of `{name}` with {} arguments can mean an overload or something else: \
+                 declare the class of the object",
+                args.len()
+            ));
         }
     }
 
@@ -710,7 +769,10 @@ impl Complete {
             HirExpr::Call(callee, args, _) => {
                 self.expression(callee);
                 self.expressions(args);
-                if !args.iter().any(|arg| matches!(arg, HirExpr::Spread(_)))
+                let has_spread = args.iter().any(|arg| matches!(arg, HirExpr::Spread(_)));
+                let is_super = matches!(&**callee, HirExpr::Super)
+                    || matches!(&**callee, HirExpr::LoadVar(name) if name == "super");
+                if (!has_spread || is_super)
                     && let Some(method) = self.call(callee, args)
                 {
                     *expression = HirExpr::MethodCall(
@@ -725,10 +787,17 @@ impl Complete {
                 self.expressions(args);
                 if !args.iter().any(|arg| matches!(arg, HirExpr::Spread(_))) {
                     self.method_call(target, name, args);
+                } else if self.separated.contains(name) {
+                    self.fail(format!(
+                        "`{name}` has overloads and cannot be called with `...`"
+                    ));
                 }
             }
             HirExpr::NewInstance(class, args) => {
                 self.expressions(args);
+                if let Some(params) = self.method_of(class, CONSTRUCTOR).cloned() {
+                    self.choose_constructor(&params, args);
+                }
                 let has_spread = args.iter().any(|arg| matches!(arg, HirExpr::Spread(_)));
                 let params = self.method_of(class, CONSTRUCTOR);
                 let params = params.filter(|params| !has_spread && args.len() < required(params));
@@ -851,6 +920,11 @@ impl Complete {
                 for class in &mut classes {
                     self.current_class = Some(class.name.clone());
                     for list in [&mut class.methods, &mut class.static_methods] {
+                        // An overload has the name of the version already.
+                        let short = short_name(&name, count);
+                        if list.iter().any(|method| method.name == short) {
+                            continue;
+                        }
                         let made = list.iter().filter(|method| method.name == name);
                         let mut made: Vec<_> = made.map(|m| short_method(m, count)).collect();
                         made.iter_mut().for_each(|method| self.method(method));

@@ -9185,10 +9185,10 @@ impl Interpreter {
         }
 
         if let Value::Super(parent_box, inst_box) = cal.clone() {
-            let target = parent_box
-                .methods
-                .get(CONSTRUCTOR_SLOT)
-                .and_then(|fns| fns.first().cloned());
+            let target = match parent_box.methods.get(CONSTRUCTOR_SLOT) {
+                Some(all) if all.len() > 1 => Some(select_best_overload(all, &av)?),
+                all => all.and_then(|all| all.first().cloned()),
+            };
             if let Some(u) = target {
                 self.shared_args = self.shared_args(env, args, None);
                 let (_ret, updated) = self.call_user_function_with_this(
@@ -21932,10 +21932,10 @@ impl ExecLegacy {
                     }
                 }
                 if let Value::Super(parent_box, inst_box) = cal.clone() {
-                    let target = parent_box
-                        .methods
-                        .get(CONSTRUCTOR_SLOT)
-                        .and_then(|fns| fns.first().cloned());
+                    let target = match parent_box.methods.get(CONSTRUCTOR_SLOT) {
+                        Some(all) if all.len() > 1 => Some(select_best_overload(all, &av)?),
+                        all => all.and_then(|all| all.first().cloned()),
+                    };
                     if let Some(u) = target {
                         let (_ret, updated) = call_user_with_this(
                             u,
