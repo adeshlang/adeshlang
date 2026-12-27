@@ -11,3 +11,31 @@ try {
 } catch (err) {
     print("Error:", err,{color:"#ff0000"});
 }
+
+// An error of its own class can carry more than a message. `catch` gets the
+// value that was thrown, so its fields and its class are still there.
+class DivisionError extends Error {
+    dividend: int;
+    constructor(dividend: int) {
+        super("cannot divide " + str(dividend) + " by zero");
+        this.name = "DivisionError";
+        this.dividend = dividend;
+    }
+}
+
+fn checkedDivide(a: int, b: int) {
+    if (b == 0) {
+        throw new DivisionError(a);
+    }
+    return a / b;
+}
+
+try {
+    print(checkedDivide(10, 0));
+} catch (err) {
+    if (err instanceof DivisionError) {
+        print(err.name + ":", err.message, "- dividend", err.dividend);
+    } else {
+        throw err;
+    }
+}

@@ -26,9 +26,9 @@ class CustomReportItem {
     }
 }
 
-class DemoError {
-    fn init(msg) {
-        this.message = msg;
+class DemoError extends Error {
+    constructor(msg: string) {
+        super(msg);
     }
 }
 
