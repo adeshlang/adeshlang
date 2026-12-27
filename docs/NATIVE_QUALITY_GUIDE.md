@@ -133,9 +133,10 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 ## 1.5 Open work, most useful first
 
 1. Test a release build on Windows and macOS (1.4).
-2. `super(..)` in a class that extends `Error` is a compile error in compiled code.
+2. Overloads: several functions or methods of one name are a compile error in
+   compiled code; the interpreter chooses between methods by their arguments.
 3. The differences between engines in `CURRENT_STATE.md`: when destructors run,
-   the order of dictionaries, caught values.
+   and the order of dictionaries.
 4. Endless recursion ends the process in the JITs and executables. Instances
    that refer to each other in a circle are never freed.
 5. Fast arrays and slots end when a program starts a thread. A change here must

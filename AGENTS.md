@@ -7,3 +7,5 @@
 # Procedure and limits
 
 Follow Part 2 of `docs/NATIVE_QUALITY_GUIDE.md` for every change to the compiler, the runtime or the linker: which checks to run, the limits for correctness and speed, how to measure, and how to report.
+
+Open work and instructions for continuing it are in `prompt.md`.

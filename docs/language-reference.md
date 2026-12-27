@@ -121,6 +121,19 @@ WASM supports `if/else` and `while` with numeric conditions compiled to integer 
 ## Errors
 
 - `throw Error("message")`; `try { ... } catch(e) { ... }`
+- `catch` gets the value that was thrown, whatever its type is. The runtime's own errors, such as `index out of bounds`, are texts.
+- Built-in classes: `Error`, and `UserError`, `RuntimeError`, `TypeError`, `ParseError`, `LexicalError` and `IoError`, which extend it. All have the fields `message` and `name`. `Error("m")` and `error("m")` without `new` make a `UserError`.
+- An error is printed as its message. `e instanceof Error` and `typeof(e)` tell its class.
+- Errors with fields of their own extend `Error`:
+
+  ```adesh
+  class NotFound extends Error {
+      key: string;
+      constructor(key: string) { super("no " + key); this.name = "NotFound"; this.key = key; }
+  }
+  try { throw new NotFound("user"); } catch (e) { if (e instanceof NotFound) { print(e.key); } else { throw e; } }
+  ```
+- `assert(cond, "message")`, `assert_eq(a, b)` and `assert_ne(a, b)` throw a text if they fail.
 - Rich diagnostics include file/line/col and caret (`LangError` in `src/parsing/error.rs`)
 
 ## Async and Concurrency
