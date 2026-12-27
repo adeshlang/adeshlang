@@ -1469,6 +1469,13 @@ impl FunctionEncoding {
             self.enc.op_mem_r64(op.mem_reg(), b, off, idx, s);
             return true;
         }
+        if let (Some((b, off, idx)), MachineOperand::Immediate(value)) = (mem_operand(dst), src)
+            && !matches!(op, BinOp::Test)
+            && let Ok(value) = i32::try_from(*value)
+        {
+            self.enc.op_mem_imm(op.imm_ext(), b, off, idx, value);
+            return true;
+        }
         false
     }
 

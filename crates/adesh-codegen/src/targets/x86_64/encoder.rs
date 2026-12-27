@@ -639,6 +639,32 @@ impl X86_64Encoder {
         self.emit_mem_operand(src, base, offset, index);
     }
 
+    /// `op qword [mem], imm` for the instructions of [`Self::op_r64_imm32`],
+    /// in its shortest form.
+    pub fn op_mem_imm(
+        &mut self,
+        ext: u8,
+        base: u8,
+        offset: i32,
+        index: Option<(u8, u8)>,
+        imm: i32,
+    ) {
+        let x = index.map_or(0, |(reg, _)| reg);
+        self.emit_rex_full(true, 0, x, base);
+        match i8::try_from(imm) {
+            Ok(imm) => {
+                self.emit_u8(0x83);
+                self.emit_mem_operand(ext, base, offset, index);
+                self.emit_u8(imm as u8);
+            }
+            Err(_) => {
+                self.emit_u8(0x81);
+                self.emit_mem_operand(ext, base, offset, index);
+                self.emit_i32(imm);
+            }
+        }
+    }
+
     /// Generic `op reg64, imm32` (0x81 /x).
     /// Extensions: 0 ADD, 1 OR, 4 AND, 5 SUB, 6 XOR, 7 CMP.
     pub fn op_r64_imm32(&mut self, ext: u8, dst: u8, imm: i32) {
@@ -1846,6 +1872,27 @@ mod tests {
     }
 
     /// Item 15: the sign-extended 8-bit immediate form is one byte shorter.
+    #[test]
+    fn test_op_mem_imm_encoding() {
+        let encode = |ext, base, offset, index, imm| {
+            let mut enc = X86_64Encoder::new();
+            enc.op_mem_imm(ext, base, offset, index, imm);
+            enc.buffer
+        };
+        // cmp qword [rcx + 8], 4
+        assert_eq!(encode(7, 1, 8, None, 4), [0x48, 0x83, 0x79, 0x08, 0x04]);
+        // cmp qword [r11 + 8], 1000
+        assert_eq!(
+            encode(7, 11, 8, None, 1000),
+            [0x49, 0x81, 0x7B, 0x08, 0xE8, 0x03, 0x00, 0x00]
+        );
+        // sub qword [rbx + r9 * 8], -1
+        assert_eq!(
+            encode(5, 3, 0, Some((9, 3)), -1),
+            [0x4A, 0x83, 0x2C, 0xCB, 0xFF]
+        );
+    }
+
     #[test]
     fn test_op_r64_imm8_encoding() {
         let mut enc = X86_64Encoder::new();

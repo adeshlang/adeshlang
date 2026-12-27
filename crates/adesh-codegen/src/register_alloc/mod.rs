@@ -3345,8 +3345,11 @@ impl<'a> LinearScanAllocator<'a> {
         weights
     }
 
-    /// Approximate spill cost from future-use density, loop frequency, and
-    /// distance. High near-term weighted use protects the interval.
+    /// What it costs to keep the interval in memory, for each instruction that
+    /// gets its register instead; and where it is used next, for a tie.
+    ///
+    /// An interval in memory is there everywhere, so all its uses and
+    /// definitions count, by how often they run, and not only the ones ahead.
     fn spill_priority(
         interval: &LiveInterval,
         position: usize,
@@ -3362,12 +3365,11 @@ impl<'a> LinearScanAllocator<'a> {
         if next_use == usize::MAX {
             return (0, next_use);
         }
-        let weighted_uses: u128 = interval
+        let accesses: u128 = interval
             .use_positions
             .iter()
-            .copied()
-            .filter(|&use_pos| use_pos >= position)
-            .map(|use_pos| position_weights.get(use_pos).copied().unwrap_or(1) as u128)
+            .chain(&interval.def_positions)
+            .map(|&at| u128::from(position_weights.get(at).copied().unwrap_or(1)))
             .sum();
         // Vector/FP spills are ~2x costlier to reload/writeback than scalar GPRs.
         let class_factor: u128 = if interval.class == RegisterClass::Float {
@@ -3375,12 +3377,16 @@ impl<'a> LinearScanAllocator<'a> {
         } else {
             1
         };
-        let distance = next_use.saturating_sub(position).max(1) as u128;
+        let length: usize = interval
+            .segments
+            .iter()
+            .map(|segment| segment.end.saturating_sub(segment.start))
+            .sum();
         (
-            weighted_uses
+            accesses
                 .saturating_mul(class_factor)
                 .saturating_mul(1_000_000)
-                / distance,
+                / length.max(1) as u128,
             next_use,
         )
     }

@@ -7,8 +7,8 @@
 use crate::error::CodegenError;
 use crate::fast_hash::HashMap;
 use crate::machine_ir::{
-    MachineFunction, MachineInstruction, MachineOperand, MachineRegister, MoveLocation,
-    RegisterClass, VirtualRegister,
+    ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
+    MoveLocation, RegisterClass, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
 
@@ -119,8 +119,78 @@ impl MachinePass for ImmediateOperandPass {
             }
         }
         func.blocks = blocks;
+        changed |= swap_comparisons(func, &constants);
         Ok(changed)
     }
+}
+
+/// `cmp constant, x` takes no immediate, but `cmp x, constant` does. The branch
+/// after it asks the other way round then.
+fn swap_comparisons(func: &mut MachineFunction, constants: &HashMap<VirtualRegister, i64>) -> bool {
+    let is_constant = |op: &MachineOperand| match op {
+        MachineOperand::Register(MachineRegister::Virtual(reg)) => constants
+            .get(reg)
+            .is_some_and(|value| i32::try_from(*value).is_ok()),
+        _ => false,
+    };
+    let mut found = Vec::new();
+    for (block, code) in func.blocks.iter().enumerate() {
+        for (at, pair) in code.instructions.windows(2).enumerate() {
+            if let [
+                MachineInstruction::Compare { lhs, rhs },
+                MachineInstruction::BranchCc { cc, .. },
+            ] = pair
+                && is_constant(lhs)
+                && matches!(
+                    rhs,
+                    MachineOperand::Register(_) | MachineOperand::Memory { .. }
+                )
+                && let Some(cc) = mirrored(*cc)
+            {
+                found.push((block, at, cc));
+            }
+        }
+    }
+    if found.is_empty() {
+        return false;
+    }
+    let is_read_later = func.flags_live_after();
+    let mut changed = false;
+    for (block, at, mirrored) in found {
+        if is_read_later[block][at + 1] {
+            continue;
+        }
+        let code = &mut func.blocks[block].instructions;
+        if let MachineInstruction::Compare { lhs, rhs } = &mut code[at] {
+            let value = match lhs {
+                MachineOperand::Register(MachineRegister::Virtual(reg)) => constants[reg],
+                _ => continue,
+            };
+            *lhs = std::mem::replace(rhs, MachineOperand::Immediate(value));
+        }
+        if let MachineInstruction::BranchCc { cc, .. } = &mut code[at + 1] {
+            *cc = mirrored;
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// What `a cc b` is for `b` and `a`.
+fn mirrored(cc: ConditionCode) -> Option<ConditionCode> {
+    use ConditionCode::*;
+    Some(match cc {
+        Equal | NotEqual | Zero | NotZero => cc,
+        LessThan => GreaterThan,
+        LessOrEqual => GreaterOrEqual,
+        GreaterThan => LessThan,
+        GreaterOrEqual => LessOrEqual,
+        Below => Above,
+        BelowOrEqual => AboveOrEqual,
+        Above => Below,
+        AboveOrEqual => BelowOrEqual,
+        Parity | NotParity | Overflow | NoOverflow => return None,
+    })
 }
 
 #[cfg(test)]
@@ -163,6 +233,34 @@ mod tests {
         let out = run(2, insts, |_| {});
         assert_eq!(out[1], add(1, Op::Immediate(7)));
         assert_eq!(out[2], compare(Op::Immediate(7)));
+    }
+
+    #[test]
+    fn a_constant_goes_to_the_right_of_a_comparison() {
+        let branch = |cc| Inst::BranchCc {
+            cc,
+            target: "f_end".to_string(),
+        };
+        let length = Op::Memory {
+            base: MachineRegister::Virtual(VirtualRegister(1)),
+            offset: 8,
+            index: None,
+        };
+        let code = |lhs: Op, rhs: Op, cc| vec![set(0, 7), Inst::Compare { lhs, rhs }, branch(cc)];
+        for other in [length, v(1)] {
+            for (asked, answered) in [
+                (ConditionCode::AboveOrEqual, ConditionCode::BelowOrEqual),
+                (ConditionCode::LessThan, ConditionCode::GreaterThan),
+                (ConditionCode::Equal, ConditionCode::Equal),
+            ] {
+                let out = run(2, code(v(0), other.clone(), asked), |_| {});
+                assert_eq!(out, code(other.clone(), Op::Immediate(7), answered));
+            }
+            // Two readers of the flags, of which one would get the wrong answer.
+            let mut insts = code(v(0), other, ConditionCode::LessThan);
+            insts.push(branch(ConditionCode::Equal));
+            assert_eq!(run(2, insts.clone(), |_| {}), insts);
+        }
     }
 
     #[test]
