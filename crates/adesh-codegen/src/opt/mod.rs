@@ -17,6 +17,7 @@ pub mod dead_values;
 pub mod dominance;
 mod fixed_registers;
 pub mod float_words;
+mod fold_loads;
 pub mod frame_opt;
 pub mod gvn;
 pub mod immediates;
@@ -1031,6 +1032,19 @@ impl OptimizationPipeline {
             }
         }
         Ok(total)
+    }
+
+    /// Make loads operands where x86-64 can. The last step before registers are
+    /// allocated.
+    pub fn fold_loads(&mut self, func: &mut MachineFunction) -> Result<(), CodegenError> {
+        if self.opt_level.is_optimized()
+            && bisect_allows("fold_loads", func)
+            && fold_loads::fold_loads(func) != 0
+            && self.should_verify()
+        {
+            verify_after("FoldLoads", func)?;
+        }
+        Ok(())
     }
 
     /// Delays the saves that the register allocator of x86-64 added below

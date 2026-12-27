@@ -665,6 +665,15 @@ impl X86_64Encoder {
         }
     }
 
+    /// `mov qword [mem], imm32` (REX.W C7 /0), which extends the sign.
+    pub fn mov_mem_imm32(&mut self, base: u8, offset: i32, index: Option<(u8, u8)>, imm: i32) {
+        let x = index.map_or(0, |(reg, _)| reg);
+        self.emit_rex_full(true, 0, x, base);
+        self.emit_u8(0xC7);
+        self.emit_mem_operand(0, base, offset, index);
+        self.emit_i32(imm);
+    }
+
     /// Generic `op reg64, imm32` (0x81 /x).
     /// Extensions: 0 ADD, 1 OR, 4 AND, 5 SUB, 6 XOR, 7 CMP.
     pub fn op_r64_imm32(&mut self, ext: u8, dst: u8, imm: i32) {

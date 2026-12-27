@@ -244,6 +244,9 @@ fn copy_and_add(first: &MachineInstruction, second: &MachineInstruction) -> Opti
 }
 
 impl RegisterFile for X86_64RegisterFile {
+    fn has_float_memory_operands(&self) -> bool {
+        true
+    }
     fn registers(&self) -> &[PhysicalRegister] {
         &X86_64_ALL_REGS
     }
@@ -2031,6 +2034,29 @@ impl FunctionEncoding {
         } else {
             FP_SCRATCH
         };
+        let in_memory = match src {
+            MachineOperand::StackSlot(slot) => Some((5, *slot, None)),
+            _ => mem_operand(src),
+        };
+        if let Some((base, offset, index)) = in_memory {
+            let emit = match (op, is_f64) {
+                (FpOp::Add, true) => X86_64Encoder::addsd_xmm_mem,
+                (FpOp::Sub, true) => X86_64Encoder::subsd_xmm_mem,
+                (FpOp::Mul, true) => X86_64Encoder::mulsd_xmm_mem,
+                (FpOp::Div, true) => X86_64Encoder::divsd_xmm_mem,
+                (FpOp::Add, false) => X86_64Encoder::addss_xmm_mem,
+                (FpOp::Sub, false) => X86_64Encoder::subss_xmm_mem,
+                (FpOp::Mul, false) => X86_64Encoder::mulss_xmm_mem,
+                (FpOp::Div, false) => X86_64Encoder::divss_xmm_mem,
+            };
+            emit(&mut self.enc, d_xmm, base, offset, index);
+            match d_slot {
+                Some(slot) if is_f64 => self.enc.movsd_mem_xmm(5, slot, None, d_xmm),
+                Some(slot) => self.enc.movss_mem_xmm(5, slot, None, d_xmm),
+                None => {}
+            }
+            return true;
+        }
         let s_xmm = if let Some(s) = phys_reg(src) {
             if s >= 16 {
                 s - 16
@@ -2291,6 +2317,13 @@ impl FunctionEncoding {
         } else {
             return false;
         };
+        if size == 8
+            && let MachineOperand::Immediate(value) = src
+            && let Ok(value) = i32::try_from(*value)
+        {
+            self.enc.mov_mem_imm32(base, off, idx, value);
+            return true;
+        }
 
         let ((base, off, idx), tmp) = if phys_reg(src).is_some() {
             ((base, off, idx), SCRATCH)
@@ -4424,6 +4457,7 @@ impl CodegenBackend for X86_64Backend {
         let allocator = LinearScanAllocator::new(&reg_file);
 
         for func in &mut lowered.functions {
+            pipeline.fold_loads(func)?;
             let locals_end = func.stack_size as i32;
             let alloc = allocator.allocate(func).map_err(|e| {
                 CodegenError::new(self.target.triple_string(), e.to_string())
@@ -5143,32 +5177,37 @@ mod tests {
         assert!(code[4..14].iter().all(|byte| *byte == 0x90));
     }
 
-    /// E5: a spilled FP destination loads into XMM15 and the spilled source
-    /// uses XMM14, so the source load cannot clobber the destination.
+    /// E5: a spilled FP destination loads into XMM15, and the spilled source is
+    /// read from its slot, so it cannot clobber the destination.
     #[test]
-    fn spilled_fp_binop_uses_distinct_scratch_registers() {
+    fn spilled_fp_binop_reads_its_source_from_the_stack() {
         let func = MachineFunction::new("spill_fadd");
         let mut ctx = new_ctx(&func);
 
         assert!(ctx.encode_fp_binop(FpOp::Add, &slot(-8), &slot(-16), 8));
-        let buf = &ctx.enc.buffer;
-        // movsd xmm15, [rbp - 8]
-        assert!(contains_subsequence(
-            buf,
-            &[0xF2, 0x44, 0x0F, 0x10, 0x7D, 0xF8]
-        ));
-        // movsd xmm14, [rbp - 16]
-        assert!(contains_subsequence(
-            buf,
-            &[0xF2, 0x44, 0x0F, 0x10, 0x75, 0xF0]
-        ));
-        // addsd xmm15, xmm14
-        assert!(contains_subsequence(buf, &[0xF2, 0x45, 0x0F, 0x58, 0xFE]));
-        // movsd [rbp - 8], xmm15
-        assert!(contains_subsequence(
-            buf,
-            &[0xF2, 0x44, 0x0F, 0x11, 0x7D, 0xF8]
-        ));
+        let expected = [
+            [0xF2, 0x44, 0x0F, 0x10, 0x7D, 0xF8], // movsd xmm15, [rbp - 8]
+            [0xF2, 0x44, 0x0F, 0x58, 0x7D, 0xF0], // addsd xmm15, [rbp - 16]
+            [0xF2, 0x44, 0x0F, 0x11, 0x7D, 0xF8], // movsd [rbp - 8], xmm15
+        ];
+        assert_eq!(ctx.enc.buffer, expected.concat());
+    }
+
+    /// A constant goes to memory without a register, its sign extended.
+    #[test]
+    fn constants_are_stored_directly() {
+        let func = MachineFunction::new("store_imm");
+        let mut ctx = new_ctx(&func);
+        let store = |ctx: &mut FunctionEncoding, value| {
+            assert!(ctx.encode_store(&slot(-8), &MachineOperand::Immediate(value), 8));
+            std::mem::take(&mut ctx.enc.buffer)
+        };
+        // mov qword [rbp - 8], -2
+        let code = store(&mut ctx, -2);
+        assert_eq!(code, [0x48, 0xC7, 0x45, 0xF8, 0xFE, 0xFF, 0xFF, 0xFF]);
+        // Too large for that form.
+        let code = store(&mut ctx, 1 << 40);
+        assert_ne!(code[1], 0xC7);
     }
 
     /// E5 end-to-end: MIR whose arithmetic destinations are spill slots (as

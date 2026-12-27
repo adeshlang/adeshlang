@@ -197,6 +197,11 @@ pub trait RegisterFile: Send + Sync {
     fn scalar_slot_size(&self) -> u32 {
         8
     }
+
+    /// Whether float arithmetic can read its second operand from the stack.
+    fn has_float_memory_operands(&self) -> bool {
+        false
+    }
 }
 
 /// Segment of a live range defined as a half-open interval `[start, end)`.
@@ -1005,6 +1010,7 @@ pub struct SpillRewriter<'a> {
     vreg_classes: HashMap<VirtualRegister, RegisterClass>,
     frame_pointer: PhysicalRegister,
     scalar_slot_size: u8,
+    has_float_memory_operands: bool,
     /// Whether the instruction being rewritten sits where the flags are in use.
     flags_in_use: std::cell::Cell<bool>,
 }
@@ -1024,6 +1030,7 @@ impl<'a> SpillRewriter<'a> {
             vreg_classes: HashMap::default(),
             frame_pointer: reg_file.frame_pointer(),
             scalar_slot_size: reg_file.scalar_slot_size().min(u8::MAX as u32) as u8,
+            has_float_memory_operands: reg_file.has_float_memory_operands(),
             flags_in_use: std::cell::Cell::new(false),
         }
     }
@@ -1045,6 +1052,7 @@ impl<'a> SpillRewriter<'a> {
             vreg_classes: func.vreg_classes.clone(),
             frame_pointer: self.frame_pointer,
             scalar_slot_size: self.scalar_slot_size,
+            has_float_memory_operands: self.has_float_memory_operands,
             flags_in_use: std::cell::Cell::new(false),
         };
         let flags_live_after = func.flags_live_after();
@@ -2031,6 +2039,10 @@ impl<'a> SpillRewriter<'a> {
             }
             (None, Some((src_slot, src_size, _))) => {
                 self.rewrite_operand(&mut dst, gpr_s2, fp_s1, out);
+                if self.has_float_memory_operands {
+                    out.push(make_inst(dst, Self::stack_op(src_slot), size));
+                    return;
+                }
                 out.push(MachineInstruction::Load {
                     dst: Self::phys_op(fp_s2),
                     src: Self::stack_op(src_slot),
