@@ -350,7 +350,7 @@ pub(super) enum DropLoweringKind {
 /// that get nothing else, wherever the program assigns them, and those that
 /// start as one. The type checker keeps the latter floats, and a value that it
 /// does not know is checked when it is stored.
-fn float_globals(hir: &HirModule) -> FastSet<String> {
+fn float_globals(hir: &HirModule, results: &FastSet<String>) -> FastSet<String> {
     let mut floats = FastSet::default();
     let mut starts_as_float = FastSet::default();
     for stmt in &hir.statements {
@@ -361,7 +361,7 @@ fn float_globals(hir: &HirModule) -> FastSet<String> {
             ..
         } = stmt
         {
-            if is_float(init, &starts_as_float) {
+            if is_float(init, &starts_as_float, results) {
                 starts_as_float.insert(name.clone());
             }
             floats.insert(name.clone());
@@ -392,7 +392,7 @@ fn float_globals(hir: &HirModule) -> FastSet<String> {
                 // A function has its own variables.
                 Assigned::Declared(..) | Assigned::Loop(_) if !in_module => {}
                 Assigned::Declared(name, value) | Assigned::Value(name, value) => {
-                    if !starts_as_float.contains(name) && !is_float(value, &floats) {
+                    if !starts_as_float.contains(name) && !is_float(value, &floats, results) {
                         floats.remove(name);
                     }
                 }
@@ -409,22 +409,28 @@ fn float_globals(hir: &HirModule) -> FastSet<String> {
     }
 }
 
-/// Whether `expr` is a float for certain, if `floats` are.
-fn is_float(expr: &HirExpr, floats: &FastSet<String>) -> bool {
+/// Whether `expr` is a float for certain, if the variables `floats` and what
+/// the functions `results` return are.
+fn is_float(expr: &HirExpr, floats: &FastSet<String>, results: &FastSet<String>) -> bool {
     use crate::parsing::hir::{BinOp, HirLiteral, UnaryOp};
     match expr {
         HirExpr::Literal(HirLiteral::Float(_) | HirLiteral::F64(_)) => true,
         HirExpr::LoadVar(name) => floats.contains(name),
-        HirExpr::UnaryOp(UnaryOp::Neg, inner) => is_float(inner, floats),
+        HirExpr::Call(callee, ..) => {
+            matches!(callee.as_ref(), HirExpr::LoadVar(name) if results.contains(name))
+        }
+        HirExpr::UnaryOp(UnaryOp::Neg, inner) => is_float(inner, floats, results),
         HirExpr::BinaryOp(l, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, r) => {
             let is_number = |expr: &HirExpr| {
-                is_float(expr, floats)
+                is_float(expr, floats, results)
                     || matches!(
                         expr,
                         HirExpr::Literal(HirLiteral::Int(_) | HirLiteral::I64(_))
                     )
             };
-            (is_float(l, floats) || is_float(r, floats)) && is_number(l) && is_number(r)
+            (is_float(l, floats, results) || is_float(r, floats, results))
+                && is_number(l)
+                && is_number(r)
         }
         _ => false,
     }
@@ -482,7 +488,27 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
         .filter(|(_, ty)| super::types::is_joined_by_add(ty.as_ref()))
         .map(|(name, _)| name.clone())
         .collect();
-    lir.float_globals = float_globals(hir);
+    let nested = hir.statements.iter().filter_map(|stmt| match stmt {
+        HirStmt::FunctionDef {
+            name,
+            ret_type,
+            is_async,
+            decorators,
+            ..
+        } => Some((name, ret_type, *is_async || !decorators.is_empty())),
+        _ => None,
+    });
+    let plain = (hir.functions.iter())
+        .map(|f| (&f.name, &f.ret_type, f.is_async || !f.decorators.is_empty()));
+    use crate::parsing::hir::HirType;
+    let (floats, others): (Vec<_>, Vec<_>) = plain.chain(nested).partition(|(_, ty, wrapped)| {
+        !wrapped && matches!(ty, Some(HirType::F64 | HirType::Float | HirType::F32))
+    });
+    lir.float_results = floats.into_iter().map(|(name, ..)| name.clone()).collect();
+    for (name, ..) in others {
+        lir.float_results.remove(name);
+    }
+    lir.float_globals = float_globals(hir, &lir.float_results);
     for name in &lir.float_globals {
         lir.globals.insert(name.clone(), LirType::F64);
     }

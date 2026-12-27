@@ -5501,3 +5501,76 @@ f(4, 0); f(9, 0); f(12, 3);
          [-4.0, -2.5, -1.0, 2.2, 2.2, 2.2, 2.2, 2.2, 2.2, 2.2, 2.2, 2.2, 28.0, 31.0]",
     );
 }
+
+/// Small recursive functions get a copy of themselves.
+#[test]
+fn recursive_functions_keep_their_results() {
+    assert_prints(
+        r#"
+fn fib(n: i64): i64 { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); }
+fn trib(n: i64, k: i64): i64 { if (n < 3) { return k; } return trib(n - 1, k + 1) + trib(n - 2, k * 2) - trib(n - 3, k ^ n); }
+fn ack(m: i64, n: i64): i64 { if (m == 0) { return n + 1; } if (n == 0) { return ack(m - 1, 1); } return ack(m - 1, ack(m, n - 1)); }
+fn depth(n: i64): i64 { if (n == 0) { return 0; } return 1 + depth(n - 1); }
+fn gcd(a: i64, b: i64): i64 { if (b == 0) { return a; } return gcd(b, a % b); }
+fn even(n: i64): bool { if (n == 0) { return true; } return odd(n - 1); }
+fn odd(n: i64): bool { if (n == 0) { return false; } return even(n - 1); }
+fn power(x: f64, n: i64): f64 { if (n == 0) { return 1.0; } let h = power(x, n / 2); if (n % 2 == 0) { return h * h; } return h * h * x; }
+fn grow(n: i64): i64 { if (n == 0) { return 1; } return grow(n - 1) * 3; }
+fn hanoi(n: i64, a: i64, b: i64, c: i64): i64 { if (n == 0) { return a * 100 + b * 10 + c; } return (hanoi(n - 1, a, c, b) * 7 + hanoi(n - 1, c, b, a)) % 1000003; }
+fn fails(n: i64): i64 { if (n == 0) { throw "bottom"; } return fails(n - 1) + 1; }
+fn text(n: i64): string { if (n == 0) { return "."; } return text(n - 1) + n; }
+fn search(a: [i64], x: i64, lo: i64, hi: i64): i64 { if (lo >= hi) { return -1; } let m = (lo + hi) / 2; if (a[m] == x) { return m; } if (a[m] < x) { return search(a, x, m + 1, hi); } return search(a, x, lo, m); }
+print(fib(20), trib(14, 1), ack(2, 6), depth(150), gcd(1071, 462), even(77), odd(77));
+print(power(1.5, 13), hanoi(9, 1, 2, 3), text(12));
+try { print(grow(39)); print(grow(40)); } catch (e) { print("overflow"); }
+try { print(fails(9)); } catch (e) { print(e); }
+for (i in 0..5) { print(fib(i), fib(i + 0 - 3)); }
+fn mk(): [i64] { let a: [i64] = []; for (i in 0..50) { a.push(i * 3); } return a; }
+print(search(mk(), 42, 0, 50), search(mk(), 43, 0, 50), search(mk(), 147, 0, 50), search(mk(), 0, 0, 50));
+"#,
+        "6765 -5029 15 150 21 false true\n\
+         194.6195068359375 868345 .123456789101112\n\
+         4052555153018976267\n\
+         overflow\n\
+         bottom\n\
+         0 -3\n\
+         1 -2\n\
+         1 -1\n\
+         2 0\n\
+         3 1\n\
+         14 -1 49 0",
+    );
+}
+
+/// What a function returns is a float where it is used, too.
+#[test]
+fn float_results_stay_floats() {
+    assert_prints(
+        r#"
+fn half(n: i64): f64 { return n * 0.5; }
+fn short(n: i64): f32 { return n * 0.5; }
+fn fails(n: i64): f64 { if (n > 5) { throw "big"; } return n * 0.5; }
+fn square(n: i64): f64 { let h = half(n); if (n == 2) { return 0.0; } return h * h; }
+fn squares(n: i64): f64 { let h = short(n); return h * h; }
+fn show(n: i64) { let h = half(n); if (n == 2) { return; } print(h * h, h + h, h - h, h < h, h); }
+let g = half(3);
+fn shared() { print(g * g, g); }
+print(square(3), squares(3), half(3) * half(5), short(3) * short(5), half(3) / half(5));
+show(3); shared();
+g = half(5) + 1;
+shared();
+print(g * g, -g, [g, g], "x" + g, half(4) == half(4), half(4) as i64);
+let s = 0.0; for (i in 0..4) { s += half(i) * half(i); }
+print(s);
+try { let h = fails(3); print(h * h); let k = fails(9); print(k * k); } catch (e) { print(e); }
+"#,
+        "2.25 2.25 3.75 3.75 0.6\n\
+         2.25 3.0 0.0 false 1.5\n\
+         2.25 1.5\n\
+         12.25 3.5\n\
+         12.25 -3.5 [3.5, 3.5] x3.5 true 2\n\
+         3.5\n\
+         2.25\n\
+         big",
+    );
+}

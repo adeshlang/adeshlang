@@ -1814,6 +1814,8 @@ fn lower_expr_parts(
                     }
                     if lir.joined_results.contains(name) {
                         ctx.value_types.insert(result, LirType::Ptr);
+                    } else if lir.float_results.contains(name) {
+                        ctx.value_types.insert(result, LirType::F64);
                     }
                     insert_exception_check(lir, func, ctx)?;
                 }

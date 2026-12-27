@@ -381,6 +381,8 @@ pub struct LirModule {
     pub function_names: FastSet<String>,
     /// Functions that return a string or an array, by their declaration.
     pub joined_results: FastSet<String>,
+    /// Functions that return a float.
+    pub float_results: FastSet<String>,
     /// All user class names declared in this module (for `super` enclosing-class lookup).
     pub class_names: FastSet<String>,
     /// Subclass → immediate parent for `super(...)` / `super.method(...)` lowering.
@@ -411,6 +413,7 @@ impl LirModule {
             enum_variants: FastMap::default(),
             function_names: FastSet::default(),
             joined_results: FastSet::default(),
+            float_results: FastSet::default(),
             class_names: FastSet::default(),
             class_parents: FastMap::default(),
             class_ctors: FastSet::default(),
