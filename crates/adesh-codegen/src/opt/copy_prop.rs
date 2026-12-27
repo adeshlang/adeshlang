@@ -263,6 +263,25 @@ impl GlobalCopyPropagationPass {
                 }
             }
         }
+        // In blocks that nothing reaches, everything still seems to hold, also
+        // registers that are copies of each other.
+        let mut reached: Vec<bool> = (0..func.blocks.len()).map(starts_empty).collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (index, block) in func.blocks.iter().enumerate() {
+                let mut before = block.predecessors.iter();
+                if !reached[index] && before.any(|id| reached[positions[id]]) {
+                    reached[index] = true;
+                    changed = true;
+                }
+            }
+        }
+        for (start, reached) in at_start.iter_mut().zip(reached) {
+            if !reached {
+                start.clone_from(&none);
+            }
+        }
         Some((copies, at_start))
     }
 
@@ -576,6 +595,35 @@ mod tests {
                 block.instructions
             })
             .collect()
+    }
+
+    /// Nothing says what the registers hold in a loop that is never entered,
+    /// so they must not end up as copies of each other.
+    #[test]
+    fn a_loop_that_nothing_reaches_is_left_alone() {
+        let mut func = MachineFunction::new("f");
+        for _ in 0..4 {
+            func.alloc_vreg();
+        }
+        func.blocks[0].instructions = vec![mov(0, v(1)), mov(1, v(0)), Inst::Return];
+        func.create_block("dead");
+        let dead = vec![
+            add(2, 0),
+            Inst::Branch {
+                target: "dead".into(),
+            },
+        ];
+        func.blocks[1].instructions.clone_from(&dead);
+        func.rebuild_cfg();
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            GlobalCopyPropagationPass::default()
+                .run_on_function(&mut func)
+                .unwrap();
+            let _ = send.send(func);
+        });
+        let func = done.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(func.expect("ends").blocks[1].instructions[0], dead[0]);
     }
 
     #[test]
