@@ -32,6 +32,7 @@
 //! Locks: a shard may be locked before the slots, never after them. No value
 //! is dropped while the slots are locked, because that can release others.
 
+use crate::aligned_rows::AlignedRows;
 use crate::enum_value::{EnumValue, Name as EnumName};
 use crate::fields::{FieldMap, Name};
 use crate::instance::InstanceRef;
@@ -319,12 +320,12 @@ struct Complete {
 }
 
 struct Slots {
-    slots: Vec<Slot>,
+    slots: AlignedRows<Slot>,
     shapes: Vec<Shape>,
 }
 
 static SLOTS: RuntimeMutex<Slots> = RuntimeMutex::new(Slots {
-    slots: Vec::new(),
+    slots: AlignedRows::new(),
     shapes: Vec::new(),
 });
 
@@ -398,7 +399,7 @@ impl Slots {
         let rows = MORE_SLOTS / span;
         // The numbers of all of them have to fit in a handle.
         index.checked_add((rows * span) as u32)?;
-        self.slots.extend((0..rows * span).map(|_| Slot {
+        let added = self.slots.extend(rows * span, || Slot {
             handle: 0,
             generation: 0,
             owners: 0,
@@ -409,7 +410,11 @@ impl Slots {
             more: (span - 1) as u8,
             is_dying: false,
             fields: Default::default(),
-        }));
+        });
+        // The slots may have moved, but not if there was no memory.
+        if !added {
+            return None;
+        }
         self.publish();
         for row in (0..rows).rev() {
             self.put_unused(index as usize + row * span);

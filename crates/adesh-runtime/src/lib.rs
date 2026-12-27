@@ -33,6 +33,7 @@ macro_rules! eprintln {
 pub mod abi;
 pub mod abi_v1;
 pub mod abi_v2;
+mod aligned_rows;
 pub mod allocator;
 pub mod allocator_v2;
 pub mod async_rt;
