@@ -32,6 +32,15 @@ enum FastOp {
     Or,
 }
 
+impl FastOp {
+    fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FastUnaryOp {
     Neg,
@@ -70,6 +79,22 @@ enum FastStmt {
     },
     Break,
     Continue,
+}
+
+impl FastStmt {
+    /// Whether the statement writes to variable `slot`.
+    fn assigns(&self, slot: usize) -> bool {
+        match self {
+            Self::Assign(to, _) | Self::AssignOp(to, _, _) => *to == slot,
+            Self::Block(stmts) => stmts.iter().any(|stmt| stmt.assigns(slot)),
+            Self::If { then_b, else_b, .. } => {
+                then_b.assigns(slot) || else_b.as_ref().is_some_and(|stmt| stmt.assigns(slot))
+            }
+            Self::While { body, .. } => body.assigns(slot),
+            Self::ForRange { var_slot, body, .. } => *var_slot == slot || body.assigns(slot),
+            Self::Break | Self::Continue => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +138,21 @@ enum BcOp {
     },
     JumpIfZero {
         cond: u16,
+        target: u32,
+    },
+    /// Jumps if `lhs op rhs` is `on`.
+    Branch {
+        op: FastOp,
+        on: bool,
+        lhs: u16,
+        rhs: u16,
+        target: u32,
+    },
+    BranchImm {
+        op: FastOp,
+        on: bool,
+        lhs: u16,
+        imm: i32,
         target: u32,
     },
     JumpIfGe {
@@ -163,6 +203,54 @@ impl BcCompiler {
             self.max_regs = self.next_temp;
         }
         Some(t)
+    }
+
+    /// Emits a jump for when `cond` is `on`, or not, and returns where its
+    /// target goes.
+    fn emit_branch(&mut self, cond: &FastExpr, on: bool) -> Option<usize> {
+        let saved = self.next_temp;
+        let code = match cond {
+            FastExpr::Unary(FastUnaryOp::Not, inner) => return self.emit_branch(inner, !on),
+            FastExpr::Binary(op, lhs, rhs) if op.is_comparison() => {
+                let lhs = self.emit_expr(lhs, None)?;
+                match rhs.as_ref() {
+                    FastExpr::Const(n) if i32::try_from(*n).is_ok() => BcOp::BranchImm {
+                        op: *op,
+                        on,
+                        lhs,
+                        imm: i32::try_from(*n).ok()?,
+                        target: 0,
+                    },
+                    rhs => BcOp::Branch {
+                        op: *op,
+                        on,
+                        lhs,
+                        rhs: self.emit_expr(rhs, None)?,
+                        target: 0,
+                    },
+                }
+            }
+            _ => BcOp::BranchImm {
+                op: FastOp::Ne,
+                on,
+                lhs: self.emit_expr(cond, None)?,
+                imm: 0,
+                target: 0,
+            },
+        };
+        self.next_temp = saved;
+        self.code.push(code);
+        Some(self.code.len() - 1)
+    }
+
+    /// Makes the branch at `patch` go to the next instruction.
+    fn land(&mut self, patch: usize) -> Option<()> {
+        let here = u32::try_from(self.code.len()).ok()?;
+        match &mut self.code[patch] {
+            BcOp::Branch { target, .. } | BcOp::BranchImm { target, .. } => *target = here,
+            _ => return None,
+        }
+        Some(())
     }
 
     fn emit_expr(&mut self, expr: &FastExpr, dst: Option<u16>) -> Option<u16> {
@@ -335,47 +423,38 @@ impl BcCompiler {
                 then_b,
                 else_b,
             } => {
-                let c = self.emit_expr(cond, None)?;
-                let jmp_false = self.code.len();
-                self.code.push(BcOp::JumpIfZero { cond: c, target: 0 });
-                self.next_temp = saved;
+                let jmp_false = self.emit_branch(cond, false)?;
                 self.emit_stmt(then_b)?;
                 if let Some(eb) = else_b {
                     let jmp_end = self.code.len();
                     self.code.push(BcOp::Jump { target: 0 });
-                    let else_pc = u32::try_from(self.code.len()).ok()?;
-                    self.code[jmp_false] = BcOp::JumpIfZero {
-                        cond: c,
-                        target: else_pc,
-                    };
+                    self.land(jmp_false)?;
                     self.emit_stmt(eb)?;
                     let end_pc = u32::try_from(self.code.len()).ok()?;
                     self.code[jmp_end] = BcOp::Jump { target: end_pc };
                 } else {
-                    let end_pc = u32::try_from(self.code.len()).ok()?;
-                    self.code[jmp_false] = BcOp::JumpIfZero {
-                        cond: c,
-                        target: end_pc,
-                    };
+                    self.land(jmp_false)?;
                 }
             }
             FastStmt::While { cond, body } => {
-                let head_pc = u32::try_from(self.code.len()).ok()?;
-                let c = self.emit_expr(cond, None)?;
-                let jmp_exit = self.code.len();
-                self.code.push(BcOp::JumpIfZero { cond: c, target: 0 });
-                self.next_temp = saved;
+                // The condition is asked before the loop and after each round,
+                // so that a round takes one jump.
+                let jmp_exit = self.emit_branch(cond, false)?;
+                let body_pc = u32::try_from(self.code.len()).ok()?;
                 self.loops.push((Vec::new(), Vec::new()));
                 self.emit_stmt(body)?;
                 let (cont_patches, break_patches) = self.loops.pop()?;
-                self.code.push(BcOp::Jump { target: head_pc });
+                let cond_pc = u32::try_from(self.code.len()).ok()?;
+                let again = self.emit_branch(cond, true)?;
+                if let BcOp::Branch { target, .. } | BcOp::BranchImm { target, .. } =
+                    &mut self.code[again]
+                {
+                    *target = body_pc;
+                }
+                self.land(jmp_exit)?;
                 let end_pc = u32::try_from(self.code.len()).ok()?;
-                self.code[jmp_exit] = BcOp::JumpIfZero {
-                    cond: c,
-                    target: end_pc,
-                };
                 for p in cont_patches {
-                    self.code[p] = BcOp::Jump { target: head_pc };
+                    self.code[p] = BcOp::Jump { target: cond_pc };
                 }
                 for p in break_patches {
                     self.code[p] = BcOp::Jump { target: end_pc };
@@ -388,13 +467,13 @@ impl BcCompiler {
                 inclusive,
                 body,
             } => {
-                // The body sees a copy of the counter: it may assign the variable,
-                // which also keeps its last value after the loop.
+                // The body sees a copy of the counter if it assigns the variable.
                 let var = u16::try_from(*var_slot).ok()?;
-                let v = self.alloc_temp()?;
-                let s = self.emit_expr(start, Some(v))?;
-                if s != v {
-                    self.code.push(BcOp::Copy { dst: v, src: s });
+                let copies = body.assigns(*var_slot);
+                let first = self.alloc_temp()?;
+                let s = self.emit_expr(start, Some(first))?;
+                if s != first {
+                    self.code.push(BcOp::Copy { dst: first, src: s });
                 }
                 let lim = self.alloc_temp()?;
                 let l = self.emit_expr(end, Some(lim))?;
@@ -403,21 +482,18 @@ impl BcCompiler {
                 }
                 // Guard once before entry (bottom-tested loop inversion!)
                 let jmp_exit = self.code.len();
-                self.code.push(if *inclusive {
-                    BcOp::JumpIfGt {
-                        lhs: v,
-                        rhs: lim,
-                        target: 0,
-                    }
-                } else {
-                    BcOp::JumpIfGe {
-                        lhs: v,
-                        rhs: lim,
-                        target: 0,
-                    }
-                });
+                self.code.push(BcOp::Halt); // placeholder
+                let v = if copies { first } else { var };
+                if !copies {
+                    self.code.push(BcOp::Copy {
+                        dst: var,
+                        src: first,
+                    });
+                }
                 let body_pc = u32::try_from(self.code.len()).ok()?;
-                self.code.push(BcOp::Copy { dst: var, src: v });
+                if copies {
+                    self.code.push(BcOp::Copy { dst: var, src: v });
+                }
                 self.loops.push((Vec::new(), Vec::new()));
                 self.emit_stmt(body)?;
                 let (cont_patches, break_patches) = self.loops.pop()?;
@@ -435,16 +511,25 @@ impl BcCompiler {
                         target: body_pc,
                     }
                 });
+                if !copies {
+                    // The variable keeps its last value after the loop.
+                    self.code.push(BcOp::BinImm {
+                        dst: var,
+                        op: FastOp::Sub,
+                        lhs: var,
+                        imm: 1,
+                    });
+                }
                 let end_pc = u32::try_from(self.code.len()).ok()?;
                 self.code[jmp_exit] = if *inclusive {
                     BcOp::JumpIfGt {
-                        lhs: v,
+                        lhs: first,
                         rhs: lim,
                         target: end_pc,
                     }
                 } else {
                     BcOp::JumpIfGe {
-                        lhs: v,
+                        lhs: first,
                         rhs: lim,
                         target: end_pc,
                     }
@@ -485,28 +570,31 @@ fn exec_bytecode<const CHECK: bool>(
     regs: &mut [i64],
     ranges: &[(i64, i64)],
 ) -> Option<()> {
-    let in_range = |dst: u16, n: i64| {
-        !CHECK
-            || ranges
-                .get(dst as usize)
-                .is_none_or(|&(lo, hi)| lo <= n && n <= hi)
-    };
+    // A macro, as this runs for every instruction of the loop.
+    macro_rules! write {
+        ($dst:expr, $value:expr) => {
+            let (dst, value): (u16, i64) = ($dst, $value);
+            if CHECK
+                && let Some(&(low, high)) = ranges.get(dst as usize)
+                && (value < low || high < value)
+            {
+                return None;
+            }
+            // SAFETY: the compiler gives out only registers below the number
+            // that `regs` was made for.
+            unsafe { *regs.get_unchecked_mut(dst as usize) = value };
+        };
+    }
     let mut pc = 0usize;
     loop {
         match *unsafe { code.get_unchecked(pc) } {
             BcOp::LoadImm { dst, imm } => {
-                if !in_range(dst, imm) {
-                    return None;
-                }
-                unsafe { *regs.get_unchecked_mut(dst as usize) = imm };
+                write!(dst, imm);
                 pc += 1;
             }
             BcOp::Copy { dst, src } => {
                 let v = unsafe { *regs.get_unchecked(src as usize) };
-                if !in_range(dst, v) {
-                    return None;
-                }
-                unsafe { *regs.get_unchecked_mut(dst as usize) = v };
+                write!(dst, v);
                 pc += 1;
             }
             BcOp::Unary { dst, op, src } => {
@@ -516,29 +604,24 @@ fn exec_bytecode<const CHECK: bool>(
                     FastUnaryOp::Not => i64::from(v == 0),
                     FastUnaryOp::BitNot => !v,
                 };
-                if !in_range(dst, r) {
-                    return None;
-                }
-                unsafe { *regs.get_unchecked_mut(dst as usize) = r };
+                write!(dst, r);
                 pc += 1;
             }
             BcOp::Bin { dst, op, lhs, rhs } => {
                 let l = unsafe { *regs.get_unchecked(lhs as usize) };
                 let r = unsafe { *regs.get_unchecked(rhs as usize) };
-                let out = eval_op(op, l, r)?;
-                if !in_range(dst, out) {
+                let Some(out) = eval_op(op, l, r) else {
                     return None;
-                }
-                unsafe { *regs.get_unchecked_mut(dst as usize) = out };
+                };
+                write!(dst, out);
                 pc += 1;
             }
             BcOp::BinImm { dst, op, lhs, imm } => {
                 let l = unsafe { *regs.get_unchecked(lhs as usize) };
-                let out = eval_op(op, l, imm)?;
-                if !in_range(dst, out) {
+                let Some(out) = eval_op(op, l, imm) else {
                     return None;
-                }
-                unsafe { *regs.get_unchecked_mut(dst as usize) = out };
+                };
+                write!(dst, out);
                 pc += 1;
             }
             BcOp::Jump { target } => {
@@ -546,6 +629,35 @@ fn exec_bytecode<const CHECK: bool>(
             }
             BcOp::JumpIfZero { cond, target } => {
                 if unsafe { *regs.get_unchecked(cond as usize) } == 0 {
+                    pc = target as usize;
+                } else {
+                    pc += 1;
+                }
+            }
+            BcOp::Branch {
+                op,
+                on,
+                lhs,
+                rhs,
+                target,
+            } => {
+                let l = unsafe { *regs.get_unchecked(lhs as usize) };
+                let r = unsafe { *regs.get_unchecked(rhs as usize) };
+                if compare(op, l, r) == on {
+                    pc = target as usize;
+                } else {
+                    pc += 1;
+                }
+            }
+            BcOp::BranchImm {
+                op,
+                on,
+                lhs,
+                imm,
+                target,
+            } => {
+                let l = unsafe { *regs.get_unchecked(lhs as usize) };
+                if compare(op, l, i64::from(imm)) == on {
                     pc = target as usize;
                 } else {
                     pc += 1;
@@ -570,11 +682,11 @@ fn exec_bytecode<const CHECK: bool>(
                 }
             }
             BcOp::IncJumpIfLt { var, lim, target } => {
-                let v = unsafe { *regs.get_unchecked(var as usize) }.checked_add(1)?;
-                if !in_range(var, v) {
+                let v = unsafe { *regs.get_unchecked(var as usize) };
+                let Some(v) = v.checked_add(1) else {
                     return None;
-                }
-                unsafe { *regs.get_unchecked_mut(var as usize) = v };
+                };
+                write!(var, v);
                 let l = unsafe { *regs.get_unchecked(lim as usize) };
                 if v < l {
                     pc = target as usize;
@@ -583,11 +695,11 @@ fn exec_bytecode<const CHECK: bool>(
                 }
             }
             BcOp::IncJumpIfLe { var, lim, target } => {
-                let v = unsafe { *regs.get_unchecked(var as usize) }.checked_add(1)?;
-                if !in_range(var, v) {
+                let v = unsafe { *regs.get_unchecked(var as usize) };
+                let Some(v) = v.checked_add(1) else {
                     return None;
-                }
-                unsafe { *regs.get_unchecked_mut(var as usize) = v };
+                };
+                write!(var, v);
                 let l = unsafe { *regs.get_unchecked(lim as usize) };
                 if v <= l {
                     pc = target as usize;
@@ -762,8 +874,14 @@ impl Compiler {
                 let ExprKind::Range(start, end, inclusive) = &iter.kind else {
                     return None;
                 };
-                let s = self.compile_expr(start)?;
-                let e = self.compile_expr(end)?;
+                let mut bound = |expr: &Expr| match &expr.kind {
+                    // How large literals are read.
+                    ExprKind::Literal(value @ Value::BigInt(_)) => {
+                        loop_bound(value).map(|n| FastExpr::Const(n.into()))
+                    }
+                    _ => self.compile_expr(expr),
+                };
+                let (s, e) = (bound(start)?, bound(end)?);
                 let var_slot = self.slot_for(name, true);
                 self.written[var_slot] = true;
                 let b = self.compile_stmt(body)?;
@@ -779,6 +897,16 @@ impl Compiler {
             StmtKind::Continue => Some(FastStmt::Continue),
             _ => None,
         }
+    }
+}
+
+/// The number that a loop over a range starts or ends at, if `value` is an
+/// integer that a float may not hold.
+pub fn loop_bound(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(_) | Value::Bool(_) => None,
+        Value::BigInt(number) => num_traits::ToPrimitive::to_i64(number),
+        _ => value_to_exact_i64(value),
     }
 }
 
@@ -853,6 +981,8 @@ pub fn integer_range(template: &Value) -> (i64, i64) {
 #[inline]
 pub fn wrap_like(template: &Value, n: i64) -> Option<Value> {
     Some(match template {
+        // A float could not hold a larger integer.
+        Value::Number(_) if n.unsigned_abs() > 1 << 53 => Value::I64(n),
         Value::Number(_) => Value::Number(n as f64),
         Value::I128(_) => Value::I128(n as i128),
         Value::I64(_) => Value::I64(n),
@@ -874,6 +1004,9 @@ pub fn wrap_like(template: &Value, n: i64) -> Option<Value> {
 #[inline]
 pub fn wrap_like_i128(template: &Value, n: i128) -> Option<Value> {
     Some(match template {
+        Value::Number(_) if n.unsigned_abs() > 1 << 53 => {
+            i64::try_from(n).map(Value::I64).unwrap_or(Value::I128(n))
+        }
         Value::Number(_) => Value::Number(n as f64),
         Value::I128(_) => Value::I128(n),
         Value::I64(_) => i64::try_from(n).map(Value::I64).unwrap_or(Value::I128(n)),
@@ -904,12 +1037,25 @@ pub fn wrap_like_i128(template: &Value, n: i128) -> Option<Value> {
     })
 }
 
-#[inline]
+/// The result of a comparison; `FastOp::is_comparison` lists them.
+#[inline(always)]
+fn compare(op: FastOp, l: i64, r: i64) -> bool {
+    match op {
+        FastOp::Eq => l == r,
+        FastOp::Lt => l < r,
+        FastOp::Le => l <= r,
+        FastOp::Gt => l > r,
+        FastOp::Ge => l >= r,
+        _ => l != r,
+    }
+}
+
+#[inline(always)]
 fn eval_op(op: FastOp, l: i64, r: i64) -> Option<i64> {
     Some(match op {
-        FastOp::Add => l.checked_add(r)?,
-        FastOp::Sub => l.checked_sub(r)?,
-        FastOp::Mul => l.checked_mul(r)?,
+        FastOp::Add => return l.checked_add(r),
+        FastOp::Sub => return l.checked_sub(r),
+        FastOp::Mul => return l.checked_mul(r),
         FastOp::Div => {
             if r == 0 {
                 return None;

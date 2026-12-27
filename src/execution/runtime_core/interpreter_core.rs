@@ -12344,12 +12344,24 @@ impl Interpreter {
                 .map_err(RunErr::Msg)?;
             let end_val = self.eval_expr(end_expr, env, loader).map_err(RunErr::Msg)?;
 
-            let start_num = crate::execution::runtime_core::ops::num(start_val)
-                .map_err(|e| RunErr::Msg(err(&e)))? as i64;
-            let end_num = crate::execution::runtime_core::ops::num(end_val)
-                .map_err(|e| RunErr::Msg(err(&e)))? as i64;
+            // A float does not hold every integer.
+            let bound =
+                |value: Value| match crate::execution::runtime_core::fast_int_loop::loop_bound(
+                    &value,
+                ) {
+                    Some(number) => Ok(number),
+                    None => crate::execution::runtime_core::ops::num(value)
+                        .map(|number| number as i64)
+                        .map_err(|e| RunErr::Msg(err(&e))),
+                };
+            let start_num = bound(start_val)?;
+            let end_num = bound(end_val)?;
 
-            let limit = if *inclusive { end_num + 1 } else { end_num };
+            let limit = if *inclusive {
+                (end_num.checked_add(1)).ok_or_else(|| RunErr::Msg(err("integer overflow")))?
+            } else {
+                end_num
+            };
 
             // ULTRA FAST PATH: Detect accumulator patterns
             // Pattern: for (i in range) { acc = acc op i; } or { acc op= i; }
@@ -12549,6 +12561,13 @@ impl Interpreter {
                                             )
                                             .is_some()
                                         {
+                                            if let Some(compiled) = crate::execution::runtime_core::fast_int_loop::CompiledIntLoop::compile_for_range(
+                                                name, start_num, limit, body,
+                                            )
+                                                && self.try_run_compiled_int_loop(env, &compiled)
+                                            {
+                                                return Ok(Flow::Next);
+                                            }
                                             // Tight in-place native evaluation for integer accumulators
                                             let orig_val = self.get_fast(env, target_name);
                                             let mut cur_val =
@@ -12678,11 +12697,15 @@ impl Interpreter {
 
             // Slower path: native integer iteration but still exec_stmt
             // Still MUCH faster than creating array
-            self.envs[env].insert_value(name.clone(), Value::Number(start_num as f64));
+            let as_value = |number: i64| match number.unsigned_abs() > 1 << 53 {
+                true => Value::I64(number),
+                false => Value::Number(number as f64),
+            };
+            self.envs[env].insert_value(name.clone(), as_value(start_num));
             let mut current = start_num;
             while current < limit {
                 if let Some(slot) = self.envs[env].values.get_mut(name) {
-                    *slot = Value::Number(current as f64);
+                    *slot = as_value(current);
                 }
                 match self.exec_stmt(body, env, loader, module_id)? {
                     Flow::Next => {}
