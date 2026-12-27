@@ -4157,7 +4157,10 @@ pub(crate) fn quick_element(container: u64, index: i64) -> Option<QuickElement> 
         | RuntimeValue::Char(_)
         | RuntimeValue::Int(_)
         | RuntimeValue::I64(_)
-        | RuntimeValue::F64(_) => Some(QuickElement::Value(element.clone())),
+        | RuntimeValue::F64(_)
+        // These only count one more owner of the same value.
+        | RuntimeValue::Instance(_)
+        | RuntimeValue::Array(_) => Some(QuickElement::Value(element.clone())),
         _ => None,
     }
 }

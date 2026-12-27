@@ -452,9 +452,20 @@ unsafe fn read_place<'p>(root: &RuntimeValue, path: &'p [Step]) -> Result<Read<'
 /// As for [`aot_place_store`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_place_load(root: u64, path: *const Step, len: u64, form: u64) -> u64 {
-    ffi_guard(|| {
+    // SAFETY: guaranteed by the caller.
+    match unsafe { steps(path, len) } {
+        [step] if step.kind == kind::INT => aot_index_load(root, step.word as i64, form),
         // SAFETY: guaranteed by the caller.
-        let mut path = unsafe { steps(path, len) };
+        path => unsafe { load_place(root, path, form) },
+    }
+}
+
+/// [`aot_place_load`] in general.
+///
+/// # Safety
+/// As for [`aot_place_store`].
+unsafe fn load_place(root: u64, mut path: &[Step], form: u64) -> u64 {
+    ffi_guard(|| {
         let mut root = root;
         // Keeps the entry behind `root` alive.
         let mut _instance = None;
@@ -540,8 +551,8 @@ pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
         word: index as u64,
         kind: kind::INT,
     };
-    // SAFETY: `step` is one step and outlives the call.
-    unsafe { aot_place_load(root, &step, 1, form) }
+    // SAFETY: the step has no text.
+    unsafe { load_place(root, &[step], form) }
 }
 
 fn loaded(element: RuntimeValue, form: u64) -> u64 {
