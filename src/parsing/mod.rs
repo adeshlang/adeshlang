@@ -38,6 +38,7 @@ pub mod hir;
 pub mod hir_lower;
 pub mod hir_passes;
 pub mod hir_type_verify;
+pub(crate) mod index_once;
 mod inherited_constructors;
 pub mod interprocedural;
 pub mod kept_values;

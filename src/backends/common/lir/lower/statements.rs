@@ -1870,8 +1870,7 @@ fn is_stored_place(func: &LirFunction, lir: &LirModule, expr: &HirExpr) -> bool 
         }
         HirExpr::MemberAccess(parent, _) => is_stored_place(func, lir, parent),
         HirExpr::Index(parent, index) => {
-            is_stored_place(func, lir, parent)
-                && matches!(&**index, HirExpr::LoadVar(_) | HirExpr::Literal(_))
+            is_stored_place(func, lir, parent) && index.is_repeatable()
         }
         _ => false,
     }

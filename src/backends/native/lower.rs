@@ -10,6 +10,7 @@ use crate::parsing::hir::{
     BinOp, HirExpr, HirFunction, HirLiteral, HirModule, HirPattern, HirStmt, HirType, UnaryOp,
 };
 use crate::parsing::hir_lower::clean_type_name;
+use crate::parsing::index_once::changes_receiver;
 use adesh_codegen::abi::AbiType;
 use adesh_codegen::calling_convention::{
     Aapcs64CallingConvention, ArgumentLocation, AvrCallingConvention, CallingConvention,
@@ -112,28 +113,6 @@ fn method_can_fail(method: &str) -> bool {
     !matches!(
         method,
         "len" | "length" | "toString" | "push" | "append" | "get" | "has"
-    )
-}
-
-/// Builtin container methods that change their receiver.
-fn changes_receiver(method: &str) -> bool {
-    matches!(
-        method,
-        "push"
-            | "append"
-            | "pop"
-            | "shift"
-            | "unshift"
-            | "insert"
-            | "remove"
-            | "clear"
-            | "extend"
-            | "sort"
-            | "reverse"
-            | "add"
-            | "delete"
-            | "set"
-            | "set_index"
     )
 }
 
@@ -8386,10 +8365,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     || self.global_for(name).is_some()
             }
             HirExpr::MemberAccess(parent, _) => self.is_stored_place(parent),
-            HirExpr::Index(parent, index) => {
-                self.is_stored_place(parent)
-                    && matches!(&**index, HirExpr::LoadVar(_) | HirExpr::Literal(_))
-            }
+            HirExpr::Index(parent, index) => self.is_stored_place(parent) && index.is_repeatable(),
             _ => false,
         }
     }
@@ -13071,12 +13047,13 @@ impl<'a> FunctionLoweringContext<'a> {
     /// Whether `++` and `--` can work on the word of `target`: its type is an
     /// integer, or nothing says that it is something else.
     fn steps_word(&self, target: &HirExpr) -> bool {
-        let ty = self.infer_expr_type(target);
         match target {
-            HirExpr::LoadVar(_) => ty.as_ref().is_some_and(is_word_int_type),
-            HirExpr::Index(..) => {
-                ty.as_ref().is_some_and(is_word_int_type) || target.step(true).is_none()
+            HirExpr::LoadVar(_) => {
+                let ty = self.infer_expr_type(target);
+                ty.as_ref().is_some_and(is_word_int_type)
             }
+            // An assignment also changes the arrays around the element.
+            HirExpr::Index(..) => target.step(true).is_none(),
             _ => false,
         }
     }

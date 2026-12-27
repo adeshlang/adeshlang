@@ -480,24 +480,30 @@ impl Default for HirModule {
 }
 
 impl HirExpr {
+    /// Whether evaluating this again, or later than written, cannot be observed.
+    pub fn is_repeatable(&self) -> bool {
+        match self {
+            HirExpr::Literal(_) | HirExpr::LoadVar(_) | HirExpr::This => true,
+            HirExpr::BinaryOp(a, _, b) | HirExpr::Index(a, b) => {
+                a.is_repeatable() && b.is_repeatable()
+            }
+            HirExpr::UnaryOp(_, a) | HirExpr::MemberAccess(a, _) | HirExpr::Cast(a, _) => {
+                a.is_repeatable()
+            }
+            _ => false,
+        }
+    }
+
     /// `self = self + 1`, or `- 1`: what `++` and `--` do. `None` if evaluating
     /// `self` twice could have an effect, or if it is no place.
     pub fn step(&self, is_increment: bool) -> Option<HirStmt> {
-        fn is_pure(expr: &HirExpr) -> bool {
-            match expr {
-                HirExpr::LoadVar(_) | HirExpr::This | HirExpr::Literal(_) => true,
-                HirExpr::MemberAccess(object, _) => is_pure(object),
-                HirExpr::Index(a, b) | HirExpr::BinaryOp(a, _, b) => is_pure(a) && is_pure(b),
-                _ => false,
-            }
-        }
         let is_place = matches!(
             self,
             HirExpr::LoadVar(_) | HirExpr::MemberAccess(..) | HirExpr::Index(..)
         );
         let op = if is_increment { BinOp::Add } else { BinOp::Sub };
         let one = HirExpr::Literal(HirLiteral::Int(1));
-        (is_place && is_pure(self)).then(|| HirStmt::Assign {
+        (is_place && self.is_repeatable()).then(|| HirStmt::Assign {
             target: self.clone(),
             value: HirExpr::BinaryOp(Box::new(self.clone()), op, Box::new(one)),
             is_move: false,

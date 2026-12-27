@@ -3,6 +3,7 @@
 //! This module provides the `ast_to_hir` function that transforms
 //! the AST into HIR representation.
 
+use super::index_once::{self, StatementList};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -214,9 +215,10 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
 
     let optimized = super::recurrence::optimize(stmts, None);
     let stmts = optimized.as_deref().unwrap_or(stmts);
+    let list = StatementList::start();
     for stmt in stmts {
         match lower_stmt(stmt, include_tests)? {
-            LoweredStmt::Stmt(s) => module.statements.push(s),
+            LoweredStmt::Stmt(s) => list.push(&mut module.statements, s),
             LoweredStmt::Function(f) => module.functions.push(f),
             LoweredStmt::Class(c) => module.classes.push(c),
             LoweredStmt::Enum(e) => module.enums.push(e),
@@ -490,6 +492,10 @@ fn lower_extern_function(decl: &ExternFunctionDecl) -> Result<HirExternFunction,
 }
 
 fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
+    index_once::start_statement(matches!(
+        stmt.kind,
+        StmtKind::ExprStmt(_) | StmtKind::Let(..) | StmtKind::Return(_)
+    ));
     match &stmt.kind {
         StmtKind::ShareDeclaration(decl, _) => {
             let inner_expr = lower_expr(&decl.expr)?;
@@ -622,6 +628,18 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
         }
 
         StmtKind::ExprStmt(expr) => {
+            if let Some((target, value)) = assign_with_names(expr)? {
+                return Ok(LoweredStmt::Stmt(match target {
+                    HirExpr::MemberAccess(object, field) => {
+                        HirStmt::Expr(HirExpr::SetMember(object, field, Box::new(value)))
+                    }
+                    target => HirStmt::Assign {
+                        target,
+                        value,
+                        is_move: true,
+                    },
+                }));
+            }
             let hir_expr = lower_expr(expr)?;
             // Check if it's a throw expression - convert to Throw statement
             if let ExprKind::Throw(inner) = &expr.kind {
@@ -687,21 +705,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
                         Ok(LoweredStmt::Stmt(HirStmt::Expr(hir_expr)))
                     }
                 } else {
-                    let bin = match op {
-                        TokenKind::Equal => None,
-                        TokenKind::PlusEqual => Some(BinOp::Add),
-                        TokenKind::MinusEqual => Some(BinOp::Sub),
-                        TokenKind::StarEqual => Some(BinOp::Mul),
-                        TokenKind::SlashEqual => Some(BinOp::Div),
-                        TokenKind::PercentEqual => Some(BinOp::Mod),
-                        TokenKind::AmpersandEqual => Some(BinOp::BitAnd),
-                        TokenKind::PipeEqual => Some(BinOp::BitOr),
-                        TokenKind::CaretEqual => Some(BinOp::BitXor),
-                        TokenKind::ShiftLeftEqual => Some(BinOp::ShiftLeft),
-                        TokenKind::ShiftRightEqual => Some(BinOp::ShiftRight),
-                        TokenKind::StarStarEqual => Some(BinOp::Pow),
-                        _ => None,
-                    };
+                    let bin = compound_operator(op);
                     let expanded_value = if let Some(binop) = bin {
                         let lhs = lower_expr(target)?;
                         HirExpr::BinaryOp(Box::new(lhs), binop, Box::new(hir_rhs))
@@ -750,9 +754,10 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
 
         StmtKind::Block(stmts) => {
             let mut hir_stmts = Vec::new();
+            let list = StatementList::start();
             for s in stmts {
                 match lower_stmt(s, include_tests)? {
-                    LoweredStmt::Stmt(hs) => hir_stmts.push(hs),
+                    LoweredStmt::Stmt(hs) => list.push(&mut hir_stmts, hs),
                     LoweredStmt::Function(f) => {
                         // Inline function definition as a statement
                         hir_stmts.push(HirStmt::FunctionDef {
@@ -1109,9 +1114,10 @@ fn lower_method(func: &Function, is_static: bool) -> Result<HirMethod, String> {
     let mut body_stmts = Vec::new();
     // For methods, always include all code (not top-level)
     let include_tests = true;
+    let list = StatementList::start();
     for s in func.body.iter() {
         match lower_stmt(s, include_tests)? {
-            LoweredStmt::Stmt(hs) => body_stmts.push(hs),
+            LoweredStmt::Stmt(hs) => list.push(&mut body_stmts, hs),
             LoweredStmt::Function(f) => {
                 body_stmts.push(HirStmt::FunctionDef {
                     name: f.name,
@@ -1349,9 +1355,10 @@ fn lower_function_with_export(func: &Function, is_exported: bool) -> Result<HirF
     let params = params?;
 
     let mut body_stmts = Vec::new();
+    let list = StatementList::start();
     for s in func.body.iter() {
         match lower_stmt(s, include_tests)? {
-            LoweredStmt::Stmt(hs) => body_stmts.push(hs),
+            LoweredStmt::Stmt(hs) => list.push(&mut body_stmts, hs),
             LoweredStmt::Function(f) => {
                 body_stmts.push(HirStmt::FunctionDef {
                     name: f.name,
@@ -1456,7 +1463,72 @@ fn resolve_hir_typeof(arg: &Expr) -> Option<HirExpr> {
     }
 }
 
+/// The operator of `op`, unless it only assigns.
+fn compound_operator(op: &TokenKind) -> Option<BinOp> {
+    match op {
+        TokenKind::Equal => None,
+        TokenKind::PlusEqual => Some(BinOp::Add),
+        TokenKind::MinusEqual => Some(BinOp::Sub),
+        TokenKind::StarEqual => Some(BinOp::Mul),
+        TokenKind::SlashEqual => Some(BinOp::Div),
+        TokenKind::PercentEqual => Some(BinOp::Mod),
+        TokenKind::AmpersandEqual => Some(BinOp::BitAnd),
+        TokenKind::PipeEqual => Some(BinOp::BitOr),
+        TokenKind::CaretEqual => Some(BinOp::BitXor),
+        TokenKind::ShiftLeftEqual => Some(BinOp::ShiftLeft),
+        TokenKind::ShiftRightEqual => Some(BinOp::ShiftRight),
+        TokenKind::StarStarEqual => Some(BinOp::Pow),
+        TokenKind::NullCoalesceEqual => Some(BinOp::NullCoalesce),
+        _ => None,
+    }
+}
+
+/// The target and the new value of an assignment to a place that needs names
+/// for its indexes. The target can be evaluated again.
+fn assign_with_names(assignment: &Expr) -> Result<Option<(HirExpr, HirExpr)>, String> {
+    let ExprKind::AssignOp(target, op, value) = &assignment.kind else {
+        return Ok(None);
+    };
+    let changed = match &target.kind {
+        // The element itself is evaluated once.
+        ExprKind::Index(object, _) | ExprKind::Get(object, _) if *op == TokenKind::Equal => object,
+        _ => target,
+    };
+    if !index_once::needs_names(changed) {
+        return Ok(None);
+    }
+    let value = index_once::lower_value(value, &lower_expr)?;
+    let place = |place: &Expr| index_once::lower_place(place, &lower_expr);
+    let target = place(target)?;
+    let value = match compound_operator(op) {
+        Some(op) => HirExpr::BinaryOp(Box::new(target.clone()), op, Box::new(value)),
+        None => value,
+    };
+    Ok(Some((target, value)))
+}
+
 fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
+    let changed = match &expr.kind {
+        ExprKind::Call(callee, ..) => match &callee.kind {
+            ExprKind::Get(object, method) if index_once::changes_receiver(method) => Some(object),
+            _ => None,
+        },
+        ExprKind::AssignOp(place, ..) | ExprKind::Set(place, ..) | ExprKind::Update(.., place) => {
+            Some(place)
+        }
+        _ => None,
+    };
+    let lowered = match changed {
+        Some(place) => index_once::with_names(place, || lower_expr_kind(expr))?,
+        None => lower_expr_kind(expr)?,
+    };
+    if !matches!(lowered, HirExpr::Literal(_)) {
+        index_once::evaluated();
+    }
+    Ok(lowered)
+}
+
+fn lower_expr_kind(expr: &Expr) -> Result<HirExpr, String> {
     match &expr.kind {
         ExprKind::Literal(val) => Ok(HirExpr::Literal(value_to_hir_literal(val))),
 
@@ -1477,24 +1549,23 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
         }
 
         ExprKind::AssignOp(target, op, value) => {
+            if let Some((target, value)) = assign_with_names(expr)? {
+                return Ok(match target {
+                    HirExpr::MemberAccess(object, field) => {
+                        HirExpr::SetMember(object, field, Box::new(value))
+                    }
+                    HirExpr::Index(container, index) => HirExpr::Call(
+                        Box::new(HirExpr::LoadVar("set_index".to_string())),
+                        vec![*container, *index, value],
+                        vec![],
+                    ),
+                    _ => unreachable!("only a part of a variable gets names"),
+                });
+            }
             // Compound ops are not expanded by the parser; expand here so
             // expression-position assigns (`x &= y`) match the interpreter.
             let hir_rhs = lower_expr(value)?;
-            let bin = match op {
-                TokenKind::Equal => None,
-                TokenKind::PlusEqual => Some(BinOp::Add),
-                TokenKind::MinusEqual => Some(BinOp::Sub),
-                TokenKind::StarEqual => Some(BinOp::Mul),
-                TokenKind::SlashEqual => Some(BinOp::Div),
-                TokenKind::PercentEqual => Some(BinOp::Mod),
-                TokenKind::AmpersandEqual => Some(BinOp::BitAnd),
-                TokenKind::PipeEqual => Some(BinOp::BitOr),
-                TokenKind::CaretEqual => Some(BinOp::BitXor),
-                TokenKind::ShiftLeftEqual => Some(BinOp::ShiftLeft),
-                TokenKind::ShiftRightEqual => Some(BinOp::ShiftRight),
-                TokenKind::StarStarEqual => Some(BinOp::Pow),
-                _ => None,
-            };
+            let bin = compound_operator(op);
             let hir_value = if let Some(binop) = bin {
                 let lhs = lower_expr(target)?;
                 HirExpr::BinaryOp(Box::new(lhs), binop, Box::new(hir_rhs))
@@ -1628,7 +1699,11 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
 
             // Check if this is a method call
             if let ExprKind::Get(obj, method_name) = &callee.kind {
-                let hir_obj = lower_expr(obj)?;
+                let hir_obj = if index_once::changes_receiver(method_name) {
+                    index_once::lower_place(obj, &lower_expr)?
+                } else {
+                    lower_expr(obj)?
+                };
                 let hir_args: Result<Vec<_>, _> = args.iter().map(lower_expr).collect();
                 Ok(HirExpr::MethodCall(
                     Box::new(hir_obj),
@@ -1745,8 +1820,13 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
         }
 
         ExprKind::Set(target, field, value) => {
-            let hir_target = lower_expr(target)?;
-            let hir_value = lower_expr(value)?;
+            let (hir_value, hir_target) = if index_once::needs_names(target) {
+                let value = index_once::lower_value(value, &lower_expr)?;
+                (value, index_once::lower_place(target, &lower_expr)?)
+            } else {
+                let target = lower_expr(target)?;
+                (lower_expr(value)?, target)
+            };
             Ok(HirExpr::SetMember(
                 Box::new(hir_target),
                 field.clone(),
@@ -1777,9 +1857,10 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
             // For lambda/closure bodies, always include all code
             let include_tests = true;
             // Dereference Arc to iterate
+            let list = StatementList::start();
             for s in body.as_ref() {
                 match lower_stmt(s, include_tests)? {
-                    LoweredStmt::Stmt(hs) => hir_body.push(hs),
+                    LoweredStmt::Stmt(hs) => list.push(&mut hir_body, hs),
                     LoweredStmt::Function(f) => {
                         hir_body.push(HirStmt::FunctionDef {
                             name: f.name,
@@ -1908,7 +1989,7 @@ fn lower_expr(expr: &Expr) -> Result<HirExpr, String> {
         ExprKind::Try(inner) => lower_expr(inner),
 
         ExprKind::Update(is_increment, is_postfix, target) => {
-            let hir_target = lower_expr(target)?;
+            let hir_target = index_once::lower_place(target, &lower_expr)?;
             Ok(HirExpr::Update(
                 Box::new(hir_target),
                 *is_increment,

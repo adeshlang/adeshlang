@@ -5318,3 +5318,109 @@ for (g in "xyz") { print(g); }
          z",
     );
 }
+
+/// A place that changes is found again, and its indexes are evaluated once.
+#[test]
+fn changes_reach_the_place_they_are_made_in() {
+    assert_prints(
+        r#"
+let n = 0;
+fn t(): i64 { n = n + 1; return n % 2; }
+fn v(x: i64): i64 { n = n + 10; return x; }
+fn key(): string { n = n + 1; return "a rather long key " + n; }
+class C { v = 0; fn inc() { this.v = this.v + 1; } }
+fn computed(k: i64) {
+    let b: [[i64]] = [[1], [2]];
+    b[k % 2].push(5); b[k - 1].push(6); print(b);
+    b[k].pop(); b[k * 0].sort(); print(b);
+    b[k][0]++; ++b[k - 1][0]; let old = b[k][0]--; print(old, b);
+    let d = {"x": [1.5]}; d["x"].push(2.5); d["x"][0]++; print(d);
+}
+fn once() {
+    let m: [[i64]] = [[1, 2], [3, 4]];
+    m[t()].push(9); print(m, n);
+    m[t()][0] += 5; print(m, n);
+    m[t()][1] = v(6); print(m, n);
+    m[t()][0]--; print(m, n);
+    let g: [[[i64]]] = [[[1]], [[2]]];
+    g[t()][t()].push(7); print(g, n);
+    let l = [new C(), new C()];
+    l[t()].inc(); l[t()].v += v(2); print(l[0].v, l[1].v, n);
+}
+fn within(b: bool) {
+    let m: [[i64]] = [[1, 2, 9], [1, 3, 4]];
+    n = 0;
+    print(n, m[t()].pop(), n);
+    if (b && m[t()].push(8) != null) { print(m, n); }
+    if (!b && m[t()].push(8) != null) { print("no"); }
+    let x = b ? m[t()].pop() : 0; print(x, n);
+    while (m[t()].pop() > 1) { print("more"); }
+    print(m, n);
+    defer { m[t()].push(5); print(m, n); }
+    let d = {"a rather long key 7": [1]};
+    if (d[key()].pop() == 1) { print(d, n); }
+}
+computed(1); once(); within(true);
+"#,
+        "[[1, 6], [2, 5]]\n\
+         [[1, 6], [2]]\n\
+         3 [[2, 6], [2]]\n\
+         {x: [2.5, 2.5]}\n\
+         [[1, 2], [3, 4, 9]] 1\n\
+         [[6, 2], [3, 4, 9]] 2\n\
+         [[6, 2], [3, 6, 9]] 13\n\
+         [[5, 2], [3, 6, 9]] 14\n\
+         [[[1]], [[2, 7]]] 16\n\
+         2 1 28\n\
+         0 4 1\n\
+         [[1, 2, 9, 8], [1, 3]] 2\n\
+         3 3\n\
+         more\n\
+         [[1, 2, 9], []] 5\n\
+         [[1, 2, 9], [5]] 7",
+    );
+}
+
+/// `m[i].push(x)` on nested arrays of numbers.
+#[test]
+fn rows_grow_in_place() {
+    assert_prints(
+        r#"
+fn buckets(n: i64, k: i64) {
+    let b: [[i64]] = [];
+    for (i in 0..k) { b.push([]); }
+    for (i in 0..n) { b[(i * 7) % k].push(i * i); }
+    let s = 0;
+    for (row in b) { for (x in row) { s = s + x; } }
+    print(s, b[0].len(), b[k - 1].len());
+}
+fn shared() {
+    let r: [i64] = [1];
+    let m: [[i64]] = [[1], [2]];
+    m[0] = r;
+    for (i in 0..5) { m[0].push(i); m[1].push(i + 10); }
+    print(m);
+}
+fn outside() {
+    let m: [[f64]] = [[1.0]];
+    try { m[1].push(2.0); print("no"); } catch (e) { print("outside"); }
+    for (i in 0..4) { m[0].push(i * 0.5); }
+    m[0].push(7);
+    print(m);
+}
+fn deep() {
+    let m: [[[i64]]] = [[[1], []], [[]]];
+    for (i in 0..20) { m[0][1].push(i); m[1][0].push(i * 2); }
+    print(m[0][1][19], m[1][0][19], m[0][0].len());
+}
+fn narrow() { let m: [[u8]] = [[1]]; for (i in 0..3) { m[0].push(200); } print(m); }
+buckets(5000, 7); shared(); outside(); deep(); narrow();
+"#,
+        "41654167500 5000 0\n\
+         [[1, 0, 1, 2, 3, 4], [2, 10, 11, 12, 13, 14]]\n\
+         outside\n\
+         [[1.0, 0.0, 0.5, 1.0, 1.5, 7.0]]\n\
+         19 38 1\n\
+         [[1, 200, 200, 200]]",
+    );
+}

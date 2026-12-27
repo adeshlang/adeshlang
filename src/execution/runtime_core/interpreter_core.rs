@@ -24,6 +24,7 @@ use crate::backends::common::ffi::import::{
 };
 use crate::parsing::ast::*;
 use crate::parsing::error::{ErrorKind, LangError};
+use crate::parsing::index_once::needs_names;
 use crate::parsing::lexer::Lexer;
 use crate::parsing::parser::Parser;
 use crate::runtime::abi::int_arith::{checked_int_op, checked_step, fold_int_loop, fold_int_step};
@@ -6336,6 +6337,44 @@ impl Interpreter {
         }
     }
 
+    /// `place`, which is about to change, with values for the indexes that
+    /// must not be evaluated again to store the change.
+    fn with_known_indexes<'e>(
+        &mut self,
+        env: usize,
+        loader: &mut ModuleLoader,
+        place: &'e Expr,
+    ) -> Result<std::borrow::Cow<'e, Expr>, String> {
+        use std::borrow::Cow;
+        if !needs_names(place) {
+            return Ok(Cow::Borrowed(place));
+        }
+        let kind = match &place.kind {
+            ExprKind::Index(object, index) => {
+                let object = self.with_known_indexes(env, loader, object)?;
+                let index = if matches!(index.kind, ExprKind::Literal(_)) {
+                    index.clone()
+                } else {
+                    Box::new(Expr {
+                        kind: ExprKind::Literal(self.eval_expr(index, env, loader)?),
+                        ..(**index).clone()
+                    })
+                };
+                ExprKind::Index(Box::new(object.into_owned()), index)
+            }
+            ExprKind::Get(object, field) => {
+                let object = self.with_known_indexes(env, loader, object)?;
+                ExprKind::Get(Box::new(object.into_owned()), field.clone())
+            }
+            ExprKind::Grouping(inner) => return self.with_known_indexes(env, loader, inner),
+            _ => return Ok(Cow::Borrowed(place)),
+        };
+        Ok(Cow::Owned(Expr {
+            kind,
+            ..place.clone()
+        }))
+    }
+
     fn write_back(
         &mut self,
         env: usize,
@@ -8707,6 +8746,8 @@ impl Interpreter {
         };
         // Method-call short-circuit: object.method(args)
         if let ExprKind::Get(obj, method_name) = &callee.kind {
+            let known = self.with_known_indexes(env, loader, obj)?;
+            let obj = &*known;
             if method_name == "mock" {
                 let mut av = Vec::with_capacity(args.len());
                 for a in args {
@@ -10638,6 +10679,8 @@ impl Interpreter {
                 if *is_post { Ok(cur) } else { Ok(nv) }
             }
             ExprKind::Get(obj, key) => {
+                let known = self.with_known_indexes(env, loader, obj)?;
+                let obj = &*known;
                 let mut ov = self.eval_expr(obj, env, loader)?;
                 let cur = self.get_prop(ov.clone(), key)?;
                 let nv = step_value(&cur, *is_inc)?;
@@ -10646,6 +10689,8 @@ impl Interpreter {
                 if *is_post { Ok(cur) } else { Ok(nv) }
             }
             ExprKind::Index(obj, idx) => {
+                let known = self.with_known_indexes(env, loader, obj)?;
+                let obj = &*known;
                 let ov = self.eval_expr(obj, env, loader)?;
                 let iv = self.eval_expr(idx, env, loader)?;
                 let literal = |value: &Value, of: &Expr| {
@@ -10897,6 +10942,8 @@ impl Interpreter {
         let ExprKind::Set(obj, key, v) = &e.kind else {
             unreachable!("the caller matched the kind")
         };
+        let known = self.with_known_indexes(env, loader, obj)?;
+        let obj = &*known;
         let mut o = self.eval_expr(obj, env, loader)?;
         let vv = self.eval_expr(v, env, loader)?;
         self.set_prop(&mut o, key, vv.clone(), Some(env))?;
@@ -11206,6 +11253,8 @@ impl Interpreter {
                 Ok(nv)
             }
             ExprKind::Get(obj, key) => {
+                let known = self.with_known_indexes(env, loader, obj)?;
+                let obj = &*known;
                 let mut ov = self.eval_expr(obj, env, loader)?;
                 let cur = self.get_prop(ov.clone(), key)?;
                 let nv = apply_assign_op(cur, op.clone(), rv.clone())?;
@@ -11220,6 +11269,8 @@ impl Interpreter {
                 Ok(nv)
             }
             ExprKind::Index(obj, idx) => {
+                let known = self.with_known_indexes(env, loader, obj)?;
+                let obj = &*known;
                 let ov_raw = self.eval_expr(obj, env, loader)?;
                 let iv_raw = self.eval_expr(idx, env, loader)?;
                 // Compound assignment may read the container through a
