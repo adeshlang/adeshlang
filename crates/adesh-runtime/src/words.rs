@@ -62,8 +62,11 @@ pub(crate) unsafe fn literal(address: u64) -> &'static str {
     if address == 0 {
         return "";
     }
-    // SAFETY: guaranteed by the caller.
-    unsafe { crate::static_text(address as *const c_char) }.unwrap_or_default()
+    // SAFETY: guaranteed by the caller. The compiler has its strings as `str`.
+    unsafe {
+        let bytes = std::ffi::CStr::from_ptr(address as *const c_char).to_bytes();
+        std::str::from_utf8_unchecked(bytes)
+    }
 }
 
 /// # Safety
@@ -325,13 +328,27 @@ pub unsafe extern "C" fn aot_place_store_key(
     kinds: u64,
 ) -> u64 {
     ffi_guard(|| {
+        let key_kind = kinds & 0xff;
         // SAFETY: guaranteed by the caller.
-        let (path, key, value) = unsafe {
-            let key = take(key, kinds & 0xff);
-            (steps(path, len), key, take(word, kinds >> 8))
+        let (path, name, value) = unsafe {
+            let name = (key_kind == kind::LITERAL).then(|| literal(key));
+            (steps(path, len), name, take(word, kinds >> 8))
         };
         let mut value = Some(value);
-        let store = |container: &mut RuntimeValue| write_index(container, &key, &mut value);
+        let mut key = match name {
+            Some(_) => None,
+            // SAFETY: not a literal.
+            None => Some(unsafe { take(key, key_kind) }),
+        };
+        let store = |container: &mut RuntimeValue| match (container, name) {
+            (RuntimeValue::Object(fields), Some(name)) => {
+                Ok(fields.insert(name, value.take().unwrap_or(RuntimeValue::Null)))
+            }
+            (container, _) => {
+                let text = || RuntimeValue::String(name.unwrap_or_default().to_owned());
+                write_index(container, key.get_or_insert_with(text), &mut value)
+            }
+        };
         // SAFETY: as above.
         match unsafe { with_place(root, path, store) } {
             // The replaced element is dropped here, after the lock.
@@ -455,6 +472,39 @@ pub unsafe extern "C" fn aot_place_load(root: u64, path: *const Step, len: u64, 
             }
         };
         match element {
+            Ok(element) => loaded(element, form),
+            Err(message) => fail_invalid_index(message),
+        }
+    })
+}
+
+/// `container[key]` for a key that is no integer word. An owned key moves into
+/// the call.
+///
+/// # Safety
+/// A key of kind [`kind::LITERAL`] must satisfy the compiler's contract for
+/// string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_key_load(container: u64, key: u64, kind: u64, form: u64) -> u64 {
+    ffi_guard(|| {
+        let known = match kind {
+            // SAFETY: guaranteed by the caller.
+            kind::LITERAL => crate::named_element(container, unsafe { literal(key) }),
+            kind::BORROWED | kind::OWNED => crate::keyed_element(container, key),
+            _ => None,
+        };
+        if let Some(element) = known {
+            if kind == kind::OWNED {
+                crate::native_abi::aot_release_handle(key);
+            }
+            return loaded(element, form);
+        }
+        // SAFETY: guaranteed by the caller.
+        let key = unsafe { take(key, kind) };
+        if let RuntimeValue::Int(index) = key {
+            return aot_index_load(container, index, form);
+        }
+        match crate::element_at(container, &key) {
             Ok(element) => loaded(element, form),
             Err(message) => fail_invalid_index(message),
         }
@@ -1171,9 +1221,8 @@ fn push_digits(out: &mut String, mut number: u64) {
             break;
         }
     }
-    for &digit in &digits[start..] {
-        out.push(char::from(digit));
-    }
+    // SAFETY: only ASCII digits were written.
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&digits[start..]) });
 }
 
 /// Append the text of an operand to `out`. Releases an owned operand.
@@ -1239,6 +1288,40 @@ pub unsafe extern "C" fn aot_words_concat(
                 push_text(&mut text, left, left_kind);
             }
             push_text(&mut text, right, right_kind);
+        }
+        aot_store_value(RuntimeValue::String(text))
+    })
+}
+
+/// The texts of `len` operands, one after the other, as a new handle.
+///
+/// # Safety
+/// As for [`aot_make_array_of`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_words_join(parts: *const Step, len: u64) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let mut parts = unsafe { steps(parts, len) };
+        let mut text = String::new();
+        if let Some((first, rest)) = parts.split_first()
+            && first.kind == kind::OWNED
+        {
+            match take_owned(first.word) {
+                RuntimeValue::String(first) => text = first,
+                other => text.push_str(&other.as_string()),
+            }
+            parts = rest;
+        }
+        // The usual length of a number, or what the program image tells.
+        let expected = |part: &Step| match part.kind {
+            // SAFETY: guaranteed by the caller.
+            kind::LITERAL => unsafe { literal(part.word) }.len(),
+            _ => 12,
+        };
+        text.reserve(parts.iter().map(expected).sum());
+        for part in parts {
+            // SAFETY: guaranteed by the caller.
+            unsafe { push_text(&mut text, part.word, part.kind) };
         }
         aot_store_value(RuntimeValue::String(text))
     })

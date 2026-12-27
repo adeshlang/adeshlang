@@ -4154,25 +4154,34 @@ pub(crate) fn quick_element(container: u64, index: i64) -> Option<QuickElement> 
     }
 }
 
-/// `container[key]` of an object, without a copy of either.
-fn keyed_element(container: u64, key: u64) -> Option<RuntimeValue> {
-    let is_plain = |handle| {
-        is_adesh_runtime_handle(handle)
-            && !immediate::is_immediate(handle)
-            && !instance_slots::may_be_in_slot(handle)
-    };
+/// Whether `handle` is one of the table that names no instance in a slot.
+fn is_plain(handle: u64) -> bool {
+    is_adesh_runtime_handle(handle)
+        && !immediate::is_immediate(handle)
+        && !instance_slots::may_be_in_slot(handle)
+}
+
+/// `container[key]` of an object, null if there is no such key. `None` if the
+/// container is something else.
+pub(crate) fn named_element(container: u64, key: &str) -> Option<RuntimeValue> {
     if !is_plain(container) {
         return None;
     }
-    let find = |key: &str| {
-        let shard = lock_shard(container);
-        match &shard.values.get(&container)?.value {
-            RuntimeValue::Object(fields) => {
-                Some(fields.get(key).cloned().unwrap_or(RuntimeValue::Null))
-            }
-            _ => None,
+    let shard = lock_shard(container);
+    match &shard.values.get(&container)?.value {
+        RuntimeValue::Object(fields) => {
+            Some(fields.get(key).cloned().unwrap_or(RuntimeValue::Null))
         }
-    };
+        _ => None,
+    }
+}
+
+/// `container[key]` of an object, without a copy of either.
+pub(crate) fn keyed_element(container: u64, key: u64) -> Option<RuntimeValue> {
+    if !is_plain(container) {
+        return None;
+    }
+    let find = |key: &str| named_element(container, key);
     if let Some(key) = immediate::text(key, &mut [0; 8]) {
         return find(key);
     }
@@ -4185,6 +4194,14 @@ fn keyed_element(container: u64, key: u64) -> Option<RuntimeValue> {
         _ => None,
     });
     find(&key??)
+}
+
+/// `container[index]` for any container and index.
+pub(crate) fn element_at(
+    container: u64,
+    index: &RuntimeValue,
+) -> Result<RuntimeValue, &'static str> {
+    with_arg(container, |container| read_index(container, index))
 }
 
 fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
@@ -4294,6 +4311,12 @@ fn write_index(
         }
         RuntimeValue::Object(fields) => {
             let val = val.take().unwrap_or(RuntimeValue::Null);
+            // Most writes go to a key that is there already.
+            if let RuntimeValue::String(key) = index
+                && let Some(field) = fields.get_mut(key)
+            {
+                return Ok(Some(core::mem::replace(field, val)));
+            }
             Ok(fields.insert(index.key_text(), val))
         }
         _ => Err(ERR_NOT_INDEX_ASSIGNABLE.into()),
@@ -5900,14 +5923,16 @@ pub extern "C" fn clock() -> f64 {
 }
 
 /// The elements of an array as (argument word for a callback, value).
-fn callback_arguments(array: u64) -> impl Iterator<Item = (i64, RuntimeValue)> {
+fn callback_arguments(array: u64) -> impl ExactSizeIterator<Item = (i64, RuntimeValue)> {
     let items = match unpack_aot_arg(array) {
         RuntimeValue::Array(items) => items,
         _ => Vec::new().into(),
     };
-    items
-        .into_iter()
-        .map(|item| (untyped_word(item.clone()) as i64, item))
+    items.into_iter().map(|item| match item {
+        // Most integers are their own word.
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) if !is_handle_tagged(n as u64) => (n, item),
+        _ => (untyped_word(item.clone()) as i64, item),
+    })
 }
 
 /// `arr.forEach(cb)`. Like the three below, it stops at the first exception,
@@ -5932,7 +5957,9 @@ pub extern "C" fn aot_array_for_each(array: u64, callback: u64) -> u64 {
 fn visit(callback: &Callable, word: i64) -> Option<RuntimeValue> {
     let result = callback.try_call(&[word])?;
     let value = words::take_owned(result);
-    native_abi::aot_release_handle(word as u64);
+    if is_handle_tagged(word as u64) {
+        native_abi::aot_release_handle(word as u64);
+    }
     Some(value)
 }
 
@@ -5946,8 +5973,9 @@ pub extern "C" fn aot_array_map(array: u64, callback: u64) -> u64 {
 }
 
 fn map(array: u64, callback: &Callable) -> u64 {
-    let mut out = Vec::new();
-    for (word, _) in callback_arguments(array) {
+    let arguments = callback_arguments(array);
+    let mut out = Vec::with_capacity(arguments.len());
+    for (word, _) in arguments {
         match visit(callback, word) {
             Some(result) => out.push(result),
             None => return INDEX_ERROR_WORD,

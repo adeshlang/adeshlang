@@ -263,6 +263,10 @@ fn conversions_leave_no_handles() {
         r#"try { add(id("a longer text"), id(null)); sub("some longer text", 1); } catch (e) { n = 2; }"#,
         r#"let c = 0; for (k in 0..id(2.5)) { c += id(k); } println(c, id(2.75) as i64);"#,
         r#"let a = [0.1, "a longer text", 3]; for (x in a) { println(x); } println(a.length);"#,
+        r#"let s = "a long start " + i; s = s + id("more text") + 0.1 + "x"; println(s);"#,
+        r#"let d = {"a": 0.1}; d["a"] = "a longer text"; d["a longer key"] = d["a"]; println(d["a longer key"], d["b"]);"#,
+        r#"let d = {}; let k = id("a longer key"); d[k] = 0.1; d[k + i] = id(0.7); println(d[k], d[k + i]);"#,
+        r#"let a = [0.1, 0.7].map(fn(x) { return x + 1; }); let b = ["longer than this"].filter(fn(x) { return true; }); println(a, b);"#,
         r#"let o = {length: "a longer text"}; println(size(o), size([0.1, 0.2]));"#,
     ];
     let mut source = String::from(

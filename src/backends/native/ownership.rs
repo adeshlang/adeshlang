@@ -2205,7 +2205,29 @@ impl<'a> FunctionLoweringContext<'a> {
         {
             return None;
         }
+        let mut parts = Vec::new();
+        self.collect_text_parts(lhs, &mut parts);
+        self.collect_text_parts(rhs, &mut parts);
+        if parts.len() > 2 {
+            return self.try_lower_concat_all(&parts);
+        }
         Some(self.call_binary_words("aot_words_concat", lhs, rhs))
+    }
+
+    /// Add the operands of the text `expr` to `parts`: `expr` itself, unless it
+    /// is a sum of texts.
+    fn collect_text_parts(&self, expr: &HirExpr, parts: &mut Vec<HirExpr>) {
+        match expr {
+            HirExpr::BinaryOp(lhs, BinOp::Add, rhs)
+                if [lhs, rhs]
+                    .iter()
+                    .any(|e| matches!(self.infer_expr_type(e), Some(HirType::String))) =>
+            {
+                self.collect_text_parts(lhs, parts);
+                self.collect_text_parts(rhs, parts);
+            }
+            _ => parts.push(expr.clone()),
+        }
     }
 
     /// The text of all `parts`, one after the other.
@@ -2213,16 +2235,28 @@ impl<'a> FunctionLoweringContext<'a> {
         if !self.counts_owners() || parts.is_empty() {
             return None;
         }
+        Some(self.join_texts(parts))
+    }
+
+    /// The operand for the texts of `parts` together. Several are joined first,
+    /// so that an error in one of them leaves everything as it was.
+    fn lower_text_parts(&mut self, parts: &[HirExpr]) -> (VirtualRegister, u64) {
+        match parts {
+            [part] => self.lower_operand(part, None),
+            _ => (self.join_texts(parts), kind::OWNED),
+        }
+    }
+
+    fn join_texts(&mut self, parts: &[HirExpr]) -> VirtualRegister {
         let mut guards = Vec::new();
         let words = self.lower_operands(parts, &mut guards);
-        let mut text = None;
-        for (word, word_kind) in words {
+        let text = if let &[(word, word_kind)] = &words[..] {
             let word_kind = self.emit_imm_vreg(word_kind as i64);
-            text = Some(match text {
-                None => self.call_for_word("aot_word_to_string", &[word, word_kind]),
-                Some(text) => self.call_for_word("aot_string_append", &[text, word, word_kind]),
-            });
-        }
+            self.call_for_word("aot_word_to_string", &[word, word_kind])
+        } else {
+            let operands = self.store_operands(&words);
+            self.call_for_word("aot_words_join", &operands)
+        };
         self.end_guards(guards);
         text
     }
@@ -2584,7 +2618,8 @@ impl<'a> FunctionLoweringContext<'a> {
         if !is_keyed || self.is_bigint_expr(key) {
             return false;
         }
-        let Some((root, steps)) = self.inner_place(container) else {
+        let place = self.place(container);
+        let Some((root, steps)) = place.or_else(|| self.checked_place(container)) else {
             return false;
         };
         let mut guards = Vec::new();
@@ -2811,6 +2846,22 @@ impl<'a> FunctionLoweringContext<'a> {
         if !self.is_borrow(target) {
             self.guard_temporary(target, container, &mut held.guards);
         }
+        let load_form = match self.index_elem_type(target, key) {
+            // A missing key of a dictionary of floats is zero.
+            Some(HirType::Float | HirType::F64 | HirType::F32) => None,
+            Some(HirType::Bool | HirType::Char) => Some(form::WORD),
+            _ => Some(form::UNTYPED),
+        };
+        if let Some(load_form) = load_form {
+            let (key_word, key_kind) = self.lower_operand(key, None);
+            let key_kind = self.emit_imm_vreg(key_kind as i64);
+            let load_form = self.emit_imm_vreg(load_form as i64);
+            let args = [container, key_word, key_kind, load_form];
+            let word = self.call_for_word("aot_key_load", &args);
+            self.end_held(held);
+            self.emit_index_error_check_of(word);
+            return word;
+        }
         let key_handle = self.lower_copied(key, &mut held);
         let element = self.call_for_word("aot_get_index", &[container, key_handle]);
         self.end_held(held);
@@ -2988,19 +3039,24 @@ impl<'a> FunctionLoweringContext<'a> {
         {
             return self.try_lower_push(value);
         }
-        let HirExpr::BinaryOp(lhs, BinOp::Add, rhs) = value else {
+        // `s = s + a + b` appends `a + b`.
+        let mut parts = Vec::new();
+        self.collect_text_parts(value, &mut parts);
+        let Some((lhs, rest)) = parts.split_first() else {
             return false;
         };
+        if rest.is_empty() || !is_target(lhs) {
+            return false;
+        }
         if let Some((symbol, ty, is_tls)) = self.global_for(name) {
             // Other code may replace the text, whose old value counts.
-            if !is_target(lhs)
-                || !is_pure(rhs)
+            if !rest.iter().all(is_pure)
                 || ty != Some(HirType::String)
                 || !self.is_replaced_global(name)
             {
                 return false;
             }
-            let (word, word_kind) = self.lower_operand(rhs, None);
+            let (word, word_kind) = self.lower_text_parts(rest);
             let word_kind = self.emit_imm_vreg(word_kind as i64);
             let address = self.emit_global_addr(&symbol, is_tls);
             self.emit_call_with_args("aot_append_to_global", &[address, word, word_kind]);
@@ -3009,10 +3065,10 @@ impl<'a> FunctionLoweringContext<'a> {
         let Some((slot, Some(HirType::String))) = self.local_vars.get(name).cloned() else {
             return false;
         };
-        if !is_target(lhs) || self.boxed_vars.contains(name) || self.param_names.contains(name) {
+        if self.boxed_vars.contains(name) || self.param_names.contains(name) {
             return false;
         }
-        if let HirExpr::Literal(HirLiteral::String(text)) = &**rhs
+        if let [HirExpr::Literal(HirLiteral::String(text))] = rest
             && let [byte @ 1..=127] = text.as_bytes()
             && let Some(variable) = self.typed_variable(lhs)
         {
@@ -3030,7 +3086,7 @@ impl<'a> FunctionLoweringContext<'a> {
             });
             return true;
         }
-        let (word, word_kind) = self.lower_operand(rhs, None);
+        let (word, word_kind) = self.lower_text_parts(rest);
         let word_kind = self.emit_imm_vreg(word_kind as i64);
         // Loaded after the operand, which may assign to the variable.
         let target = self.func.alloc_vreg();

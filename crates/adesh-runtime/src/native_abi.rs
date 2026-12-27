@@ -971,7 +971,7 @@ pub fn call_callable(fp: usize, args: &[i64]) -> u64 {
 /// [`call_callable`], or `None` if the function threw.
 pub fn try_call_callable(fp: usize, args: &[i64]) -> Option<u64> {
     let result = call_callable(fp, args);
-    (!crate::with_current_exception(|exc| exc.is_some())).then_some(result)
+    (crate::aot_has_exception() == 0).then_some(result)
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

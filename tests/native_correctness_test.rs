@@ -6117,3 +6117,79 @@ main();
          2432902008176640000 22517998136852485\n6 long text one long text two 3.5",
     );
 }
+
+/// Texts made of several parts, also when the variable they are added to is one
+/// of them or a part throws.
+#[test]
+fn texts_are_joined_from_all_their_parts() {
+    assert_prints(
+        r#"
+let g = "g";
+fn add(n) { g = g + n + "|" + n; }
+fn bad(n) { if (n > 2) { throw "too large"; } return "n" + n; }
+fn join(a, b) { return "p" + a + b; }
+fn sum(a, b) { return a + b; }
+fn main() {
+    let i = 7; let f = 2.5; let t = "abc";
+    print(`x${i}:${f}:${t}${true}${null}!`);
+    let u = "a" + i + t + f;
+    print(u, u.length, 1 + 2 + "z" + 1 + 2);
+    let s = "start ";
+    for (k in 0..3) { s = s + k + "," + s.length + ";"; }
+    print(s);
+    let q = "ab";
+    for (k in 0..2) { q = q + q + "x"; }
+    print(q);
+    let c = "a";
+    for (k in 0..5) { try { c = c + "<" + bad(k) + ">"; } catch (e) { c = c + "!"; } }
+    print(c);
+    add(1); add("two"); add(2.5);
+    print(g);
+    print(join("longer text here", [1, 2]), join({a: 1}, -9223372036854775807));
+    print(sum("t", [1]), sum([1], "t"), sum([1], [2]));
+}
+main();
+"#,
+        "x7:2.5:abctruenull!\na7abc2.5 8 3z12\nstart 0,6;1,10;2,15;\nababxababxx\n\
+         a<n0><n1><n2>!!\ng1|1two|two2.5|2.5\n\
+         plonger text here[1, 2] p{a: 1}-9223372036854775807\nt[1] [1]t [1, 2]",
+    );
+}
+
+/// Reads and writes of dictionaries, by literal and computed keys, and `??`
+/// for a missing one.
+#[test]
+fn dictionaries_are_read_and_written_by_key() {
+    assert_prints(
+        r#"
+let counts = {"n": 0};
+fn bump(k) { counts[k] = (counts[k] ?? 0) + 1; }
+fn put(d, k) { d[k] = 5; return d[k]; }
+fn or_seven(k) { let n: i64 = k ?? 7; return n * 2; }
+fn main() {
+    let d = {"a": 1};
+    d["a"] = d["a"] + 1; d["b"] = 2.5; d["c"] = "text that is long"; d["b"] = "x";
+    let k = "a";
+    d[k] = 9; d["k" + 1] = 4;
+    print(d, d["a"], d["zz"], d["k1"], d[k]);
+    let many = {};
+    for (i in 0..40) { many["k" + (i % 20)] = i; }
+    let s = 0;
+    for (i in 0..20) { s += many["k" + i]; }
+    print(s);
+    bump("n"); bump("n"); bump("m");
+    print(counts, or_seven(2), or_seven(null));
+    print(put({"q": 1}, "q"), put({"q": 1}, "a long key name"));
+    let nested = {"a": {"b": 1}};
+    nested["a"]["b"] = 7; nested["a"]["c"] = [1]; nested["a"]["c"].push(2);
+    print(nested, nested["a"]["c"][1]);
+    print([3, 1, 2].map(fn(x) { return x * 2; }), [0.5, "s", null, true].map(fn(x) { return x; }));
+    try { [1, 2].map(fn(x) { throw "no"; }); } catch (e) { print("caught", e); }
+}
+main();
+"#,
+        "{a: 9, b: \"x\", c: \"text that is long\", k1: 4} 9 null 4 9\n590\n\
+         {m: 1, n: 2} 4 14\n5 5\n{a: {b: 7, c: [1, 2]}} 2\n\
+         [6, 2, 4] [0.5, \"s\", null, true]\ncaught no",
+    );
+}
