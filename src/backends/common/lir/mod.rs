@@ -391,6 +391,9 @@ pub struct LirModule {
     pub class_ctors: FastSet<String>,
     /// The fields that each class or struct declares as floats.
     pub float_fields: FastMap<String, Vec<String>>,
+    /// Whether the program names a field like the count of a container, for
+    /// example `length`. Then only the value tells what `x.length` is.
+    pub has_count_fields: bool,
     /// The names of the methods that each class declares itself.
     pub class_methods: FastMap<String, FastSet<String>>,
     /// The functions that static methods became, like `Point_origin`.
@@ -418,6 +421,7 @@ impl LirModule {
             class_parents: FastMap::default(),
             class_ctors: FastSet::default(),
             float_fields: FastMap::default(),
+            has_count_fields: false,
             field_defaults: FastMap::default(),
             kept_values: Default::default(),
             class_methods: FastMap::default(),

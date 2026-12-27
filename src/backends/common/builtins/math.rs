@@ -415,8 +415,8 @@ pub(crate) fn runtime_add(args: &[RuntimeValue]) -> RuntimeValue {
             } else if let (Some(a), Some(b)) = (left.as_float(), right.as_float()) {
                 RuntimeValue::Float(a + b)
             } else {
-                // True fallback: convert to strings and concatenate
-                RuntimeValue::String(format!("{}{}", left.as_string(), right.as_string()))
+                // The caller reports the operand that is no number.
+                RuntimeValue::Null
             }
         }
     }

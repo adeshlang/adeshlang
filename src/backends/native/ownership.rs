@@ -70,6 +70,11 @@ pub(super) fn unbox_symbol(ty: Option<&HirType>) -> &'static str {
     }
 }
 
+/// Whether `field` of a string or container is a count, like its length.
+pub(super) fn is_count(field: &str) -> bool {
+    matches!(field, "len" | "length" | "capacity" | "metadata_size")
+}
+
 /// What a constructor does with one argument if all it does is to store them.
 pub struct StoredArgument {
     /// Which argument it is, not counting `this`.
@@ -449,12 +454,19 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             _ => false,
         };
-        is_value
-            && field.parse::<usize>().is_err()
-            && !matches!(field, "len" | "length" | "capacity" | "metadata_size")
+        is_value && field.parse::<usize>().is_err() && !(is_count(field) && self.has_count(target))
     }
 
-    fn is_instance(&self, expr: &HirExpr) -> bool {
+    /// Whether `target` is known to be a string or container, whose length is
+    /// no field.
+    pub(super) fn has_count(&self, target: &HirExpr) -> bool {
+        matches!(
+            self.referent_type(target),
+            Some(HirType::String | HirType::Array(..) | HirType::Tuple(_) | HirType::Set(_))
+        )
+    }
+
+    pub(super) fn is_instance(&self, expr: &HirExpr) -> bool {
         match expr {
             HirExpr::This => true,
             _ => matches!(
@@ -506,7 +518,11 @@ impl<'a> FunctionLoweringContext<'a> {
     fn emit_retain(&mut self, expr: &HirExpr, value: VirtualRegister) {
         let ty = self.infer_expr_type(expr);
         if self.func.vreg_class(value) != RegisterClass::Float && self.may_be_handle(ty.as_ref()) {
-            self.emit_call_with_args("aot_retain_handle", &[value]);
+            if matches!(ty, None | Some(HirType::Any)) {
+                self.emit_retain_if_owner(value);
+            } else {
+                self.emit_call_with_args("aot_retain_handle", &[value]);
+            }
         }
     }
 
@@ -562,8 +578,10 @@ impl<'a> FunctionLoweringContext<'a> {
         if !self.is_untyped_value(expr) {
             return value;
         }
-        let word_kind = self.emit_imm_vreg(word_kind as i64);
-        self.call_for_word("aot_word_of_kind", &[value, word_kind])
+        self.unless_integer(value, |this| {
+            let word_kind = this.emit_imm_vreg(word_kind as i64);
+            this.call_for_word("aot_word_of_kind", &[value, word_kind])
+        })
     }
 
     /// Convert a value without a static type for a place declared as a number,
@@ -608,10 +626,18 @@ impl<'a> FunctionLoweringContext<'a> {
         } else {
             gives_up && self.is_temporary(expr, value)
         };
-        let owned = self.emit_imm_vreg(owned as i64);
-        let number_word = self.emit_imm_vreg(number as i64);
-        let word = self.call_for_word("aot_declared_word", &[value, number_word, owned]);
-        self.emit_index_error_check_of(word);
+        let convert = |this: &mut Self| {
+            let owned = this.emit_imm_vreg(owned as i64);
+            let number_word = this.emit_imm_vreg(number as i64);
+            let word = this.call_for_word("aot_declared_word", &[value, number_word, owned]);
+            this.emit_index_error_check_of(word);
+            word
+        };
+        let word = if self.counts_owners() && matches!(number, kind::INT | kind::I64) {
+            self.unless_integer(value, convert)
+        } else {
+            convert(self)
+        };
         Some(match number {
             kind::F64 => self.bitcast_gpr_bits_to_fp(word),
             kind::F32 => {
@@ -877,6 +903,8 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.is_temporary(expr, value) {
             if matches!(expr, HirExpr::MemberAccess(..)) {
                 self.release_field_value(value);
+            } else if matches!(self.infer_expr_type(expr), None | Some(HirType::Any)) {
+                self.emit_release_if_owner(value);
             } else {
                 self.emit_call_with_args("aot_release_handle", &[value]);
             }
@@ -909,12 +937,12 @@ impl<'a> FunctionLoweringContext<'a> {
     ) {
         if self.is_temporary(expr, value) {
             self.push_guard(value, guards);
-            // Small options need no release, most other temporaries do.
+            // Small options and integers need no release, most other temporaries do.
             let may_be_word = matches!(
                 self.infer_expr_type(expr),
                 Some(HirType::Class(name))
                     if name.starts_with("Option<") || name.starts_with("Result<")
-            );
+            ) || matches!(self.infer_expr_type(expr), None | Some(HirType::Any));
             if may_be_word && let Some(guard) = guards.last() {
                 let name = guard.name.clone();
                 let slot = self.local_vars[&name].0;
@@ -1903,7 +1931,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     ctx.emit_call_with_args("aot_release_handle", &[old]);
                 });
             } else {
-                self.emit_call_with_args("aot_release_handle", &[old]);
+                self.emit_release_if_owner(old);
             }
         } else {
             self.emit(MachineInstruction::Move {
@@ -1927,7 +1955,7 @@ impl<'a> FunctionLoweringContext<'a> {
     /// [`Self::ownership`] says that reading it does.
     pub(super) fn own_global_value(&mut self, name: &str, value: VirtualRegister) {
         if self.is_replaced_global(name) {
-            self.emit_call_with_args("aot_retain_handle", &[value]);
+            self.emit_retain_if_owner(value);
         }
     }
 
@@ -3034,6 +3062,7 @@ impl<'a> FunctionLoweringContext<'a> {
             Some(HirType::F32) => form::F32_BITS,
             Some(HirType::Bool | HirType::Char | HirType::String) => form::WORD,
             Some(ref ty) if is_word_int_type(ty) => form::INT,
+            None | Some(HirType::Any) => form::UNTYPED,
             _ => form::HANDLE,
         };
         if let Some(place) = self.typed_place(target) {

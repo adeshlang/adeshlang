@@ -761,15 +761,21 @@ impl CfgBuilder {
         if !self.has_defers_from_depth(from_depth) {
             return current_block;
         }
-        let deferred_stmts: Vec<HirStmt> = self
-            .scope_defers
-            .iter()
-            .skip(from_depth)
-            .rev()
-            .flat_map(|scope| scope.iter().rev().cloned())
-            .collect();
+        let mut deferred_stmts: Vec<(usize, usize, HirStmt)> = Vec::new();
+        for (depth, scope) in self.scope_defers.iter().enumerate().skip(from_depth).rev() {
+            for (at, deferred) in scope.iter().enumerate().rev() {
+                deferred_stmts.push((depth, at, deferred.clone()));
+            }
+        }
 
-        for deferred in &deferred_stmts {
+        // A `throw` or `return` in one of them runs those registered before it,
+        // never itself again.
+        let registered = self.scope_defers.clone();
+        for (depth, at, deferred) in &deferred_stmts {
+            for scope in self.scope_defers.iter_mut().skip(depth + 1) {
+                scope.clear();
+            }
+            self.scope_defers[*depth].truncate(*at);
             let defer_block = self.create_block(BlockKind::Defer);
             if let Some(b) = self.cfg.get_block_mut(defer_block) {
                 b.label = format!("defer_{}", defer_block);
@@ -777,6 +783,7 @@ impl CfgBuilder {
             self.add_edge(current_block, defer_block);
             current_block = self.process_stmt(deferred, defer_block, exit_block);
         }
+        self.scope_defers = registered;
         if !deferred_stmts.is_empty()
             && self
                 .cfg

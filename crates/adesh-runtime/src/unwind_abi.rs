@@ -18,11 +18,12 @@
 //!      `Cleanup` landing pad, and returns `_URC_INSTALL_CONTEXT`.
 //!
 //! Double-exception during cleanup policy:
-//! Entering a `Cleanup` landing pad increments the per-thread `UNWIND_CLEANUP_DEPTH`
-//! counter via `adesh_rt_unwind_cleanup_enter`, and leaving via `adesh_rt_unwind_resume`
-//! decrements it. Throwing while `UNWIND_CLEANUP_DEPTH > 0` prints a diagnostic
-//! and aborts the process (`std::process::abort`) rather than corrupting active
-//! unwind state.
+//! A landing pad announces its frame with `adesh_rt_unwind_cleanup_enter` while it
+//! cleans up, until `adesh_rt_unwind_resume` or `adesh_rt_unwind_cleanup_exit`. What
+//! it runs may throw and catch exceptions of its own. One that would leave the
+//! announced frame prints a diagnostic and aborts the process
+//! (`std::process::abort`) rather than corrupting active unwind state. On Windows,
+//! any exception that is raised through the system during a cleanup aborts.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -77,30 +78,42 @@ pub struct AdeshUnwindException {
     pub rethrown: u8,
 }
 
-/// Per-thread active cleanup depth (without `thread_local!` for standalone Mach-O/static safety).
-static UNWIND_CLEANUP_DEPTH: RuntimeMutex<BTreeMap<u64, u32>> = RuntimeMutex::new(BTreeMap::new());
-
-fn current_cleanup_depth() -> u32 {
-    let key = thread_key();
-    UNWIND_CLEANUP_DEPTH.lock().get(&key).copied().unwrap_or(0)
+/// What a thread is cleaning up.
+#[derive(Default)]
+struct Cleanups {
+    /// The frame pointer of the function whose landing pad the unwinder entered
+    /// last. The compiled code does not have to pass it: a function that gives
+    /// out its frame pointer would have to keep its variables in memory.
+    landed: u64,
+    /// The frame pointers of the functions that are cleaning up, innermost last.
+    frames: Vec<u64>,
 }
 
-fn push_cleanup_depth() {
-    let key = thread_key();
-    let mut map = UNWIND_CLEANUP_DEPTH.lock();
-    let entry = map.entry(key).or_insert(0);
-    *entry = entry.saturating_add(1);
+/// By thread, without `thread_local!` for standalone Mach-O/static safety.
+static UNWIND_CLEANUPS: RuntimeMutex<BTreeMap<u64, Cleanups>> = RuntimeMutex::new(BTreeMap::new());
+
+/// The frame pointer of the innermost function that is cleaning up.
+fn current_cleanup() -> Option<u64> {
+    let cleanups = UNWIND_CLEANUPS.lock();
+    cleanups.get(&thread_key())?.frames.last().copied()
 }
 
-fn pop_cleanup_depth() {
-    let key = thread_key();
-    let mut map = UNWIND_CLEANUP_DEPTH.lock();
-    if let Some(val) = map.get_mut(&key) {
-        if *val <= 1 {
-            map.remove(&key);
-        } else {
-            *val -= 1;
-        }
+/// The unwinder is about to enter a landing pad of the function with `frame`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn note_landing(frame: u64) {
+    let mut cleanups = UNWIND_CLEANUPS.lock();
+    cleanups.entry(thread_key()).or_default().landed = frame;
+}
+
+fn push_cleanup() {
+    let mut cleanups = UNWIND_CLEANUPS.lock();
+    let cleanups = cleanups.entry(thread_key()).or_default();
+    cleanups.frames.push(cleanups.landed);
+}
+
+fn pop_cleanup() {
+    if let Some(cleanups) = UNWIND_CLEANUPS.lock().get_mut(&thread_key()) {
+        cleanups.frames.pop();
     }
 }
 
@@ -123,6 +136,7 @@ unsafe extern "C-unwind" {
 unsafe extern "C" {
     fn _Unwind_DeleteException(exc: *mut UnwindExceptionHeader);
     fn _Unwind_GetIPInfo(context: *mut c_void, ip_before_insn: *mut c_int) -> u64;
+    fn _Unwind_GetGR(context: *mut c_void, index: c_int) -> u64;
     fn _Unwind_SetGR(context: *mut c_void, index: c_int, new_value: u64);
     fn _Unwind_SetIP(context: *mut c_void, new_value: u64);
     fn _Unwind_GetLanguageSpecificData(context: *mut c_void) -> *const u8;
@@ -664,6 +678,12 @@ pub unsafe extern "C" fn __adesh_personality_v0(
         {
             return _URC_HANDLER_FOUND;
         }
+        // The exception would leave a function that is cleaning up.
+        // SAFETY: the context is that of the unwinder, and 6 is `RBP`.
+        let frame = unsafe { _Unwind_GetGR(context, 6) };
+        if current_cleanup() == Some(frame) {
+            abort_double_exception();
+        }
         return _URC_CONTINUE_UNWIND;
     }
 
@@ -674,6 +694,7 @@ pub unsafe extern "C" fn __adesh_personality_v0(
                     _Unwind_SetGR(context, 0, exception_object as u64);
                     _Unwind_SetGR(context, 1, 1);
                     _Unwind_SetIP(context, region_start + u64::from(entry.landing_pad_offset));
+                    note_landing(_Unwind_GetGR(context, 6));
                 }
                 return _URC_INSTALL_CONTEXT;
             }
@@ -685,6 +706,7 @@ pub unsafe extern "C" fn __adesh_personality_v0(
                 _Unwind_SetGR(context, 0, exception_object as u64);
                 _Unwind_SetGR(context, 1, 2);
                 _Unwind_SetIP(context, region_start + u64::from(entry.landing_pad_offset));
+                note_landing(_Unwind_GetGR(context, 6));
             }
             return _URC_INSTALL_CONTEXT;
         }
@@ -794,15 +816,20 @@ pub(crate) fn report_failed_thread() {
 }
 
 /// An exception that starts while another one runs cleanup code is fatal.
+fn abort_double_exception() -> ! {
+    let mut stderr = std::io::stderr();
+    let _ = writeln!(
+        stderr,
+        "adesh runtime: double exception during unwind cleanup; aborting"
+    );
+    let _ = stderr.flush();
+    std::process::abort();
+}
+
+/// Where the unwinder does not tell which frames an exception leaves.
 fn abort_in_cleanup() {
-    if current_cleanup_depth() > 0 {
-        let mut stderr = std::io::stderr();
-        let _ = writeln!(
-            stderr,
-            "adesh runtime: double exception during unwind cleanup; aborting"
-        );
-        let _ = stderr.flush();
-        std::process::abort();
+    if cfg!(not(all(target_os = "linux", target_arch = "x86_64"))) && current_cleanup().is_some() {
+        abort_double_exception();
     }
 }
 
@@ -937,24 +964,25 @@ pub extern "C" fn adesh_rt_unwind_catch_enter(exc_ptr: u64) -> u64 {
     }
 }
 
-/// Mark entry into a `Cleanup` landing pad so a nested throw during cleanup aborts deterministically.
+/// Mark that the function whose landing pad was entered cleans up, so that a
+/// second exception that would leave it aborts deterministically.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_unwind_cleanup_enter() -> i64 {
-    push_cleanup_depth();
+    push_cleanup();
     0
 }
 
 /// Mark exit from try-local cleanup before entering a `catch` body.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_unwind_cleanup_exit() -> i64 {
-    pop_cleanup_depth();
+    pop_cleanup();
     0
 }
 
 /// Resume stack unwinding after a `Cleanup` landing pad finishes all drops/defers/scope exits.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn adesh_rt_unwind_resume(exc_ptr: u64) -> ! {
-    pop_cleanup_depth();
+    pop_cleanup();
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         if exc_ptr != 0 {

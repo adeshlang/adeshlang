@@ -617,6 +617,14 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_operand_to_float as *const u8,
         );
         symbols.insert(
+            "aot_to_number".to_string(),
+            crate::backends::aot::runtime_bridge::aot_to_number as *const u8,
+        );
+        symbols.insert(
+            "aot_count_of".to_string(),
+            crate::backends::aot::runtime_bridge::aot_count_of as *const u8,
+        );
+        symbols.insert(
             "aot_operand_to_int".to_string(),
             crate::backends::aot::runtime_bridge::aot_operand_to_int as *const u8,
         );

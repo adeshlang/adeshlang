@@ -5260,6 +5260,20 @@ fn untyped_number(
     match operation(&operands) {
         // An integer is its own word, unless it looks like a handle.
         Ok(RuntimeValue::Int(number)) if (number as u64) >> 62 != 1 => number as u64,
+        // No operator gives null for operands it can compute with.
+        Ok(RuntimeValue::Null) => {
+            let is_no_number = |v: &&RuntimeValue| match v {
+                RuntimeValue::Null | RuntimeValue::String(_) => true,
+                v => v.as_float().is_none(),
+            };
+            let operand = operands.iter().find(is_no_number).unwrap_or(&operands[1]);
+            let shown = match operand {
+                RuntimeValue::String(text) => format!("\"{text}\""),
+                other => other.as_string(),
+            };
+            set_pending_exception(format!("Expected number, got: {shown}"));
+            store_value(RuntimeValue::Null)
+        }
         Ok(value) => store_value(value),
         Err(error) => {
             set_pending_exception(error);
@@ -5486,6 +5500,75 @@ pub extern "C" fn jit_length(handle: u64) -> i64 {
     } else {
         adesh_runtime::text_length(handle).unwrap_or_else(|| jit_len(handle))
     }
+}
+
+/// What [`adesh_runtime::native_abi::aot_to_number`] is to executables.
+pub extern "C" fn jit_to_number(value: u64, how: u64) -> u64 {
+    use adesh_runtime::RuntimeValue as Value;
+    let held = unpack_jit_arg(value);
+    let number = match &held {
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => Value::F64(*n),
+        RuntimeValue::F32(n) => Value::F32(*n),
+        RuntimeValue::Bool(b) => Value::Bool(*b),
+        RuntimeValue::U64(n) => Value::U64(*n),
+        // What does not fit in a word stays an error.
+        RuntimeValue::BigInt(n) => match (i64::try_from(n), u64::try_from(n)) {
+            (Ok(n), _) => Value::Int(n),
+            (_, Ok(n)) => Value::U64(n),
+            _ => Value::Null,
+        },
+        other => match runtime_value_as_i64(other) {
+            Some(n) if !matches!(other, RuntimeValue::Char(_)) => Value::Int(n),
+            _ => Value::Null,
+        },
+    };
+    let converted = adesh_runtime::native_abi::converted_number(&number, how);
+    // Singles are kept as doubles here.
+    let converted = converted.map(|word| match how {
+        adesh_runtime::words::kind::F32 => f64::from(f32::from_bits(word as u32)).to_bits(),
+        _ => word,
+    });
+    converted.unwrap_or_else(|| {
+        let shown = match &held {
+            RuntimeValue::String(text) => format!("{text:?}"),
+            other => other.as_string(),
+        };
+        set_pending_exception(format!("Expected number, got: {shown}"));
+        0
+    })
+}
+
+/// `target.name` where the name is the count of a container or a field, which
+/// the value decides. `query` is one of [`adesh_runtime::native_abi::count`].
+pub extern "C" fn jit_count_or_field(target: u64, name: u64, query: u64) -> u64 {
+    use adesh_runtime::native_abi::count;
+    let has_field = |held: &RuntimeValue| {
+        !matches!(
+            held,
+            RuntimeValue::String(_)
+                | RuntimeValue::Array(_)
+                | RuntimeValue::RawArray(..)
+                | RuntimeValue::DynArray { .. }
+                | RuntimeValue::Tuple(_)
+                | RuntimeValue::Set(_)
+        )
+    };
+    let has_field = if adesh_runtime::is_handle_tagged(target) {
+        with_value_ref(target, has_field)
+            .unwrap_or(!crate::execution::arc_bridge::is_arc_handle(target))
+    } else {
+        has_field(&unpack_jit_arg(target))
+    };
+    let is_library_object =
+        || JIT_NATIVE_MODULES.with(|modules| modules.borrow().contains_key(&target));
+    if has_field && !is_library_object() {
+        return jit_get_field(target, name);
+    }
+    (match query {
+        count::CAPACITY => jit_capacity(target),
+        count::METADATA_SIZE => jit_metadata_size(target),
+        _ => jit_length(target),
+    }) as u64
 }
 
 /// `len(value)`: bytes for a string.
@@ -6448,6 +6531,8 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_ptr_get_index", jit_ptr_get_index as *const u8),
         ("jit_ptr_set_index", jit_ptr_set_index as *const u8),
         ("jit_unwrap_i64", jit_unwrap_i64 as *const u8),
+        ("jit_to_number", jit_to_number as *const u8),
+        ("jit_count_or_field", jit_count_or_field as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
         ("jit_bigint_word", jit_bigint_word as *const u8),
         ("jit_bigint_misfits", jit_bigint_misfits as *const u8),

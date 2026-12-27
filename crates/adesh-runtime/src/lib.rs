@@ -2870,6 +2870,19 @@ pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
     }
 }
 
+/// [`aot_unbox_untyped`] for the value of a caught exception. The word of a
+/// boolean or character would be a number to code that does not know the type.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_unbox_caught(handle: u64) -> u64 {
+    let is_other =
+        |value: &RuntimeValue| matches!(value, RuntimeValue::Bool(_) | RuntimeValue::Char(_));
+    if immediate::is_immediate(handle) && with_arg(handle, is_other) {
+        handle
+    } else {
+        aot_unbox_untyped(handle)
+    }
+}
+
 /// [`aot_unbox`] for a place without a static type; see [`untyped_word`].
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_unbox_untyped(handle: u64) -> u64 {

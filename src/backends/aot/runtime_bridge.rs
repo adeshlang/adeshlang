@@ -4130,6 +4130,51 @@ fn integer_from_runtime(value: adesh_runtime::RuntimeValue) -> RuntimeValue {
     }
 }
 
+/// What [`adesh_runtime::native_abi::aot_to_number`] is to executables.
+pub extern "C" fn aot_to_number(value: u64, how: u64, _owned: u64) -> u64 {
+    let held = unpack_aot_arg(value);
+    let number = match &held {
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => adesh_runtime::RuntimeValue::F64(*n),
+        RuntimeValue::F32(n) => adesh_runtime::RuntimeValue::F32(*n),
+        RuntimeValue::Bool(b) => adesh_runtime::RuntimeValue::Bool(*b),
+        other => integer_for_runtime(other),
+    };
+    adesh_runtime::native_abi::converted_number(&number, how)
+        .unwrap_or_else(|| expected_number(&held))
+}
+
+/// What [`adesh_runtime::native_abi::aot_count_of`] is to executables.
+pub extern "C" fn aot_count_of(value: u64, query: u64) -> i64 {
+    use adesh_runtime::native_abi::count;
+    let is_plain = |held: &RuntimeValue| match held {
+        RuntimeValue::Object(_) => {
+            !with_aot_collection_instances(|instances| instances.contains_key(&value))
+        }
+        RuntimeValue::String(_)
+        | RuntimeValue::Array(_)
+        | RuntimeValue::RawArray(..)
+        | RuntimeValue::DynArray { .. }
+        | RuntimeValue::Tuple(_)
+        | RuntimeValue::Set(_) => false,
+        _ => true,
+    };
+    let is_plain = if adesh_runtime::is_adesh_runtime_handle(value) {
+        return adesh_runtime::native_abi::aot_count_of(value, query);
+    } else if adesh_runtime::is_handle_tagged(value)
+        || crate::execution::arc_bridge::is_arc_handle(value)
+    {
+        is_plain(&unpack_aot_arg(value))
+    } else {
+        adesh_runtime::try_cstr_abi_len(value).is_none()
+    };
+    match query {
+        _ if is_plain => -1,
+        count::CAPACITY => aot_capacity(value),
+        count::METADATA_SIZE => aot_metadata_size(value),
+        _ => aot_length(value),
+    }
+}
+
 /// What [`adesh_runtime::native_abi::aot_operand_to_int`] is to executables.
 pub extern "C" fn aot_operand_to_int(value: u64, kind: u64, _owned: u64) -> u64 {
     adesh_runtime::native_abi::integer_operand(&integer_for_runtime(&unpack_aot_arg(value)), kind)

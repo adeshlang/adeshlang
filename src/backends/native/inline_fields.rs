@@ -100,8 +100,17 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// Release a value of any type. Most are words that own nothing.
     pub(super) fn emit_release_if_owner(&mut self, value: VirtualRegister) {
+        self.emit_if_owner("aot_release_handle", value);
+    }
+
+    /// Add an owner to a value of any type.
+    pub(super) fn emit_retain_if_owner(&mut self, value: VirtualRegister) {
+        self.emit_if_owner("aot_retain_handle", value);
+    }
+
+    fn emit_if_owner(&mut self, symbol: &str, value: VirtualRegister) {
         if !self.can_reach_slots() {
-            self.emit_call_with_args("aot_release_handle", &[value]);
+            self.emit_call_with_args(symbol, &[value]);
             return;
         }
         let top = self.copy(value);
@@ -116,7 +125,7 @@ impl<'a> FunctionLoweringContext<'a> {
             MachineOperand::Immediate((adesh_runtime::OWNER_TAG >> 60) as i64),
             &done,
         );
-        self.emit_call_with_args("aot_release_handle", &[value]);
+        self.emit_call_with_args(symbol, &[value]);
         self.enter(&done);
     }
 

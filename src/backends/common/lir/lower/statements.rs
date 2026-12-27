@@ -12,7 +12,7 @@ use super::core::{track_drop_var, untrack_drop_var};
 use super::expressions::lower_expr;
 use super::functions::{insert_exception_check, lower_class_def, lower_hir_function};
 use super::memory::{
-    emit_all_defers, emit_defers_until_depth, emit_drops_for_location,
+    emit_all_defers, emit_defers_of_exception, emit_defers_until_depth, emit_drops_for_location,
     emit_drops_for_location_except, emit_scope_defers, record_var_kind,
 };
 use super::types::{apply_type_conversion, hir_type_to_lir, is_joined_by_add, is_untyped};
@@ -645,7 +645,8 @@ fn lower_stmt_parts(
                     if count <= 8
                         && !crate::backends::native::scalar_structs::leaves_iteration(body)
                     {
-                        let start_val = lower_expr(lir, func, ctx, start)?;
+                        let start_val =
+                            super::expressions::lower_range_bound(lir, func, ctx, start)?;
                         let is_float = matches!(
                             ctx.value_types.get(&start_val),
                             Some(LirType::F64 | LirType::F32)
@@ -731,8 +732,14 @@ fn lower_stmt_parts(
                                             // Case 1: Accumulator with constant: target = target +/- K
                                             if let Some(lit_num) = extract_hir_int(rhs_bin.as_ref())
                                             {
-                                                let raw_start = lower_expr(lir, func, ctx, start)?;
-                                                let raw_end = lower_expr(lir, func, ctx, end)?;
+                                                let raw_start =
+                                                    super::expressions::lower_range_bound(
+                                                        lir, func, ctx, start,
+                                                    )?;
+                                                let raw_end =
+                                                    super::expressions::lower_range_bound(
+                                                        lir, func, ctx, end,
+                                                    )?;
                                                 let start_val =
                                                     ensure_i64_val(func, ctx, raw_start);
                                                 let end_val = ensure_i64_val(func, ctx, raw_end);
@@ -850,8 +857,14 @@ fn lower_stmt_parts(
                                                 .is_some_and(|n| (0..=1 << 61).contains(&n));
                                             if is_var_term && monotonic {
                                                 // Formula for sum of range: N * (2*start + N - 1) / 2
-                                                let raw_start = lower_expr(lir, func, ctx, start)?;
-                                                let raw_end = lower_expr(lir, func, ctx, end)?;
+                                                let raw_start =
+                                                    super::expressions::lower_range_bound(
+                                                        lir, func, ctx, start,
+                                                    )?;
+                                                let raw_end =
+                                                    super::expressions::lower_range_bound(
+                                                        lir, func, ctx, end,
+                                                    )?;
                                                 let start_val =
                                                     ensure_i64_val(func, ctx, raw_start);
                                                 let end_val = ensure_i64_val(func, ctx, raw_end);
@@ -1023,8 +1036,8 @@ fn lower_stmt_parts(
                 }
 
                 // Optimized path: direct integer loop (no array creation)
-                let raw_start = lower_expr(lir, func, ctx, start)?;
-                let raw_end = lower_expr(lir, func, ctx, end)?;
+                let raw_start = super::expressions::lower_range_bound(lir, func, ctx, start)?;
+                let raw_end = super::expressions::lower_range_bound(lir, func, ctx, end)?;
                 let start_val = ensure_i64_val(func, ctx, raw_start);
                 let end_val = ensure_i64_val(func, ctx, raw_end);
 
@@ -1449,7 +1462,10 @@ fn lower_stmt_parts(
             // Lower try block - if there's a throw, it will jump directly to catch
             let try_loc = format!("{loc}.try");
             ctx.try_defer_depths.push(ctx.defer_scopes.len());
+            // Also in a defer, which waits for the end of its own exceptions.
+            let suppressed = std::mem::take(&mut ctx.suppress_exception_checks);
             lower_stmt(lir, func, ctx, try_block, &try_loc, drop_plan)?;
+            ctx.suppress_exception_checks = suppressed;
             ctx.try_defer_depths.pop();
 
             // Restore previous catch block
@@ -1505,12 +1521,12 @@ fn lower_stmt_parts(
             if let Some(catch_target) = ctx.catch_block {
                 // Emit defers from scopes inside the enclosing `try` block before jumping to catch
                 let target_depth = ctx.try_defer_depths.last().copied().unwrap_or(0);
-                emit_defers_until_depth(lir, func, ctx, target_depth, loc, drop_plan)?;
+                emit_defers_of_exception(lir, func, ctx, target_depth, loc, drop_plan)?;
                 emit_drops_for_location(func, ctx, drop_plan, loc);
                 func.push_to_block(ctx.current_block, LirInst::Jump(catch_target));
             } else {
                 // No try/catch - emit ALL defers then return null to exit the function
-                emit_all_defers(lir, func, ctx, loc, drop_plan)?;
+                emit_defers_of_exception(lir, func, ctx, 0, loc, drop_plan)?;
                 emit_drops_for_location(func, ctx, drop_plan, loc);
                 func.push_to_block(ctx.current_block, LirInst::Return(None));
             }

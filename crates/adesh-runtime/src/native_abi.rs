@@ -566,6 +566,109 @@ pub extern "C" fn aot_operand_to_float(value: u64, owned: u64) -> u64 {
     })
 }
 
+/// Added to the kind in [`aot_to_number`] for the bound of a range, for which a
+/// boolean is no number.
+pub const RANGE_BOUND: u64 = 1 << 8;
+
+/// The word of the number `value` after a conversion to `how`, one of
+/// [`crate::words::kind`]. Integers wrap, and floats lose their fraction and
+/// stop at the ends of the type, as `as` does for values of a known type.
+pub fn converted_number(value: &RuntimeValue, how: u64) -> Option<u64> {
+    use crate::words::kind;
+    let is_bound = how & RANGE_BOUND != 0;
+    let kind = how & !RANGE_BOUND;
+    let from_float = |n: f64| match kind {
+        kind::F64 => n.to_bits(),
+        kind::F32 => u64::from((n as f32).to_bits()),
+        kind::U64 => n as u64,
+        kind::U32 => u64::from(n as u32),
+        kind::U16 => u64::from(n as u16),
+        kind::U8 => u64::from(n as u8),
+        kind::I32 => i64::from(n as i32) as u64,
+        kind::I16 => i64::from(n as i16) as u64,
+        kind::I8 => i64::from(n as i8) as u64,
+        _ => n as i64 as u64,
+    };
+    let number: i128 = match value {
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => return Some(from_float(*n)),
+        RuntimeValue::F32(n) => return Some(from_float(f64::from(*n))),
+        RuntimeValue::Bool(b) if !is_bound => i128::from(*b),
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => i128::from(*n),
+        RuntimeValue::I32(n) => i128::from(*n),
+        RuntimeValue::I16(n) => i128::from(*n),
+        RuntimeValue::I8(n) => i128::from(*n),
+        RuntimeValue::U64(n) => i128::from(*n),
+        RuntimeValue::U32(n) => i128::from(*n),
+        RuntimeValue::U16(n) => i128::from(*n),
+        RuntimeValue::U8(n) => i128::from(*n),
+        _ => return None,
+    };
+    Some(match kind {
+        kind::F64 | kind::F32 => from_float(number as f64),
+        kind::U32 => u64::from(number as u32),
+        kind::U16 => u64::from(number as u16),
+        kind::U8 => u64::from(number as u8),
+        kind::I32 => i64::from(number as i32) as u64,
+        kind::I16 => i64::from(number as i16) as u64,
+        kind::I8 => i64::from(number as i8) as u64,
+        _ if is_bound => number.min(i128::from(i64::MAX)) as u64,
+        _ => number as u64,
+    })
+}
+
+/// [`converted_number`] of a value without static type. Raises an exception if
+/// it is no number. A nonzero `owned` gives up the handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_to_number(value: u64, how: u64, owned: u64) -> u64 {
+    crate::ffi_guard(|| {
+        let held = unpack_numeric_operand(value);
+        if owned != 0 {
+            aot_release_handle(value);
+        }
+        converted_number(&held, how).unwrap_or_else(|| expected_number(&held))
+    })
+}
+
+/// What [`aot_count_of`] asks for.
+pub mod count {
+    pub const LENGTH: u64 = 0;
+    pub const CAPACITY: u64 = 1;
+    pub const METADATA_SIZE: u64 = 2;
+}
+
+/// `value.length` and the like for a string or container, which count what they
+/// hold. -1 for any other value, where the name is that of a field.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_count_of(value: u64, query: u64) -> i64 {
+    if crate::instance_slots::may_be_in_slot(value) {
+        return -1;
+    }
+    crate::ffi_guard(|| {
+        let has_count = if crate::is_handle_tagged(value) {
+            crate::if_typed(value, |_| ()).is_some()
+                || crate::with_arg(value, |held| {
+                    matches!(
+                        held,
+                        RuntimeValue::String(_)
+                            | RuntimeValue::Array(_)
+                            | RuntimeValue::Tuple(_)
+                            | RuntimeValue::Set(_)
+                            | RuntimeValue::BTreeMap(_)
+                            | RuntimeValue::HashSet(_)
+                    )
+                })
+        } else {
+            crate::try_cstr_abi_len(value).is_some()
+        };
+        match query {
+            _ if !has_count => -1,
+            count::CAPACITY => crate::aot_capacity(value),
+            count::METADATA_SIZE => crate::aot_metadata_size(value),
+            _ => crate::aot_length(value),
+        }
+    })
+}
+
 /// Raise the error for `value`, which is not a number.
 fn expected_number(value: &RuntimeValue) -> u64 {
     let shown = match value {

@@ -14,11 +14,13 @@ fn reason(function: &str) -> Option<&'static str> {
         "aot_wrap_ptr" | "aot_word_of_kind" => "a value without static type",
         "aot_unbox"
         | "aot_unbox_untyped"
+        | "aot_unbox_caught"
         | "aot_unbox_int"
         | "aot_to_int"
         | "aot_to_float"
         | "aot_operand_to_float"
         | "aot_operand_to_int"
+        | "aot_to_number"
         | "aot_value_bitwise"
         | "aot_to_bool"
         | "aot_word_to_declared" => "a value without static type is used as a number",

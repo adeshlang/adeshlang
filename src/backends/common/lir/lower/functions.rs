@@ -7,7 +7,7 @@ use super::super::{LirFunction, LirInst, LirModule, LirType};
 use super::checked_int::declared_int;
 use super::core::{LowerCtx, is_block_terminated};
 use super::expressions::lower_expr;
-use super::memory::{emit_all_defers, emit_defers_until_depth, record_var_kind};
+use super::memory::{emit_all_defers, emit_defers_of_exception, record_var_kind};
 use super::statements::lower_stmt;
 use super::types::{hir_type_to_lir, is_joined_by_add, is_untyped};
 use crate::parsing::drop_insertion::DropPlan;
@@ -692,7 +692,7 @@ pub(super) fn insert_exception_check(
         ctx.current_block = cleanup_block;
         let target_depth = ctx.try_defer_depths.last().copied().unwrap_or(0);
         if !ctx.try_defer_depths.is_empty() {
-            emit_defers_until_depth(lir, func, ctx, target_depth, "call.exc", None)?;
+            emit_defers_of_exception(lir, func, ctx, target_depth, "call.exc", None)?;
         }
         // Also release Shared/Weak/Owned locals bound inside the try (DropPlan
         // only keys drops by statement location; call sites have no events).
@@ -708,7 +708,7 @@ pub(super) fn insert_exception_check(
             LirInst::JumpIf(has_exc, exit_block, continue_block),
         );
         ctx.current_block = exit_block;
-        emit_all_defers(lir, func, ctx, "call.unhandled", None)?;
+        emit_defers_of_exception(lir, func, ctx, 0, "call.unhandled", None)?;
         super::memory::emit_live_drops_until_depth(func, ctx, 0);
         func.push_to_block(ctx.current_block, LirInst::Return(None));
         ctx.current_block = continue_block;

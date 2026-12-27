@@ -437,6 +437,46 @@ fn is_float(expr: &HirExpr, floats: &FastSet<String>, results: &FastSet<String>)
 }
 
 /// Main entry point: Convert HIR module to LIR module
+/// Whether the program names a field or key like the count of a container, other
+/// than by reading it.
+fn names_count_field(hir: &HirModule) -> bool {
+    /// Looks at the debug form, which has every name in quotes, also in
+    /// constructs added later. What it takes for a field only costs time.
+    #[derive(Default)]
+    struct Names {
+        /// The end of what was written before.
+        tail: String,
+        found: bool,
+    }
+    impl std::fmt::Write for Names {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for c in text.chars() {
+                if let Some(name) = self.tail.strip_suffix('"')
+                    && let Some((before, name)) = name.rsplit_once('"')
+                    && matches!(name, "len" | "length" | "capacity" | "metadata_size")
+                {
+                    // `MemberAccess(target, "length")`
+                    self.found |= !(before.ends_with(", ") && c == ')');
+                }
+                if self.tail.len() >= 40 {
+                    let keep = self.tail.char_indices().nth_back(19);
+                    self.tail.drain(..keep.map_or(0, |(at, _)| at));
+                }
+                self.tail.push(c);
+            }
+            if self.found {
+                Err(std::fmt::Error)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let mut names = Names::default();
+    // An error only means that the search is over.
+    let _ = std::fmt::write(&mut names, format_args!("{hir:?}"));
+    names.found
+}
+
 pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     let copying = crate::backends::native::struct_params::copy_changed_structs(hir);
     // A function of this representation has one variable for each name.
@@ -446,6 +486,7 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     crate::backends::native::scalar_structs::rename_hiding_in_module(&mut renamed);
     let hir = &renamed;
     let mut lir = LirModule::new();
+    lir.has_count_fields = names_count_field(hir);
 
     // Collect global variables from top-level statements
     // This allows backends (like Native JIT) to allocate storage for them

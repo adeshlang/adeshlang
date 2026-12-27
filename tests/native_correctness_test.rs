@@ -5889,35 +5889,82 @@ objects(); defers(); nested(); loops();
     );
 }
 
-/// Executables aborted here: an exception that never leaves the `defer` is no
-/// second one.
+/// A `defer` that runs because of an exception may handle others.
 #[test]
-fn a_defer_may_handle_an_exception_of_its_own() {
-    // The JITs lose the outer value.
-    let source = r#"
-fn far() { throw "far"; }
-fn f() {
+fn a_defer_may_handle_exceptions_of_its_own() {
+    assert_prints(
+        r#"
+fn far(x) { throw x; }
+fn safe() { try { far("inside"); } catch (e) { print("safe", e); } }
+fn same() {
     try {
         defer { try { throw "inner"; } catch (e) { print(e); } }
         throw "outer";
     } catch (e) { print(e); }
 }
-fn g() {
+fn called() {
     try {
-        defer { try { throw "near"; } catch (e) { print(e); } }
-        far();
+        defer { try { far("near"); print("no"); } catch (e) { print(e); } }
+        far("far");
     } catch (e) { print(e); }
 }
-f(); g();
-"#;
-    let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("program.adesh");
-    std::fs::write(&program, source).unwrap();
-    for opt in ["-O0", "-O2"] {
-        let run = build_and_run(&program, dir.path(), opt);
-        assert!(run.status.success(), "{opt}: {}", text(&run.stderr));
-        assert_eq!(text(&run.stdout).trim(), "inner\nouter\nnear\nfar", "{opt}");
+fn deeper() { defer { safe(); print("cleaned"); } far("deep"); }
+fn twice() {
+    defer {
+        try {
+            try { far("a"); } catch (e) { throw e + "b"; }
+        } catch (e) { print(e); }
+        safe();
     }
+    far("c");
+}
+same(); called();
+for (i in 0..2) { try { deeper(); } catch (e) { print("got", e); } }
+try { twice(); } catch (e) { print("got", e); }
+"#,
+        "inner\nouter\nnear\nfar\nsafe inside\ncleaned\ngot deep\nsafe inside\ncleaned\ngot deep\n\
+         ab\nsafe inside\ngot c",
+    );
+}
+
+/// This sent the compiler into an endless recursion. The interpreter reports
+/// such an error and goes on, as `docs/FEATURES.md` describes.
+#[test]
+fn a_defer_that_throws_does_not_start_again() {
+    assert_prints_except(
+        "--backend=interpreter",
+        r#"
+fn plain() { defer { throw "from defer"; } print("body"); }
+fn guarded() {
+    try {
+        defer { print("first"); }
+        defer { throw "second"; }
+        print("body");
+    } catch (e) { print("got", e); }
+}
+try { plain(); } catch (e) { print("got", e); }
+guarded();
+"#,
+        "body\ngot from defer\nbody\nfirst\ngot second",
+    );
+}
+
+#[test]
+fn exceptions_keep_the_type_of_their_value() {
+    assert_prints(
+        r#"
+fn typed(x: f64, b: bool, c: char, n: i32) {
+    try { throw x; } catch (e) { print(e); }
+    try { throw b; } catch (e) { print(e); }
+    try { throw c; } catch (e) { print(e); }
+    try { throw n; } catch (e) { print(e); }
+}
+fn pass(x) { throw x; }
+typed(2.5, true, 'c', 9);
+for (v in [1.5, "s", null, [1], true, 'x']) { try { pass(v); } catch (e) { print(e); } }
+"#,
+        "2.5\ntrue\nc\n9\n1.5\ns\nnull\n[1]\ntrue\nx",
+    );
 }
 
 /// Each call remembers the class it saw. Other classes and other values at the
@@ -5971,5 +6018,102 @@ fn main() {
 main();
 "#,
         "2\ntext\ntrue false ell 4\n[\"a\", \"b\", \"cde\"] 3 8 0\n17 [\"ab\", \"\u{e9}\", \"\", \"something long\"]",
+    );
+}
+
+/// The length of a text or container is a count, but a class, struct or object
+/// may have a field of the same name.
+#[test]
+fn a_field_may_have_the_name_of_a_count() {
+    assert_prints(
+        r#"
+class List {
+    constructor() { this.length = 0; this.head = null; }
+    add(v) { this.head = [v, this.head]; this.length = this.length + 1; return this.length; }
+}
+class Box { capacity: i64; len: f64; constructor(c: i64) { this.capacity = c; this.len = 1.5; } }
+struct Side { length: i64, width: i64 }
+fn count(x) { return x.length; }
+fn main() {
+    let list = new List();
+    print(list.length, list.add(1), list.add(2), list.length);
+    let b = new Box(40);
+    print(b.capacity, b.len + 1.0);
+    let s = Side { length: 9, width: 2 };
+    print(s.length * s.width);
+    let o = {length: "x", a: 1};
+    print(o.length, o["length"]);
+    print(count(list), count([1, 2, 3]), count("h\u00e9y"), count({length: 2.5}));
+    print(count({a: 1}), count(5));
+    let c = 0;
+    for (i in 0..list.length) { c += i + 1; }
+    print(c);
+}
+main();
+"#,
+        "0 1 2 2\n40 2.5\n18\nx x\n2 3 3 2.5\nnull null\n3",
+    );
+}
+
+/// The bound of a range and the operand of `as` may have no static type. Its
+/// word is then no number until it was looked at.
+#[test]
+fn values_without_a_type_become_whole_numbers() {
+    assert_prints(
+        r#"
+fn total(n) { let c = 0; for (i in 0..n) { c += i; } return c; }
+fn between(a, b) { let r = []; for (i in a..b) { r.push(i); } return r; }
+fn convert(n) { return [n as i64, n as u16, n as i8]; }
+fn half(n) { let x = n as f64; let y = n as f32; return x + y; }
+fn attempt(n) { try { return total(n); } catch (e) { return e; } }
+fn main() {
+    print(total(5), total(2.5), total(0), total(-3));
+    print(between(3, 1), between(1.9, 4.9), between(-1.9, 1));
+    print(attempt("abc"));
+    print(attempt(null));
+    print(attempt(true));
+    print(convert(2.9), convert(-2.9), convert(7), convert(true));
+    print(half(2), half(0.5));
+    let big = 9000000000000000000;
+    print(convert(big)[0], convert(4611686018427387904)[0], convert(-4611686018427387905)[0]);
+}
+main();
+"#,
+        "10 1 0 0\n[] [1, 2, 3] [-1, 0]\nExpected number, got: \"abc\"\n\
+         Expected number, got: null\nExpected number, got: true\n\
+         [2, 2, 2] [-2, 0, -2] [7, 7, 7] [1, 1, 1]\n4.0 1.0\n\
+         9000000000000000000 4611686018427387904 -4611686018427387905",
+    );
+}
+
+/// Integers of no declared type stay exact above 2^53, and an operand that is
+/// no number is an error that can be caught.
+#[test]
+fn arithmetic_without_types_is_exact_or_an_error() {
+    assert_prints(
+        r#"
+fn add(a, b) { try { return a + b; } catch (e) { return "error"; } }
+fn sub(a, b) { try { return a - b; } catch (e) { return "error"; } }
+fn mul(a, b) { try { return a * b; } catch (e) { return "error"; } }
+fn all(a, b) { print(add(a, b), sub(a, b), mul(a, b)); }
+fn sum(a) { let t = a[0]; let i = 1; while (i < a.length) { t = t + a[i]; i += 1; } return t; }
+fn main() {
+    all(3, 4); all(-5, 2.5); all("a", "b"); all("a", 1); all(null, 1); all(true, 1);
+    let r = 3037000499;
+    print(r * r, mul(r, r), mul(94906267, 94906267));
+    print(add(4611686018427387903, 1), add(4611686018427387904, -1), add(-4611686018427387904, -1));
+    let s = 1;
+    for (i in 1..21) { s *= i; }
+    let t = 0;
+    for (i in 0..5) { t += 4503599627370497; }
+    print(s, t);
+    print(sum([1, 2, 3]), sum(["long text one ", "long text two"]), sum([1.5, 2]));
+}
+main();
+"#,
+        "7 -1 12\n-2.5 -7.5 -12.5\nab error error\na1 error error\nerror error error\n\
+         error error error\n9223372030926249001 9223372030926249001 9007199515875289\n\
+         4611686018427387904 4611686018427387903 -4611686018427387905\n\
+         2432902008176640000 22517998136852485\n6 long text one long text two 3.5",
     );
 }

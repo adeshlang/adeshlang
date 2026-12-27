@@ -3192,11 +3192,13 @@ impl NativeJitCompiler {
                         value_types.insert(*dst, AotValueType::I64);
                     }
                     "__throw" => {
-                        let val = args
-                            .first()
-                            .and_then(|id| value_map.get(id))
-                            .copied()
-                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let thrown = args.first().filter(|id| !const_nulls.contains(id));
+                        let val = match thrown.and_then(|id| value_map.get(id).zip(Some(id))) {
+                            Some((val, id)) => {
+                                Self::box_mixed(builder, module, *val, value_types.get(id))?
+                            }
+                            None => Self::call_wrap_null(builder, module)?,
+                        };
                         let result = Self::call_runtime_fn_1(builder, module, "jit_throw", val)?;
                         value_map.insert(*dst, result);
                         value_types.insert(*dst, AotValueType::I64);
@@ -4367,6 +4369,72 @@ impl NativeJitCompiler {
                         value_map.insert(*dst, handle);
                         value_types.insert(*dst, AotValueType::Handle);
                     }
+                    "__to_integer" | "__to_float" => {
+                        let is_float = builtin_name == "__to_float";
+                        let mut operand = |index: usize| {
+                            let known = args.get(index).and_then(|id| value_map.get(id)).copied();
+                            known.unwrap_or_else(|| builder.ins().iconst(types::I64, 0))
+                        };
+                        let (value, how) = (operand(0), operand(1));
+                        let ty = args.first().and_then(|id| value_types.get(id));
+                        let is_number = builder.func.dfg.value_type(value).is_float();
+                        // The conversion of a number follows.
+                        let number = match ty {
+                            _ if is_number && is_float => value,
+                            _ if is_number => {
+                                let wide = Self::to_f64(builder, value);
+                                builder.ins().fcvt_to_sint_sat(types::I64, wide)
+                            }
+                            Some(AotValueType::Handle) | None => {
+                                let word = Self::call_runtime_fn_2(
+                                    builder,
+                                    module,
+                                    "jit_to_number",
+                                    value,
+                                    how,
+                                )?;
+                                if is_float {
+                                    builder.ins().bitcast(types::F64, MemFlags::new(), word)
+                                } else {
+                                    word
+                                }
+                            }
+                            // The word of a parameter without annotation may
+                            // be a handle all the same.
+                            Some(AotValueType::Int) => {
+                                Self::integer_or_number(builder, module, value, how, is_float)?
+                            }
+                            Some(_) if is_float => {
+                                let word = Self::to_i64_unsigned(builder, value);
+                                builder.ins().fcvt_from_sint(types::F64, word)
+                            }
+                            Some(_) => value,
+                        };
+                        value_map.insert(*dst, number);
+                        let ty = if is_float {
+                            AotValueType::Float
+                        } else {
+                            AotValueType::Int
+                        };
+                        value_types.insert(*dst, ty);
+                    }
+                    "count_or_field" => {
+                        let mut operand = |index: usize| {
+                            let known = args.get(index).and_then(|id| value_map.get(id)).copied();
+                            known.unwrap_or_else(|| builder.ins().iconst(types::I64, 0))
+                        };
+                        let (target, name, query) = (operand(0), operand(1), operand(2));
+                        let word = Self::call_runtime_fn_3(
+                            builder,
+                            module,
+                            "jit_count_or_field",
+                            target,
+                            name,
+                            query,
+                        )?;
+                        value_map.insert(*dst, word);
+                        value_types.insert(*dst, AotValueType::Handle);
+                    }
                     "unwrap_i64" => {
                         let handle = args
                             .get(0)
@@ -4967,7 +5035,10 @@ impl NativeJitCompiler {
                     let loaded = builder.ins().load(ty, MemFlags::new(), ptr, 0);
                     value_map.insert(*dst, loaded);
                 } else if let Some(&(v_i64, v_f64)) = cranelift_vars.get(var_name) {
-                    let is_float = matches!(aot_type, AotValueType::F64 | AotValueType::F32);
+                    let is_float = matches!(
+                        aot_type,
+                        AotValueType::Float | AotValueType::F64 | AotValueType::F32
+                    );
                     let var = if is_float { v_f64 } else { v_i64 };
                     let mut val = builder.use_var(var);
                     if matches!(aot_type, AotValueType::F32) {
@@ -4976,7 +5047,7 @@ impl NativeJitCompiler {
                     value_map.insert(*dst, val);
                 } else {
                     // Fallback to default zero if not found
-                    let val = if matches!(aot_type, AotValueType::F64) {
+                    let val = if matches!(aot_type, AotValueType::Float | AotValueType::F64) {
                         builder.ins().f64const(0.0)
                     } else if matches!(aot_type, AotValueType::F32) {
                         builder.ins().f32const(0.0)
@@ -7079,6 +7150,45 @@ impl NativeJitCompiler {
         builder.switch_to_block(done);
         builder.seal_block(done);
         Ok(builder.block_params(done)[0])
+    }
+
+    /// The number in a word of unknown type, converted to `how`. Only words with
+    /// the handle tag need the runtime.
+    fn integer_or_number(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        word: Value,
+        how: Value,
+        is_float: bool,
+    ) -> Result<Value, String> {
+        let word = Self::to_i64_signed(builder, word);
+        let ask = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(done, types::I64);
+        builder.set_cold_block(ask);
+        let known = if is_float {
+            let number = builder.ins().fcvt_from_sint(types::F64, word);
+            builder.ins().bitcast(types::I64, MemFlags::new(), number)
+        } else {
+            word
+        };
+        let tag = builder.ins().ushr_imm(word, 62);
+        let is_tagged = builder.ins().icmp_imm(IntCC::Equal, tag, 1);
+        builder
+            .ins()
+            .brif(is_tagged, ask, &[], done, &[known.into()]);
+        builder.switch_to_block(ask);
+        builder.seal_block(ask);
+        let converted = Self::call_runtime_fn_2(builder, module, "jit_to_number", word, how)?;
+        builder.ins().jump(done, &[converted.into()]);
+        builder.switch_to_block(done);
+        builder.seal_block(done);
+        let number = builder.block_params(done)[0];
+        Ok(if is_float {
+            builder.ins().bitcast(types::F64, MemFlags::new(), number)
+        } else {
+            number
+        })
     }
 
     /// How the bridge names a number type. `f32` travels as `f64`.

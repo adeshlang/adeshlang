@@ -497,6 +497,10 @@ fn lower_expr_parts(
     match expr {
         HirExpr::Cast(inner, target_ty) => {
             let src = lower_expr(lir, func, ctx, inner)?;
+            let src = match crate::backends::native::cast_kind(target_ty) {
+                Some(kind) => untyped_to_number(lir, func, ctx, src, kind)?,
+                None => src,
+            };
             let dst = func.alloc_value();
 
             let to_lir_ty = match target_ty {
@@ -2171,6 +2175,32 @@ fn lower_expr_parts(
             // Check if field is an ARC method called as property/member
             let target_val = lower_expr(lir, func, ctx, target)?;
             match field.as_str() {
+                "len" | "length" | "capacity" | "metadata_size" if lir.has_count_fields => {
+                    use adesh_runtime::native_abi::count;
+                    let query = func.alloc_value();
+                    let code = match field.as_str() {
+                        "capacity" => count::CAPACITY,
+                        "metadata_size" => count::METADATA_SIZE,
+                        _ => count::LENGTH,
+                    };
+                    func.push_to_block(ctx.current_block, LirInst::ConstI64(query, code as i64));
+                    let name = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::ConstString(name, field.clone()),
+                    );
+                    let result = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(
+                            result,
+                            "count_or_field".to_string(),
+                            vec![target_val, name, query],
+                        ),
+                    );
+                    ctx.value_types.insert(result, LirType::Ptr);
+                    return Ok(result);
+                }
                 "len" | "length" => {
                     let result = func.alloc_value();
                     func.push_to_block(
@@ -2984,8 +3014,8 @@ fn lower_expr_parts(
         }
 
         HirExpr::Range(start, end, inclusive) => {
-            let start_val = lower_expr(lir, func, ctx, start)?;
-            let end_val = lower_expr(lir, func, ctx, end)?;
+            let start_val = lower_range_bound(lir, func, ctx, start)?;
+            let end_val = lower_range_bound(lir, func, ctx, end)?;
             let inclusive_val = func.alloc_value();
             func.push_to_block(
                 ctx.current_block,
@@ -3723,4 +3753,52 @@ fn lower_pattern_match(
             }
         }
     }
+}
+
+/// The number that `value` holds, converted to `how`; see
+/// [`adesh_runtime::native_abi::aot_to_number`]. A value whose type is known
+/// stays as it is.
+fn untyped_to_number(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    value: ValueId,
+    how: u64,
+) -> Result<ValueId, String> {
+    use adesh_runtime::words::kind;
+    // A parameter without annotation counts as an integer here, but may hold
+    // anything. The next stage looks at what is known about the word.
+    let may_be_untyped = match ctx.value_types.get(&value) {
+        None | Some(LirType::Ptr) => true,
+        Some(LirType::I64) => !ctx.int_values.contains_key(&value),
+        _ => false,
+    };
+    if !may_be_untyped {
+        return Ok(value);
+    }
+    let how_val = func.alloc_value();
+    func.push_to_block(ctx.current_block, LirInst::ConstI64(how_val, how as i64));
+    let is_float = matches!(how, kind::F64 | kind::F32);
+    let name = if is_float { "to_float" } else { "to_integer" };
+    let word = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CallBuiltin(word, format!("__{name}"), vec![value, how_val]),
+    );
+    let ty = if is_float { LirType::F64 } else { LirType::I64 };
+    ctx.value_types.insert(word, ty);
+    insert_exception_check(lir, func, ctx)?;
+    Ok(word)
+}
+
+/// The bound of a range, as a whole number if it has no static type.
+pub(super) fn lower_range_bound(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    bound: &HirExpr,
+) -> Result<ValueId, String> {
+    use adesh_runtime::{native_abi::RANGE_BOUND, words::kind};
+    let value = lower_expr(lir, func, ctx, bound)?;
+    untyped_to_number(lir, func, ctx, value, kind::INT | RANGE_BOUND)
 }

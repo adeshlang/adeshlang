@@ -465,7 +465,9 @@ pub unsafe extern "C" fn aot_place_load(root: u64, path: *const Step, len: u64, 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
     match crate::quick_element(root, index) {
-        Some(crate::QuickElement::Word(word)) if matches!(form, form::WORD | form::HANDLE) => {
+        Some(crate::QuickElement::Word(word))
+            if matches!(form, form::WORD | form::HANDLE | form::UNTYPED) =>
+        {
             return word;
         }
         Some(crate::QuickElement::Value(element)) => return loaded(element, form),

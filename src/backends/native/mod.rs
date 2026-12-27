@@ -11,6 +11,8 @@ pub(crate) mod struct_params;
 mod throw_analysis;
 pub mod vir_lower;
 
+pub(in crate::backends) use lower::cast_kind;
+
 pub use boxing_report::boxing_report;
 pub use lower::{
     FunctionLoweringContext, NativeLoweringError, lower_hir_module, lower_hir_module_with_base,

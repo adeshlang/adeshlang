@@ -3959,6 +3959,132 @@ impl<'a> FunctionLoweringContext<'a> {
         true
     }
 
+    /// Whether `target.length` can be a field of the program. Targets without a
+    /// runtime for values only have the length.
+    fn may_have_field(&self, target: &HirExpr) -> bool {
+        (self.counts_owners() || self.uses_jit_values()) && !self.has_count(target)
+    }
+
+    /// `target.name` for one of the names in [`ownership::is_count`], where only
+    /// the value tells whether it is a count or a field.
+    fn lower_count_or_field(&mut self, target: &HirExpr, name: &str) -> VirtualRegister {
+        use adesh_runtime::native_abi::count;
+        let reg = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+        let query = match name {
+            "capacity" => count::CAPACITY,
+            "metadata_size" => count::METADATA_SIZE,
+            _ => count::LENGTH,
+        };
+        let object = self.lower_measured(target, name);
+        let query = self.emit_imm_vreg(query as i64);
+        let out = self.call_for_word("aot_count_of", &[object, query]);
+        let (field, done) = (self.fresh_label("field"), self.fresh_label("counted"));
+        self.emit(MachineInstruction::Compare {
+            lhs: reg(out),
+            rhs: MachineOperand::Immediate(0),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::LessThan,
+            target: field.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        self.current_block_id = self.func.create_block(&field);
+        let value = if self.counts_owners() {
+            self.load_field(object, name, None)
+        } else {
+            let name = self.literal_address(name);
+            self.call_for_word("aot_get_field_str", &[object, name])
+        };
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(value),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        self.current_block_id = self.func.create_block(&done);
+        self.release_temporary(target, object);
+        out
+    }
+
+    /// Give `word` a name for expressions that are lowered later.
+    fn name_word(&mut self, word: VirtualRegister) -> HirExpr {
+        let slot = -(self.alloc_stack_slot(8) + 8);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(slot),
+            src: MachineOperand::Register(MachineRegister::Virtual(word)),
+        });
+        let name = format!("__word{slot}");
+        self.declare_local(&name, slot, Some(HirType::I64));
+        HirExpr::LoadVar(name)
+    }
+
+    /// The number that `value` holds, which has no static type, converted to
+    /// `how`; see [`adesh_runtime::native_abi::aot_to_number`].
+    fn untyped_to_number(
+        &mut self,
+        expr: &HirExpr,
+        value: VirtualRegister,
+        how: u64,
+    ) -> VirtualRegister {
+        use adesh_runtime::words::kind;
+        let owned = self.is_temporary(expr, value);
+        let convert = |this: &mut Self| {
+            let value = this.jit_operand(expr, value);
+            let how = this.emit_imm_vreg(how as i64);
+            let owned = this.emit_imm_vreg(i64::from(owned));
+            let word = this.call_for_word("aot_to_number", &[value, how, owned]);
+            this.emit_index_error_check_of(word);
+            word
+        };
+        let is_word = matches!(
+            how & !adesh_runtime::native_abi::RANGE_BOUND,
+            kind::INT | kind::I64 | kind::U64
+        );
+        if is_word && self.counts_owners() {
+            self.unless_integer(value, convert)
+        } else {
+            convert(self)
+        }
+    }
+
+    fn has_no_static_type(&self, expr: &HirExpr) -> bool {
+        self.is_untyped_value(expr) || self.is_untyped_in_jit(expr)
+    }
+
+    /// The bounds of a range as expressions of whole numbers, which are computed
+    /// in order and once.
+    fn range_bounds(&mut self, start: &HirExpr, end: &HirExpr) -> [HirExpr; 2] {
+        let is_float = |ctx: &Self, e: &HirExpr| is_float_type(ctx.infer_expr_type(e).as_ref());
+        // A float bound loses its fraction.
+        let whole = |ctx: &Self, bound: &HirExpr| {
+            if is_float(ctx, bound) {
+                HirExpr::Cast(Box::new(bound.clone()), HirType::I64)
+            } else {
+                bound.clone()
+            }
+        };
+        if ![start, end].iter().any(|e| self.has_no_static_type(e)) {
+            return [whole(self, start), whole(self, end)];
+        }
+        [start, end].map(|bound| {
+            if matches!(bound, HirExpr::Literal(HirLiteral::Int(_))) {
+                return bound.clone();
+            }
+            let word = if self.has_no_static_type(bound) {
+                use adesh_runtime::{native_abi::RANGE_BOUND, words::kind};
+                let value = self.lower_expression(bound);
+                self.untyped_to_number(bound, value, kind::INT | RANGE_BOUND)
+            } else {
+                let bound = whole(self, bound);
+                self.lower_expression(&bound)
+            };
+            self.name_word(word)
+        })
+    }
+
     /// Lower `for (var in start..end)` / `start..=end` without materializing a
     /// heap array via `aot_make_range`.
     ///
@@ -3974,15 +4100,7 @@ impl<'a> FunctionLoweringContext<'a> {
         inclusive: bool,
         body: &HirStmt,
     ) -> bool {
-        // Ranges count in whole numbers: a float bound loses its fraction.
-        let whole = |ctx: &Self, bound: &HirExpr| {
-            if is_float_type(ctx.infer_expr_type(bound).as_ref()) {
-                HirExpr::Cast(Box::new(bound.clone()), HirType::I64)
-            } else {
-                bound.clone()
-            }
-        };
-        let (start, end) = (whole(self, start), whole(self, end));
+        let [start, end] = self.range_bounds(start, end);
         self.lower_for_range_loop(var, &start, &end, inclusive, body, true)
     }
 
@@ -4428,6 +4546,30 @@ impl<'a> FunctionLoweringContext<'a> {
         self.run_defers_down_to(mark);
         self.defer_stack = stack;
         self.defer_ids = ids;
+    }
+
+    /// [`Self::emit_defers_since`] while an exception is pending. It is set
+    /// aside, so that the defers can handle exceptions of their own.
+    fn emit_defers_of_pending(&mut self, mark: usize) {
+        if self.defer_stack.len() <= mark {
+            return;
+        }
+        let pending = self.call_for_word("aot_get_exception", &[]);
+        self.emit_defers_since(mark);
+        if self.block_is_terminated() {
+            return;
+        }
+        // An exception that a defer lets out replaces it.
+        let replaced = self.call_for_word("aot_has_exception", &[]);
+        let done = self.fresh_label("defers_done");
+        self.leave_if(
+            inline_fields::reg(replaced),
+            ConditionCode::NotEqual,
+            MachineOperand::Immediate(0),
+            &done,
+        );
+        self.emit_call_with_args("aot_throw_exception", &[pending]);
+        self.enter(&done);
     }
 
     /// Drop compile-time defer entries above `mark` without emitting them.
@@ -5724,69 +5866,71 @@ impl<'a> FunctionLoweringContext<'a> {
             return;
         }
         let scopes_stripped = self.scope_call_ranges.is_empty();
-        let jobs = std::mem::take(&mut self.eh_landing_pad_jobs);
         let prev_in_lpad = self.in_eh_landing_pad;
         let saved_try_stack = std::mem::take(&mut self.try_stack);
         self.in_eh_landing_pad = true;
 
         let mut pruned_labels: HashSet<String> = HashSet::new();
-        for mut job in jobs {
-            if scopes_stripped {
-                job.tracked_scope_ids.clear();
-            }
-            let has_cleanup = job.has_cleanup();
-            if job.kind == MachineEhKind::Cleanup && !has_cleanup {
-                pruned_labels.insert(job.label);
-                continue;
-            }
-
-            let lpad_id = self.func.create_block(&job.label);
-            if let Some(block) = self.func.blocks.iter_mut().find(|b| b.id == lpad_id) {
-                block.is_landing_pad = true;
-            }
-            self.func
-                .eh_landing_pads
-                .insert(job.label.clone(), job.kind);
-            self.current_block_id = lpad_id;
-
-            let exc_slot = -(self.alloc_stack_slot(8) + 8);
-            self.emit(MachineInstruction::Move {
-                dst: MachineOperand::StackSlot(exc_slot),
-                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-            });
-
-            self.emit_eh_cleanup(&job);
-
-            match job.kind {
-                MachineEhKind::Cleanup => {
-                    let exc_vreg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(exc_vreg)),
-                        src: MachineOperand::StackSlot(exc_slot),
-                    });
-                    self.emit_call_with_args("adesh_rt_unwind_resume", &[exc_vreg]);
-                    self.emit(MachineInstruction::Return);
+        // A `try` in a defer adds more.
+        while !self.eh_landing_pad_jobs.is_empty() {
+            for mut job in std::mem::take(&mut self.eh_landing_pad_jobs) {
+                if scopes_stripped {
+                    job.tracked_scope_ids.clear();
                 }
-                MachineEhKind::Catch => {
-                    if has_cleanup {
-                        self.emit_call_with_args("adesh_rt_unwind_cleanup_exit", &[]);
+                let has_cleanup = job.has_cleanup();
+                if job.kind == MachineEhKind::Cleanup && !has_cleanup {
+                    pruned_labels.insert(job.label);
+                    continue;
+                }
+
+                let lpad_id = self.func.create_block(&job.label);
+                if let Some(block) = self.func.blocks.iter_mut().find(|b| b.id == lpad_id) {
+                    block.is_landing_pad = true;
+                }
+                self.func
+                    .eh_landing_pads
+                    .insert(job.label.clone(), job.kind);
+                self.current_block_id = lpad_id;
+
+                let exc_slot = -(self.alloc_stack_slot(8) + 8);
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(exc_slot),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+
+                self.emit_eh_cleanup(&job);
+
+                match job.kind {
+                    MachineEhKind::Cleanup => {
+                        let exc_vreg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(exc_vreg)),
+                            src: MachineOperand::StackSlot(exc_slot),
+                        });
+                        self.emit_call_with_args("adesh_rt_unwind_resume", &[exc_vreg]);
+                        self.emit(MachineInstruction::Return);
                     }
-                    let exc_vreg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(exc_vreg)),
-                        src: MachineOperand::StackSlot(exc_slot),
-                    });
-                    self.emit_call_with_args("adesh_rt_unwind_catch_enter", &[exc_vreg]);
-                    let catch_err_slot = job
-                        .catch_err_slot
-                        .expect("catch landing pad missing catch_err_slot");
-                    let catch_body_label = job
-                        .catch_body_label
-                        .expect("catch landing pad missing catch_body_label");
-                    self.emit_store_unboxed_exception_payload(catch_err_slot);
-                    self.emit(MachineInstruction::Branch {
-                        target: catch_body_label,
-                    });
+                    MachineEhKind::Catch => {
+                        if has_cleanup {
+                            self.emit_call_with_args("adesh_rt_unwind_cleanup_exit", &[]);
+                        }
+                        let exc_vreg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(exc_vreg)),
+                            src: MachineOperand::StackSlot(exc_slot),
+                        });
+                        self.emit_call_with_args("adesh_rt_unwind_catch_enter", &[exc_vreg]);
+                        let catch_err_slot = job
+                            .catch_err_slot
+                            .expect("catch landing pad missing catch_err_slot");
+                        let catch_body_label = job
+                            .catch_body_label
+                            .expect("catch landing pad missing catch_body_label");
+                        self.emit_store_unboxed_exception_payload(catch_err_slot);
+                        self.emit(MachineInstruction::Branch {
+                            target: catch_body_label,
+                        });
+                    }
                 }
             }
         }
@@ -5951,7 +6095,7 @@ impl<'a> FunctionLoweringContext<'a> {
             _ if self.owned_slots.contains(&slot) => {
                 self.emit_release_if_owner(vreg);
             }
-            Some(HirType::Any) => self.emit_release_if_owner(vreg),
+            None | Some(HirType::Any) => self.emit_release_if_owner(vreg),
             Some(HirType::String) => self.unless_short_text(vreg, |ctx| {
                 ctx.emit_call_with_args("aot_release_handle", &[vreg]);
             }),
@@ -7446,14 +7590,14 @@ impl<'a> FunctionLoweringContext<'a> {
         // Block/If defer epilogues when `block_is_terminated()` after this.
         // Likewise `try_stack` is popped so the defers cannot re-enter here.
         if let Some(try_ctx) = self.try_stack.pop() {
-            self.emit_defers_since(try_ctx.defer_mark);
+            self.emit_defers_of_pending(try_ctx.defer_mark);
             self.abandon_tracked_scopes_down_to(try_ctx.tracked_mark);
             self.emit(MachineInstruction::Branch {
                 target: try_ctx.catch_coop_label.clone(),
             });
             self.try_stack.push(try_ctx);
         } else {
-            self.emit_defers_since(0);
+            self.emit_defers_of_pending(0);
             if self.coro_frame_slot.is_some() {
                 self.emit_coro_panic_exit();
             } else {
@@ -7732,7 +7876,7 @@ impl<'a> FunctionLoweringContext<'a> {
         // Temporarily pop try_stack while emitting unwind defers so defer statements
         // don't recursively trigger another try_exception_check back to this catch.
         let saved_try = self.try_stack.pop();
-        self.emit_defers_since(try_ctx.defer_mark);
+        self.emit_defers_of_pending(try_ctx.defer_mark);
         self.abandon_tracked_scopes_down_to(try_ctx.tracked_mark);
         if let Some(t) = saved_try {
             self.try_stack.push(t);
@@ -10435,7 +10579,12 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     fn emit_store_unboxed_exception(&mut self, payload: VirtualRegister, catch_err_slot: i32) {
-        self.emit_call_with_args(self.unbox_fn(None), &[payload]);
+        let unbox = if self.counts_owners() {
+            "aot_unbox_caught"
+        } else {
+            "aot_unbox"
+        };
+        self.emit_call_with_args(unbox, &[payload]);
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::StackSlot(catch_err_slot),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
@@ -12866,7 +13015,7 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 let elem_reg = self.func.alloc_vreg();
                 if counts_owners {
-                    let form = self.emit_imm_vreg(adesh_runtime::words::form::HANDLE as i64);
+                    let form = self.emit_imm_vreg(adesh_runtime::words::form::UNTYPED as i64);
                     self.emit_call_with_args("aot_index_load", &[cur_iter_reg, cur_idx_reg, form]);
                 } else {
                     self.emit_call_with_args("aot_get_index", &[cur_iter_reg, cur_idx_reg]);
@@ -12890,10 +13039,12 @@ impl<'a> FunctionLoweringContext<'a> {
                     let word = self.call_for_word("aot_declared_word", &[boxed, number, owned]);
                     self.emit_index_error_check_of(word);
                     word
+                } else if counts_owners && matches!(var_ty, None | Some(HirType::Any)) {
+                    boxed
                 } else {
                     self.call_for_word(ownership::unbox_symbol(var_ty.as_ref()), &[boxed])
                 };
-                if counts_owners && number.is_none() {
+                if counts_owners && number.is_none() && elem_reg != boxed {
                     // An integer that did not fit in its handle.
                     self.emit_call_with_args("aot_release_replaced", &[boxed, elem_reg]);
                 }
@@ -13047,8 +13198,17 @@ impl<'a> FunctionLoweringContext<'a> {
                     scope_mark,
                     tracked_mark,
                 });
+                // Also in a defer, which waits for the end of its own exceptions.
+                let emitting_defers = std::mem::take(&mut self.emitting_defers);
+                let in_cleanup = std::mem::take(&mut self.in_eh_landing_pad);
                 self.lower_statement(try_block);
+                self.emitting_defers = emitting_defers;
                 self.try_stack.pop();
+                if std::mem::replace(&mut self.in_eh_landing_pad, in_cleanup) != in_cleanup {
+                    // Not in the block whose calls have the landing pad.
+                    let left = self.fresh_label("try_left");
+                    self.enter(&left);
+                }
                 self.run_defers_down_to(defer_mark);
 
                 self.emit_call_with_args("aot_has_exception", &[]);
@@ -14154,10 +14314,11 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::MemberAccess(target, field_name) => {
                 // `.len` / `.length` / `.capacity` are raw i64 queries; go through
                 // `aot_len` so we never print a boxed handle id.
-                if matches!(
-                    field_name.as_str(),
-                    "len" | "length" | "capacity" | "metadata_size"
-                ) {
+                if ownership::is_count(field_name) && self.may_have_field(target) {
+                    if !self.is_instance(target) {
+                        return self.lower_count_or_field(target, field_name);
+                    }
+                } else if ownership::is_count(field_name) {
                     if matches!(field_name.as_str(), "len" | "length")
                         && let Some(len) = self.try_lower_typed_len(target)
                     {
@@ -16505,9 +16666,10 @@ impl<'a> FunctionLoweringContext<'a> {
                                     PhysicalRegister(0),
                                 )),
                             });
-                        } else if (is_num(&l_ty) || is_num(&r_ty))
+                        } else if ((is_num(&l_ty) || is_num(&r_ty))
                             && !is_float_type(l_ty.as_ref())
-                            && !is_float_type(r_ty.as_ref())
+                            && !is_float_type(r_ty.as_ref()))
+                            || self.may_both_be_integers(lhs, rhs)
                         {
                             self.emit_scalar_arith(BinOp::Add, (lhs, l_reg), (rhs, r_reg), out_reg);
                         } else {
@@ -16550,6 +16712,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                 .arch_descriptor()
                                 .runtime_capabilities
                                 .allocation
+                            || self.may_both_be_integers(lhs, rhs)
                         {
                             self.emit_scalar_arith(BinOp::Sub, (lhs, l_reg), (rhs, r_reg), out_reg);
                         } else {
@@ -16592,6 +16755,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                 .arch_descriptor()
                                 .runtime_capabilities
                                 .allocation
+                            || self.may_both_be_integers(lhs, rhs)
                         {
                             self.emit_scalar_arith(BinOp::Mul, (lhs, l_reg), (rhs, r_reg), out_reg);
                         } else {
@@ -17913,19 +18077,14 @@ impl<'a> FunctionLoweringContext<'a> {
                         // exclusive integer array via the runtime, matching the
                         // interpreter builtin. (The `a..b` operator syntax goes
                         // through `HirExpr::Range` instead.)
-                        let zero_reg = self.func.alloc_vreg();
-                        self.emit(MachineInstruction::Move {
-                            dst: MachineOperand::Register(MachineRegister::Virtual(zero_reg)),
-                            src: MachineOperand::Immediate(0),
-                        });
-                        let (s_reg, e_reg) = if args.len() == 1 {
-                            (zero_reg, self.lower_expression(&args[0]))
-                        } else {
-                            (
-                                self.lower_expression(&args[0]),
-                                self.lower_expression(&args[1]),
-                            )
+                        let zero = HirExpr::Literal(HirLiteral::Int(0));
+                        let [start, end] = match args.as_slice() {
+                            [end] => self.range_bounds(&zero, end),
+                            [start, end, ..] => self.range_bounds(start, end),
+                            [] => unreachable!("counted above"),
                         };
+                        let s_reg = self.lower_expression(&start);
+                        let e_reg = self.lower_expression(&end);
                         let inc_reg = self.func.alloc_vreg();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
@@ -18993,8 +19152,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 obj_handle
             }
             HirExpr::Range(start, end, inclusive) => {
-                let s_reg = self.lower_expression(start);
-                let e_reg = self.lower_expression(end);
+                let [start, end] = self.range_bounds(start, end);
+                let s_reg = self.lower_expression(&start);
+                let e_reg = self.lower_expression(&end);
                 let inc_reg = self.func.alloc_vreg();
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(inc_reg)),
@@ -19150,6 +19310,20 @@ impl<'a> FunctionLoweringContext<'a> {
                     && let Some(word) = self.declared_word(inner, inner_reg, Some(target_ty), true)
                 {
                     return word;
+                }
+                if self.func.vreg_class(inner_reg) != RegisterClass::Float
+                    && self.has_no_static_type(inner)
+                    && let Some(number) = ownership::number_kind(target_ty)
+                {
+                    let word = self.untyped_to_number(inner, inner_reg, number);
+                    if !is_float_type(Some(target_ty)) {
+                        return word;
+                    }
+                    let number = self.bitcast_gpr_bits_to_fp(word);
+                    if matches!(target_ty, HirType::F32) {
+                        self.func.set_vreg_width(number, 4);
+                    }
+                    return number;
                 }
                 let inner_is_fp = self.is_expr_float(inner, inner_reg);
                 let inner_is_f32 = self.is_expr_f32(inner);
@@ -23720,6 +23894,11 @@ mod enums;
 
 #[path = "ownership.rs"]
 mod ownership;
+
+/// The kind of number in [`adesh_runtime::words::kind`] that `ty` is.
+pub(in crate::backends) fn cast_kind(ty: &HirType) -> Option<u64> {
+    ownership::number_kind(ty)
+}
 pub(in crate::backends::native) use ownership::word_kind;
 
 #[path = "typed_array.rs"]

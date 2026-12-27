@@ -259,6 +259,11 @@ fn conversions_leave_no_handles() {
         r#"try { n = n / (i - i); } catch (e) { n = 1; }"#,
         r#"let c = new C(0.1); println(c.m(0.3));"#,
         r#"let c = new C("a longer text"); println(c.m("another longer one"));"#,
+        r#"let s = add(id("a longer text"), "another one"); let t = add(0.1, 0.7); println(s, t);"#,
+        r#"try { add(id("a longer text"), id(null)); sub("some longer text", 1); } catch (e) { n = 2; }"#,
+        r#"let c = 0; for (k in 0..id(2.5)) { c += id(k); } println(c, id(2.75) as i64);"#,
+        r#"let a = [0.1, "a longer text", 3]; for (x in a) { println(x); } println(a.length);"#,
+        r#"let o = {length: "a longer text"}; println(size(o), size([0.1, 0.2]));"#,
     ];
     let mut source = String::from(
         r#"
@@ -266,6 +271,9 @@ extern "C" fn aot_live_handles() -> i64;
 struct P { x: i64; f: f64; };
 class C { let v = 0; constructor(v) { this.v = v; } fn m(a) { return a; } }
 fn id(x) { return x; }
+fn add(a, b) { return a + b; }
+fn sub(a, b) { return a - b; }
+fn size(x) { return x.length; }
 fn give(x): f64 { return x; }
 fn local(x): f64 { let y = x; return y; }
 fn takes(n: i64, f: f64): f64 { return f + n; }

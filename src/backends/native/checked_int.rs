@@ -923,6 +923,50 @@ impl FunctionLoweringContext<'_> {
         out
     }
 
+    /// `ask(value)` for a value without static type that may be a handle, and
+    /// `value` itself if it is an integer.
+    pub(super) fn unless_integer(
+        &mut self,
+        value: VirtualRegister,
+        ask: impl FnOnce(&mut Self) -> VirtualRegister,
+    ) -> VirtualRegister {
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(value),
+        });
+        let (ask_lbl, done_lbl) = (self.fresh_label("ask"), self.fresh_label("asked"));
+        self.emit_handle_tests(vec![value], &ask_lbl);
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        let first = self.func.blocks.len();
+        self.current_block_id = self.func.create_block(&ask_lbl);
+        let word = ask(self);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(word),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done_lbl.clone(),
+        });
+        self.cold_blocks
+            .extend(self.func.blocks[first..].iter().map(|b| b.id));
+        self.current_block_id = self.func.create_block(&done_lbl);
+        out
+    }
+
+    /// Whether an operation on two values without static type may treat them
+    /// as integers after a look at the words.
+    pub(super) fn may_both_be_integers(&self, lhs: &HirExpr, rhs: &HirExpr) -> bool {
+        let is_untyped = |e| matches!(self.infer_expr_type(e), None | Some(HirType::Any));
+        self.counts_owners()
+            && self.checks_overflow()
+            && [lhs, rhs]
+                .into_iter()
+                .all(|e| is_untyped(e) && !self.is_bigint_expr(e))
+    }
+
     /// The word that a function without result type returns for `value`, which
     /// the caller gets with its owner: an integer as it is, without the handle.
     pub fn returned_word(&mut self, value: VirtualRegister) -> VirtualRegister {
