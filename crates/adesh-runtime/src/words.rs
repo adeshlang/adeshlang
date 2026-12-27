@@ -7,6 +7,7 @@
 //! is rather than through a copy of every container around it.
 
 use crate::instance_slots::Inside;
+use crate::typed_array;
 use crate::{
     ERR_INDEX_OUT_OF_BOUNDS, ERR_NOT_INDEX_ASSIGNABLE, InstanceRef, MethodResult, RuntimeValue,
     aot_store_value, fail_invalid_index, ffi_guard, immediate, is_handle_tagged, method_in_place,
@@ -38,6 +39,9 @@ pub mod kind {
     pub const F32: u64 = 13;
     pub const BOOL: u64 = 14;
     pub const CHAR: u64 = 15;
+    /// As [`F64`], for the elements of a new array that is declared to have
+    /// doubles. Without a declaration, their width depends on the numbers.
+    pub const DECLARED_F64: u64 = 16;
 }
 
 /// One step of a path: a word and what it is.
@@ -78,7 +82,7 @@ pub(crate) unsafe fn take(word: u64, kind: u64) -> RuntimeValue {
         kind::U32 => RuntimeValue::U32(word as u32),
         kind::U16 => RuntimeValue::U16(word as u16),
         kind::U8 => RuntimeValue::U8(word as u8),
-        kind::F64 => RuntimeValue::F64(f64::from_bits(word)),
+        kind::F64 | kind::DECLARED_F64 => RuntimeValue::F64(f64::from_bits(word)),
         kind::F32 => RuntimeValue::F32(f32::from_bits(word as u32)),
         kind::BOOL => RuntimeValue::Bool(word != 0),
         kind::CHAR => RuntimeValue::Char(char::from_u32(word as u32).unwrap_or('\0')),
@@ -582,6 +586,25 @@ pub unsafe extern "C" fn aot_array_push(root: u64, word: u64, kind: u64) -> u64 
     unsafe { aot_place_push(root, std::ptr::null(), 0, word, kind) }
 }
 
+/// A new array, if all elements are numbers of one type. Most arrays are used
+/// by compiled code next, so it gets typed storage at once.
+fn store_numbers(elements: &[Step]) -> Option<u64> {
+    let kind = elements.first()?.kind;
+    if !typed_array::is_number_kind(kind)
+        || elements.iter().any(|element| element.kind != kind)
+        || !typed_array::is_single_threaded()
+    {
+        return None;
+    }
+    let words = elements.iter().map(|element| match kind {
+        kind::BOOL => u64::from(element.word != 0),
+        _ => element.word,
+    });
+    Some(crate::store_typed(|handle| {
+        typed_array::TypedArray::from_words(handle, words, kind)
+    }))
+}
+
 /// An array literal of `len` typed operands. Owned operands move into it.
 ///
 /// # Safety
@@ -591,7 +614,11 @@ pub unsafe extern "C" fn aot_array_push(root: u64, word: u64, kind: u64) -> u64 
 pub unsafe extern "C" fn aot_make_array_of(elements: *const Step, len: u64) -> u64 {
     ffi_guard(|| {
         // SAFETY: guaranteed by the caller.
-        let mut items: Vec<RuntimeValue> = unsafe { steps(elements, len) }
+        let elements = unsafe { steps(elements, len) };
+        if let Some(array) = store_numbers(elements) {
+            return array;
+        }
+        let mut items: Vec<RuntimeValue> = elements
             .iter()
             // SAFETY: as above.
             .map(|element| unsafe { take(element.word, element.kind) })

@@ -130,6 +130,24 @@ impl Element {
         })
     }
 
+    /// What a word of this [`kind`] is, if it is a number of a known type.
+    fn of_kind(word: u64) -> Option<Self> {
+        Some(match word {
+            kind::INT => Element::Int,
+            kind::I64 => Element::I64,
+            kind::I32 => Element::I32,
+            kind::I16 => Element::I16,
+            kind::I8 => Element::I8,
+            kind::U64 => Element::U64,
+            kind::U32 => Element::U32,
+            kind::U16 => Element::U16,
+            kind::U8 => Element::U8,
+            kind::F64 | kind::DECLARED_F64 => Element::F64,
+            kind::BOOL => Element::Bool,
+            _ => return None,
+        })
+    }
+
     /// Bytes from one element to the next.
     fn stride(self) -> usize {
         match self {
@@ -351,6 +369,28 @@ impl TypedArray {
             .iter()
             .all(|item| Element::of(item, code) == Some(element))
             .then(|| Self::new(handle, items.iter().map(|item| element.word(item)), element))
+    }
+
+    /// Storage for a new array of words of this [`kind`]. The elements are what
+    /// [`crate::words::take`] and `unify_float_array_elements` make of them.
+    pub(crate) fn from_words(
+        handle: u64,
+        words: impl ExactSizeIterator<Item = u64> + Clone,
+        word_kind: u64,
+    ) -> Self {
+        let element = Element::of_kind(word_kind).unwrap_or(Element::Int);
+        if word_kind != kind::F64 {
+            return Self::new(handle, words, element);
+        }
+        let mut numbers = words.clone().map(f64::from_bits);
+        let has_fraction = numbers.clone().any(|x| x.fract() != 0.0);
+        let is_narrow = has_fraction && numbers.all(|x| f64::from(x as f32) == x);
+        let element = if is_narrow {
+            Element::Narrowest
+        } else {
+            Element::F64
+        };
+        Self::new(handle, words, element)
     }
 
     /// The address of the header, as an element of the outer array.
@@ -602,6 +642,11 @@ pub(crate) fn price(items: &[RuntimeValue], code: u64) -> u32 {
         rows.fold(items.len(), usize::saturating_add)
     }
     u32::try_from(weight(items, code) / 8).map_or(AT_ONCE - 1, |price| price.min(AT_ONCE - 1))
+}
+
+/// Whether [`TypedArray::from_words`] knows what words of this [`kind`] are.
+pub(crate) fn is_number_kind(word: u64) -> bool {
+    Element::of_kind(word).is_some()
 }
 
 static MANY_THREADS: AtomicBool = AtomicBool::new(false);

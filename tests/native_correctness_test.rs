@@ -5820,3 +5820,32 @@ f(10, 1);
         "17 11 true -7\n3 1 2",
     );
 }
+
+/// New arrays of numbers have typed storage at once. That must not show.
+#[test]
+fn new_arrays_have_the_elements_of_their_literal() {
+    assert_prints(
+        r#"
+fn half(i: i64): f64 { return i / 2.0; }
+fn f(i: i64) {
+    let a = [i, 2, 3]; a.push("x"); print(a);
+    let b = [1.5, 2.5]; print(b, typeof(b[0])); b.push(0.1); print(b);
+    let c = [0.1, 2.5]; print(c); let d = [2.0, 3.0]; print(d, d[0]);
+    let e = [true, i > 5]; print(e, e[1]);
+    let w: [f64] = [0.5, half(i), half(3)]; w[0] += 0.1; print(w);
+    let u: [i64] = [i, 2, i * 2]; u.push(9); print(u, u[3]);
+    let o = {k: [i, 2]}; o.k.push(3); print(o);
+    let s = Some([i, 2]); print(s); print([i, 2] == [2, 2], [i, 2] + [3, 4]);
+    for (q in [i, 7]) { print(q); }
+    for (q in [0.5, 1.5]) { print(q); }
+    let z: [f64] = [0.0, -0.0, 1.5]; print(z);
+    let big = [9007199254740993, 1]; print(big[0]);
+    let m = [[1, 2], [i, 4]]; m[1][0] += 5; print(m, m[1]);
+}
+f(2);
+"#,
+        "[2, 2, 3, \"x\"]\n[1.5, 2.5] f64\n[1.5, 2.5, 0.1]\n[0.1, 2.5]\n[2.0, 3.0] 2.0\n[true, false] false\n\
+         [0.6, 1.0, 1.5]\n[2, 2, 4, 9] 9\n{k: [2, 2, 3]}\n{tag: \"Some\", value: [2, 2], __enum: \"Option\"}\n\
+         true [2, 2, 3, 4]\n2\n7\n0.5\n1.5\n[0.0, -0.0, 1.5]\n9007199254740993\n[[1, 2], [7, 4]] [7, 4]",
+    );
+}

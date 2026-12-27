@@ -11447,6 +11447,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let set_literal_override;
                     let strong_inner_override;
                     let mut strong_needs_clone = false;
+                    let mut has_declared_elements = false;
                     let lowered_init = if matches!(ty, Some(HirType::Set(_)))
                         && matches!(expr, HirExpr::ObjectLiteral(entries) if entries.is_empty())
                     {
@@ -11512,6 +11513,13 @@ impl<'a> FunctionLoweringContext<'a> {
                         }
                         self.unboxed_raw_arrays.insert(name.clone(), elems.len());
                         base_reg
+                    } else if let Some(HirType::Array(element, crate::ir::hir::ArrayKind::Dynamic)) =
+                        ty
+                        && let HirExpr::ArrayLiteral(elements) = lowered_init
+                        && let Some(array) = self.try_lower_declared_array(element, elements)
+                    {
+                        has_declared_elements = true;
+                        array
                     } else {
                         self.lower_stored(lowered_init)
                     };
@@ -11636,7 +11644,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                     vreg = conv;
                                 }
                                 ArrayKind::Dynamic => {
-                                    if type_str != "any" {
+                                    if type_str != "any" && !has_declared_elements {
                                         let type_reg = self.lower_literal(&HirLiteral::String(
                                             type_str.to_string(),
                                         ));

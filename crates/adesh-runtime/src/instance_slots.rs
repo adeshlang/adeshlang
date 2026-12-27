@@ -35,7 +35,8 @@
 use crate::enum_value::{EnumValue, Name as EnumName};
 use crate::fields::{FieldMap, Name};
 use crate::instance::InstanceRef;
-use crate::object_lifetime::ObjectRecord;
+use crate::object_lifetime::{DropFn, ObjectRecord};
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use crate::{CLASS_TAG_KEY, HANDLE_TAG, RuntimeMutex, RuntimeValue, STRUCT_TAG_KEY};
@@ -283,6 +284,9 @@ struct Shape {
     /// code relies on the shape alone when it reaches for a field. A class that
     /// turns out to need more gets another shape.
     span: usize,
+    /// The epoch in which `destructors` was right.
+    epoch: u64,
+    destructors: &'static [DropFn],
 }
 
 #[repr(C, align(64))]
@@ -301,6 +305,8 @@ pub struct Slot {
     complete: Complete,
     /// One less than the slots in this row. This never changes.
     more: u8,
+    /// The destructors run. They count as an owner.
+    is_dying: bool,
     fields: [Field; SLOT_FIELDS],
 }
 
@@ -376,6 +382,8 @@ impl Slots {
                 kind,
                 fields: Vec::new(),
                 span: span_for(fields).min(MAX_SPAN),
+                epoch: 0,
+                destructors: &[],
             });
             self.shapes.len() - 1
         });
@@ -399,6 +407,7 @@ impl Slots {
             is_class: false,
             complete: Complete::default(),
             more: (span - 1) as u8,
+            is_dying: false,
             fields: Default::default(),
         }));
         self.publish();
@@ -476,6 +485,7 @@ impl Slots {
         let slot = &mut self.slots[index];
         slot.handle = 0;
         slot.owners = 0;
+        slot.is_dying = false;
         slot.generation += 1;
         // A slot whose generations are used up stays free for ever, so that no
         // handle is given out twice.
@@ -527,6 +537,68 @@ impl Slots {
             }
             dead = next as usize;
         }
+    }
+
+    /// Give up one owner, and with the last one the slot. What the fields had
+    /// goes to the end of `fields`. The destructors, if there are any, have to
+    /// run first: then this returns them, and the instance stays until the next
+    /// call. The outer `None` means that `handle` is not in a slot.
+    fn release_in_order(
+        &mut self,
+        handle: u64,
+        fields: &mut Vec<Dropped>,
+    ) -> Option<Option<Cow<'static, [DropFn]>>> {
+        let index = self.index(handle)?;
+        let slot = &mut self.slots[index];
+        if slot.owners > 1 {
+            // A count that reached the limit stays there.
+            if slot.owners != u32::MAX {
+                slot.owners -= 1;
+            }
+            return Some(None);
+        }
+        if slot.is_class && !slot.is_dying {
+            let destructors = self.destructors(index);
+            if !destructors.is_empty() {
+                self.slots[index].is_dying = true;
+                self.slots[index].owners = 2;
+                return Some(Some(destructors));
+            }
+        }
+        for at in 0..usize::from(self.slots[index].written) {
+            // Compiled code takes what is not absent for written.
+            let field = std::mem::replace(self.field_mut(index, at), Field::Absent);
+            if matches!(field, Field::Instance { .. } | Field::Other(_)) {
+                fields.push(Dropped(field));
+            }
+        }
+        self.free(index);
+        Some(None)
+    }
+
+    /// What has to run for the instance. If its constructor failed, that is what
+    /// the parent needs, provided its constructor is done.
+    fn destructors(&mut self, index: usize) -> Cow<'static, [DropFn]> {
+        use crate::object_lifetime::destructors_of;
+        let (shape, complete) = (self.slots[index].shape, self.slots[index].complete);
+        let shape = &mut self.shapes[shape as usize];
+        if !complete.construction {
+            let parent = complete
+                .parent
+                .then(|| crate::native_abi::class_parent_of(shape.class))
+                .flatten();
+            return parent.map_or(Cow::Borrowed(&[]), |parent| destructors_of(&parent).into());
+        }
+        let epoch = adesh_rt_slots.epoch.load(Ordering::Acquire);
+        if shape.epoch != epoch {
+            shape.epoch = epoch;
+            let now = destructors_of(shape.class);
+            if !shape.destructors.iter().copied().eq(now.iter().copied()) {
+                // Happens when a destructor is registered, so not often.
+                shape.destructors = Vec::leak(now);
+            }
+        }
+        shape.destructors.into()
     }
 
     fn add_owner(&mut self, handle: u64) -> bool {
@@ -683,12 +755,10 @@ pub(crate) fn copy_struct(handle: u64) -> Option<u64> {
     Some(copy)
 }
 
-/// Destructors, and resources bound to objects, are run by the general code.
+/// Resources bound to objects are the business of the general code.
 #[inline]
 fn may_use_slots() -> bool {
-    crate::typed_array::is_single_threaded()
-        && !crate::object_lifetime::program_has_destructors()
-        && !crate::sys_io::any_object_owners()
+    crate::typed_array::is_single_threaded() && !crate::sys_io::any_object_owners()
 }
 
 /// A new enum value, or its payload back if it has to be in the table.
@@ -776,7 +846,7 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     let index = slots.index(handle)?;
     let slot = &slots.slots[index];
     let (owners, shape) = (slot.owners, slot.shape as usize);
-    let complete = slot.complete;
+    let (complete, is_dying) = (slot.complete, slot.is_dying);
     let mut taken = slots.take(index);
     let class = slots.shapes[shape].class;
     let kind = slots.shapes[shape].kind;
@@ -802,6 +872,11 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
             record.note_field(&Name::Static(name));
         }
         fields.insert(name, value);
+    }
+    if let Some(record) = &mut record
+        && is_dying
+    {
+        record.note_teardown();
     }
     Some(Moved::Object(MovedObject {
         fields,
@@ -848,21 +923,28 @@ pub(crate) fn share(handle: u64) -> Option<&'static str> {
     let mut slots = SLOTS.lock();
     let index = slots.instance(handle)?;
     let slot = &mut slots.slots[index];
+    // It cannot be kept any more. The general code knows that, too.
+    if slot.is_dying {
+        return None;
+    }
     slot.owners = slot.owners.saturating_add(1);
     let shape = slot.shape as usize;
     Some(slots.shapes[shape].class)
 }
 
-/// Give up an owner. The last one destroys the fields. No code of the program
-/// runs then, so it cannot tell in which order. False if `handle` is not in a slot.
+/// Give up an owner. The last one destroys the instance.
+/// False if `handle` is not in a slot.
 pub(crate) fn release(handle: u64) -> bool {
     if !may_be_in_slot(handle) {
         return false;
     }
-    // An instance made before a destructor was registered.
-    if crate::object_lifetime::program_has_destructors() || crate::sys_io::any_object_owners() {
+    if crate::sys_io::any_object_owners() {
         return false;
     }
+    if crate::object_lifetime::program_has_destructors() {
+        return release_in_order(handle);
+    }
+    // No code of the program runs, so it cannot tell in which order instances go.
     let mut slots = SLOTS.lock();
     let Some(index) = slots.index(handle) else {
         return false;
@@ -879,6 +961,52 @@ pub(crate) fn release(handle: u64) -> bool {
     slots.destroy(index, &mut rest);
     drop(slots);
     drop(rest);
+    true
+}
+
+/// [`release`] for a program with destructors, which can tell the order: the
+/// destructors of an instance, then all of its last field, and so on.
+fn release_in_order(handle: u64) -> bool {
+    // The next one to go is the last one. So a long chain needs no stack.
+    let mut fields = Vec::new();
+    if !release_one(handle, &mut fields) {
+        return false;
+    }
+    while let Some(field) = fields.pop() {
+        if let Field::Instance { handle, .. } = field.0
+            && release_one(handle, &mut fields)
+        {
+            std::mem::forget(field);
+        }
+    }
+    true
+}
+
+/// Give up one owner of `handle`. False if it is not in a slot.
+fn release_one(handle: u64, fields: &mut Vec<Dropped>) -> bool {
+    let Some(destructors) = SLOTS.lock().release_in_order(handle, fields) else {
+        return false;
+    };
+    let Some(destructors) = destructors else {
+        return true;
+    };
+    for destructor in destructors.iter() {
+        destructor(handle);
+    }
+    let mut slots = SLOTS.lock();
+    if let Some(index) = slots.index(handle) {
+        // A destructor cannot keep the instance.
+        slots.slots[index].owners = 1;
+        slots.release_in_order(handle, fields);
+        return true;
+    }
+    drop(slots);
+    // The destructors did something that only the general code can do.
+    drop(crate::object_lifetime::destroy_fields(
+        handle,
+        Default::default(),
+    ));
+    drop(crate::lock_shard(handle).remove(&handle));
     true
 }
 
@@ -1024,6 +1152,8 @@ impl Slots {
                 kind,
                 fields,
                 span: (span + MORE_SPAN).min(MAX_SPAN),
+                epoch: 0,
+                destructors: &[],
             });
         }
     }
@@ -1464,11 +1594,10 @@ mod tests {
             unsafe { remember_new(another, &mut cache) };
             assert!(is_current(&cache));
             crate::object_lifetime::register_class_drop("SlotsNew".into(), 1);
-            assert!(!is_current(&cache), "instances have to be in the table");
-            let mut cache = nothing();
+            assert!(!is_current(&cache));
             // SAFETY: as above.
             unsafe { remember_new(another, &mut cache) };
-            assert!(!is_current(&cache));
+            assert!(is_current(&cache), "destructors keep nothing out of a slot");
         });
     }
 
@@ -1493,6 +1622,47 @@ mod tests {
             assert_eq!(found.class_name(), "SlotsChild");
             assert!(crate::object_lifetime::is_class_object(parent));
             let _ = fields;
+        });
+    }
+
+    #[test]
+    fn destructors_run_once_and_in_order() {
+        static SEEN: crate::RuntimeMutex<Vec<i64>> = crate::RuntimeMutex::new(Vec::new());
+        extern "C" fn note(handle: u64) {
+            assert!(retain(handle) && release(handle));
+            assert!(share(handle).is_none(), "nothing keeps a dying instance");
+            SEEN.lock().push(number(handle, "n").unwrap());
+        }
+        /// Leaves its slot meanwhile.
+        extern "C" fn note_in_table(handle: u64) {
+            note(handle);
+            assert!(crate::aot_get_value(handle).is_some());
+            assert!(!contains(handle));
+        }
+        alone(|| {
+            crate::object_lifetime::register_class_drop(
+                "SlotsDrop".into(),
+                note as *const () as usize,
+            );
+            crate::object_lifetime::register_class_drop(
+                "SlotsOut".into(),
+                note_in_table as *const () as usize,
+            );
+            let mut head = None;
+            for i in 0..100_000 {
+                let link = instance(if i == 2 { "SlotsOut" } else { "SlotsDrop" });
+                drop(store(link, "n", RuntimeValue::Int(i)));
+                if let Some(head) = head {
+                    drop(store_instance(link, "next", head, true).unwrap());
+                }
+                assert!(complete(link, true));
+                head = Some(link);
+            }
+            let unfinished = instance("SlotsDrop");
+            assert!(release(unfinished) && SEEN.lock().is_empty());
+            assert!(release(head.unwrap()));
+            assert!(SEEN.lock().iter().rev().copied().eq(0..100_000));
+            assert_eq!(count(), 0);
         });
     }
 

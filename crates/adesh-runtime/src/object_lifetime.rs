@@ -70,6 +70,9 @@ impl NameList {
     }
 }
 
+/// More than any chain of classes: a class can be its own ancestor.
+const MOST_PARENTS: usize = 256;
+
 /// Set before the first entry of [`DROPS`]: many programs have no destructor.
 static ANY_DROPS: AtomicBool = AtomicBool::new(false);
 static DROPS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
@@ -97,7 +100,7 @@ pub(crate) fn adopt(handle: u64) -> Option<InstanceRef> {
     Some(InstanceRef::from_owned(handle, class_name))
 }
 
-type DropFn = extern "C" fn(u64);
+pub(crate) type DropFn = extern "C" fn(u64);
 
 /// Register the compiled destructor for `class_name`. A null pointer clears it.
 pub fn register_class_drop(class_name: String, drop_fn: usize) {
@@ -107,8 +110,8 @@ pub fn register_class_drop(class_name: String, drop_fn: usize) {
         map.remove(&class_name);
     } else {
         ANY_DROPS.store(true, Ordering::Release);
-        crate::instance_slots::begin_epoch();
         map.insert(class_name, drop_fn);
+        crate::instance_slots::begin_epoch();
     }
 }
 
@@ -116,6 +119,18 @@ pub fn register_class_drop(class_name: String, drop_fn: usize) {
 /// destroying an instance runs no code of the program.
 pub(crate) fn program_has_destructors() -> bool {
     ANY_DROPS.load(Ordering::Acquire)
+}
+
+/// The destructors of an instance of `class`, in the order in which they run.
+pub(crate) fn destructors_of(class: &str) -> Vec<DropFn> {
+    let mut found = Vec::new();
+    let mut current = Some(class.to_string());
+    for _ in 0..MOST_PARENTS {
+        let Some(name) = current else { break };
+        found.extend(drop_fn_of(&name));
+        current = crate::native_abi::class_parent_of(&name);
+    }
+    found
 }
 
 fn drop_fn_of(class_name: &str) -> Option<DropFn> {
@@ -129,17 +144,8 @@ fn drop_fn_of(class_name: &str) -> Option<DropFn> {
 }
 
 fn run_drop_chain(handle: u64, start: &str) {
-    let mut current = Some(start.to_string());
-    let mut guard = 0;
-    while let Some(name) = current {
-        if let Some(drop_fn) = drop_fn_of(&name) {
-            drop_fn(handle);
-        }
-        current = crate::native_abi::class_parent_of(&name);
-        guard += 1;
-        if guard > 256 {
-            break;
-        }
+    for destructor in destructors_of(start) {
+        destructor(handle);
     }
 }
 
@@ -199,6 +205,13 @@ impl ObjectRecord {
         let life = self.lifetime.as_mut().filter(|life| !life.destroyed)?;
         life.destroyed = true;
         Some(std::mem::take(&mut life.initialized))
+    }
+
+    /// The destructors of the instance are running, or ran.
+    pub(crate) fn note_teardown(&mut self) {
+        if let Some(life) = &mut self.lifetime {
+            life.destroyed = true;
+        }
     }
 
     /// Mark a field initialized by a store.
@@ -273,6 +286,12 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
     }
     // The destructors may have changed the fields and what they own.
     drop(value);
+    destroy_fields(handle, life.initialized)
+}
+
+/// Destroy what is left of an instance after its destructors: the fields in
+/// `initialized` and those noted since, last one first.
+pub(crate) fn destroy_fields(handle: u64, initialized: NameList) -> RuntimeValue {
     let value = crate::with_value_mut(handle, |slot| match slot {
         RuntimeValue::Object(map) => RuntimeValue::Object(std::mem::take(map)),
         other => other.clone(),
@@ -287,7 +306,7 @@ pub fn destroy_class_object(handle: u64, value: RuntimeValue) -> RuntimeValue {
         .and_then(|record| record.lifetime)
         .map(|life| life.initialized)
         .unwrap_or_default();
-    for name in life.initialized.iter().chain(written.iter()).rev() {
+    for name in initialized.iter().chain(written.iter()).rev() {
         // Releases the instance that the field refers to.
         drop(map.remove(name));
     }

@@ -1246,3 +1246,65 @@ class Box1 { items; d; s; constructor() { this.items = []; this.d = {}; this.s =
         ],
     );
 }
+
+/// Destructors run once, when the last owner goes, and see the instance whole.
+#[test]
+fn destructors_run_in_order() {
+    assert_prints(
+        r#"
+class D { n; constructor(n) { this.n = n; } fn drop() { print("d", this.n); } }
+class P { a; b; constructor(a, b) { this.a = a; this.b = b; } fn drop() { print("p", this.a.n); } }
+class B { constructor() { this.x = 1; } fn drop() { print("B", this.x); } }
+class C extends B {
+    constructor(f) { super(); if (f) { throw "bad"; } this.y = 2; }
+    fn drop() { print("C", this.y); }
+}
+class T { n; constructor(n) { this.n = n; } fn drop() { let all = [this.n, "in a table"]; print(this.n, all); } }
+fn nested() { let p = new P(new D(1), new D(2)); print("made"); }
+fn failing(f) { try { let c = new C(f); print(c.y); } catch (e) { print(e); } }
+fn shared() { let a = new D(3); let b = new P(a, a); print(b.b.n); }
+fn moves() { let t = new T(4); }
+nested(); failing(false); failing(true); shared(); moves();
+print("end");
+"#,
+        "made\np 1\nd 2\nd 1\n2\nC 2\nB 1\nB 1\nbad\n3\np 3\nd 3\n\
+         4 [4, \"in a table\"]\nend",
+    );
+}
+
+/// The interpreter does not destroy an instance that loses its last owner to an
+/// assignment to a field, so this is about executables only.
+#[test]
+fn replacing_a_field_destroys_what_it_held() {
+    let source = r#"
+class D { n; constructor(n) { this.n = n; } fn drop() { print("d", this.n); } }
+class H { d; constructor() { this.d = new D(10); } fn swap(k) { this.d = new D(k); print("swapped"); } }
+fn swaps() { let h = new H(); h.swap(11); h.swap(12); }
+swaps();
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    for opt in ["-O0", "-O2"] {
+        let output = build_and_run(source, opt, dir.path());
+        assert_eq!(
+            text(&output.stdout),
+            "d 10\nswapped\nd 11\nswapped\nd 12",
+            "{opt}"
+        );
+    }
+}
+
+#[test]
+fn instances_with_destructors_do_not_accumulate() {
+    assert_flat_with(
+        r#"
+let drops = [0];
+class D { n; next; constructor(n, next) { this.n = n; this.next = next; } fn drop() { let k = this.n; } }
+class E extends D { constructor(n) { super(n, null); if (n % 2 == 1) { throw "odd" + n; } } fn drop() { let k = [this.n]; } }
+"#,
+        &[
+            "let d = new D(i, new D([i], null)); d.next = new D(\"text number \" + i, null);",
+            "try { let e = new E(i); } catch (e) { }",
+            "let all = [new D(i, null), new D(i, new E(2))]; all[0].next = all[1]; let o = { a: all[0] };",
+        ],
+    );
+}

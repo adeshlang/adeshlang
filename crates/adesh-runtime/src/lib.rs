@@ -1197,11 +1197,31 @@ pub fn aot_store_value(value: RuntimeValue) -> u64 {
     if let RuntimeValue::Instance(instance) = value {
         return instance.into_handle();
     }
+    let handle = new_handle();
+    lock_shard(handle).insert(handle, value);
+    handle
+}
+
+/// A handle that nothing had before.
+fn new_handle() -> u64 {
     let id = HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
     // 2^60 handles would take centuries, but a counter that ran into the
     // immediates would turn references into numbers.
-    let handle = OWNER_TAG | (id & 0x0FFF_FFFF_FFFF_FFFF);
-    lock_shard(handle).insert(handle, value);
+    OWNER_TAG | (id & 0x0FFF_FFFF_FFFF_FFFF)
+}
+
+/// Store an array that has typed storage from the start. The caller made sure
+/// that only one thread runs.
+pub(crate) fn store_typed(make: impl FnOnce(u64) -> typed_array::TypedArray) -> u64 {
+    let handle = new_handle();
+    let entry = Entry {
+        value: RuntimeValue::Array(Vec::new().into()),
+        owners: 1,
+        object: None,
+        requests: 0,
+        typed: Some(make(handle)),
+    };
+    lock_shard(handle).values.insert(handle, entry);
     handle
 }
 

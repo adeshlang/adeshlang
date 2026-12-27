@@ -2633,6 +2633,60 @@ impl<'a> FunctionLoweringContext<'a> {
         Some(array)
     }
 
+    /// An array literal whose elements have the declared type `element` as they
+    /// are, so that nothing has to be converted.
+    pub(super) fn try_lower_declared_array(
+        &mut self,
+        element: &HirType,
+        elements: &[HirExpr],
+    ) -> Option<VirtualRegister> {
+        if !self.counts_owners() || elements.is_empty() {
+            return None;
+        }
+        let wants_floats = matches!(element, HirType::F64 | HirType::Float);
+        if !wants_floats && !matches!(element, HirType::I64 | HirType::Int) {
+            return None;
+        }
+        let is_declared = |value: &HirExpr| match value {
+            HirExpr::Literal(HirLiteral::Int(_)) => !wants_floats,
+            HirExpr::Spread(_) => false,
+            _ => match self.infer_expr_type(value) {
+                Some(HirType::F64 | HirType::Float) => wants_floats,
+                Some(HirType::I64 | HirType::Int) => {
+                    !wants_floats && self.is_int_word(value) && !self.is_bigint_expr(value)
+                }
+                _ => false,
+            },
+        };
+        if !elements.iter().all(is_declared) {
+            return None;
+        }
+        let mut guards = Vec::new();
+        let mut words = self.lower_operands(elements, &mut guards);
+        for (_, word_kind) in &mut words {
+            *word_kind = match *word_kind {
+                kind::INT | kind::I64 if !wants_floats => kind::I64,
+                kind::F64 if wants_floats => kind::DECLARED_F64,
+                // An array is made of it all the same, but converted later.
+                other => other,
+            };
+        }
+        let is_declared = words
+            .iter()
+            .all(|(_, k)| matches!(*k, kind::I64 | kind::DECLARED_F64));
+        let operands = self.store_operands(&words);
+        let mut array = self.call_for_word("aot_make_array_of", &operands);
+        self.end_guards(guards);
+        if !is_declared {
+            let name = self.literal_address(if wants_floats { "f64" } else { "i64" });
+            let converted = self.call_for_word("aot_array_to_dynamic", &[array, name]);
+            self.emit_index_error_check();
+            self.emit_call_with_args("aot_release_replaced", &[array, converted]);
+            array = converted;
+        }
+        Some(array)
+    }
+
     /// `container[index] = value`, written where the element is.
     pub(super) fn try_lower_index_store(
         &mut self,
