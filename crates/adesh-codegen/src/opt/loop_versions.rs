@@ -678,6 +678,9 @@ impl LoopVersionPass {
         if found.is_empty() {
             return;
         }
+        // The largest indexes first: what they show about the length often
+        // answers the questions about the others.
+        found.sort_by_key(|index| index.growth == Some(0));
 
         // The questions, and what the loop needs from before it.
         let mut asked: Vec<(Vec<Inst>, ConditionCode)> = Vec::new();
@@ -711,7 +714,7 @@ impl LoopVersionPass {
         let mut steps: Vec<Inst> = Vec::new();
         for index in &found {
             let mut ends = Vec::new();
-            for end in [register(counter.reg), last.clone()] {
+            for end in [last.clone(), register(counter.reg)] {
                 let mut names = HashMap::from_iter([(counter.reg, end)]);
                 for inst in index.calculation(func) {
                     let (inst, may_overflow) = evaluate(func, inst, &mut names);
@@ -754,7 +757,7 @@ impl LoopVersionPass {
                     let running = register(func.alloc_vreg());
                     insts.push(Inst::Move {
                         dst: running.clone(),
-                        src: ends[0].clone(),
+                        src: ends[1].clone(),
                     });
                     steps.push(Inst::Add {
                         dst: running.clone(),

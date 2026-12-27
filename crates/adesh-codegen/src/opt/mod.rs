@@ -709,12 +709,25 @@ impl OptimizationPipeline {
         if self.config.is_enabled(OptimizationPassKind::LoopRotation)
             && bisect_allows("loop_rotation", func)
         {
-            total += usize::from(run_tracked_pass(
+            let rotated = run_tracked_pass(
                 &mut loop_versions::LoopRotationPass,
                 func,
                 &mut self.report,
                 verify,
-            )?);
+            )?;
+            total += usize::from(rotated);
+            // The first test of a loop often has a known answer now.
+            if rotated
+                && self.config.is_enabled(OptimizationPassKind::Sccp)
+                && bisect_allows("sccp", func)
+            {
+                total += usize::from(run_tracked_pass(
+                    &mut self.sccp,
+                    func,
+                    &mut self.report,
+                    verify,
+                )?);
+            }
         }
         if self.config.is_enabled(OptimizationPassKind::KnownFlags)
             && bisect_allows("known_flags", func)
