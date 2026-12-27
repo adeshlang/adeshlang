@@ -4774,3 +4774,72 @@ a(9223372036854775806);"#,
 9223372036854775807 true"#,
     );
 }
+
+/// Loops with constant bounds and starts, so that the checks can be decided
+/// when the program is compiled, on both sides of the limit.
+#[test]
+fn constant_loops_overflow_at_the_same_addition() {
+    assert_prints(
+        r#"fn up() { let s: i64 = 9223372036854774307; for (i in 0..1000) { s = s + (i & 3); } print("up", s); }
+fn up_over() { let s: i64 = 9223372036854774308; for (i in 0..1000) { s = s + (i & 3); } print("up", s); }
+fn down() { let s: i64 = -9223372036854774308; for (i in 0..1000) { s = s - (i & 3); } print("down", s); }
+fn down_over() { let s: i64 = -9223372036854774309; for (i in 0..1000) { s = s - (i & 3); } print("down", s); }
+fn nested() { let s: i64 = 9223372036854770807; for (i in 0..100) { for (j in 0..100) { s = s + ((i ^ j) & 1); } } print("nested", s); }
+fn nested_over() { let s: i64 = 9223372036854770808; for (i in 0..100) { for (j in 0..100) { s = s + ((i ^ j) & 1); } } print("nested", s); }
+fn last() { let i: i64 = 9223372036854775800; let n = 0; while (i < 9223372036854775807) { i = i + 1; n = n + 1; } print("last", i, n); }
+fn last_over() { let i: i64 = 9223372036854775800; let n = 0; while (i <= 9223372036854775807) { i = i + 1; n = n + 1; } print("last", i, n); }
+fn steps() { let i: i64 = 9223372036854775800; while (i < 9223372036854775805) { i = i + 3; } print("steps", i); }
+fn steps_over() { let i: i64 = 9223372036854775801; while (i < 9223372036854775807) { i = i + 5; } print("steps", i); }
+fn some() { let s: i64 = 0; for (i in 0..100) { if (i > 90) { s = s + 1000000000000000000; } else { s = s - 1; } } print("some", s); }
+fn some_over() { let s: i64 = 0; for (i in 0..100) { if (i > 89) { s = s + 1000000000000000000; } else { s = s - 1; } } print("some", s); }
+fn reset() { let s: i64 = 0; for (i in 0..100) { if ((i & 7) == 0) { s = 0; } s = s + 1000000000000000000; } print("reset", s); }
+fn twice() { let s: i64 = 1; for (i in 0..62) { s = s + s; } print("twice", s); }
+fn twice_over() { let s: i64 = 1; for (i in 0..63) { s = s + s; } print("twice", s); }
+fn far() { let s: i64 = 1; for (i in 9223372036854775767..9223372036854775776) { s = s + i; } print("far", s); }
+fn far_down() { let s: i64 = 9223372036854775807; for (i in 9223372036854775767..9223372036854775769) { s = s - i; } print("far", s); }
+fn stop() { let s: i64 = 0; for (i in 0..100) { if (i == 9) { break; } if (i == 3) { continue; } s = s + 1000000000000000000; } print("stop", s); }
+fn both() { let a: i64 = 0; let b: i64 = 50; let n = 0; while (a < b) { a = a + 1; if ((a & 1) == 0) { b = b - 1; } n = n + a; } print("both", a, b, n); }
+fn kept() { let k = 0; for (i in 0..5) { k = k + (i | 1); } let i = 7; for (i in 0..3) { k = k + i * 100; } print("kept", k, i); }
+try { up(); } catch (e) { print("up failed"); }
+try { up_over(); } catch (e) { print("up failed"); }
+try { down(); } catch (e) { print("down failed"); }
+try { down_over(); } catch (e) { print("down failed"); }
+try { nested(); } catch (e) { print("nested failed"); }
+try { nested_over(); } catch (e) { print("nested failed"); }
+try { last(); } catch (e) { print("last failed"); }
+try { last_over(); } catch (e) { print("last failed"); }
+try { steps(); } catch (e) { print("steps failed"); }
+try { steps_over(); } catch (e) { print("steps failed"); }
+try { some(); } catch (e) { print("some failed"); }
+try { some_over(); } catch (e) { print("some failed"); }
+reset();
+twice();
+try { twice_over(); } catch (e) { print("twice failed"); }
+try { far(); } catch (e) { print("far failed"); }
+far_down();
+stop();
+both();
+kept();
+"#,
+        r#"up 9223372036854775807
+up failed
+down -9223372036854775808
+down failed
+nested 9223372036854775807
+nested failed
+last 9223372036854775807 7
+last failed
+steps 9223372036854775806
+steps failed
+some 8999999999999999909
+some failed
+reset 4000000000000000000
+twice 4611686018427387904
+twice failed
+far failed
+far -9223372036854775728
+stop 8000000000000000000
+both 34 33 595
+kept 313 2"#,
+    );
+}

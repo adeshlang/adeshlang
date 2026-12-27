@@ -638,7 +638,14 @@ fn random_loops_fail_and_end_like_on_the_interpreter() {
                 .unwrap(),
         };
         let run = &run;
-        let modes = ["--backend=interpreter", "--adesh-njit", "-O0", "-O2", "-O3"];
+        let modes = [
+            "--backend=interpreter",
+            "--njit",
+            "--adesh-njit",
+            "-O0",
+            "-O2",
+            "-O3",
+        ];
         let results: Vec<Output> = std::thread::scope(|scope| {
             let runs = modes.map(|mode| scope.spawn(move || run(mode)));
             runs.into_iter().map(|run| run.join().unwrap()).collect()
