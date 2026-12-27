@@ -34,6 +34,7 @@ pub mod pass;
 pub mod peephole;
 pub mod pgo;
 pub mod ranges;
+pub mod save_sinking;
 pub mod sccp;
 pub mod scheduler;
 pub mod scheduler_v2;
@@ -180,7 +181,8 @@ impl Default for OptimizationPipelineConfig {
                 OptimizationPassKind::KnownFlags,
             ]),
             verify_ir: cfg!(debug_assertions),
-            vector_features: CpuFeatures::detect_host(),
+            // Of no CPU in particular: programs run on other machines too.
+            vector_features: CpuFeatures::default(),
             word_bytes: None,
             frame_pointer: None,
         }
@@ -988,6 +990,14 @@ impl OptimizationPipeline {
             }
         }
         Ok(total)
+    }
+
+    /// Delays the saves that the register allocator of x86-64 added below
+    /// `locals_end`.
+    pub fn sink_saves(&mut self, func: &mut MachineFunction, locals_end: i32) {
+        if self.opt_level.is_optimized() && bisect_allows("save_sinking", func) {
+            save_sinking::sink_saves(func, locals_end);
+        }
     }
 
     /// Run post-allocation optimization passes on a function (peephole, frame minimization).

@@ -70,8 +70,8 @@ impl OptLevel {
 
     pub fn inline_instruction_budget(&self) -> usize {
         match self {
-            Self::O2 => 24,
-            Self::O3 => 80,
+            Self::O2 => 100,
+            Self::O3 => 160,
             Self::O0 | Self::O1 | Self::Os | Self::Oz => 0,
         }
     }
@@ -102,8 +102,8 @@ mod tests {
 
     #[test]
     fn speed_modes_have_bounded_inlining() {
-        assert_eq!(OptLevel::O2.inline_instruction_budget(), 24);
-        assert_eq!(OptLevel::O3.inline_instruction_budget(), 80);
+        assert_eq!(OptLevel::O2.inline_instruction_budget(), 100);
+        assert_eq!(OptLevel::O3.inline_instruction_budget(), 160);
         assert!(
             OptLevel::O3.inline_instruction_budget() > OptLevel::O2.inline_instruction_budget()
         );

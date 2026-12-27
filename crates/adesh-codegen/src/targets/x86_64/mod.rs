@@ -3837,23 +3837,34 @@ impl FunctionEncoding {
         Ok(())
     }
 
-    /// Patch all branch fixups and return (code, relocations).
-    fn finish(mut self) -> (Vec<u8>, Vec<AdobRelocation>) {
+    /// Patch all branch fixups and return the code, its relocations, and where
+    /// each part of it went.
+    fn finish(mut self) -> (Vec<u8>, Vec<AdobRelocation>, ShortJumps) {
         if !self.saw_return {
             self.emit_epilogue();
+        }
+        let shorter = ShortJumps::find(&self.enc.buffer, &self.branch_fixups, &self.block_offsets);
+        shorter.apply(&mut self.enc.buffer);
+        for relocation in &mut self.relocations {
+            relocation.offset = shorter.moved(relocation.offset as usize) as u64;
         }
 
         for fixup in &self.branch_fixups {
             if let Some(&target_off) = self.block_offsets.get(&fixup.target) {
-                let disp = (target_off as i64 - fixup.next_offset as i64) as i32;
+                let next = shorter.moved(fixup.next_offset);
+                let disp = (shorter.moved(target_off) as i64 - next as i64) as i32;
                 let buf = &mut self.enc.buffer;
-                buf[fixup.disp_offset..fixup.disp_offset + 4].copy_from_slice(&disp.to_le_bytes());
+                if shorter.contains(fixup.next_offset) {
+                    buf[next - 1] = disp as i8 as u8;
+                } else {
+                    buf[next - 4..next].copy_from_slice(&disp.to_le_bytes());
+                }
             } else {
                 // Not a block of this function: reference it as a PC-relative
                 // external symbol (e.g. `__stack_chk_fail`) and let the
                 // linker resolve it.
                 self.relocations.push(AdobRelocation::new(
-                    fixup.disp_offset as u64,
+                    shorter.moved(fixup.disp_offset) as u64,
                     0,
                     fixup.target.clone(),
                     RelocationKind::PcRelative32,
@@ -3862,7 +3873,99 @@ impl FunctionEncoding {
             }
         }
 
-        (self.enc.buffer, self.relocations)
+        (self.enc.buffer, self.relocations, shorter)
+    }
+}
+
+/// The jumps of a function whose target is near enough for one byte.
+///
+/// Every jump is encoded with four bytes first, because the distance to a later
+/// block is not known then. Making one shorter only brings others closer to
+/// their targets, so jumps are picked until no other one fits.
+#[derive(Default)]
+struct ShortJumps {
+    /// The offset after each of them, and how many bytes were left out up to
+    /// there, in order.
+    ends: Vec<(usize, usize)>,
+}
+
+impl ShortJumps {
+    fn find(code: &[u8], fixups: &[BranchFixup], blocks: &HashMap<String, usize>) -> Self {
+        // `E9 rel32` becomes `EB rel8`, and `0F 8x rel32` becomes `7x rel8`.
+        let mut jumps: Vec<(usize, usize, usize)> = fixups
+            .iter()
+            .filter_map(|fixup| {
+                let target = *blocks.get(&fixup.target)?;
+                let saved = match code[..fixup.disp_offset] {
+                    [.., 0x0F, 0x80..=0x8F] => 4,
+                    [.., 0xE9] => 3,
+                    // A call has no short form.
+                    _ => return None,
+                };
+                Some((fixup.next_offset, target, saved))
+            })
+            .collect();
+        let mut short = Self::default();
+        loop {
+            let (near, far): (Vec<_>, Vec<_>) = jumps.iter().partition(|(next, target, saved)| {
+                let to = short.moved(*target) as i64;
+                // Its own bytes are gone from the way back.
+                let from =
+                    short.moved(*next) as i64 - if target < next { *saved as i64 } else { 0 };
+                i8::try_from(to - from).is_ok()
+            });
+            if near.is_empty() {
+                return short;
+            }
+            jumps = far;
+            let mut saved: Vec<(usize, usize)> =
+                near.iter().map(|&(next, _, saved)| (next, saved)).collect();
+            let mut before = 0;
+            for &(next, total) in &short.ends {
+                saved.push((next, total - before));
+                before = total;
+            }
+            saved.sort_unstable();
+            let mut total = 0;
+            short.ends = saved
+                .into_iter()
+                .map(|(next, saved)| {
+                    total += saved;
+                    (next, total)
+                })
+                .collect();
+        }
+    }
+
+    /// Whether the jump that ended at `next` is one of them.
+    fn contains(&self, next: usize) -> bool {
+        self.ends.binary_search_by_key(&next, |end| end.0).is_ok()
+    }
+
+    /// Where the code at `offset`, which is not inside a jump, is now.
+    fn moved(&self, offset: usize) -> usize {
+        let before = self.ends.partition_point(|&(next, _)| next <= offset);
+        offset - before.checked_sub(1).map_or(0, |last| self.ends[last].1)
+    }
+
+    fn apply(&self, code: &mut Vec<u8>) {
+        let mut new = Vec::with_capacity(code.len());
+        let mut copied = 0;
+        let mut before = 0;
+        for &(next, total) in &self.ends {
+            let length = 2 + total - before;
+            before = total;
+            let start = next - length;
+            new.extend_from_slice(&code[copied..start]);
+            new.push(match code[start] {
+                0x0F => code[start + 1] - 0x10,
+                _ => 0xEB,
+            });
+            new.push(0);
+            copied = next;
+        }
+        new.extend_from_slice(&code[copied..]);
+        *code = new;
     }
 }
 
@@ -3967,11 +4070,46 @@ impl X86_64Backend {
             let pushed_gpr_bytes = (ctx.win64_pushed_gprs.len() as i32) * 8 + ctx.win64_gpr_pad;
             rewrite_win64_frame_operands(&mut func_expanded, pushed_gpr_bytes, ctx.win64_xmm_area);
         }
+        let flags_live_after = func_expanded.flags_live_after();
+        let early = early_exit(&func_expanded, &ctx);
+        if let Some(early) = &early {
+            for (at, inst) in early.test.iter().enumerate() {
+                ctx.flags_live = flags_live_after[0][at];
+                ctx.encode_instruction(inst, &func_expanded.name, abi)?;
+            }
+            ctx.encode_instruction(&early.branch, &func_expanded.name, abi)?;
+            let exit = &func_expanded.blocks[early.exit];
+            for (at, inst) in exit.instructions.iter().enumerate() {
+                if matches!(inst, MachineInstruction::Return) {
+                    ctx.enc.ret();
+                    break;
+                }
+                ctx.flags_live = flags_live_after[early.exit][at];
+                ctx.encode_instruction(inst, &func_expanded.name, abi)?;
+            }
+            let start = ctx.enc.len();
+            ctx.block_offsets.insert(WITH_FRAME.to_string(), start);
+        }
         ctx.emit_prologue();
+        if let Some(early) = &early {
+            let next = (1..func_expanded.blocks.len()).find(|at| *at != early.exit);
+            if next != Some(early.rest) {
+                let target = func_expanded.blocks[early.rest].label.clone();
+                let jump = MachineInstruction::Branch { target };
+                ctx.encode_instruction(&jump, &func_expanded.name, abi)?;
+            }
+        }
 
         let mut raw_eh_spans: Vec<(u32, u32, String, u8)> = Vec::new();
-        let flags_live_after = func_expanded.flags_live_after();
-        for (block, flags_live_after) in func_expanded.blocks.iter().zip(&flags_live_after) {
+        for (at, (block, flags_live_after)) in
+            (func_expanded.blocks.iter().zip(&flags_live_after)).enumerate()
+        {
+            if early
+                .as_ref()
+                .is_some_and(|early| at == 0 || at == early.exit)
+            {
+                continue;
+            }
             let block_start = ctx.enc.len() as u32;
             ctx.block_offsets
                 .insert(block.label.clone(), block_start as usize);
@@ -4049,15 +4187,149 @@ impl X86_64Backend {
             }
         }
         let win64_prolog = ctx.win64_prolog.clone();
-        let (code, relocs) = ctx.finish();
+        let (code, relocs, shorter) = ctx.finish();
+        let moved = |offset: u32| shorter.moved(offset as usize) as u32;
+        for (start, len, pad, _) in &mut lsda_entries {
+            *len = moved(*start + *len) - moved(*start);
+            *start = moved(*start);
+            *pad = moved(*pad);
+        }
         let eh_details = EncodedEhDetails {
-            callee_saves_done_offset,
+            callee_saves_done_offset: moved(callee_saves_done_offset),
             saved_gprs,
             lsda_entries,
             win64_prolog,
         };
         Ok((code, relocs, pgo_counters, eh_details))
     }
+}
+
+/// Where the code that needs a frame starts, see [`early_exit`].
+const WITH_FRAME: &str = "$with_frame";
+
+/// A test at the start of a function and what it returns right away.
+struct EarlyExit {
+    test: Vec<MachineInstruction>,
+    /// Goes to [`WITH_FRAME`] unless the function returns.
+    branch: MachineInstruction,
+    /// The blocks that return and that go on.
+    exit: usize,
+    rest: usize,
+}
+
+/// Whether `func` starts with a test that can be answered without a frame, as
+/// many recursive functions do. The prologue comes after it then.
+///
+/// Unwind tables describe the frame from the start of a function, as they do
+/// after the frame is gone at its end. No call is made in either place. The
+/// tables of Windows have to match the prologue exactly.
+fn early_exit(func: &MachineFunction, ctx: &FunctionEncoding) -> Option<EarlyExit> {
+    if ctx.image_format == ObjectFormat::PeCoff {
+        return None;
+    }
+    let [first, second, ..] = func.blocks.as_slice() else {
+        return None;
+    };
+    let at = |label: &str| func.blocks.iter().position(|block| block.label == label);
+    let branches = first.instructions.iter().position(|inst| {
+        let is_branch = |inst: &MachineInstruction| {
+            matches!(
+                inst,
+                MachineInstruction::Branch { .. } | MachineInstruction::BranchCc { .. }
+            )
+        };
+        is_branch(inst)
+    })?;
+    let (test, branches) = first.instructions.split_at(branches);
+    let (cc, yes, no) = match branches {
+        [MachineInstruction::BranchCc { cc, target }] => (*cc, at(target)?, at(&second.label)?),
+        [
+            MachineInstruction::BranchCc { cc, target },
+            MachineInstruction::Branch { target: other },
+        ] => (*cc, at(target)?, at(other)?),
+        _ => return None,
+    };
+    let is_exit = |index: usize| {
+        let block = &func.blocks[index];
+        // Only the test leads there.
+        let targets = func.blocks.iter().flat_map(|block| &block.instructions);
+        let jumps = targets.filter(|inst| {
+            matches!(
+                inst,
+                MachineInstruction::Branch { target }
+                | MachineInstruction::BranchCc { target, .. } if *target == block.label
+            )
+        });
+        let falls_in = index > 0
+            && !matches!(
+                func.blocks[index - 1].instructions.last(),
+                Some(MachineInstruction::Return | MachineInstruction::Branch { .. })
+            );
+        let code = block
+            .instructions
+            .strip_suffix(&[MachineInstruction::Return]);
+        !block.is_landing_pad
+            && jumps.count() + usize::from(falls_in) == 1
+            && code.is_some_and(|code| code.len() <= 8 && needs_no_frame(code, ctx))
+    };
+    let (exit, rest, cc) = if is_exit(yes) {
+        (
+            yes,
+            no,
+            crate::opt::branch_opt::BranchOptimizationPass::invert_cc(cc),
+        )
+    } else if is_exit(no) {
+        (no, yes, cc)
+    } else {
+        return None;
+    };
+    let is_target = func
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .any(|inst| {
+            matches!(
+                inst,
+                MachineInstruction::Branch { target }
+                | MachineInstruction::BranchCc { target, .. } if *target == first.label
+            )
+        });
+    if exit == 0
+        || rest == 0
+        || exit == rest
+        || is_target
+        || test.len() > 8
+        || !needs_no_frame(test, ctx)
+        || !matches!(
+            test.last(),
+            Some(MachineInstruction::Compare { .. } | MachineInstruction::Test { .. })
+        )
+    {
+        return None;
+    }
+    Some(EarlyExit {
+        test: test.to_vec(),
+        branch: MachineInstruction::BranchCc {
+            cc,
+            target: WITH_FRAME.to_string(),
+        },
+        exit,
+        rest,
+    })
+}
+
+fn needs_no_frame(code: &[MachineInstruction], ctx: &FunctionEncoding) -> bool {
+    code.iter().all(|inst| {
+        let mut touched = Vec::new();
+        collect_instruction_registers(inst, &mut touched);
+        let in_frame = crate::opt::lto::operands_mut(&mut inst.clone())
+            .iter()
+            .any(|op| matches!(op, MachineOperand::StackSlot(_) | MachineOperand::Symbol(_)));
+        crate::opt::save_sinking::is_simple(inst)
+            && !in_frame
+            && !(touched.iter())
+                .any(|reg| matches!(reg, 4 | 5) || ctx.used_callee_saved.contains(reg))
+    })
 }
 
 /// True when no instruction in `func` mentions a virtual register, i.e. the
@@ -4145,12 +4417,14 @@ impl CodegenBackend for X86_64Backend {
         let allocator = LinearScanAllocator::new(&reg_file);
 
         for func in &mut lowered.functions {
+            let locals_end = func.stack_size as i32;
             let alloc = allocator.allocate(func).map_err(|e| {
                 CodegenError::new(self.target.triple_string(), e.to_string())
                     .with_function(func.name.clone())
             })?;
             pipeline.report.vectorization.vector_register_spills += alloc.vector_spills;
             Self::expand_parallel_moves(func)?;
+            pipeline.sink_saves(func, locals_end);
             pipeline.optimize_function_post_alloc(func)?;
         }
         crate::opt::record_last_vectorization_stats(pipeline.report.vectorization.clone());
@@ -4831,6 +5105,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn jumps_are_as_short_as_their_distance_allows() {
+        // Three jumps around `gap` bytes, the last of them back to the start.
+        let encode = |gap: usize| {
+            let mut code = vec![0x0F, 0x84, 0, 0, 0, 0, 0xE9, 0, 0, 0, 0];
+            code.resize(11 + gap, 0x90);
+            code.extend([0x0F, 0x8C, 0, 0, 0, 0]);
+            let fixup = |disp_offset, target: &str| BranchFixup {
+                disp_offset,
+                next_offset: disp_offset + 4,
+                target: target.into(),
+            };
+            let end = code.len();
+            let fixups = [fixup(2, "end"), fixup(7, "end"), fixup(end - 4, "start")];
+            let mut blocks = HashMap::default();
+            blocks.insert("end".to_string(), end);
+            blocks.insert("start".to_string(), 0);
+            let short = ShortJumps::find(&code, &fixups, &blocks);
+            short.apply(&mut code);
+            assert_eq!(code.len(), short.moved(end));
+            (code, short.ends.len())
+        };
+        let (code, short) = encode(10);
+        assert_eq!((code.len(), short), (16, 3));
+        assert_eq!([code[0], code[2], code[14]], [0x74, 0xEB, 0x7C]);
+        // The second jump fits first, which brings the others closer.
+        assert_eq!([119, 120, 121, 122].map(|gap| encode(gap).1), [3, 1, 1, 0]);
+        // The code around the jumps stays.
+        assert!(code[4..14].iter().all(|byte| *byte == 0x90));
+    }
+
     /// E5: a spilled FP destination loads into XMM15 and the spilled source
     /// uses XMM14, so the source load cannot clobber the destination.
     #[test]
@@ -4967,7 +5272,9 @@ mod tests {
             let has = |bytes: [u8; 2]| code.windows(2).any(|w| w == bytes);
             let is_imul = has([0x0F, 0xAF]) || has([0x48, 0x6B]);
             assert!(is_imul, "imul for factor {factor}: {code:02X?}");
-            assert!(has([0x0F, 0x80]), "jo for factor {factor}: {code:02X?}");
+            // With a distance of one byte.
+            let is_jo = code.contains(&0x70);
+            assert!(is_jo, "jo for factor {factor}: {code:02X?}");
         }
     }
 
