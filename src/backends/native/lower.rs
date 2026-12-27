@@ -4719,6 +4719,35 @@ impl<'a> FunctionLoweringContext<'a> {
         Some(parent)
     }
 
+    /// Whether this is in a class that extends another one of the program, and
+    /// no class that it extends has a constructor.
+    fn extends_plain_class(&self) -> bool {
+        let class = self.enclosing_class_name();
+        let mut parent = class.and_then(|class| self.scope.class_parents.get(&class));
+        let mut is_plain = false;
+        while let Some(class) = parent {
+            let constructors = self.scope.method_owners.get("__ctor__");
+            is_plain = self.scope.class_fields.contains_key(class)
+                && constructors.is_none_or(|owners| !owners.contains(class));
+            if !is_plain {
+                break;
+            }
+            parent = self.scope.class_parents.get(class);
+        }
+        is_plain
+    }
+
+    /// `super(args)` where there is no constructor to call.
+    fn lower_plain_super(&mut self, args: &[HirExpr]) -> VirtualRegister {
+        for arg in args {
+            self.lower_statement(&HirStmt::Expr(arg.clone()));
+        }
+        let this = self.lower_expression(&HirExpr::This);
+        self.emit_call_with_args("aot_mark_parent_complete", &[this]);
+        let null = HirExpr::Literal(HirLiteral::Null);
+        self.lower_expression(&null)
+    }
+
     fn declared_result(&self, class: &str, method_name: &str) -> Option<HirType> {
         let (_, result) = self.fn_signatures.get(&format!("{class}_{method_name}"))?;
         result.clone()
@@ -17252,6 +17281,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 if Self::is_super_expr(callee) {
                     if let Some(reg) = self.lower_super_call("__ctor__", args) {
                         return reg;
+                    }
+                    if self.extends_plain_class() {
+                        return self.lower_plain_super(args);
                     }
                     self.unsupported("`super(...)` outside a subclass constructor");
                     self.emit(MachineInstruction::Move {

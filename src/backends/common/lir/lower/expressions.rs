@@ -77,6 +77,8 @@ fn lower_super_call(
         parent = next;
     }
     let symbol = format!("{parent}_{method_name}");
+    // No class above has a constructor.
+    let is_plain = method_name == "__ctor__" && !declares(parent);
 
     let this_val = func.alloc_value();
     func.push_to_block(
@@ -90,7 +92,12 @@ fn lower_super_call(
     }
 
     let result = func.alloc_value();
-    func.push_to_block(ctx.current_block, LirInst::Call(result, symbol, call_args));
+    let call = if is_plain {
+        LirInst::ConstNull(result)
+    } else {
+        LirInst::Call(result, symbol, call_args)
+    };
+    func.push_to_block(ctx.current_block, call);
     if method_name.starts_with("__ctor__") || method_name == "constructor" {
         let mark = func.alloc_value();
         func.push_to_block(

@@ -6241,3 +6241,45 @@ main();
          error\nerror\n1\nerror\ntrue\nfalse\nerror\na longer text",
     );
 }
+
+/// `super(..)` may be called where no class above has a constructor: its
+/// arguments are still evaluated, and what is above counts as made.
+#[test]
+fn super_without_a_constructor_above() {
+    assert_prints(
+        r#"
+fn f(v) { print("argument"); return v; }
+class A { x = 3; hi(): i64 { return this.x; } fn drop() { print("drop A"); } }
+class M extends A { y = 2; }
+class B extends M {
+    constructor(s) { super(f(s)); this.s = s; if (s == 2) { throw "no"; } }
+    sum(): i64 { return this.hi() + this.y + this.s; }
+    fn drop() { print("drop B"); }
+}
+fn main() {
+    let b = new B(4);
+    print(b.sum());
+    try { let c = new B(2); } catch (e) { print(e); }
+}
+main();
+"#,
+        "argument\n9\nargument\ndrop A\nno\ndrop B\ndrop A",
+    );
+}
+
+/// Parts of texts by character, with and without other characters than ASCII.
+#[test]
+fn parts_of_texts_are_counted_in_characters() {
+    assert_prints(
+        r#"
+fn main() {
+    let s = "the quick brown fox"; let u = "naïve café 日本語";
+    print(s.substring(4, 9), u.substring(2, 5), u.substring(11), s.substring(5, 2) == "");
+    print(s.slice(-3), u.slice(-3, 13), s.slice(17, 900), u.charAt(2), u.charAt(12));
+    print("[" + " ä b ".trim() + "]", "[" + " x ".trimStart() + "]", "[" + "é  ".trimEnd() + "]");
+}
+main();
+"#,
+        "quick ïve 日本語 true\nfox 日本 ox ï 本\n[ä b] [x ] [é]",
+    );
+}
