@@ -27,6 +27,8 @@ Time of the programs in `examples/perf/native_core` (larger sizes, `-O2`, median
 
 At `8f0cc1d`, struct update took 3.8 s, binary trees 6.7 s and calls 58 ms, where they take 4, 7 and 12 ms now. String scan printed a wrong result, and the other four did not link at these sizes.
 
+**Release build (2026-12-27, Linux x86-64 only):** the compiler and the runtime build in the release profile. In the first test against that build, 107 of 372 tests failed: a thrown exception ended the process of an executable, because it passed through a Rust function, which `panic = "abort"` forbids. This is fixed, all 372 tests in 13 suites pass, and the programs above take 0.98 to 1.52 times as long as with `rustc -O`. `scripts/check-panic-abort.sh` tests for this without a release build. Release builds for Windows and macOS have not been tested. Details, benchmarks, limits and the procedure for changes: `docs/NATIVE_QUALITY_GUIDE.md`.
+
 # Phase 29 — Ownership and memory safety (in progress)
 
 Phase 29 has debug validation on Windows x86-64, including 933 passing library tests and direct Interpreter, Native JIT and Native AOT execution. Implemented improvements include definite initialization, explicit MIR drop flags and projection propagation, cleanup order, cooperative task cancellation, shared ownership synchronization, fallible allocation and MEM diagnostics. Backend projection-level execution, full aggregate/constructor parity and full certification remain open. Local and cloud development uses debug builds only. See [Phase 29 certification](docs/phase-29/PHASE29_CERTIFICATION.md) and [implementation report](docs/phase-29/PHASE29_IMPLEMENTATION_REPORT.md).
