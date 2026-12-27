@@ -5357,7 +5357,7 @@ fn within(b: bool) {
     while (m[t()].pop() > 1) { print("more"); }
     print(m, n);
     defer { m[t()].push(5); print(m, n); }
-    let d = {"a rather long key 7": [1]};
+    let d = {"a rather long key 6": [1]};
     if (d[key()].pop() == 1) { print(d, n); }
 }
 computed(1); once(); within(true);
@@ -5377,6 +5377,7 @@ computed(1); once(); within(true);
          3 3\n\
          more\n\
          [[1, 2, 9], []] 5\n\
+         {a rather long key 6: []} 6\n\
          [[1, 2, 9], [5]] 7",
     );
 }
