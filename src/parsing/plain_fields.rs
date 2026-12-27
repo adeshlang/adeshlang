@@ -1,13 +1,15 @@
-//! Fields of classes that hold a float for the whole program.
+//! Fields of classes that hold a float, an integer or a boolean for the whole
+//! program.
 //!
-//! A field without a declared type can hold anything. If its default value is a
-//! float and every write in the program stores a float, it can be compiled like
-//! one that is declared as `f64`.
+//! A field without a declared type can hold anything, and one with a type can
+//! hold null. If the field has a value before anything can read it, and every
+//! write in the program stores the same kind of value, it can be compiled like
+//! a variable of that type.
 //!
-//! The analysis starts with all fields whose default value is a number, and
-//! takes out each one that something else is written to, until nothing changes.
-//! What it does not know is not a number. A write to a field of an object whose
-//! class is not known counts for the fields of that name in all classes.
+//! The analysis starts with all fields whose first value is known, and takes
+//! out each one that something else is written to, until nothing changes. A
+//! write to a field of an object whose class is not known counts for the fields
+//! of that name in all classes.
 //!
 //! Memory safety does not depend on this: compiled code checks the tag of a
 //! field that it reads.
@@ -19,30 +21,30 @@ use crate::parsing::hir::{
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Number {
+pub enum Plain {
     Int,
     Float,
+    Bool,
 }
 
 /// What is known of the value of a variable.
 #[derive(Clone, PartialEq)]
 enum Known {
-    Number(Number),
+    Plain(Plain),
     /// An instance of a class of this family.
     Instance(String),
     Nothing,
 }
 
-/// The float fields of each class that have no declared type. A class has those
-/// of its ancestors too.
-pub fn float_fields(module: &HirModule) -> HashMap<String, HashSet<String>> {
+/// These fields of each class, with those of its ancestors.
+pub fn plain_fields(module: &HirModule) -> HashMap<String, HashMap<String, Plain>> {
     let mut classes: Vec<&HirClass> = module.classes.iter().collect();
     classes.extend(module.statements.iter().filter_map(|s| match s {
         HirStmt::ClassDef(class) => Some(class),
         _ => None,
     }));
     let family_of = families(&classes);
-    let mut fields: HashMap<(String, String), Number> = HashMap::new();
+    let mut fields: HashMap<(String, String), Plain> = HashMap::new();
     let mut unknown = HashSet::new();
     for class in &classes {
         for (field, default) in &class.fields {
@@ -54,7 +56,12 @@ pub fn float_fields(module: &HirModule) -> HashMap<String, HashSet<String>> {
                 (None, Some(HirExpr::Literal(literal))) => number_of_literal(literal),
                 _ => None,
             };
-            match number {
+            let has_default = matches!(default, Some(HirExpr::Literal(_)));
+            // Null until something is stored. Floats are read as numbers then.
+            let is_ready = has_default
+                || number == Some(Plain::Float)
+                || is_alone(class, &family_of) && first_writes(class).contains(field.as_str());
+            match number.filter(|_| is_ready) {
                 Some(number) if *fields.entry(key.clone()).or_insert(number) == number => {}
                 _ => {
                     unknown.insert(key);
@@ -80,11 +87,10 @@ pub fn float_fields(module: &HirModule) -> HashMap<String, HashSet<String>> {
         walk.module(module, &classes);
     }
 
-    let mut found: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut found: HashMap<String, HashMap<String, Plain>> = HashMap::new();
     for class in &classes {
         let family = &family_of[&class.name];
-        let floats = walk.fields.iter();
-        let floats = floats.filter(|((of, _), n)| of == family && **n == Number::Float);
+        let plain = walk.fields.iter().filter(|((of, _), _)| of == family);
         // Only what the class itself or an ancestor declares.
         let own = |name: &String| {
             let mut next = Some(class.name.as_str());
@@ -100,10 +106,56 @@ pub fn float_fields(module: &HirModule) -> HashMap<String, HashSet<String>> {
             }
             false
         };
-        let names = floats.map(|((_, name), _)| name.clone()).filter(own);
-        found.insert(class.name.clone(), names.collect());
+        let plain = plain.filter(|((_, name), _)| own(name));
+        let plain = plain.map(|((_, name), kind)| (name.clone(), *kind));
+        found.insert(class.name.clone(), plain.collect());
     }
     found
+}
+
+/// Whether `class` neither extends nor is extended.
+fn is_alone(class: &HirClass, family_of: &HashMap<String, String>) -> bool {
+    let family = &family_of[&class.name];
+    family_of.values().filter(|of| *of == family).count() == 1
+}
+
+/// The fields that the constructor stores before anything can read them.
+fn first_writes(class: &HirClass) -> HashSet<&str> {
+    let mut found = HashSet::new();
+    let mut constructors = class.methods.iter().filter(|m| m.name == "__ctor__");
+    let (Some(constructor), None) = (constructors.next(), constructors.next()) else {
+        return found;
+    };
+    for statement in constructor.body.iter() {
+        let (object, field, value) = match statement {
+            HirStmt::Expr(HirExpr::SetMember(object, field, value)) => (object, field, &**value),
+            HirStmt::Assign {
+                target: HirExpr::MemberAccess(object, field),
+                value,
+                ..
+            } => (object, field, value),
+            _ => break,
+        };
+        if !is_this(object) || mentions_this(value) {
+            break;
+        }
+        found.insert(field.as_str());
+    }
+    found
+}
+
+fn is_this(expr: &HirExpr) -> bool {
+    match expr {
+        HirExpr::This => true,
+        HirExpr::LoadVar(name) => matches!(name.as_str(), "this" | "self"),
+        _ => false,
+    }
+}
+
+fn mentions_this(expr: &HirExpr) -> bool {
+    is_this(expr)
+        || matches!(expr, HirExpr::Lambda(..))
+        || children(expr).into_iter().any(mentions_this)
 }
 
 /// The first ancestor of each class, which names all classes related to it.
@@ -128,22 +180,24 @@ fn families(classes: &[&HirClass]) -> HashMap<String, String> {
         .collect()
 }
 
-fn number_of_type(ty: &HirType) -> Option<Number> {
+fn number_of_type(ty: &HirType) -> Option<Plain> {
     match ty {
-        HirType::Float | HirType::F64 => Some(Number::Float),
-        HirType::Int | HirType::I64 | HirType::I32 | HirType::I16 | HirType::I8 => {
-            Some(Number::Int)
-        }
+        HirType::Float | HirType::F64 => Some(Plain::Float),
+        HirType::Int | HirType::I64 | HirType::I32 | HirType::I16 | HirType::I8 => Some(Plain::Int),
+        HirType::Bool => Some(Plain::Bool),
         _ => None,
     }
 }
 
 /// Numbers in the source have the smallest type that they fit in.
-fn number_of_literal(literal: &HirLiteral) -> Option<Number> {
-    use HirLiteral::{F64, Float, I8, I16, I32, I64, Int, U8, U16, U32};
+fn number_of_literal(literal: &HirLiteral) -> Option<Plain> {
+    use HirLiteral::{Bool, F64, Float, I8, I16, I32, I64, Int, U8, U16, U32};
     match literal {
-        Float(_) | F64(_) => Some(Number::Float),
-        Int(_) | I8(_) | I16(_) | I32(_) | I64(_) | U8(_) | U16(_) | U32(_) => Some(Number::Int),
+        Float(_) | F64(_) => Some(Plain::Float),
+        Bool(_) => Some(Plain::Bool),
+        // A big integer.
+        Int(number) if number.unsigned_abs() >= 1 << 53 => None,
+        Int(_) | I8(_) | I16(_) | I32(_) | I64(_) | U8(_) | U16(_) | U32(_) => Some(Plain::Int),
         _ => None,
     }
 }
@@ -151,9 +205,9 @@ fn number_of_literal(literal: &HirLiteral) -> Option<Number> {
 struct Walk<'a> {
     family_of: &'a HashMap<String, String>,
     /// The numbers that functions return.
-    results: HashMap<String, Number>,
+    results: HashMap<String, Plain>,
     /// What is still possible, by family and name.
-    fields: HashMap<(String, String), Number>,
+    fields: HashMap<(String, String), Plain>,
     variables: Vec<(String, Known)>,
     /// Names of variables that get different kinds of values.
     mixed: HashSet<String>,
@@ -225,7 +279,7 @@ impl Walk<'_> {
     fn of_type(&self, ty: Option<&HirType>) -> Known {
         match ty {
             Some(HirType::Class(name) | HirType::Instance(name)) => self.instance(name),
-            Some(ty) => number_of_type(ty).map_or(Known::Nothing, Known::Number),
+            Some(ty) => number_of_type(ty).map_or(Known::Nothing, Known::Plain),
             None => Known::Nothing,
         }
     }
@@ -246,32 +300,43 @@ impl Walk<'_> {
                 found.map_or(Known::Nothing, |(_, known)| known.clone())
             }
             HirExpr::NewInstance(class, _) => self.instance(class),
-            _ => self.number(expr).map_or(Known::Nothing, Known::Number),
+            _ => self.number(expr).map_or(Known::Nothing, Known::Plain),
         }
     }
 
-    fn number(&self, expr: &HirExpr) -> Option<Number> {
-        use Number::{Float, Int};
+    fn number(&self, expr: &HirExpr) -> Option<Plain> {
+        use Plain::{Bool, Float, Int};
         match expr {
             HirExpr::Literal(literal) => number_of_literal(literal),
             HirExpr::LoadVar(_) => match self.known(expr) {
-                Known::Number(number) => Some(number),
+                Known::Plain(number) => Some(number),
                 _ => None,
             },
             HirExpr::Cast(_, ty) => number_of_type(ty),
-            HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.number(inner),
+            HirExpr::UnaryOp(UnaryOp::Neg, inner) => self.number(inner).filter(|n| *n != Bool),
+            HirExpr::UnaryOp(UnaryOp::Not, inner) => self.number(inner).filter(|n| *n == Bool),
             HirExpr::Conditional(_, a, b) => {
                 let a = self.number(a)?;
                 (self.number(b)? == a).then_some(a)
             }
             HirExpr::BinaryOp(a, op, b) => {
                 let numbers = (self.number(a)?, self.number(b)?);
+                if numbers.0 == Bool || numbers.1 == Bool {
+                    let is_bool = numbers.0 == numbers.1
+                        && matches!(op, BinOp::And | BinOp::Or | BinOp::Eq | BinOp::Ne);
+                    return is_bool.then_some(Bool);
+                }
                 let is_float = numbers.0 == Float || numbers.1 == Float;
                 match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         Some(if is_float { Float } else { Int })
                     }
+                    BinOp::Mod if !is_float => Some(Int),
                     BinOp::Div | BinOp::Mod => is_float.then_some(Float),
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if !is_float => Some(Int),
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne => {
+                        Some(Bool)
+                    }
                     _ => None,
                 }
             }
@@ -290,7 +355,7 @@ impl Walk<'_> {
     }
 
     /// `object.field` gets a value of which `number` is known.
-    fn write(&mut self, object: &HirExpr, field: &str, number: Option<Number>) {
+    fn write(&mut self, object: &HirExpr, field: &str, number: Option<Plain>) {
         let family = match self.known(object) {
             Known::Instance(family) => Some(family),
             _ => None,
@@ -343,10 +408,10 @@ impl Walk<'_> {
                 _ => {}
             },
             HirStmt::ForIn { var, iter, .. } => {
-                let is_int = |e: &HirExpr| self.number(e) == Some(Number::Int);
+                let is_int = |e: &HirExpr| self.number(e) == Some(Plain::Int);
                 let known = match iter {
                     HirExpr::Range(from, to, _) if is_int(from) && is_int(to) => {
-                        Known::Number(Number::Int)
+                        Known::Plain(Plain::Int)
                     }
                     _ => Known::Nothing,
                 };
@@ -473,8 +538,9 @@ mod tests {
             .unwrap();
         let statements = Parser::new(tokens, None).parse_program().unwrap();
         let module = crate::parsing::hir_lower::ast_to_hir(&statements, false).unwrap();
-        let mut fields = float_fields(&module).remove(class).unwrap_or_default();
-        let mut fields: Vec<_> = fields.drain().collect();
+        let fields = plain_fields(&module).remove(class).unwrap_or_default();
+        let floats = fields.into_iter().filter(|(_, kind)| *kind == Plain::Float);
+        let mut fields: Vec<_> = floats.map(|(name, _)| name).collect();
         fields.sort();
         fields
     }
@@ -528,5 +594,47 @@ mod tests {
             &format!("{class} fn f(v) {{ this.x = v; }} fn g() {{ this.y = this.x; }} }}"),
             &[],
         );
+    }
+
+    fn assert_fields(source: &str, expected: &[(&str, Plain)]) {
+        let tokens = crate::parsing::lexer::Lexer::new(source)
+            .tokenize()
+            .unwrap();
+        let statements = Parser::new(tokens, None).parse_program().unwrap();
+        let module = crate::parsing::hir_lower::ast_to_hir(&statements, false).unwrap();
+        let fields = plain_fields(&module).remove("A").unwrap_or_default();
+        let mut fields: Vec<_> = fields.into_iter().collect();
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        let fields: Vec<_> = fields.iter().map(|(n, k)| (n.as_str(), *k)).collect();
+        assert_eq!(fields, expected, "{source}");
+    }
+
+    #[test]
+    fn integers_and_booleans_need_a_first_value() {
+        use Plain::{Bool, Int};
+        let both = [("b", Bool), ("n", Int)];
+        for source in [
+            "class A { let n = 0; let b = true; fn f() { this.n += 1; this.b = !this.b; } }",
+            "class A { n: i64; b: bool; constructor(v: i64) { this.n = v; this.b = v > 1; } }",
+            "class A { n: i64; b: bool; constructor(v: i64) { this.b = v > 1 && v < 5; this.n = v % 3; f(this); } } fn f(a) { }",
+        ] {
+            assert_fields(source, &both);
+        }
+        for source in [
+            // Read, or shown to somebody, before it is stored.
+            "class A { n: i64; constructor() { print(this.n); this.n = 1; } }",
+            "class A { n: i64; m; constructor() { this.m = f(this); this.n = 1; } } fn f(a) { }",
+            "class A { n: i64; constructor(c: bool) { if (c) { this.n = 1; } } }",
+            "class A { n: i64; }",
+            // `B` may not call the constructor of `A`.
+            "class A { n: i64; constructor() { this.n = 1; } } class B extends A { constructor() { } }",
+            // Declared, but not checked.
+            "class A { n: i64; constructor(v) { this.n = v; } }",
+            "class A { let n = 0; fn f() { this.n = null; } }",
+            "class A { let n = 9007199254740993; }",
+            "class A { let b = true; fn f() { this.b = this.b && 5; } }",
+        ] {
+            assert_fields(source, &[]);
+        }
     }
 }

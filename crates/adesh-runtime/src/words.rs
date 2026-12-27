@@ -352,6 +352,8 @@ pub mod form {
     /// The word of an integer. Anything else, which untyped code may have put
     /// where the program declares integers, raises an error.
     pub const INT: u64 = 5;
+    /// Zero or one, for a place that holds booleans.
+    pub const BOOL: u64 = 6;
 }
 
 /// The operations of [`aot_words_arith`].
@@ -680,6 +682,8 @@ pub unsafe extern "C" fn aot_field_load(root: u64, name: u64, form: u64) -> u64 
     match form {
         form::F64_BITS => crate::aot_unbox_f64_bits(word),
         form::F32_BITS => crate::aot_unbox_f32_bits(word),
+        // SAFETY: a word of the runtime.
+        form::BOOL => unsafe { crate::aot_unbox(word) },
         _ => word,
     }
 }

@@ -5701,3 +5701,56 @@ fn declared_integer_arrays_refuse_other_elements() {
         }
     }
 }
+
+/// Fields that only hold integers or booleans have no box around them.
+#[test]
+fn plain_fields_keep_their_meaning() {
+    assert_prints(
+        r#"
+class C {
+    n: i64; b: bool;
+    constructor() { this.n = 0; this.b = true; }
+    fn inc() { this.n += 1; this.b = !this.b; }
+}
+let c = new C();
+for (i in 0..5) { c.inc(); }
+print(c.n, c.b, c.n / 2, c.n % 2, c.n == 5, -c.n, "n" + c.n, "b" + c.b, [c.n, c.b]);
+class D { b: bool; constructor() { this.b = false; } }
+struct S { b: bool, n: i64 }
+let d = new D(); let s = S { b: false, n: 1 };
+let all = [d, s];
+// An object in an array or printed is in another place.
+for (x in all) { if (x.b) { print("yes"); } else { print("no"); } }
+if (d.b) { print("yes"); } else { print("no"); }
+if (s.b) { print("yes"); } else { print("no"); }
+class Late { n: i64; constructor() { print(this.n); this.n = 4; } }
+class Never { n: i64; m: i64; constructor() { this.n = 4; } }
+print(new Late().n);
+let e = new Never(); print(e.n, e.m); e.m = 5; print(e.m + 1);
+class Any { let n = 0; let b = false; fn set(v) { this.n = v; } }
+let a = new Any(); a.set("text"); print(a.n, a.b); a.set(null); print(a.n);
+class Base { let n = 1; }
+class Sub extends Base { let m = 2; constructor() { this.m = 3; } fn sum() { return this.n + this.m; } }
+let t = new Sub(); t.n = 10; print(t.sum(), t.n > 5);
+class P {
+    let up = true; let f = 1.5; let n = 2;
+    fn t() { this.up = !this.up; if (this.up) { this.f *= 2; } else { this.n <<= 1; } return this.f * this.n; }
+}
+let p = new P(); for (i in 0..3) { print(p.t()); }
+"#,
+        "5 false 2 1 true -5 n5 bfalse [5, false]\nno\nno\nno\nno\nnull\n4\n4 null\n6\n\
+         text false\nnull\n13 true\n6.0\n12.0\n24.0",
+    );
+    // `--njit` goes on with a big integer.
+    assert_prints_except(
+        "--njit",
+        r#"
+class C { let n = 0; fn add(d: i64) { this.n = this.n + d; } }
+let c = new C();
+c.add(9223372036854775807);
+try { c.add(1); print("no"); } catch (e) { print("overflow"); }
+print(c.n);
+"#,
+        "overflow\n9223372036854775807",
+    );
+}

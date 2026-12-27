@@ -1365,10 +1365,11 @@ impl<'a> FunctionLoweringContext<'a> {
             Some(HirType::Float | HirType::F64) => form::F64_BITS,
             Some(HirType::F32) => form::F32_BITS,
             None | Some(HirType::Any) => form::UNTYPED,
+            Some(HirType::Bool) => form::BOOL,
             _ => form::WORD,
         };
         let word = self.load_field_word(object, name, load_form, ty);
-        if matches!(load_form, form::WORD | form::UNTYPED) {
+        if matches!(load_form, form::WORD | form::UNTYPED | form::BOOL) {
             word
         } else {
             self.bitcast_gpr_bits_to_fp(word)

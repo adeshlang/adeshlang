@@ -125,6 +125,7 @@ pub mod layout {
     /// Fields with a tag up to this one own nothing.
     pub const LAST_PLAIN: i64 = F64;
     pub const NULL: i64 = 1;
+    pub const BOOL: i64 = 2;
     pub const INT: i64 = 4;
     pub const I64: i64 = 5;
     pub const F64: i64 = 6;
@@ -159,7 +160,8 @@ enum Field {
     #[default]
     Absent = 0,
     Null = layout::NULL as u32,
-    Bool(bool) = 2,
+    /// Zero or one, in a word like the others.
+    Bool(u64) = layout::BOOL as u32,
     Int(i64) = layout::INT as u32,
     I64(i64) = layout::I64 as u32,
     F64(f64) = layout::F64 as u32,
@@ -240,7 +242,7 @@ impl Field {
     fn new(value: RuntimeValue) -> Self {
         match value {
             RuntimeValue::Null => Field::Null,
-            RuntimeValue::Bool(value) => Field::Bool(value),
+            RuntimeValue::Bool(value) => Field::Bool(value.into()),
             RuntimeValue::Int(value) => Field::Int(value),
             RuntimeValue::I64(value) => Field::I64(value),
             RuntimeValue::F64(value) => Field::F64(value),
@@ -744,7 +746,7 @@ pub(crate) fn payload(handle: u64) -> Option<RuntimeValue> {
     }
     Some(match &slot.fields[0] {
         Field::Absent | Field::Null => RuntimeValue::Null,
-        Field::Bool(value) => RuntimeValue::Bool(*value),
+        Field::Bool(value) => RuntimeValue::Bool(*value != 0),
         Field::Int(value) => RuntimeValue::Int(*value),
         Field::I64(value) => RuntimeValue::I64(*value),
         Field::F64(value) => RuntimeValue::F64(*value),
@@ -974,7 +976,7 @@ pub(crate) fn load(handle: u64, name: &str) -> Option<Loaded> {
     let value = match slots.field(index, at) {
         Field::Absent => return None,
         Field::Null => RuntimeValue::Null,
-        Field::Bool(value) => RuntimeValue::Bool(*value),
+        Field::Bool(value) => RuntimeValue::Bool(*value != 0),
         Field::Int(value) => RuntimeValue::Int(*value),
         Field::I64(value) => RuntimeValue::I64(*value),
         Field::F64(value) => RuntimeValue::F64(*value),
@@ -994,7 +996,7 @@ impl Slots {
     fn value(&self, field: Field) -> RuntimeValue {
         match field {
             Field::Absent | Field::Null => RuntimeValue::Null,
-            Field::Bool(value) => RuntimeValue::Bool(value),
+            Field::Bool(value) => RuntimeValue::Bool(value != 0),
             Field::Int(value) => RuntimeValue::Int(value),
             Field::I64(value) => RuntimeValue::I64(value),
             Field::F64(value) => RuntimeValue::F64(value),
@@ -1123,6 +1125,7 @@ pub(crate) fn load_word(handle: u64, name: u64, form: u64) -> Option<u64> {
         .position(|field| field.as_ptr() as u64 == name)?;
     match *slots.field(index, at) {
         Field::Null => Some(crate::immediate::NULL_WORD),
+        Field::Bool(value) if form == crate::words::form::BOOL => Some(value),
         Field::Int(value) | Field::I64(value) => {
             let word = value as u64;
             // The general code boxes it.
@@ -1209,6 +1212,7 @@ pub(crate) fn store_word(handle: u64, name: u64, word: u64, kind: u64) -> bool {
         kind::INT => Field::Int(word as i64),
         kind::I64 => Field::I64(word as i64),
         kind::F64 => Field::F64(f64::from_bits(word)),
+        kind::BOOL => Field::Bool(u64::from(word != 0)),
         kind::BORROWED | kind::OWNED if word == crate::immediate::NULL_WORD => Field::Null,
         kind::BORROWED | kind::OWNED => match slots.instance(word) {
             Some(child) => Field::Instance {

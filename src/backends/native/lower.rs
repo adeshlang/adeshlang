@@ -11,6 +11,7 @@ use crate::parsing::hir::{
 };
 use crate::parsing::hir_lower::clean_type_name;
 use crate::parsing::index_once::changes_receiver;
+use crate::parsing::plain_fields::Plain;
 use adesh_codegen::abi::AbiType;
 use adesh_codegen::calling_convention::{
     Aapcs64CallingConvention, ArgumentLocation, AvrCallingConvention, CallingConvention,
@@ -23119,11 +23120,21 @@ fn lower_hir_module_internal(
         struct_fields.insert(st.name.clone(), fmap);
     }
     // Reads and stores have to agree on the form of a float field of a class.
-    let mut undeclared = crate::parsing::float_fields::float_fields(hir);
+    let mut plain = crate::parsing::plain_fields::plain_fields(hir);
     for class in &hir.classes {
         let mut fields = float_fields_of(&hir.classes, class);
-        for field in undeclared.remove(&class.name).into_iter().flatten() {
-            fields.entry(field).or_insert(HirType::F64);
+        for (field, kind) in plain.remove(&class.name).into_iter().flatten() {
+            let mut types = class.field_types.iter();
+            let declared = types.find(|(name, _)| *name == field).map(|(_, ty)| ty);
+            // Smaller integers are left to the runtime, which knows them.
+            let ty = match (kind, declared) {
+                (Plain::Float, _) => HirType::F64,
+                (Plain::Bool, _) => HirType::Bool,
+                (Plain::Int, Some(ty @ (HirType::I64 | HirType::Int))) => ty.clone(),
+                (Plain::Int, None | Some(HirType::Any)) => HirType::Int,
+                (Plain::Int, _) => continue,
+            };
+            fields.entry(field).or_insert(ty);
         }
         for (field, ty) in &class.field_types {
             if let Some(ty) = known_array(ty) {

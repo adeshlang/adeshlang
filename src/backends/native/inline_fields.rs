@@ -33,6 +33,7 @@ fn tag_of_kind(word_kind: u64) -> Option<i64> {
         kind::INT => Some(layout::INT),
         kind::I64 => Some(layout::I64),
         kind::F64 => Some(layout::F64),
+        kind::BOOL => Some(layout::BOOL),
         _ => None,
     }
 }
@@ -576,6 +577,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let expected = match ty {
             _ if !self.can_reach_slots() => None,
             Some(HirType::Float | HirType::F64) => Some(Expected::Tag(layout::F64)),
+            Some(HirType::Bool) => Some(Expected::Tag(layout::BOOL)),
             Some(HirType::Int | HirType::I64) => Some(Expected::Integer),
             None | Some(HirType::Any | HirType::Class(_) | HirType::Instance(_)) => {
                 Some(Expected::Any)
