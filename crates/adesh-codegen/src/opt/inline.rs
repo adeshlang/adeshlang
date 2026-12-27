@@ -23,6 +23,8 @@ const MAX_GROWTH: usize = 1500;
 /// Inlining stops once a frame got this many bytes. Deep recursion pays for
 /// every byte at every level.
 const MAX_FRAME_GROWTH: i64 = 2048;
+/// The most usual instructions of a function that gets a copy of itself.
+const MAX_RECURSIVE: usize = 40;
 
 type Inst = MachineInstruction;
 type Op = MachineOperand;
@@ -89,6 +91,7 @@ fn called(inst: &Inst) -> Option<&str> {
 pub struct Candidate {
     func: MachineFunction,
     calls: bool,
+    calls_itself: bool,
     size: usize,
 }
 
@@ -96,6 +99,15 @@ impl Candidate {
     /// `func` if it is small enough and nothing in it depends on being a
     /// function of its own. `frame_pointer` addresses the frame.
     pub fn new(
+        func: &MachineFunction,
+        budget: usize,
+        frame_pointer: PhysicalRegister,
+    ) -> Option<Self> {
+        Self::with_recursion(func, budget, frame_pointer).filter(|this| !this.calls_itself)
+    }
+
+    /// [`Self::new`], but `func` may also call itself.
+    fn with_recursion(
         func: &MachineFunction,
         budget: usize,
         frame_pointer: PhysicalRegister,
@@ -119,6 +131,7 @@ impl Candidate {
             return None;
         }
         let mut calls = false;
+        let mut calls_itself = false;
         let mut returns = false;
         for (index, block) in func.blocks.iter().enumerate() {
             if block.is_landing_pad || block.eh_landing_pad.is_some() {
@@ -137,9 +150,7 @@ impl Candidate {
             for (at, inst) in block.instructions.iter().enumerate() {
                 match inst {
                     Inst::Call { .. } => {
-                        if called(inst) == Some(&func.name) {
-                            return None;
-                        }
+                        calls_itself |= called(inst) == Some(&func.name);
                         calls = true;
                     }
                     Inst::Return => returns = true,
@@ -203,6 +214,7 @@ impl Candidate {
         returns.then(|| Self {
             func: func.clone(),
             calls,
+            calls_itself,
             size: total,
         })
     }
@@ -263,11 +275,33 @@ fn virtual_reg(reg: VirtualRegister) -> Op {
     Op::Register(MachineRegister::Virtual(reg))
 }
 
+/// Replace the calls in `func` to itself, once. Of two calls in a row, the
+/// second then often ends at once, without a call. Returns how many.
+pub fn inline_recursion(func: &mut MachineFunction, frame_pointer: PhysicalRegister) -> usize {
+    let itself = Candidate::with_recursion(func, MAX_RECURSIVE, frame_pointer);
+    let Some(itself) = itself.filter(|itself| itself.calls_itself) else {
+        return 0;
+    };
+    let name = func.name.clone();
+    let candidates = std::iter::once((name, itself)).collect();
+    inline(func, &candidates, frame_pointer, true)
+}
+
 /// Replace the calls in `caller` to `candidates`. Returns how many.
 pub fn inline_calls(
     caller: &mut MachineFunction,
     candidates: &HashMap<String, Candidate>,
     frame_pointer: PhysicalRegister,
+) -> usize {
+    inline(caller, candidates, frame_pointer, false)
+}
+
+/// `is_recursive` if the only candidate is the caller as it is.
+fn inline(
+    caller: &mut MachineFunction,
+    candidates: &HashMap<String, Candidate>,
+    frame_pointer: PhysicalRegister,
+    is_recursive: bool,
 ) -> usize {
     let is_known = |inst: &Inst| called(inst).is_some_and(|name| candidates.contains_key(name));
     if !caller
@@ -313,7 +347,7 @@ pub fn inline_calls(
                 .and_then(|name| candidates.get(name))
                 .filter(|callee| {
                     !(pushes && callee.calls)
-                        && callee.func.name != caller.name
+                        && callee.calls_itself == is_recursive
                         && grown + callee.size <= MAX_GROWTH
                         && splicer.frame - first_frame + callee.func.stack_size as i64
                             <= MAX_FRAME_GROWTH
@@ -876,6 +910,21 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_function_gets_one_copy_of_itself() {
+        let mut func = choose();
+        func.blocks[2].instructions.insert(0, call("choose"));
+        let calls = |func: &MachineFunction| {
+            let insts = func.blocks.iter().flat_map(|block| &block.instructions);
+            insts.filter(|inst| called(inst) == Some("choose")).count()
+        };
+        assert_eq!(inline_recursion(&mut func, FRAME), 1);
+        crate::opt::MachineIRVerifier::verify(&func).unwrap();
+        // The call in the copy is still there.
+        assert_eq!(calls(&func), 1);
+        assert_eq!(inline_recursion(&mut choose(), FRAME), 0);
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub mod sccp;
 pub mod scheduler;
 pub mod scheduler_v2;
 pub mod slot_promotion;
+mod split_entry;
 mod split_sums;
 pub mod strength_reduction;
 pub mod switch_lowering;
@@ -489,9 +490,21 @@ impl OptimizationPipeline {
                     total_improvements += inline::inline_calls(func, &candidates, frame_pointer);
                 }
                 total_improvements += self.optimize_function_pre_alloc(func)?;
+                if !self.opt_level.is_size_optimized()
+                    && bisect_allows("inline_recursion", func)
+                    && inline::inline_recursion(func, frame_pointer) != 0
+                {
+                    total_improvements += 1 + self.optimize_function_pre_alloc(func)?;
+                }
                 accumulated_vec.merge(&self.report.vectorization);
                 if let Some(candidate) = inline::Candidate::new(func, budget, frame_pointer) {
                     candidates.insert(func.name.clone(), candidate);
+                }
+                if bisect_allows("split_entry", func) && split_entry::split_entry(func) {
+                    total_improvements += 1;
+                    if self.should_verify() {
+                        verify_after("SplitEntry", func)?;
+                    }
                 }
             }
         } else {
