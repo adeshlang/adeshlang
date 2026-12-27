@@ -1614,9 +1614,7 @@ impl<'a> FunctionLoweringContext<'a> {
             self.write_back_receiver(target, receiver);
         }
         self.end_held(held);
-        if is_in_place || method_can_fail(method) {
-            self.emit_index_error_check_of(boxed);
-        }
+        self.emit_index_error_check_of(boxed);
         let call = HirExpr::MethodCall(Box::new(target.clone()), method.into(), args.to_vec());
         let unbox = unbox_symbol(self.infer_expr_type(&call).as_ref());
         let word = self.call_for_word(unbox, &[boxed]);
@@ -1731,12 +1729,7 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::MemberAccess(..) | HirExpr::MethodCall(..) => {
                 self.ownership(expr) == Ownership::Owned
             }
-            // A parameter can be a number, which has no handle.
-            HirExpr::LoadVar(name) => {
-                self.is_variable(name)
-                    && !self.param_names.contains(name)
-                    && !self.thread_handles.contains(name)
-            }
+            HirExpr::LoadVar(name) => self.is_variable(name) && !self.thread_handles.contains(name),
             _ => false,
         };
         may_be_one

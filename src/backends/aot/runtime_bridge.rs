@@ -1818,6 +1818,9 @@ pub unsafe extern "C" fn aot_call_method(
         let result = adesh_runtime::adesh_thread_join(id as u64);
         return aot_store_value(unpack_aot_arg(result));
     }
+    if crate::backends::common::builtins::objects::lacks_method(&obj, &method_name) {
+        return raise_index_error(&format!("Unknown method: '{method_name}'"));
+    }
     let index = raw_args.first().map(|&arg| unpack_aot_arg(arg));
     if let Some(result) = crate::backends::common::builtins::arrays::pop_method(
         &mut obj,

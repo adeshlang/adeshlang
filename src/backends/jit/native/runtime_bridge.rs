@@ -1183,7 +1183,7 @@ pub extern "C" fn jit_make_array_spread(
 }
 
 fn push_elem_to_array(arr_handle: u64, elem: RuntimeValue) -> u64 {
-    RUNTIME_VALUES.with(|values| {
+    let pushed = RUNTIME_VALUES.with(|values| {
         let mut map = values.borrow_mut();
         if let Some(val) = map.get_mut(arr_handle) {
             match val {
@@ -1209,12 +1209,16 @@ fn push_elem_to_array(arr_handle: u64, elem: RuntimeValue) -> u64 {
                     *element_type = e;
                     *concrete_type = c;
                 }
-                _ => {}
+                _ => return None,
             }
-            arr_handle
+            Some(arr_handle)
         } else {
-            0
+            None
         }
+    });
+    pushed.unwrap_or_else(|| {
+        set_pending_exception("Unknown method: 'push'".to_string());
+        0
     })
 }
 
@@ -5914,6 +5918,10 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
     }
 
     let mut obj = obj;
+    if crate::backends::common::builtins::objects::lacks_method(&obj, &method_name) {
+        set_pending_exception(format!("Unknown method: '{method_name}'"));
+        return store_value(RuntimeValue::Null);
+    }
     let index = (count > 0).then(|| unpack_jit_arg(raw_args[0]));
     if let Some(result) = crate::backends::common::builtins::arrays::pop_method(
         &mut obj,

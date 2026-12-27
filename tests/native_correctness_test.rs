@@ -6214,3 +6214,30 @@ main();
          true true true 0 3\ntrue true true 0 0\ntrue false true 3 3\ntrue false true 6 6",
     );
 }
+
+/// A method that a value does not have is an error at the call, whatever the
+/// value turns out to be. The function must not go on.
+#[test]
+fn a_missing_method_of_an_untyped_value_is_an_error() {
+    assert_prints(
+        r#"
+fn push(a) { a.push(1); print("went on"); return a; }
+fn pushed(a) { return a.push(1); }
+fn get(a) { return a.get("a"); }
+fn has(a) { return a.has("a"); }
+fn pop(a) { return a.pop(); }
+fn tried(f, v) { try { print(f(v)); } catch (e) { print("error"); } }
+fn main() {
+    tried(push, "text"); tried(push, 3); tried(push, null); tried(push, 2.5);
+    tried(push, {"a": 1}); tried(push, [1]);
+    tried(pushed, "text"); tried(pushed, [1]);
+    tried(get, "text"); tried(get, 3); tried(get, {"a": 1});
+    tried(has, 3); tried(has, {"a": 1}); tried(has, {"b": 1});
+    tried(pop, 4198400); tried(pop, [1, "a longer text"]);
+}
+main();
+"#,
+        "error\nerror\nerror\nerror\nerror\nwent on\n[1, 1]\nerror\n[1, 1]\n\
+         error\nerror\n1\nerror\ntrue\nfalse\nerror\na longer text",
+    );
+}

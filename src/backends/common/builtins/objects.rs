@@ -456,6 +456,33 @@ fn runtime_float_method(
     }
 }
 
+/// Whether `method` is one of containers that `value` does not have. The
+/// dispatch below has no way to tell that from a method that gives null.
+pub(crate) fn lacks_method(value: &RuntimeValue, method: &str) -> bool {
+    let is_scalar = value.as_int().is_some()
+        || matches!(
+            value,
+            RuntimeValue::String(_)
+                | RuntimeValue::Float(_)
+                | RuntimeValue::F32(_)
+                | RuntimeValue::F64(_)
+                | RuntimeValue::Bool(_)
+                | RuntimeValue::Char(_)
+                | RuntimeValue::Null
+        );
+    match method {
+        "push" | "append" | "pop" | "shift" | "unshift" => match value {
+            RuntimeValue::Object(fields) => !fields
+                .keys()
+                .any(|key| key == method || key.starts_with("__")),
+            _ => is_scalar,
+        },
+        "get" | "has" | "keys" | "values" | "entries" | "map" | "filter" | "reduce" | "forEach"
+        | "clear" => is_scalar,
+        _ => false,
+    }
+}
+
 pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Null;
@@ -851,7 +878,12 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "union" => super::runtime_set_union(&method_args),
         "intersection" => super::runtime_set_intersection(&method_args),
         "add" => super::runtime_set_add(&method_args),
-        "has" => super::runtime_set_has(&method_args),
+        "has" => match (&method_args[0], method_args.get(1)) {
+            (RuntimeValue::Object(fields), Some(key)) => {
+                RuntimeValue::Bool(fields.contains_key(&key.key_text()))
+            }
+            _ => super::runtime_set_has(&method_args),
+        },
         "delete" => super::runtime_set_delete(&method_args),
         // Dict / object / set size & key enumeration (Interpreter parity).
         "size" => match &method_args[0] {

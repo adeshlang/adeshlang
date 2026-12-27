@@ -107,16 +107,6 @@ pub fn is_float_type(ty: Option<&HirType>) -> bool {
     matches!(ty, Some(HirType::Float | HirType::F64 | HirType::F32))
 }
 
-/// Methods that every kind of container has or that only grow one. Any other
-/// can leave an exception pending: `pop` on an empty array, whatever a callback
-/// throws, or a method that the receiver does not have.
-fn method_can_fail(method: &str) -> bool {
-    !matches!(
-        method,
-        "len" | "length" | "toString" | "push" | "append" | "get" | "has"
-    )
-}
-
 /// Types whose values are never handles. A value of any other static type may
 /// be a handle at run time.
 pub(super) fn is_scalar_number_type(ty: Option<&HirType>) -> bool {
@@ -5006,10 +4996,7 @@ impl<'a> FunctionLoweringContext<'a> {
             "aot_call_method",
             &[target_handle, method_handle, ptr_reg, count_reg],
         );
-        if method_can_fail(method_name) {
-            // See `method_can_fail`.
-            self.emit_index_error_check();
-        }
+        self.emit_index_error_check();
         let boxed = self.func.alloc_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
@@ -15477,10 +15464,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     "aot_call_method",
                     &[target_handle, method_handle, ptr_reg, count_reg],
                 );
-                if method_can_fail(method_name) {
-                    // See `method_can_fail`.
-                    self.emit_index_error_check();
-                }
+                self.emit_index_error_check();
                 // aot_call_method returns a boxed handle even for int/bool
                 // results (`q.len()`, `set.contains(x)`); unbox so callers see
                 // the raw word like every other result path.
