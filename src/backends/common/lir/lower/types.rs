@@ -66,6 +66,12 @@ pub(super) fn is_untyped(ty: Option<&HirType>) -> bool {
     matches!(ty, None | Some(HirType::Any | HirType::Unknown))
 }
 
+/// Whether `+` joins values of the declared type `ty`, whose words would pass
+/// for integers without their type.
+pub(super) fn is_joined_by_add(ty: Option<&HirType>) -> bool {
+    matches!(ty, Some(HirType::String | HirType::Array(..)))
+}
+
 pub(super) fn hir_type_to_lir(ty: Option<&HirType>) -> LirType {
     match ty {
         Some(HirType::Int) => LirType::I64,

@@ -9,7 +9,7 @@ use super::core::{LowerCtx, is_block_terminated};
 use super::expressions::lower_expr;
 use super::memory::{emit_all_defers, emit_defers_until_depth, record_var_kind};
 use super::statements::lower_stmt;
-use super::types::{hir_type_to_lir, is_untyped};
+use super::types::{hir_type_to_lir, is_joined_by_add, is_untyped};
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirStmt, HirType};
 use std::collections::HashSet;
@@ -974,6 +974,9 @@ pub(super) fn lower_hir_function(
             ctx.var_types.insert(param_name.clone(), LirType::Ptr);
         } else if let Some(ty) = param_type {
             record_var_kind(&mut ctx, param_name, ty);
+            if is_joined_by_add(Some(ty)) {
+                ctx.var_types.insert(param_name.clone(), LirType::Ptr);
+            }
             // An instance is a handle, also for the caller of a function that
             // returns it.
             if let HirType::Instance(class) | HirType::Class(class) = ty

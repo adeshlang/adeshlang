@@ -1812,6 +1812,9 @@ fn lower_expr_parts(
                     for cloned in arc_temp_args {
                         func.push_to_block(ctx.current_block, LirInst::ArcDrop(cloned));
                     }
+                    if lir.joined_results.contains(name) {
+                        ctx.value_types.insert(result, LirType::Ptr);
+                    }
                     insert_exception_check(lir, func, ctx)?;
                 }
             } else if let HirExpr::MemberAccess(target, method) = callee.as_ref() {

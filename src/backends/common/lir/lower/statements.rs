@@ -15,7 +15,7 @@ use super::memory::{
     emit_all_defers, emit_defers_until_depth, emit_drops_for_location,
     emit_drops_for_location_except, emit_scope_defers, record_var_kind,
 };
-use super::types::{apply_type_conversion, hir_type_to_lir, is_untyped};
+use super::types::{apply_type_conversion, hir_type_to_lir, is_joined_by_add, is_untyped};
 use crate::backends::common::instance_readers;
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirStmt, HirType};
@@ -1351,7 +1351,7 @@ fn lower_stmt_parts(
             };
 
             for (pname, ty, default) in params {
-                if is_untyped(ty.as_ref()) {
+                if is_untyped(ty.as_ref()) || is_joined_by_add(ty.as_ref()) {
                     nested_ctx.var_types.insert(pname.clone(), LirType::Ptr);
                 }
                 if let Some(default_expr) = default {

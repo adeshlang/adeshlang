@@ -472,6 +472,16 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     let plain = hir.functions.iter().filter(|f| f.decorators.is_empty());
     let names = plain.map(|function| &function.name).chain(nested);
     lir.function_names = names.cloned().collect();
+    let nested = hir.statements.iter().filter_map(|stmt| match stmt {
+        HirStmt::FunctionDef { name, ret_type, .. } => Some((name, ret_type)),
+        _ => None,
+    });
+    let plain = hir.functions.iter().map(|f| (&f.name, &f.ret_type));
+    lir.joined_results = plain
+        .chain(nested)
+        .filter(|(_, ty)| super::types::is_joined_by_add(ty.as_ref()))
+        .map(|(name, _)| name.clone())
+        .collect();
     lir.float_globals = float_globals(hir);
     for name in &lir.float_globals {
         lir.globals.insert(name.clone(), LirType::F64);
