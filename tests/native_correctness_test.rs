@@ -4983,3 +4983,193 @@ main();
         "3.0 1.5 3.0\n3.0 1.5\n3.0",
     );
 }
+
+/// `+` on two texts or arrays whose types only the declarations tell.
+#[test]
+fn declared_texts_and_arrays_are_joined() {
+    assert_prints(
+        r#"
+fn ar(): [i64] { return [1]; }
+fn a(): string { return "one"; }
+fn mk(n: i64): string { let s = "z"; for (i in 0..n) { s = s + "y"; } return s; }
+fn join(s: string, u: string): string { return s + u; }
+fn both(x: [i64], y: [i64]): [i64] { return x + y; }
+fn twice(s: string) { let t = s + s; print(t, t.len(), t[0]); s = s + s; s = s + s; print(s); }
+class C { p: string; constructor(p: string) { this.p = p; } fn j(q: string): string { return this.p + q; } fn k(q: string): string { return q + this.p; } }
+fn main() {
+    print(join("abc", "d"), a() + a(), mk(2) + mk(3), join(a(), mk(1)));
+    print(both([1, 2], [3])); twice("ab"); twice(mk(2));
+    let c = new C("p"); print(c.j("q"), c.k("q"), c.p + c.p);
+    fn inner(s: string, t: string): string { return s + t; }
+    print(inner("x", "y"));
+    let f = fn(s: string, t: string): string { return s + t; }; print(f("m", "n"), ar() + ar());
+    let d = {"k": "v"}; print(d["k"] + d["k"]);
+    let l = ["i", "j"]; print(l[0] + l[1]);
+    let s = mk(3); let u = mk(1); s = s + u; print(s < u, s == u, s + u);
+    s = mk(1); s = s + s; print(s);
+}
+"#,
+        "abcd oneone zyyzyyy onezy\n[1, 2, 3]\nabab 4 a\nabababab\nzyyzyy 6 z\nzyyzyyzyyzyy\npq qp pp\nxy\nmn [1, 1]\nvv\nij\nfalse false zyyyzyzy\nzyzy",
+    );
+}
+
+/// Compiled code reads and appends characters itself while a string has one
+/// owner. Other owners must not notice.
+#[test]
+fn texts_change_while_loops_read_them() {
+    assert_prints(
+        r#"
+fn same(t: string): string { return t; }
+fn build(n: i64): string {
+    let s = "";
+    for (i in 0..n) {
+        if (i % 3 == 0) { s = s + "a"; } else { s = s + "b"; }
+    }
+    return s;
+}
+fn count(s: string, c: string): i64 {
+    let hits = 0;
+    for (i in 0..s.len()) { if (s[i] == c) { hits = hits + 1; } }
+    return hits;
+}
+fn copies() {
+    let s = build(40);
+    let t = same(s);
+    for (i in 0..12) { s = s + "x"; let q = s[i]; if (i == 5) { t = same(s); } }
+    print(s); print(t); print(s.len(), t.len(), s[-1], t[-1], t[0]);
+    let list = [same(s), same(t)];
+    s = s + "y"; t = t + "z";
+    print(list[0] == s, list[1].len(), s, t);
+    list[0] = same(s); s = s + "!"; print(list[0], s);
+}
+fn mixed() {
+    let s = build(30);
+    let k = 0;
+    for (i in 0..30) { if (s[i] == "a") { k = k + 1; } }
+    s = s + "é";
+    for (i in 0..s.len()) { if (s[i] == "é") { k = k + 100; } }
+    s = s + "x"; s = s + "y";
+    print(k, s, s.len(), s[30], s[31], s[-1]);
+    s = s + s; print(s.len(), s[33], s);
+    s = s + 12; s = s + 1.5; s = s + true; print(s);
+}
+fn bad(i: i64) {
+    let s = build(30);
+    let c = "";
+    for (j in 0..20) { c = s[j]; }
+    try { print(s[i]); } catch (e) { print("caught"); }
+    print(c);
+}
+fn short() {
+    for (r in 0..12) { let s = ""; for (i in 0..r) { s = s + "q"; } print(s, s.len()); let u = same(s); s = s + "w"; print(u, s); }
+}
+class Box { t: string; constructor(t: string) { this.t = t; } fn add() { this.t = this.t + "m"; return this.t.len(); } }
+fn grow(t: string): string { t = t + "1"; let c = ""; for (i in 0..12) { c = t[i]; t = t + "2"; } return t + c; }
+fn held() {
+    let s = build(20);
+    for (i in 0..12) { let c = s[i]; }
+    print(grow(s), s); s = s + "3"; print(grow(s), s);
+    let b = new Box(s); for (i in 0..12) { s = s + "4"; let n = b.add(); let c = s[i]; }
+    print(b.t, s); 
+    let f = fn() { return s.len(); }; s = s + "5"; print(f(), s);
+    let d = {"k": same(s)}; s = s + "6"; print(d["k"], s, d["k"][3], s[-1]);
+}
+fn main() { held();
+    let s = build(1000);
+    print(count(s, "a"), count(s, "b"), count("héllo", "l"), count("abcabcabcabcabcabc", "c"));
+    copies(); mixed(); bad(30); bad(-31); bad(-1); bad(9223372036854775807); short();
+    let parts = ""; for (c in s) { if (c == "a") { parts = parts + c; } } print(parts.len());
+    let keep = [""]; let w = "";
+    for (i in 0..20) { w = w + "k"; let z = w[0]; keep.push(same(w)); }
+    print(keep);
+}
+"#,
+        r#"abbabbabbabbabbabbab1222222222222b abbabbabbabbabbabbab
+abbabbabbabbabbabbab31222222222222b abbabbabbabbabbabbab3
+abbabbabbabbabbabbab3mmmmmmmmmmmm abbabbabbabbabbabbab3444444444444
+34 abbabbabbabbabbabbab34444444444445
+abbabbabbabbabbabbab34444444444445 abbabbabbabbabbabbab344444444444456 a 6
+334 666 2 6
+abbabbabbabbabbabbabbabbabbabbabbabbabbaxxxxxxxxxxxx
+abbabbabbabbabbabbabbabbabbabbabbabbabbaxxxxxx
+52 46 x x a
+false 46 abbabbabbabbabbabbabbabbabbabbabbabbabbaxxxxxxxxxxxxy abbabbabbabbabbabbabbabbabbabbabbabbabbaxxxxxxz
+abbabbabbabbabbabbabbabbabbabbabbabbabbaxxxxxxxxxxxxy abbabbabbabbabbabbabbabbabbabbabbabbabbaxxxxxxxxxxxxy!
+110 abbabbabbabbabbabbabbabbabbabbéxy 33 é x y
+66 a abbabbabbabbabbabbabbabbabbabbéxyabbabbabbabbabbabbabbabbabbabbéxy
+abbabbabbabbabbabbabbabbabbabbéxyabbabbabbabbabbabbabbabbabbabbéxy121.5true
+caught
+b
+caught
+b
+b
+b
+caught
+b
+ 0
+ w
+q 1
+q qw
+qq 2
+qq qqw
+qqq 3
+qqq qqqw
+qqqq 4
+qqqq qqqqw
+qqqqq 5
+qqqqq qqqqqw
+qqqqqq 6
+qqqqqq qqqqqqw
+qqqqqqq 7
+qqqqqqq qqqqqqqw
+qqqqqqqq 8
+qqqqqqqq qqqqqqqqw
+qqqqqqqqq 9
+qqqqqqqqq qqqqqqqqqw
+qqqqqqqqqq 10
+qqqqqqqqqq qqqqqqqqqqw
+qqqqqqqqqqq 11
+qqqqqqqqqqq qqqqqqqqqqqw
+334
+["", "k", "kk", "kkk", "kkkk", "kkkkk", "kkkkkk", "kkkkkkk", "kkkkkkkk", "kkkkkkkkk", "kkkkkkkkkk", "kkkkkkkkkkk", "kkkkkkkkkkkk", "kkkkkkkkkkkkk", "kkkkkkkkkkkkkk", "kkkkkkkkkkkkkkk", "kkkkkkkkkkkkkkkk", "kkkkkkkkkkkkkkkkk", "kkkkkkkkkkkkkkkkkk", "kkkkkkkkkkkkkkkkkkk", "kkkkkkkkkkkkkkkkkkkk"]"#,
+    );
+}
+
+/// A function whose first test returns at once does so before it has a frame.
+#[test]
+fn functions_return_early_without_a_frame() {
+    assert_prints(
+        r#"
+fn fib(n: i64): i64 { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); }
+fn climb(x: f64): f64 {
+    if (x >= 3.0) { return x; }
+    if (x != x) { return -1.0; }
+    return climb(x + 1.0) + 0.5;
+}
+fn pick(a: i64, b: i64, c: i64, d: i64): i64 {
+    if (a == b) { return d; }
+    if (c > d) { return pick(a, b + 1, c - 1, d); }
+    if (c < 0) { return b; }
+    return pick(a, b, c - 3, d - 9) * 2 + a;
+}
+fn unsigned(a: u64, b: u64): u64 { if (a >= b) { return 7; } return unsigned(a + 1, b) + a; }
+fn fails(n: i64): i64 {
+    if (n > 3) { return 1; }
+    if (n == 3) { throw "three"; }
+    return fails(n + 1) + n;
+}
+fn caught(n: i64): i64 {
+    if (n > 3) { return n; }
+    try { return fails(n); } catch (e) { return caught(n + 2) * 10; }
+}
+fn main() {
+    print(fib(20), fib(1), fib(-3));
+    print(climb(0.0 / 0.0), climb(100.0), climb(0.25), climb(-5.0));
+    print(pick(1, 4, 3, 2), pick(5, 5, 1, 9));
+    print(unsigned(1, 6), unsigned(18446744073709551615, 3));
+    print(caught(1), caught(4), caught(3));
+}
+"#,
+        "6765 1 -3\n-1.0 100.0 4.75 7.0\n23 9\n22 7\n500 4 50",
+    );
+}

@@ -2014,11 +2014,13 @@ impl<'a> FunctionLoweringContext<'a> {
         self.emit(MachineInstruction::Branch {
             target: call.clone(),
         });
+        let first = self.func.blocks.len();
         self.current_block_id = self.func.create_block(&call);
         let word_kind = self.emit_imm_vreg(word_kind as i64);
         let literal_kind = self.emit_imm_vreg(kind::LITERAL as i64);
         let args = [word, word_kind, literal, literal_kind];
         let equal = self.call_for_word("aot_words_equal", &args);
+        self.mark_cold_from(first);
         self.emit(MachineInstruction::Move {
             dst: reg(out),
             src: reg(equal),
@@ -2444,6 +2446,24 @@ impl<'a> FunctionLoweringContext<'a> {
         };
         if !is_target(lhs) || self.boxed_vars.contains(name) || self.param_names.contains(name) {
             return false;
+        }
+        if let HirExpr::Literal(HirLiteral::String(text)) = &**rhs
+            && let [byte @ 1..=127] = text.as_bytes()
+            && let Some(variable) = self.typed_variable(lhs)
+        {
+            let target = self.lower_expression(lhs);
+            let character = self.emit_imm_vreg(i64::from(*byte));
+            self.push_typed_element(variable, target, character, |ctx| {
+                let literal = ctx.literal_address(text);
+                let literal_kind = ctx.emit_imm_vreg(kind::LITERAL as i64);
+                let longer =
+                    ctx.call_for_word("aot_string_append", &[target, literal, literal_kind]);
+                ctx.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(slot),
+                    src: MachineOperand::Register(MachineRegister::Virtual(longer)),
+                });
+            });
+            return true;
         }
         let (word, word_kind) = self.lower_operand(rhs, None);
         let word_kind = self.emit_imm_vreg(word_kind as i64);

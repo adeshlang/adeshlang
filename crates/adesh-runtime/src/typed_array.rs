@@ -16,6 +16,12 @@
 //! elements, so `a[i][j]` repeats steps 2 and 3. Only the outer array has a
 //! handle; the rows belong to it.
 //!
+//! # Text
+//! A string of ASCII characters is stored the same way, with a byte for each
+//! character, if compiled code reads or appends to it one by one. Copies of a
+//! string do not follow its changes, unlike those of an array, so only a string
+//! with one owner says that it has room ([`TypedArray::share`]).
+//!
 //! # Fallback
 //! The storage is private to the table entry. A runtime operation that asks the
 //! table for the `RuntimeValue` turns the elements back into values first
@@ -54,6 +60,11 @@ const DOUBLES: u64 = 1;
 const ROWS: u64 = 16;
 /// Room for up to four levels.
 const CODES: usize = 64;
+/// The characters of a string. No array has elements of this kind.
+pub const TEXT: u64 = kind::LITERAL;
+/// How often a string is asked for its storage before it gets it. Most are too
+/// short to gain anything.
+const TEXT_PRICE: u32 = 8;
 
 /// Which values the elements of an array stand for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,6 +85,8 @@ enum Element {
     U8,
     F32,
     Bool,
+    /// An ASCII character other than NUL.
+    Text,
     /// Arrays; the number is the kind of this one.
     Rows(u8),
 }
@@ -93,6 +106,7 @@ impl Element {
             Element::U8 => kind::U8,
             Element::F32 => kind::F32,
             Element::Bool => kind::BOOL,
+            Element::Text => TEXT,
             Element::Rows(code) => u64::from(code),
         }
     }
@@ -119,7 +133,7 @@ impl Element {
     /// Bytes from one element to the next.
     fn stride(self) -> usize {
         match self {
-            Element::U8 | Element::I8 | Element::Bool => 1,
+            Element::U8 | Element::I8 | Element::Bool | Element::Text => 1,
             Element::U16 | Element::I16 => 2,
             Element::U32 | Element::I32 | Element::F32 => 4,
             _ => 8,
@@ -188,6 +202,7 @@ impl Element {
             Element::U8 => RuntimeValue::U8(word as u8),
             Element::F32 => RuntimeValue::F32(f32::from_bits(word as u32)),
             Element::Bool => RuntimeValue::Bool(word as u8 != 0),
+            Element::Text => RuntimeValue::String(char::from(word as u8).to_string()),
         }
     }
 
@@ -235,6 +250,10 @@ pub struct ArrayHeader {
     /// The array it belongs to.
     pub handle: u64,
     element: Element,
+    /// How many elements the buffer has room for. `array.cap` is 0 while only
+    /// the runtime may append.
+    room: usize,
+    shared: bool,
 }
 
 const _: () = {
@@ -256,6 +275,8 @@ const RETIRED: ArrayHeader = ArrayHeader {
     },
     handle: NO_HANDLE,
     element: Element::Int,
+    room: 0,
+    shared: false,
 };
 
 struct Retired(ArrayHeader);
@@ -300,6 +321,7 @@ impl TypedArray {
             header.element = element;
             header.array.elem_size = element.stride();
             header.array.elem_align = element.stride();
+            header.shared = false;
         }
         typed.put(buffer, len);
         // SAFETY: as above. Compiled code may use the header from here on.
@@ -369,27 +391,31 @@ impl TypedArray {
     fn put(&mut self, buffer: Vec<Unit>, len: usize) {
         let mut buffer = core::mem::ManuallyDrop::new(buffer);
         let per_unit = self.header().element.per_unit();
+        let room = buffer.capacity() * per_unit;
         // SAFETY: as in `header`.
-        let array = unsafe { &mut self.0.as_mut().array };
-        array.data = buffer.as_mut_ptr().cast();
-        array.len = len;
-        array.cap = buffer.capacity() * per_unit;
+        let header = unsafe { self.0.as_mut() };
+        header.array.data = buffer.as_mut_ptr().cast();
+        header.array.len = len;
+        header.array.cap = if header.shared { 0 } else { room };
+        header.room = room;
     }
 
     /// Take the buffer and the number of elements in it.
     fn take(&mut self) -> (Vec<Unit>, usize) {
         let per_unit = self.header().element.per_unit();
         // SAFETY: as in `header`.
-        let array = unsafe { &mut self.0.as_mut().array };
-        let (data, len, cap) = (array.data, array.len, array.cap);
+        let header = unsafe { self.0.as_mut() };
+        let array = &mut header.array;
+        let (data, len, room) = (array.data, array.len, header.room);
         (array.data, array.len, array.cap) = (core::ptr::null_mut(), 0, 0);
+        header.room = 0;
         if data.is_null() {
             return (Vec::new(), 0);
         }
         // SAFETY: `put` took these from a `Vec<Unit>`. Compiled code changes only
         // `len`, up to `cap`, after writing the elements before it.
         let buffer =
-            unsafe { Vec::from_raw_parts(data.cast(), len.div_ceil(per_unit), cap / per_unit) };
+            unsafe { Vec::from_raw_parts(data.cast(), len.div_ceil(per_unit), room / per_unit) };
         (buffer, len)
     }
 
@@ -435,13 +461,77 @@ impl TypedArray {
 
     /// Make room for one more element.
     pub(crate) fn grow(&mut self) {
-        let array = &self.header().array;
-        if array.len < array.cap {
+        self.reserve(1);
+    }
+
+    fn reserve(&mut self, more: usize) {
+        let header = self.header();
+        if more <= header.room - header.array.len {
             return;
         }
+        let units = more.div_ceil(header.element.per_unit());
         let (mut buffer, len) = self.take();
-        buffer.reserve(1);
+        buffer.reserve(units);
         self.put(buffer, len);
+    }
+
+    /// Storage for the characters of `text`, if each is one byte.
+    pub(crate) fn from_text(handle: u64, text: &str) -> Option<Self> {
+        let bytes = text.bytes().map(u64::from);
+        is_plain(text).then(|| Self::new(handle, bytes, Element::Text))
+    }
+
+    pub(crate) fn is_text(&self) -> bool {
+        self.header().element == Element::Text
+    }
+
+    /// The character at `position` of a text, other than NUL.
+    pub(crate) fn text_byte(&self, position: usize) -> Option<u8> {
+        let array = &self.header().array;
+        // SAFETY: the position was checked; see `take` for the elements.
+        (self.is_text() && position < array.len)
+            .then(|| unsafe { Element::Text.read(array.data.cast(), position) as u8 })
+    }
+
+    /// Append to a text. False if `more` has other characters than it can
+    /// store.
+    pub(crate) fn push_text(&mut self, more: &str) -> bool {
+        if !self.is_text() || !is_plain(more) {
+            return false;
+        }
+        self.reserve(more.len());
+        // SAFETY: as in `header`; `reserve` made room for the bytes, which are
+        // not in this buffer: only its owner changes a text.
+        unsafe {
+            let array = &mut self.0.as_mut().array;
+            let end = array.data.cast::<u8>().add(array.len);
+            core::ptr::copy_nonoverlapping(more.as_ptr(), end, more.len());
+            array.len += more.len();
+        }
+        true
+    }
+
+    /// The text. The storage is empty afterwards.
+    pub(crate) fn take_text(&mut self) -> String {
+        let (buffer, len) = self.take();
+        // SAFETY: the first `len` bytes are written; see `take`.
+        let bytes = unsafe { core::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), len) };
+        bytes.iter().copied().map(char::from).collect()
+    }
+
+    /// Tell a text whether it has several owners. Compiled code may append to
+    /// it only if it has not.
+    pub(crate) fn share(&mut self, shared: bool) {
+        if self.is_text() {
+            // SAFETY: as in `header`.
+            let header = unsafe { self.0.as_mut() };
+            header.shared = shared;
+            header.array.cap = if shared { 0 } else { header.room };
+        }
+    }
+
+    fn can_append(&self) -> bool {
+        !self.header().shared
     }
 
     pub(crate) fn address(&self) -> *const ArrayHeader {
@@ -485,6 +575,16 @@ impl Drop for TypedArray {
     }
 }
 
+/// Whether every character is one byte that has a word of its own.
+fn is_plain(text: &str) -> bool {
+    text.bytes().all(|byte| matches!(byte, 1..=127))
+}
+
+pub(crate) fn text_price(text: &str) -> u32 {
+    let price = u32::try_from(text.len() / 8).unwrap_or(AT_ONCE);
+    price.clamp(TEXT_PRICE, AT_ONCE - 1)
+}
+
 /// Requests that a new array does not have to wait for.
 pub(crate) const AT_ONCE: u32 = u32::MAX;
 
@@ -526,13 +626,15 @@ pub extern "C" fn adesh_rt_array_view(handle: u64, code: u64) -> *const ArrayHea
     crate::with_typed_array(handle, code, |typed| typed.address()).unwrap_or(&NO_ARRAY.0)
 }
 
-/// As [`adesh_rt_array_view`], with room for one more element.
+/// As [`adesh_rt_array_view`], with room for one more element. The result also
+/// matches no handle if the caller must not append.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_array_grow(handle: u64, code: u64) -> *const ArrayHeader {
     crate::with_typed_array(handle, code, |typed| {
         typed.grow();
-        typed.address()
+        typed.can_append().then(|| typed.address())
     })
+    .flatten()
     .unwrap_or(&NO_ARRAY.0)
 }
 
@@ -579,6 +681,31 @@ mod tests {
         let mixed = [V::U8(1), V::Int(2)];
         assert!(TypedArray::from_values(1, &mixed, kind::U8).is_none());
         assert!(TypedArray::from_values(1, &[V::Int(2)], kind::U8).is_none());
+    }
+
+    #[test]
+    fn a_text_grows_in_place_until_it_is_shared() {
+        assert!(TypedArray::from_text(1, "h\u{e9}llo").is_none());
+        assert!(TypedArray::from_text(1, "a\0").is_none());
+        let mut typed = TypedArray::from_text(1, "hello").expect("ASCII");
+        assert_eq!((typed.text_byte(4), typed.text_byte(5)), (Some(b'o'), None));
+        assert!(typed.push_text(&" world".repeat(20)));
+        assert!(!typed.push_text("\u{e9}") && !typed.push_text("\0"));
+        typed.share(true);
+        assert_eq!(typed.header().array.cap, 0);
+        assert!(!typed.can_append());
+        // The runtime may, once it knows that the other owners are gone.
+        assert!(typed.push_text(&"!".repeat(50)));
+        assert_eq!(typed.header().array.cap, 0);
+        typed.share(false);
+        assert!(typed.can_append() && typed.header().array.cap >= typed.len());
+        let whole = format!("hello{}{}", " world".repeat(20), "!".repeat(50));
+        assert_eq!(typed.take_text(), whole);
+        assert_eq!(typed.len(), 0);
+        // The next text to get the header is not shared.
+        typed.share(true);
+        drop(typed);
+        assert!(TypedArray::from_text(2, "x").expect("ASCII").can_append());
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Inline access to arrays of numbers and booleans.
+//! Inline access to arrays of numbers and booleans, and to the characters of
+//! strings.
 //!
 //! `adesh_runtime::typed_array` describes the storage. A variable of such a
 //! type gets a second stack slot with the address of the header its array had
@@ -11,6 +12,7 @@
 
 use super::ownership::{is_pure, word_kind};
 use super::*;
+use adesh_runtime::typed_array::TEXT;
 use adesh_runtime::words::{form, kind};
 
 // Offsets in `adesh_runtime::typed_array::ArrayHeader`, checked there.
@@ -111,11 +113,15 @@ impl TypedVariable {
     /// Bytes per element.
     fn size(self) -> u8 {
         match self.element() {
-            kind::U8 | kind::I8 | kind::BOOL => 1,
+            kind::U8 | kind::I8 | kind::BOOL | TEXT => 1,
             kind::U16 | kind::I16 => 2,
             kind::U32 | kind::I32 | kind::F32 => 4,
             _ => 8,
         }
+    }
+
+    pub(super) fn is_text(self) -> bool {
+        self.code == TEXT
     }
 
     fn is_signed(self) -> bool {
@@ -204,10 +210,14 @@ impl<'a> FunctionLoweringContext<'a> {
             levels += 1;
             ty = *element;
         }
-        if levels != rows.len() + 1 || levels > LEVELS {
+        // The characters of a string are one level, but none of its type.
+        let is_text = ty == HirType::String && levels == 0;
+        if levels + usize::from(is_text) != rows.len() + 1 || levels > LEVELS {
             return None;
         }
         let element = match ty {
+            HirType::String if is_text => TEXT,
+            HirType::String => return None,
             HirType::Int | HirType::I64 => INTEGERS,
             HirType::Float | HirType::F64 => DOUBLES,
             HirType::F32 => kind::F32,
@@ -440,6 +450,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 src: unused,
             });
         }
+        if variable.is_text() {
+            let base = self.emit_imm_vreg(adesh_runtime::immediate::ONE_CHARACTER as i64);
+            self.emit(MachineInstruction::Or {
+                dst: reg(word),
+                src: reg(base),
+            });
+        }
         self.go_to(&done);
         self.start_cold_block(&slow);
         let first = self.func.blocks.len();
@@ -574,7 +591,12 @@ impl<'a> FunctionLoweringContext<'a> {
         let len = self.load_word(field(header, LEN));
         self.go_to(&done);
         self.start_cold_block(&slow);
-        let other = self.call_for_word("aot_len", &[array]);
+        let symbol = if variable.is_text() {
+            "aot_length"
+        } else {
+            "aot_len"
+        };
+        let other = self.call_for_word(symbol, &[array]);
         self.emit(MachineInstruction::Move {
             dst: reg(len),
             src: reg(other),

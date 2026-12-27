@@ -460,7 +460,9 @@ impl<'a> FunctionLoweringContext<'a> {
 
         let first = self.start_slow(&general);
         for (name, word, word_kind) in fields {
-            self.store_field_word(object, name, *word, *word_kind);
+            let name = self.literal_address(name);
+            let word_kind = self.emit_imm_vreg(*word_kind as i64);
+            self.emit_call_with_args("aot_field_store", &[object, name, *word, word_kind]);
         }
         for (i, (name, ..)) in fields.iter().enumerate() {
             let name = self.literal_address(name);

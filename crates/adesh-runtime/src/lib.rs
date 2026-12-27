@@ -936,7 +936,8 @@ struct Entry {
     /// How many requests for typed storage are missing until the array is
     /// converted; 0 if none was made since it was converted back.
     requests: u32,
-    /// The elements, if they are not in `value`. `value` is then an empty array.
+    /// The elements or characters, if they are not in `value`. `value` is then
+    /// an empty array.
     typed: Option<typed_array::TypedArray>,
 }
 
@@ -944,7 +945,11 @@ impl Entry {
     /// Put the elements of a typed array back into `value`.
     fn settle(&mut self) {
         if let Some(mut typed) = self.typed.take() {
-            self.value = RuntimeValue::Array(typed.take_values().into());
+            self.value = if typed.is_text() {
+                RuntimeValue::String(typed.take_text())
+            } else {
+                RuntimeValue::Array(typed.take_values().into())
+            };
             self.requests = 0;
         }
     }
@@ -952,19 +957,31 @@ impl Entry {
     /// The typed storage of an array, converted now if that pays off.
     fn typed(&mut self, handle: u64, code: u64) -> Option<&mut typed_array::TypedArray> {
         if self.typed.is_none() {
-            let RuntimeValue::Array(items) = &self.value else {
-                return None;
-            };
-            let missing = match self.requests {
-                0 => typed_array::price(items, code),
-                missing => missing,
+            let missing = match &self.value {
+                RuntimeValue::Array(items) => match self.requests {
+                    0 => typed_array::price(items, code),
+                    missing => missing,
+                },
+                RuntimeValue::String(text) if code == typed_array::TEXT => match self.requests {
+                    0 | typed_array::AT_ONCE => typed_array::text_price(text),
+                    missing => missing,
+                },
+                _ => return None,
             };
             if missing > 1 && missing != typed_array::AT_ONCE {
                 self.requests = missing - 1;
                 return None;
             }
             self.requests = 0;
-            self.typed = Some(typed_array::TypedArray::from_values(handle, items, code)?);
+            let mut typed = match &self.value {
+                RuntimeValue::Array(items) => {
+                    typed_array::TypedArray::from_values(handle, items, code)?
+                }
+                RuntimeValue::String(text) => typed_array::TypedArray::from_text(handle, text)?,
+                _ => return None,
+            };
+            typed.share(self.owners > 1);
+            self.typed = Some(typed);
             // Other holders of the same values keep them.
             self.value = RuntimeValue::Array(Vec::new().into());
         }
@@ -1108,6 +1125,9 @@ impl HandleTable {
     /// string or shorter. Reading a string from its start to its end looks at
     /// every byte once.
     fn char_at(&mut self, handle: u64, index: usize) -> Option<char> {
+        if let Some(typed) = &self.values.get(&handle)?.typed {
+            return typed.text_byte(index).map(char::from);
+        }
         let (text, facts) = self.text(handle)?;
         let bytes = text.as_bytes();
         if index < facts.ascii {
@@ -1137,6 +1157,9 @@ impl HandleTable {
     /// The number of characters of a string. Only what was appended since the
     /// last time is counted.
     fn text_length(&mut self, handle: u64) -> Option<usize> {
+        if let Some(typed) = &self.values.get(&handle)?.typed {
+            return typed.is_text().then(|| typed.len());
+        }
         let (text, facts) = self.text(handle)?;
         let (bytes, chars) = facts.measured;
         if bytes != text.len() {
@@ -1302,6 +1325,9 @@ pub(crate) fn retain_value(handle: u64) -> bool {
             // A count that reached the limit stays there, and the value is
             // never released: a leak instead of a dangling handle.
             entry.owners = entry.owners.saturating_add(1);
+            if let Some(typed) = &mut entry.typed {
+                typed.share(true);
+            }
             true
         }
         None => false,
@@ -1321,6 +1347,9 @@ pub(crate) fn release_value(handle: u64) {
         if entry.owners > 1 {
             if entry.owners != u32::MAX {
                 entry.owners -= 1;
+            }
+            if let (1, Some(typed)) = (entry.owners, &mut entry.typed) {
+                typed.share(false);
             }
             return;
         }
@@ -1364,13 +1393,27 @@ pub(crate) fn append_if_only_owner(handle: u64, addition: &str) -> bool {
     if !is_handle_tagged(handle) || immediate::is_immediate(handle) {
         return false;
     }
-    match lock_shard(handle).values.get_mut(&handle) {
+    let mut shard = lock_shard(handle);
+    let shard = &mut *shard;
+    let Some(entry) = shard.values.get_mut(&handle) else {
+        return false;
+    };
+    if let Some(typed) = &mut entry.typed {
+        if entry.owners != 1 || !typed.is_text() {
+            return false;
+        }
+        if typed.push_text(addition) {
+            return true;
+        }
+        entry.settle();
+    }
+    match entry {
         // Appending leaves true what is known about the text so far.
-        Some(Entry {
+        Entry {
             value: RuntimeValue::String(text),
             owners: 1,
             ..
-        }) => {
+        } => {
             text.push_str(addition);
             true
         }
@@ -4031,6 +4074,9 @@ pub(crate) fn quick_element(container: u64, index: i64) -> Option<QuickElement> 
     let shard = &mut *shard;
     let entry = shard.values.get_mut(&container)?;
     if let Some(typed) = &mut entry.typed {
+        if let Some(byte) = typed.text_byte(index) {
+            return Some(QuickElement::Word(immediate::ascii_string(byte)));
+        }
         return typed.get(index).map(QuickElement::Value);
     }
     let element = match &entry.value {
