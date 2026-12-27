@@ -762,6 +762,25 @@ impl std::fmt::Display for VerificationError {
     }
 }
 
+/// The registers that each virtual register is copied from or to.
+fn copy_partners(func: &MachineFunction) -> HashMap<VirtualRegister, Vec<MachineRegister>> {
+    let mut partners: HashMap<VirtualRegister, Vec<MachineRegister>> = HashMap::new();
+    for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
+        if let MachineInstruction::Move {
+            dst: MachineOperand::Register(dst),
+            src: MachineOperand::Register(src),
+        } = inst
+        {
+            for (reg, partner) in [(dst, src), (src, dst)] {
+                if let MachineRegister::Virtual(reg) = reg {
+                    partners.entry(*reg).or_default().push(*partner);
+                }
+            }
+        }
+    }
+    partners
+}
+
 /// Physical registers that each virtual register must stay out of, because the
 /// code names them explicitly while the virtual register is live: argument and
 /// result moves, which inlining also leaves behind without their call.
@@ -2241,7 +2260,9 @@ impl<'a> LinearScanAllocator<'a> {
     ) -> Result<AllocationResult, VerificationError> {
         let initial_liveness = LivenessAnalysis::compute(func);
         let split_constraints = if self.enable_local_call_splitting {
-            Self::split_local_call_intervals(func, &initial_liveness)
+            let constraints = Self::split_local_call_intervals(func, &initial_liveness);
+            Self::save_unread_results_directly(func);
+            constraints
         } else {
             HashMap::new()
         };
@@ -2284,6 +2305,7 @@ impl<'a> LinearScanAllocator<'a> {
             }
         }
 
+        let copies = copy_partners(func);
         let explicit_conflicts = explicit_register_conflicts(func, &liveness, self.reg_file);
         let mut preserved_calls: HashSet<(VirtualRegister, usize)> = HashSet::new();
         let mut preservation_slots: HashMap<VirtualRegister, i32> = HashMap::new();
@@ -2379,6 +2401,25 @@ impl<'a> LinearScanAllocator<'a> {
                         || can_preserve_in_caller_saved(reg))
             };
 
+            // A register that makes a copy of this value unnecessary, if that
+            // does not cost a save of its own.
+            let partner = copies
+                .get(&current.vreg)
+                .into_iter()
+                .flatten()
+                .filter_map(|partner| match partner {
+                    MachineRegister::Physical(reg) => Some(*reg),
+                    MachineRegister::Virtual(vreg) => vreg_map.get(vreg).copied(),
+                })
+                .find(|reg| {
+                    allocatable.contains(reg)
+                        && !used_phys.contains(reg)
+                        && allowed_for_interval(*reg)
+                        && (crosses_call
+                            || !callee_set.contains(reg)
+                            || used_callee_saved.contains(reg))
+                });
+
             let chosen_reg = if force_spill
                 && !matches!(current.constraint, RegisterConstraint::Fixed(_))
             {
@@ -2406,6 +2447,8 @@ impl<'a> LinearScanAllocator<'a> {
                                 .iter()
                                 .copied()
                                 .find(|r| !used_phys.contains(r) && allowed_for_interval(*r))
+                                .map(|r| partner.filter(|p| callee_set.contains(p)).unwrap_or(r))
+                                .or(partner)
                                 .or_else(|| {
                                     allocatable.iter().copied().find(|r| {
                                         !used_phys.contains(r)
@@ -2414,13 +2457,13 @@ impl<'a> LinearScanAllocator<'a> {
                                     })
                                 })
                         } else {
-                            allocatable
-                                .iter()
-                                .copied()
-                                .find(|r| {
-                                    !callee_set.contains(r)
-                                        && !used_phys.contains(r)
-                                        && allowed_for_interval(*r)
+                            partner
+                                .or_else(|| {
+                                    allocatable.iter().copied().find(|r| {
+                                        !callee_set.contains(r)
+                                            && !used_phys.contains(r)
+                                            && allowed_for_interval(*r)
+                                    })
                                 })
                                 .or_else(|| {
                                     callee_saved.iter().copied().find(|r| {
@@ -2666,6 +2709,7 @@ impl<'a> LinearScanAllocator<'a> {
                     }
                     global_idx += 1;
                 }
+                Self::save_results_directly(&mut rewritten, |_| false);
                 block.instructions = rewritten;
             }
         }
@@ -2718,8 +2762,69 @@ impl<'a> LinearScanAllocator<'a> {
         })
     }
 
-    /// The preserved values that are cheaper to save in the blocks of the
-    /// calls they cross than after each definition.
+    /// [`Self::save_results_directly`] for values that are only saved.
+    fn save_unread_results_directly(func: &mut MachineFunction) {
+        let mut mentions: HashMap<VirtualRegister, u32> = HashMap::new();
+        for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
+            for reg in inst.uses() {
+                if let MachineRegister::Virtual(reg) = reg {
+                    *mentions.entry(reg).or_default() += 1;
+                }
+            }
+            for reg in inst.clobbered_vregs() {
+                *mentions.entry(reg).or_default() += 1;
+            }
+        }
+        for block in &mut func.blocks {
+            Self::save_results_directly(&mut block.instructions, |reg| mentions[&reg] == 2);
+        }
+    }
+
+    /// Save results of calls from the register of the result, if the value is
+    /// not needed again before it is loaded back, or at all if `is_unread`.
+    fn save_results_directly(
+        code: &mut Vec<MachineInstruction>,
+        is_unread: impl Fn(VirtualRegister) -> bool,
+    ) {
+        let mut at = 0;
+        while at + 1 < code.len() {
+            if let (
+                MachineInstruction::Move {
+                    dst: value @ MachineOperand::Register(MachineRegister::Virtual(vreg)),
+                    src: result @ MachineOperand::Register(MachineRegister::Physical(_)),
+                },
+                MachineInstruction::Store { dst, src, size: 8 },
+            ) = (&code[at], &code[at + 1])
+                && src == value
+            {
+                let reg = MachineRegister::Virtual(*vreg);
+                let next = code[at + 2..].iter().find(|inst| {
+                    inst.uses().contains(&reg) || inst.clobbered_vregs().contains(vreg)
+                });
+                let is_loaded = matches!(
+                    next,
+                    Some(MachineInstruction::Load {
+                        dst: loaded,
+                        src: slot,
+                        size: 8,
+                    }) if loaded == value && slot == dst
+                );
+                if is_loaded || next.is_none() && is_unread(*vreg) {
+                    code[at + 1] = MachineInstruction::Store {
+                        dst: dst.clone(),
+                        src: result.clone(),
+                        size: 8,
+                    };
+                    code.remove(at);
+                }
+            }
+            at += 1;
+        }
+    }
+
+    /// The preserved values that are not dearer to save in the blocks of the
+    /// calls they cross than after each definition. Ways past the calls then
+    /// save nothing.
     fn saved_at_calls(
         func: &MachineFunction,
         liveness: &LivenessAnalysis,
@@ -2758,7 +2863,7 @@ impl<'a> LinearScanAllocator<'a> {
                         weight(start) * (1 + defined as u64)
                     })
                     .sum();
-                (at_calls < after_definitions).then_some(interval.vreg)
+                (at_calls <= after_definitions).then_some(interval.vreg)
             })
             .collect()
     }
@@ -3592,6 +3697,45 @@ mod tests {
         allocator
             .allocate(&mut func)
             .expect("allocation must support sparse block IDs");
+    }
+
+    #[test]
+    fn results_are_saved_without_a_register() {
+        let v = MachineOperand::Register(MachineRegister::Virtual(VirtualRegister(1)));
+        let rax = MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0)));
+        let slot = MachineOperand::StackSlot(-8);
+        let result = MachineInstruction::Move {
+            dst: v.clone(),
+            src: rax.clone(),
+        };
+        let save = |src| MachineInstruction::Store {
+            dst: slot.clone(),
+            src,
+            size: 8,
+        };
+        let load = MachineInstruction::Load {
+            dst: v.clone(),
+            src: slot.clone(),
+            size: 8,
+        };
+        let mut code = vec![result.clone(), save(v.clone()), load.clone()];
+        LinearScanAllocator::save_results_directly(&mut code, |_| false);
+        assert_eq!(code, [save(rax), load.clone()]);
+        let read = MachineInstruction::Compare {
+            lhs: v.clone(),
+            rhs: MachineOperand::Immediate(0),
+        };
+        // Read before it is loaded, or perhaps in another block.
+        let needed = vec![result.clone(), save(v.clone()), read, load];
+        let mut code = needed.clone();
+        LinearScanAllocator::save_results_directly(&mut code, |_| false);
+        assert_eq!(code, needed);
+        let unknown = vec![result, save(v)];
+        let mut code = unknown.clone();
+        LinearScanAllocator::save_results_directly(&mut code, |_| false);
+        assert_eq!(code, unknown);
+        LinearScanAllocator::save_results_directly(&mut code, |_| true);
+        assert_eq!(code.len(), 1);
     }
 
     #[test]

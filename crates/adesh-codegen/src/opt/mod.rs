@@ -15,6 +15,7 @@ pub mod cse;
 pub mod dce;
 pub mod dead_values;
 pub mod dominance;
+mod fixed_registers;
 pub mod float_words;
 pub mod frame_opt;
 pub mod gvn;
@@ -566,6 +567,14 @@ impl OptimizationPipeline {
                 total += self.optimize_loops(func, max_passes, &mut global_copy_prop)?;
             } else {
                 total += self.shorten_loops(func)?;
+            }
+            if bisect_allows("fixed_registers", func) {
+                total += usize::from(run_tracked_pass(
+                    &mut fixed_registers::FixedRegisterPass,
+                    func,
+                    &mut self.report,
+                    verify,
+                )?);
             }
         }
 

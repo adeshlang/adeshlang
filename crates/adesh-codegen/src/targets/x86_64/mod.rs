@@ -218,6 +218,31 @@ const X86_64_RESERVED_FP: [PhysicalRegister; 2] = [
     PhysicalRegister(31), // XMM15: FP scratch
 ];
 
+/// The registers and distance of `lea dst, [src + distance]` if `first` copies
+/// `src` and `second` adds a constant to the copy.
+fn copy_and_add(first: &MachineInstruction, second: &MachineInstruction) -> Option<(u8, u8, i32)> {
+    let MachineInstruction::Move { dst, src } = first else {
+        return None;
+    };
+    let (sum, constant) = match second {
+        MachineInstruction::Add {
+            dst,
+            src: MachineOperand::Immediate(constant),
+        } => (dst, *constant),
+        MachineInstruction::Sub {
+            dst,
+            src: MachineOperand::Immediate(constant),
+        } => (dst, constant.checked_neg()?),
+        _ => return None,
+    };
+    let (to, from) = (phys_reg(dst)?, phys_reg(src)?);
+    (sum == dst && to < 16 && from < 16 && to != from).then_some((
+        to,
+        from,
+        i32::try_from(constant).ok()?,
+    ))
+}
+
 impl RegisterFile for X86_64RegisterFile {
     fn registers(&self) -> &[PhysicalRegister] {
         &X86_64_ALL_REGS
@@ -3965,7 +3990,21 @@ impl X86_64Backend {
                     ctx.enc.sub_r64_imm32(4, frame_alloc);
                 }
             }
-            for (inst, &live_after) in block.instructions.iter().zip(flags_live_after) {
+            let mut merged = false;
+            for (at, (inst, &live_after)) in
+                block.instructions.iter().zip(flags_live_after).enumerate()
+            {
+                if std::mem::take(&mut merged) {
+                    continue;
+                }
+                if let Some(next) = block.instructions.get(at + 1)
+                    && !flags_live_after[at + 1]
+                    && let Some((dst, src, distance)) = copy_and_add(inst, next)
+                {
+                    ctx.enc.lea_r64_mem(dst, src, distance, None);
+                    merged = true;
+                    continue;
+                }
                 ctx.flags_live = live_after || inst.reads_flags();
                 ctx.encode_instruction(inst, &func_expanded.name, abi)?;
             }
