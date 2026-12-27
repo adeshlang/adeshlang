@@ -118,6 +118,25 @@ impl OwnershipContext {
         self.ownership.insert(name, OwnershipState::Owned);
     }
 
+    /// Go back to the state `before` a branch, for the branch that runs instead
+    /// of it. Returns the state at the end of the first one.
+    fn start_other_branch(
+        &mut self,
+        before: HashMap<String, OwnershipState>,
+    ) -> HashMap<String, OwnershipState> {
+        std::mem::replace(&mut self.ownership, before)
+    }
+
+    /// What one of two branches moved is gone after them.
+    fn join_branch(&mut self, other: HashMap<String, OwnershipState>) {
+        for (name, state) in other {
+            let is_moved = matches!(state, OwnershipState::Moved { .. });
+            if is_moved || !self.ownership.contains_key(&name) {
+                self.ownership.insert(name, state);
+            }
+        }
+    }
+
     /// Move a variable (transfers ownership)
     pub fn move_variable(&mut self, name: &str, move_id: HirId) -> Result<(), OwnershipError> {
         match self.ownership.get(name) {
@@ -478,14 +497,17 @@ fn check_stmt_ownership(
         } => {
             check_expr_ownership(cond, ctx, errors, false);
 
+            let before = ctx.ownership.clone();
             ctx.enter_scope();
             check_stmt_ownership(then_branch, ctx, errors);
             ctx.exit_scope();
 
             if let Some(else_stmt) = else_branch {
+                let after_then = ctx.start_other_branch(before);
                 ctx.enter_scope();
                 check_stmt_ownership(else_stmt, ctx, errors);
                 ctx.exit_scope();
+                ctx.join_branch(after_then);
             }
         }
 
@@ -863,13 +885,16 @@ fn check_stmt_moves(stmt: &HirStmt, ctx: &mut OwnershipContext, errors: &mut Vec
             else_branch,
         } => {
             check_expr_moves(cond, ctx, errors);
+            let before = ctx.ownership.clone();
             ctx.enter_scope();
             check_stmt_moves(then_branch, ctx, errors);
             ctx.exit_scope();
             if let Some(else_stmt) = else_branch {
+                let after_then = ctx.start_other_branch(before);
                 ctx.enter_scope();
                 check_stmt_moves(else_stmt, ctx, errors);
                 ctx.exit_scope();
+                ctx.join_branch(after_then);
             }
         }
 
