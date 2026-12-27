@@ -644,11 +644,15 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     if let Some(v) = aot_get_value(raw) {
         return v;
     }
-    if adesh_runtime::is_handle_tagged(raw) {
-        return RuntimeValue::Null;
-    }
     if raw == 0 {
         return RuntimeValue::Int(0);
+    }
+    // A pointer to memory of the program is no text, and is shown as a number.
+    if crate::backends::unsafe_heap::is_allocation(raw) {
+        return RuntimeValue::U64(raw);
+    }
+    if adesh_runtime::is_handle_tagged(raw) {
+        return RuntimeValue::Null;
     }
     if adesh_runtime::native_abi::is_native_closure(raw) {
         return function_value(raw);
@@ -901,36 +905,8 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
                 .collect(),
         ),
         RuntimeValue::Object(obj) => {
-            if let Some(class_val) = obj.get("__class__").or_else(|| obj.get("__class")) {
-                let class_name = match class_val {
-                    RuntimeValue::String(s) => s.clone(),
-                    RuntimeValue::Object(class_obj) => class_obj
-                        .get("name")
-                        .and_then(|v| match v {
-                            RuntimeValue::String(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| "Object".to_string()),
-                    _ => "Object".to_string(),
-                };
-
-                if class_name == "UserError"
-                    || class_name == "Error"
-                    || class_name.ends_with("Error")
-                {
-                    let msg = obj
-                        .get("message")
-                        .or_else(|| obj.get("arg0"))
-                        .or_else(|| obj.get("name"))
-                        .map(|v| match v {
-                            RuntimeValue::String(s) => s.clone(),
-                            other => format!("{:?}", other),
-                        })
-                        .unwrap_or_else(|| class_name.clone());
-                    return Value::Str(msg);
-                } else {
-                    return Value::Str(format!("<{} instance>", class_name));
-                }
+            if let Some(text) = crate::backends::common::builtins::instance_text(obj) {
+                return crate::backends::jit::native::runtime_bridge::shown_instance(text);
             }
 
             let mut map = FxHashMap::default();

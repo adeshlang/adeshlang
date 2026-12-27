@@ -28,6 +28,7 @@ use crate::backends::common::builtins::instance_ref::{InstanceRef, InstanceTable
 use crate::backends::common::builtins::{CURRENT_EXCEPTION, RuntimeValue};
 use crate::parsing::hir_lower::clean_type_name;
 use crate::utils::collections::FastMap;
+use adesh_runtime::native_abi::assertions;
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -934,6 +935,10 @@ pub extern "C" fn jit_wrap_str(ptr: i64) -> u64 {
         return store_value(RuntimeValue::String(String::new()));
     }
     let u_ptr = ptr as u64;
+    // A pointer to memory of the program is no text, and is shown as a number.
+    if crate::backends::unsafe_heap::is_allocation(u_ptr) {
+        return store_value(RuntimeValue::U64(u_ptr));
+    }
     if u_ptr >= HANDLE_TAG {
         return u_ptr;
     }
@@ -2014,6 +2019,9 @@ fn format_object(
     type_hint_color: &str,
 ) -> String {
     use std::fmt::Write;
+    if let Some(text) = crate::backends::common::builtins::instance_text(obj) {
+        return text;
+    }
     if obj.is_empty() {
         let mut s = format!("{}{{}}{}", bracket_color, reset);
         if show_types {
@@ -2096,7 +2104,8 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
     use std::sync::Arc;
 
     // Helper to convert RuntimeValue to Value for pretty printing
-    fn runtime_value_to_value(v: &RuntimeValue) -> Value {
+    fn runtime_value_to_value(v: &RuntimeValue, expand: bool) -> Value {
+        let runtime_value_to_value = |v: &RuntimeValue| runtime_value_to_value(v, expand);
         match v {
             RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_value),
             RuntimeValue::Int(n) => infer_int_value_type(*n),
@@ -2127,6 +2136,10 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
                 Value::Tuple(tup.iter().map(runtime_value_to_value).collect())
             }
             RuntimeValue::Object(obj) => {
+                let text = crate::backends::common::builtins::instance_text(obj);
+                if let Some(text) = text.filter(|_| !expand) {
+                    return shown_instance(text);
+                }
                 let mut map: rustc_hash::FxHashMap<String, Value> =
                     rustc_hash::FxHashMap::default();
                 for (k, v) in obj.iter() {
@@ -2175,11 +2188,11 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
             3 => PrettyPrintOptions::simple_color(),
             _ => PrettyPrintOptions::default(), // 1 = full
         };
-        let ast_value = runtime_value_to_value(&value);
+        let ast_value = runtime_value_to_value(&value, true);
         pretty_print(&ast_value, &pretty_opts)
     } else {
         // mode 0 = standard runtime formatting to match interpreter output shape
-        let ast_value = runtime_value_to_value(&value);
+        let ast_value = runtime_value_to_value(&value, false);
         crate::execution::runtime_core::format::fmt(&ast_value)
     };
 
@@ -2874,6 +2887,9 @@ pub extern "C" fn jit_print_value_pretty(handle: u64, mode_ptr: i64) -> u64 {
                 Value::Tuple(tup.iter().map(runtime_value_to_value).collect())
             }
             RuntimeValue::Object(obj) => {
+                if let Some(text) = crate::backends::common::builtins::instance_text(obj) {
+                    return shown_instance(text);
+                }
                 let mut map: rustc_hash::FxHashMap<String, Value> =
                     rustc_hash::FxHashMap::default();
                 for (k, v) in obj.iter() {
@@ -4236,6 +4252,12 @@ pub extern "C" fn jit_format_value_typed(value: u64, val_type: i64, spec: u64) -
     store_value(RuntimeValue::String(formatted))
 }
 
+/// The value whose text is `text`, without quotes in a container too.
+pub(crate) fn shown_instance(text: String) -> crate::parsing::ast::Value {
+    use crate::parsing::error::{ErrorKind, LangError};
+    crate::parsing::ast::Value::Error(LangError::new(ErrorKind::User, text, 0, 0, String::new()))
+}
+
 /// Helper to convert RuntimeValue to AST Value for formatting
 fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
     use crate::parsing::ast::Value;
@@ -4258,36 +4280,8 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
             Value::Set(values)
         }
         RuntimeValue::Object(obj) => {
-            if let Some(class_val) = obj.get("__class__").or_else(|| obj.get("__class")) {
-                let class_name = match class_val {
-                    RuntimeValue::String(s) => s.clone(),
-                    RuntimeValue::Object(class_obj) => class_obj
-                        .get("name")
-                        .and_then(|v| match v {
-                            RuntimeValue::String(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| "Object".to_string()),
-                    _ => "Object".to_string(),
-                };
-
-                if class_name == "UserError"
-                    || class_name == "Error"
-                    || class_name.ends_with("Error")
-                {
-                    let msg = obj
-                        .get("message")
-                        .or_else(|| obj.get("arg0"))
-                        .or_else(|| obj.get("name"))
-                        .map(|v| match v {
-                            RuntimeValue::String(s) => s.clone(),
-                            other => format!("{:?}", other),
-                        })
-                        .unwrap_or_else(|| class_name.clone());
-                    return Value::Str(msg);
-                } else {
-                    return Value::Str(format!("<{} instance>", class_name));
-                }
+            if let Some(text) = crate::backends::common::builtins::instance_text(obj) {
+                return shown_instance(text);
             }
 
             let mut map = FastMap::default();
@@ -4345,17 +4339,20 @@ pub extern "C" fn jit_assert(cond_val: u64, cond_tag: i64, msg_val: u64, msg_tag
         }
     };
     if !passed {
-        let msg = if msg_val != 0 {
-            get_string_val_typed(msg_val, msg_tag)
-        } else {
-            "condition is false".to_string()
-        };
-        let err_msg = format!("Test failed: Assertion failed: {}", msg);
+        let msg = (msg_val != 0).then(|| get_string_val_typed(msg_val, msg_tag));
+        let err_msg = assertions::failed(msg.as_deref());
         CURRENT_EXCEPTION.with(|exc| {
             *exc.borrow_mut() = Some(RuntimeValue::String(err_msg));
         });
     }
     store_value(RuntimeValue::Null)
+}
+
+/// A compared value as the text of a failed assertion shows it.
+fn compared(value: u64, tag: i64) -> String {
+    let text = get_string_val_typed(value, tag);
+    let is_text = tag == 2 || matches!(get_value(value), Some(RuntimeValue::String(_)));
+    if is_text { format!("\"{text}\"") } else { text }
 }
 
 /// Assert that left == right, setting CURRENT_EXCEPTION on failure
@@ -4477,12 +4474,7 @@ pub extern "C" fn jit_assert_eq(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
         }
     };
     if !eq {
-        let left_str = get_string_val_typed(l_val, l_tag);
-        let right_str = get_string_val_typed(r_val, r_tag);
-        let msg = format!(
-            "Test failed: Assertion failed: left != right\n  left: {}\n right: {}",
-            left_str, right_str
-        );
+        let msg = assertions::not_equal(None, &compared(l_val, l_tag), &compared(r_val, r_tag));
         CURRENT_EXCEPTION.with(|exc| {
             *exc.borrow_mut() = Some(RuntimeValue::String(msg));
         });
@@ -4623,11 +4615,7 @@ pub extern "C" fn jit_assert_ne(l_val: u64, l_tag: i64, r_val: u64, r_tag: i64) 
         }
     };
     if eq {
-        let left_str = get_string_val_typed(l_val, l_tag);
-        let msg = format!(
-            "Test failed: Assertion failed: left == right (expected not equal)\n  both values: {}",
-            left_str
-        );
+        let msg = assertions::equal(None, &compared(l_val, l_tag));
         CURRENT_EXCEPTION.with(|exc| {
             *exc.borrow_mut() = Some(RuntimeValue::String(msg));
         });
@@ -5220,6 +5208,20 @@ pub extern "C" fn jit_unwrap_if_int(handle: u64) -> u64 {
         }
     }
     handle
+}
+
+/// What a parameter without a type gets for an object or text: an integer goes
+/// without its handle, and a text with one, because the callee would take the
+/// address of a literal for an integer.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_untyped_argument(word: u64) -> u64 {
+    if adesh_runtime::is_handle_tagged(word) {
+        return jit_unwrap_if_int(word);
+    }
+    match get_string_val(word) {
+        Some(text) => store_value(RuntimeValue::String(text)),
+        None => word,
+    }
 }
 
 /// Unwrap a managed handle into a raw f64 for float lowering.
@@ -6542,6 +6544,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_to_number", jit_to_number as *const u8),
         ("jit_count_or_field", jit_count_or_field as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
+        ("jit_untyped_argument", jit_untyped_argument as *const u8),
         ("jit_bigint_word", jit_bigint_word as *const u8),
         ("jit_bigint_misfits", jit_bigint_misfits as *const u8),
         (

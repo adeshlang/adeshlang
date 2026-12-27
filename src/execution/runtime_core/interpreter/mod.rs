@@ -45,7 +45,7 @@ pub(super) use class_access::{
     is_method_accessible, overloads_of, super_class_of,
 };
 pub(super) use construction_helpers::{
-    create_user_class, create_user_fn, err, err_styled_type, err_with_span,
+    create_user_fn, err, err_styled_type, err_with_span, message_without_location,
 };
 pub(super) use env::{Binding, Env};
 pub use globals::INPUT_PLAYBACK;

@@ -17616,6 +17616,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             zero_reg
                         };
                         self.emit_call_with_args("aot_assert", &[cond_handle, msg_handle]);
+                        self.emit_index_error_check();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Immediate(0),
@@ -17639,6 +17640,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             "aot_assert_eq",
                             &[l_handle, r_handle, msg_handle],
                         );
+                        self.emit_index_error_check();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Immediate(0),
@@ -17662,6 +17664,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             "aot_assert_ne",
                             &[l_handle, r_handle, msg_handle],
                         );
+                        self.emit_index_error_check();
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Immediate(0),
@@ -23337,7 +23340,7 @@ fn lower_hir_module_internal(
         std::borrow::Cow::Borrowed(hir)
     };
     let hir = resolved_hir_cow.as_ref();
-    if enable_native_unwind || cfg!(debug_assertions) {
+    {
         if let Err(type_errs) = crate::parsing::hir_type_verify::verify_hir_module(hir) {
             let mut diag = diagnostics.borrow_mut();
             for err in type_errs {

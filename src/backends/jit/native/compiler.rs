@@ -1691,7 +1691,7 @@ impl NativeJitCompiler {
                                     Self::call_runtime_fn_1(
                                         builder,
                                         module,
-                                        "jit_unwrap_if_int",
+                                        "jit_untyped_argument",
                                         v,
                                     )?
                                 }
@@ -1720,7 +1720,7 @@ impl NativeJitCompiler {
                                     Self::call_runtime_fn_1(
                                         builder,
                                         module,
-                                        "jit_unwrap_if_int",
+                                        "jit_untyped_argument",
                                         v,
                                     )?
                                 }
@@ -6177,7 +6177,8 @@ impl NativeJitCompiler {
                     AotValueType::Ptr => {
                         let is_null = builder.ins().icmp_imm(IntCC::Equal, val, 0);
                         let string_ptr = builder.ins().select(is_null, null_ptr, val);
-                        builder.ins().call(print_str_ref, &[string_ptr]);
+                        let text = Self::call_wrap_str(builder, module, string_ptr)?;
+                        Self::call_print_value(builder, module, text, 0)?;
                     }
                     // Smaller unsigned integer types - zero extend to I64
                     AotValueType::U8 => {

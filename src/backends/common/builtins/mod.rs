@@ -228,6 +228,47 @@ pub enum RuntimeValue {
     Null,
 }
 
+/// The class object that `class` extends, which `--njit` keeps as a field.
+pub(crate) fn parent_class(
+    class: &FastMap<String, RuntimeValue>,
+) -> Option<&FastMap<String, RuntimeValue>> {
+    match class.get("__parent__") {
+        Some(RuntimeValue::Object(parent)) => Some(parent),
+        _ => None,
+    }
+}
+
+/// The text of a class instance: an error is written as its message. `None` if
+/// `fields` are those of another object.
+pub(crate) fn instance_text(fields: &FastMap<String, RuntimeValue>) -> Option<String> {
+    let (name, is_error) = class_of(fields)?;
+    match fields.get("message") {
+        Some(RuntimeValue::String(message)) if is_error => Some(message.clone()),
+        _ => Some(format!("<{name} instance>")),
+    }
+}
+
+/// The class of an instance, and whether it is an error. `None` if `fields` are
+/// those of another object.
+pub(crate) fn class_of(fields: &FastMap<String, RuntimeValue>) -> Option<(String, bool)> {
+    let name_of = |class: &FastMap<String, RuntimeValue>| match class.get("name") {
+        Some(RuntimeValue::String(name)) => Some(name.clone()),
+        _ => None,
+    };
+    Some(match (fields.get("__class"), fields.get("__class__")) {
+        (_, Some(RuntimeValue::Object(class))) => {
+            let mut classes = std::iter::successors(Some(class), |c| parent_class(c)).take(256);
+            let is_error = classes.any(|class| name_of(class).as_deref() == Some("Error"));
+            (name_of(class)?, is_error)
+        }
+        (Some(RuntimeValue::String(name)), _) | (_, Some(RuntimeValue::String(name))) => (
+            name.clone(),
+            adesh_runtime::native_abi::is_error_class(name),
+        ),
+        _ => return None,
+    })
+}
+
 impl RuntimeValue {
     /// The value itself, or the fields of the instance that it refers to.
     pub fn resolved(&self) -> std::borrow::Cow<'_, RuntimeValue> {
@@ -488,6 +529,9 @@ impl RuntimeValue {
                 }
             }
             RuntimeValue::Object(obj) => {
+                if let Some(text) = instance_text(obj) {
+                    return text;
+                }
                 let fields = adesh_runtime::fields::in_print_order(obj);
                 let mut entries: Vec<String> = Vec::new();
                 for (k, v) in fields {

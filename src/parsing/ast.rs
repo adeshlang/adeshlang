@@ -1223,7 +1223,10 @@ impl Value {
             BoundNative(name, _v) => write!(f, "<bound native {}>", name),
             UserFunction(_) => write!(f, "<fn>"),
             Class(c) => write!(f, "<class {}>", c.name),
-            Instance(i) => write!(f, "<{} instance>", i.class_name),
+            Instance(i) => match crate::execution::runtime_core::format::error_message(i) {
+                Some(message) => f.write_str(&message),
+                None => write!(f, "<{} instance>", i.class_name),
+            },
             BoundMethod(_, i) => write!(f, "<bound method on {}>", i.class_name),
             Super(_, _) => write!(f, "<super>"),
             Struct(s) => write!(f, "<struct {}>", s.name),
@@ -1231,7 +1234,7 @@ impl Value {
             Interface(i) => write!(f, "<interface {}>", i.name),
             Ref(v, _) => v.fmt_depth_impl(f, max_depth, current_depth),
             EnumCtor(e, v) => write!(f, "{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
-            Error(le) => write!(f, "<error {}>", le.message),
+            Error(le) => f.write_str(&le.message),
             Promise(id) => write!(f, "<promise {}>", id),
             Share(sr) => {
                 let strong = sr.strong_count();

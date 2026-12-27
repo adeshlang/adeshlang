@@ -4,6 +4,7 @@
 //! to their physical host memory addresses.
 
 use crate::backends::common::builtins::RuntimeValue;
+use adesh_runtime::native_abi::assertions;
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
@@ -2372,32 +2373,30 @@ pub extern "C" fn jit_aot_typeof(handle: u64) -> *const std::os::raw::c_char {
         .into_raw()
 }
 
-fn assertion_message(message_handle: u64) -> String {
-    if message_handle == 0 {
-        String::new()
-    } else {
-        format!(
-            ": {}",
-            crate::backends::aot::runtime_bridge::unpack_aot_arg(message_handle).as_string()
-        )
+/// A compared value as the text of a failed assertion shows it.
+fn compared(value: &RuntimeValue) -> String {
+    match value {
+        RuntimeValue::String(text) => format!("\"{text}\""),
+        _ => value.as_string(),
     }
 }
 
-fn fail_assertion(message: String) {
-    let full = format!("Assertion failed{message}");
+/// The assertion with the message of `message_handle` failed. Returns the word
+/// that makes the caller look for the exception.
+fn fail_assertion(message_handle: u64, text: impl FnOnce(Option<&str>) -> String) -> i64 {
+    let message = (message_handle != 0)
+        .then(|| crate::backends::aot::runtime_bridge::unpack_aot_arg(message_handle).as_string());
+    let text = text(message.as_deref());
     crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {
-        let mut slot = exc.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(RuntimeValue::String(full));
-        }
+        exc.borrow_mut().get_or_insert(RuntimeValue::String(text));
     });
+    adesh_runtime::INDEX_ERROR_WORD as i64
 }
 
 pub extern "C" fn jit_aot_assert(condition_handle: u64, message_handle: u64) -> i64 {
     let condition = crate::backends::aot::runtime_bridge::unpack_aot_arg(condition_handle);
     if !condition.as_bool().unwrap_or(false) {
-        fail_assertion(assertion_message(message_handle));
-        return 1;
+        return fail_assertion(message_handle, assertions::failed);
     }
     0
 }
@@ -2429,13 +2428,9 @@ pub extern "C" fn jit_aot_assert_eq(
     let left = crate::backends::aot::runtime_bridge::unpack_aot_arg(left_handle);
     let right = crate::backends::aot::runtime_bridge::unpack_aot_arg(right_handle);
     if !runtime_values_eq(&left, &right) {
-        fail_assertion(format!(
-            "{}\n  left: {}\n right: {}",
-            assertion_message(message_handle),
-            left.as_string(),
-            right.as_string(),
-        ));
-        return 1;
+        return fail_assertion(message_handle, |message| {
+            assertions::not_equal(message, &compared(&left), &compared(&right))
+        });
     }
     0
 }
@@ -2448,12 +2443,9 @@ pub extern "C" fn jit_aot_assert_ne(
     let left = crate::backends::aot::runtime_bridge::unpack_aot_arg(left_handle);
     let right = crate::backends::aot::runtime_bridge::unpack_aot_arg(right_handle);
     if left == right {
-        fail_assertion(format!(
-            "{}\n  both: {}",
-            assertion_message(message_handle),
-            left.as_string(),
-        ));
-        return 1;
+        return fail_assertion(message_handle, |message| {
+            assertions::equal(message, &compared(&left))
+        });
     }
     0
 }

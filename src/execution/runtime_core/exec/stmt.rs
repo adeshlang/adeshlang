@@ -225,10 +225,11 @@ impl Exec {
                 };
                 // The error left the scopes of the calls it came through.
                 self.current = current;
-                let error = match super::expression_eval::take_thrown(&message) {
-                    Some(thrown) => Value::Error(thrown),
-                    None => Value::Str(message),
-                };
+                let error = super::expression_eval::take_thrown(&message).unwrap_or_else(|| {
+                    let message =
+                        crate::execution::runtime_core::message_without_location(&message);
+                    Value::Str(message.to_string())
+                });
                 let catch_env = self.acquire_scope(Some(current));
                 self.envs[catch_env].insert_value(err_name.clone(), error);
                 self.current = catch_env;

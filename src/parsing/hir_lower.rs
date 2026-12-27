@@ -229,6 +229,16 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
         }
     }
 
+    // In front, because a backend may set up the classes in this order.
+    for (at, declaration) in super::error_classes::take_used(&mut module)?
+        .into_iter()
+        .enumerate()
+    {
+        if let LoweredStmt::Class(class) = lower_stmt(declaration, include_tests)? {
+            module.classes.insert(at, class);
+        }
+    }
+
     // Expand `@decorator` applications into top-level lets so every backend
     // (interpreter already does this at runtime; Cranelift LIR and Adesh NJIT
     // need the binding in HIR) shares one semantic: `name` holds the wrapped

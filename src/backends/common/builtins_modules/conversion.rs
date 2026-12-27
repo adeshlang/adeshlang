@@ -527,9 +527,8 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
             if let Some(RuntimeValue::String(type_name)) = obj.get("__type__") {
                 return RuntimeValue::String(type_name.clone());
             }
-            // Check if this is a class instance with __class__
-            if let Some(RuntimeValue::String(class_name)) = obj.get("__class__") {
-                return RuntimeValue::String(class_name.clone());
+            if let Some((class_name, _)) = crate::backends::common::builtins::class_of(obj) {
+                return RuntimeValue::String(class_name);
             }
             "object"
         }

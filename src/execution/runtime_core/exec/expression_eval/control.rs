@@ -2,33 +2,30 @@
 
 use crate::execution::runtime_core::{err, format::fmt};
 use crate::parsing::ast::{Expr, Pattern, Value};
-use crate::parsing::error::{ErrorKind, LangError};
 
 use super::super::core::Exec;
 
 thread_local! {
-    /// The error of the last `throw`, until a `catch` binds it. A call can use
-    /// an evaluator of its own, so this is not part of one.
-    static THROWN: std::cell::RefCell<Option<LangError>> = const { std::cell::RefCell::new(None) };
+    /// The value of the last `throw` and its text, until a `catch` binds it. A
+    /// call can use an evaluator of its own, so this is not part of one.
+    static THROWN: std::cell::RefCell<Option<(String, Value)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// The thrown error whose text is `message`. Any other error that was thrown
+/// The thrown value whose text is `message`. Any other error that was thrown
 /// before has been handled elsewhere and is forgotten.
-pub(in crate::execution::runtime_core) fn take_thrown(message: &str) -> Option<LangError> {
+pub(in crate::execution::runtime_core) fn take_thrown(message: &str) -> Option<Value> {
     THROWN
         .with(|thrown| thrown.borrow_mut().take())
-        .filter(|error| error.message == message)
+        .filter(|(text, _)| text == message)
+        .map(|(_, value)| value)
 }
 
 impl Exec {
     pub(super) fn eval_throw(&mut self, v: &Expr) -> Result<Value, String> {
         let thrown = self.eval_expr(v)?;
-        let error = match thrown {
-            Value::Error(error) => error,
-            other => LangError::new(ErrorKind::Runtime, fmt(&other), 0, 0, String::new()),
-        };
-        let msg = error.message.clone();
-        THROWN.with(|thrown| *thrown.borrow_mut() = Some(error));
+        let msg = fmt(&thrown);
+        THROWN.with(|last| *last.borrow_mut() = Some((msg.clone(), thrown)));
         Err(msg)
     }
 

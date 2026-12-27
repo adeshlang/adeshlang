@@ -6283,3 +6283,125 @@ main();
         "quick ïve 日本語 true\nfox 日本 ox ï 本\n[ä b] [x ] [é]",
     );
 }
+
+/// A class of errors can be extended, and `catch` gets the value that was thrown.
+#[test]
+fn classes_can_extend_error() {
+    assert_prints(
+        r#"
+class E1 extends Error { code: int; constructor(m: string, c: int) { super(m); this.code = c; } }
+class E2 extends E1 { constructor(m) { super(m + "!", 9); this.name = "E2"; } show() { return this.name + ": " + this.message; } }
+class P { x: int; constructor(x: int) { this.x = x; } }
+fn f(n: int) { if (n > 1) { throw new E1("bad", n); } print("ok", n); }
+fn main() {
+    try { f(1); f(7); } catch (e) { print(e, e.message, e.code, e.name, typeof(e)); }
+    let e = new E2("x");
+    print(e.show(), e.code, e instanceof E2, e instanceof E1, e instanceof Error, e instanceof P);
+    print("got " + e, str(e), [e], e == "x!");
+    try { throw new P(3); } catch (p) { print(p, p.x, typeof(p), [p], p instanceof Error); }
+    try { throw 5; } catch (n) { print(n + 1); }
+    try { try { throw new E2("in"); } catch (e) { throw e; } } catch (e) { print(e instanceof E2, e.message); }
+}
+main();
+"#,
+        "ok 1\nbad bad 7 Error E1\nE2: x! 9 true true true false\ngot x! x! [x!] false\n\
+         <P instance> 3 P [<P instance>] false\n6\ntrue in!",
+    );
+}
+
+/// `Error(..)`, `error(..)` and `new Error(..)` make errors of built-in classes.
+#[test]
+fn errors_have_built_in_classes() {
+    assert_prints(
+        r#"
+fn main() {
+    try { throw Error("base"); } catch (e) { print(e, e.message, e.name, typeof(e), e instanceof Error); }
+    let a = error("low"); let b = new Error("new"); let c = new TypeError("type");
+    print(a, a instanceof UserError, b, b instanceof UserError, typeof(b), c, c instanceof Error, typeof(c));
+    print(new Error().message);
+    let l = [1]; try { print(l[3]); } catch (e) { print(e); }
+}
+main();
+"#,
+        "base base Error UserError true\nlow true new false Error type true TypeError\nError\n\
+         index out of bounds",
+    );
+    assert_fails(
+        r#"class E1 extends Error { constructor(m: string) { super(m); } } print("a"); throw new E1("gone");"#,
+        "a",
+        "gone",
+    );
+}
+
+/// A program may still have an `Error` of its own.
+#[test]
+fn a_program_can_define_error_itself() {
+    assert_prints(
+        r#"
+class Error { text; constructor(t) { this.text = t; } }
+class E1 extends Error { constructor(t) { super(t + "?"); } }
+fn main() { try { throw new E1("own"); } catch (e) { print(e.text, e instanceof Error); } }
+main();
+"#,
+        "own? true",
+    );
+}
+
+/// An assertion that fails is an exception, inside of `try` and outside.
+#[test]
+fn failed_assertions_can_be_caught() {
+    assert_prints(
+        r#"
+fn half(n: int): int { assert(n > 1, "too small"); return n / 2; }
+fn main() {
+    try { print(half(8)); print(half(1)); print("not here"); } catch (e) { print(e); }
+    try { assert(false); } catch (e) { print(e); }
+    try { assert_eq(1, 2); } catch (e) { print(e); }
+    try { assert_ne("a", "a"); } catch (e) { print(e); }
+    assert(true); assert_eq("a", "a"); assert_ne(1, 2);
+}
+main();
+"#,
+        "4\nTest failed: too small\nTest failed: Assertion failed: condition is false\n\
+         Test failed: Assertion failed: left != right\n  left: 1\n right: 2\n\
+         Test failed: Assertion failed: left == right (expected not equal)\n  both values: \"a\"",
+    );
+    assert_fails(
+        r#"print("a"); assert(1 > 2, "stop"); print("b");"#,
+        "a",
+        "stop",
+    );
+}
+
+/// Classes are not functions. No engine makes something up instead.
+#[test]
+fn a_class_cannot_be_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    let source = "class M { m; constructor(m) { this.m = m; } } let a = M(1); print(a.m);";
+    std::fs::write(&program, source).unwrap();
+    let engines: [&[&str]; 4] = [
+        &["run", "--backend=interpreter"],
+        &["run", "--njit"],
+        &["run", "--adesh-njit"],
+        &["build", "-O2"],
+    ];
+    for engine in engines {
+        let output = adesh().args(engine).arg(&program).output().unwrap();
+        assert!(!output.status.success(), "{engine:?}");
+        let shown = text(&output.stdout) + &text(&output.stderr);
+        assert!(
+            shown.contains("cannot call class 'M' as a function"),
+            "{engine:?}: {shown}"
+        );
+    }
+}
+
+/// A text that one function passes on to an untyped parameter stays a text.
+#[test]
+fn texts_are_passed_on_to_untyped_parameters() {
+    assert_prints(
+        r#"fn g(x) { print(x, x + "!"); } fn f(m: string) { g(m); } f("abc"); f("");"#,
+        "abc abc!\n !",
+    );
+}

@@ -1188,6 +1188,18 @@ pub fn class_parent_of(class_name: &str) -> Option<String> {
     CLASS_PARENTS.lock().get(class_name).cloned()
 }
 
+/// Whether the instances of `class` are errors.
+pub fn is_error_class(class: &str) -> bool {
+    if class == "Error" || !ANY_CLASS_PARENTS.load(Ordering::Acquire) {
+        return class == "Error";
+    }
+    let parents = CLASS_PARENTS.lock();
+    let mut classes =
+        std::iter::successors(parents.get(class), |class| parents.get(class.as_str()));
+    // A class cannot extend itself, but do not rely on it here.
+    classes.by_ref().take(256).any(|class| class == "Error")
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_set_class_tag(obj: u64, name: *const c_char) -> u64 {
     if let Some(name) = crate::field_name(name) {
@@ -1326,64 +1338,83 @@ fn aot_rt_val_to_bool(rv: &RuntimeValue) -> bool {
     }
 }
 
+/// Texts of assertions that failed, which are the same on every engine.
+pub mod assertions {
+    pub fn failed(message: Option<&str>) -> String {
+        let message = message.unwrap_or("Assertion failed: condition is false");
+        format!("Test failed: {message}")
+    }
+
+    /// `assert_eq`, with the message after a colon if there is one.
+    pub fn not_equal(message: Option<&str>, left: &str, right: &str) -> String {
+        let message = suffix(message);
+        format!(
+            "Test failed: Assertion failed: left != right{message}\n  left: {left}\n right: {right}"
+        )
+    }
+
+    /// `assert_ne`, with the message after a colon if there is one.
+    pub fn equal(message: Option<&str>, both: &str) -> String {
+        let message = suffix(message);
+        format!(
+            "Test failed: Assertion failed: left == right (expected not equal){message}\n  both values: {both}"
+        )
+    }
+
+    fn suffix(message: Option<&str>) -> String {
+        message.map(|m| format!(": {m}")).unwrap_or_default()
+    }
+}
+
+/// A compared value as the text of a failed assertion shows it.
+fn compared(value: &RuntimeValue) -> String {
+    match value {
+        RuntimeValue::String(text) => format!("\"{text}\""),
+        _ => value.as_string(),
+    }
+}
+
+fn argument(handle: u64) -> RuntimeValue {
+    crate::aot_get_value(handle).unwrap_or_else(|| unpack_aot_arg(handle))
+}
+
+/// The assertion with the message of `message_handle` failed. Returns the word
+/// that makes the caller look for the exception.
+fn fail_assertion(message_handle: u64, text: impl FnOnce(Option<&str>) -> String) -> i64 {
+    let message = (message_handle != 0).then(|| argument(message_handle).as_string());
+    let text = text(message.as_deref());
+    crate::with_current_exception(|exception| *exception = Some(RuntimeValue::String(text)));
+    crate::INDEX_ERROR_WORD as i64
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_assert(cond_handle: u64, msg_handle: u64) -> i64 {
-    let cond = crate::aot_get_value(cond_handle).unwrap_or_else(|| unpack_aot_arg(cond_handle));
-    if !aot_rt_val_to_bool(&cond) {
-        let msg = if msg_handle != 0 {
-            let m = crate::aot_get_value(msg_handle).unwrap_or_else(|| unpack_aot_arg(msg_handle));
-            m.as_string()
-        } else {
-            "condition is false".to_string()
-        };
-        eprintln!("Assertion failed: {}", msg);
-        std::process::exit(1);
+    if aot_rt_val_to_bool(&argument(cond_handle)) {
+        return 0;
     }
-    0
+    fail_assertion(msg_handle, assertions::failed)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_assert_eq(left_handle: u64, right_handle: u64, msg_handle: u64) -> i64 {
-    let left = crate::aot_get_value(left_handle).unwrap_or_else(|| unpack_aot_arg(left_handle));
-    let right = crate::aot_get_value(right_handle).unwrap_or_else(|| unpack_aot_arg(right_handle));
-    if left != right {
-        let str_l = left.as_string();
-        let str_r = right.as_string();
-        let custom_msg = if msg_handle != 0 {
-            let m = crate::aot_get_value(msg_handle).unwrap_or_else(|| unpack_aot_arg(msg_handle));
-            format!(": {}", m.as_string())
-        } else {
-            String::new()
-        };
-        eprintln!(
-            "Assertion failed: left == right{}\n  left: {}\n right: {}",
-            custom_msg, str_l, str_r
-        );
-        std::process::exit(1);
+    let (left, right) = (argument(left_handle), argument(right_handle));
+    if left == right {
+        return 0;
     }
-    0
+    fail_assertion(msg_handle, |message| {
+        assertions::not_equal(message, &compared(&left), &compared(&right))
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_assert_ne(left_handle: u64, right_handle: u64, msg_handle: u64) -> i64 {
-    let left = crate::aot_get_value(left_handle).unwrap_or_else(|| unpack_aot_arg(left_handle));
-    let right = crate::aot_get_value(right_handle).unwrap_or_else(|| unpack_aot_arg(right_handle));
-    if left == right {
-        let str_l = left.as_string();
-        let str_r = right.as_string();
-        let custom_msg = if msg_handle != 0 {
-            let m = crate::aot_get_value(msg_handle).unwrap_or_else(|| unpack_aot_arg(msg_handle));
-            format!(": {}", m.as_string())
-        } else {
-            String::new()
-        };
-        eprintln!(
-            "Assertion failed: left != right{}\n  left: {}\n right: {}",
-            custom_msg, str_l, str_r
-        );
-        std::process::exit(1);
+    let left = argument(left_handle);
+    if left != argument(right_handle) {
+        return 0;
     }
-    0
+    fail_assertion(msg_handle, |message| {
+        assertions::equal(message, &compared(&left))
+    })
 }
 
 #[unsafe(no_mangle)]

@@ -307,7 +307,8 @@ pub fn value_to_string(value: &Value) -> String {
             format!("{{{}}}", pairs.join(", "))
         }
         Value::Class(c) => format!("<class {}>", c.name),
-        Value::Instance(i) => format!("<{} instance>", i.class.name),
+        Value::Instance(i) => crate::execution::runtime_core::format::error_message(i)
+            .unwrap_or_else(|| format!("<{} instance>", i.class.name)),
         Value::UserFunction(f) => format!("<fn {}>", f.name),
         Value::Function(_) => "<native fn>".to_string(),
         Value::BoundMethod(f, _) => format!("<method {}>", f.name),

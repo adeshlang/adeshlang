@@ -4,6 +4,7 @@
 //! can define a function called `min` or `len` itself, and then that one is
 //! meant everywhere. So it gets a name of its own before any backend sees it.
 
+use super::error_classes;
 use crate::parsing::hir::{
     HirClass, HirExpr, HirFunction, HirModule, HirPattern, HirStmt, HirType,
 };
@@ -140,7 +141,7 @@ fn new_name(name: &str) -> String {
     format!("{name}__user")
 }
 
-fn is_built_in(name: &str) -> bool {
+pub(crate) fn is_built_in(name: &str) -> bool {
     BUILT_IN.binary_search(&name).is_ok()
 }
 
@@ -188,8 +189,42 @@ pub(super) fn rename(module: &mut HirModule) {
         functions,
         uses: 0,
         variables: Vec::new(),
+        errors: None,
+        classes: HashSet::new(),
+        called_class: None,
     };
     pass.module(module);
+}
+
+/// The built-in classes of errors that `module` uses. `Error(x)` and `error(x)`
+/// become `new`, unless the program has something else of that name.
+///
+/// Fails if the program calls one of its classes.
+pub(super) fn use_error_classes(module: &mut HirModule) -> Result<HashSet<&'static str>, String> {
+    let functions = module.functions.iter().map(|f| &f.name);
+    let classes = module.classes.iter().map(|c| &c.name);
+    let nested = module.statements.iter().filter_map(|s| match s {
+        HirStmt::ClassDef(class) => Some(&class.name),
+        _ => None,
+    });
+    let structs = module.structs.iter().map(|s| &s.name);
+    let enums = module.enums.iter().map(|e| &e.name);
+    let names = functions.chain(classes).chain(nested);
+    let mut pass = Rename {
+        functions: names.chain(structs).chain(enums).cloned().collect(),
+        uses: 0,
+        variables: Vec::new(),
+        errors: Some(HashSet::new()),
+        classes: module.classes.iter().map(|c| c.name.clone()).collect(),
+        called_class: None,
+    };
+    pass.module(module);
+    match pass.called_class {
+        Some(class) => Err(format!(
+            "cannot call class '{class}' as a function; use 'new' for classes"
+        )),
+        None => Ok(pass.errors.unwrap_or_default()),
+    }
 }
 
 /// The function that runs when the module itself is done.
@@ -225,6 +260,9 @@ pub(crate) fn separate_main(module: &HirModule) -> Option<HirModule> {
         functions: HashSet::from([MAIN.to_string()]),
         variables: Vec::new(),
         uses: 0,
+        errors: None,
+        classes: HashSet::new(),
+        called_class: None,
     };
     pass.module(&mut module);
     if pass.uses == 0 {
@@ -246,11 +284,31 @@ struct Rename {
     /// Variables in scope, and whether they have a new name. They hide
     /// functions, and earlier variables, of the same name.
     variables: Vec<(String, bool)>,
+    /// If set, nothing gets a new name. Instead this collects the built-in
+    /// classes of errors in use, and `functions` has every name of the module.
+    errors: Option<HashSet<&'static str>>,
+    /// With `errors`: the classes of the module, and one that it calls.
+    classes: HashSet<String>,
+    called_class: Option<String>,
 }
 
 type Parameter = (String, Option<HirType>, Option<HirExpr>);
 
 impl Rename {
+    /// The built-in class of errors that `name` means here.
+    fn error_class(&mut self, name: &str) -> Option<&'static str> {
+        let class = match name {
+            "error" => "Error",
+            _ => name,
+        };
+        let errors = self.errors.as_mut()?;
+        let is_hidden =
+            self.functions.contains(name) || self.variables.iter().any(|(v, _)| v == name);
+        let class = error_classes::find(class).filter(|_| !is_hidden)?;
+        errors.insert(class);
+        Some(class)
+    }
+
     fn module(&mut self, module: &mut HirModule) {
         // Variables of the module are visible in all of it.
         for stmt in &mut module.statements {
@@ -262,7 +320,7 @@ impl Rename {
         let mut exported = Vec::new();
         for function in &mut module.functions {
             self.function(&mut function.params, &mut function.body);
-            if self.functions.contains(&function.name) {
+            if self.errors.is_none() && self.functions.contains(&function.name) {
                 let name = new_name(&function.name);
                 if function.is_exported {
                     exported.push(forwarder(function, &name));
@@ -278,6 +336,9 @@ impl Rename {
     }
 
     fn class(&mut self, class: &mut HirClass) {
+        if let Some(parent) = &class.extends {
+            self.error_class(parent);
+        }
         for (_, default) in &mut class.fields {
             if let Some(default) = default {
                 self.expr(default);
@@ -289,6 +350,9 @@ impl Rename {
     }
 
     fn name(&mut self, name: &mut String) {
+        if self.errors.is_some() {
+            return;
+        }
         let variable = self.variables.iter().rev().find(|(v, _)| v == name);
         let is_renamed = match variable {
             Some((_, is_renamed)) => *is_renamed,
@@ -302,7 +366,7 @@ impl Rename {
 
     /// Declare a variable, which gets a new name if it holds a function.
     fn bind(&mut self, name: &mut String, may_be_function: bool) {
-        let is_renamed = may_be_function && is_built_in(name);
+        let is_renamed = self.errors.is_none() && may_be_function && is_built_in(name);
         self.variables.push((name.clone(), is_renamed));
         if is_renamed {
             *name = new_name(name);
@@ -460,6 +524,23 @@ impl Rename {
             HirExpr::Call(callee, args, _) => {
                 self.expr(callee);
                 self.exprs(args);
+                let HirExpr::LoadVar(name) = &**callee else {
+                    return;
+                };
+                if self.classes.contains(name) && !self.variables.iter().any(|(v, _)| v == name) {
+                    self.called_class = Some(name.clone());
+                }
+                if let Some(mut class) = self.error_class(name) {
+                    if class == "Error" {
+                        class = error_classes::CALLED;
+                        self.error_class(class);
+                    }
+                    *expr = HirExpr::NewInstance(class.to_string(), std::mem::take(args));
+                }
+            }
+            HirExpr::NewInstance(class, args) => {
+                self.error_class(class);
+                self.exprs(args);
             }
             HirExpr::MethodCall(target, _, args) => {
                 self.expr(target);
@@ -467,8 +548,7 @@ impl Rename {
             }
             HirExpr::ArrayLiteral(items)
             | HirExpr::SetLiteral(items)
-            | HirExpr::TupleLiteral(items)
-            | HirExpr::NewInstance(_, items) => self.exprs(items),
+            | HirExpr::TupleLiteral(items) => self.exprs(items),
             HirExpr::DictLiteral(entries) => {
                 for (key, value) in entries {
                     self.expr(key);

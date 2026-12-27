@@ -12,7 +12,7 @@
 use super::builtins;
 use super::exec::Exec;
 use super::flow::{ExecFlow, Flow, SharedArgs, UserCall};
-use super::format::{apply_format_spec, fmt};
+use super::format::{apply_format_spec, fmt, is_error};
 use super::interpreter::Binding;
 use super::interpreter::CONSTRUCTOR_SLOT;
 use super::ops::{
@@ -24,6 +24,7 @@ use crate::backends::common::ffi::import::{
 };
 use crate::parsing::ast::*;
 use crate::parsing::error::{ErrorKind, LangError};
+use crate::parsing::error_classes;
 use crate::parsing::index_once::needs_names;
 use crate::parsing::lexer::Lexer;
 use crate::parsing::parser::Parser;
@@ -228,12 +229,12 @@ use super::interpreter::{
     ArrayMemoryInfo, Env, GENERIC_TYPE_CONTEXT, INPUT_PLAYBACK, INPUT_RECORD, IndiaError,
     ModuleLoader, PROGRAM_ARGS, PROMISE_COUNTER, ProgramMemoryStats, PromiseEntry, PromiseState,
     RUNTIME_ENV, RunErr, ThenHandler, UNSAFE_DEPTH, VariableMemoryInfo, ann_matches_value,
-    arc_manager, coerce_and_apply_defaults, coerce_to_fixed_width, create_user_class,
-    create_user_fn, err, err_styled_type, err_with_span, find_method_in_class_chain,
-    find_method_with_visibility, format_input_type_error, get_prop, in_unsafe_context,
-    infer_numeric_type, is_copy_value, is_field_accessible, is_method_accessible,
-    language_integer_div, language_integer_rem, new_instance, overloads_of, select_best_overload,
-    set_prop, sizeof_value, store_field, super_class_of, untyped_integer, value_type_name,
+    arc_manager, coerce_and_apply_defaults, coerce_to_fixed_width, create_user_fn, err,
+    err_styled_type, err_with_span, find_method_in_class_chain, find_method_with_visibility,
+    format_input_type_error, get_prop, in_unsafe_context, infer_numeric_type, is_copy_value,
+    is_field_accessible, is_method_accessible, language_integer_div, language_integer_rem,
+    message_without_location, new_instance, overloads_of, select_best_overload, set_prop,
+    sizeof_value, store_field, super_class_of, untyped_integer, value_type_name,
     wrap_foreign_function,
 };
 
@@ -283,6 +284,13 @@ pub fn get_playback_input() -> Option<String> {
         .and_then(|mut q| q.pop_front())
 }
 
+/// What a `throw` leaves for the `catch` that gets it.
+struct Thrown {
+    value: Value,
+    /// How the value is reported if nothing catches it.
+    error: LangError,
+}
+
 pub struct Interpreter {
     #[allow(private_interfaces)]
     pub(crate) envs: Vec<Env>,
@@ -290,9 +298,9 @@ pub struct Interpreter {
     global: usize,
     current_module: Option<String>,
     /// If a runtime `throw` occurs during evaluation, the interpreter stores
-    /// the structured LangError here so surrounding exec layers (try/catch)
-    /// can inspect and bind it as a `Value::Error`.
-    pending_throw: Option<LangError>,
+    /// the value here for the `catch` that gets it, and the structured
+    /// LangError that reports it if there is none.
+    pending_throw: Option<Thrown>,
     // microtask queue (promises, timers)
     microtasks: VecDeque<Box<dyn FnOnce(&mut dyn InterpreterEnv) + 'static>>,
     microtasks_running: bool,
@@ -4764,27 +4772,17 @@ impl Interpreter {
     }
 
     fn install_error_classes(&mut self) {
-        let base = create_user_class("Error".into(), HashMap::default(), None, Vec::new(), false);
-        let base_v = Value::Class(base.clone());
-        self.define_at_const(self.global, "Error".into(), base_v, true, None);
-
-        let mut with_parent = |name: &str| {
-            let cls = create_user_class(
-                name.into(),
-                HashMap::default(),
-                Some(Box::new(base.clone())),
-                Vec::new(),
-                false,
-            );
-            self.define_at_const(self.global, name.into(), Value::Class(cls), true, None);
-        };
-
-        with_parent("LexicalError");
-        with_parent("ParseError");
-        with_parent("RuntimeError");
-        with_parent("TypeError");
-        with_parent("IoError");
-        with_parent("UserError");
+        let mut loader = ModuleLoader::new(Path::new("."));
+        // As in the first pass over a module, which only declares.
+        self.in_pre_registration = true;
+        for declaration in error_classes::declarations() {
+            let declared = self.exec_class_stmt(declaration, self.global, &mut loader);
+            debug_assert!(declared.is_ok());
+        }
+        self.in_pre_registration = false;
+        if let Some(class) = self.get(self.global, "Error") {
+            self.define_at(self.global, "error".into(), class, None);
+        }
     }
 
     /// Automatically initialize optimized field layout for an instance after construction.
@@ -6027,8 +6025,8 @@ impl Interpreter {
         let res = self.exec_block(program, self.global, loader, module_id.clone());
         let pending = self.pending_throw.take();
         self.current_module = None;
-        if let Some(le) = pending {
-            return Err(le.to_string());
+        if let Some(thrown) = pending {
+            return Err(thrown.error.to_string());
         }
         match res {
             Ok(()) => Ok(()),
@@ -9216,14 +9214,16 @@ impl Interpreter {
         }
         match cal {
             Value::Class(c) => {
-                if c.name.ends_with("Error") || c.name == "Error" {
-                    let msg = if av.is_empty() {
-                        "Error".to_string()
-                    } else {
-                        fmt(&av[0])
+                if error_classes::find(&c.name).is_some() && is_error(&c) {
+                    let class = match c.name.as_str() {
+                        "Error" => self.get(self.global, error_classes::CALLED),
+                        _ => None,
                     };
-                    let le = LangError::new(ErrorKind::User, msg, 0, 0, String::new());
-                    Ok(Value::Error(le))
+                    let class = match class {
+                        Some(Value::Class(class)) => class,
+                        _ => c,
+                    };
+                    self.construct_class_instance(class, av, Vec::new(), env, loader)
                 } else {
                     let span = if callee.span.line != 0 {
                         &callee.span
@@ -10649,8 +10649,9 @@ impl Interpreter {
         };
         let v = self.eval_expr(expr, env, loader)?;
         match v {
-            Value::Error(le) => {
-                self.pending_throw = Some(le);
+            Value::Error(error) => {
+                let value = Value::Error(error.clone());
+                self.pending_throw = Some(Thrown { value, error });
                 Err(err("propagate"))
             }
             _ => Ok(v),
@@ -11193,46 +11194,36 @@ impl Interpreter {
         };
         let span = &e.span;
         let ev = self.eval_expr(v, env, loader)?;
-        let mut msg = fmt(&ev);
-        let mut le = match ev {
-            Value::Error(mut e0) => {
-                msg = e0.message.clone();
-                e0.line = span.line;
-                e0.col = span.col;
-                e0.line_text = span.line_text.clone();
-                e0
-            }
-            Value::Instance(inst) => {
-                let k = match inst.class.name.as_str() {
-                    "LexicalError" => ErrorKind::Lexical,
-                    "ParseError" => ErrorKind::Parse,
-                    "RuntimeError" => ErrorKind::Runtime,
-                    "TypeError" => ErrorKind::Type,
-                    "IoError" => ErrorKind::Io,
-                    "UserError" | "Error" => ErrorKind::User,
-                    _ => ErrorKind::Runtime,
-                };
-                let m = match inst.get_field("name") {
-                    Some(Value::Str(s)) => s,
-                    _ => inst.class.name.clone(),
-                };
-                msg = m.clone();
-                LangError::new(k, m, span.line, span.col, span.line_text.clone())
-            }
-            _ => LangError::new(
-                ErrorKind::Runtime,
-                msg.clone(),
-                span.line,
-                span.col,
-                span.line_text.clone(),
-            ),
+        let msg = fmt(&ev);
+        let kind = match &ev {
+            Value::Error(error) => error.kind.clone(),
+            Value::Instance(inst) => match inst.class.name.as_str() {
+                "LexicalError" => ErrorKind::Lexical,
+                "ParseError" => ErrorKind::Parse,
+                "TypeError" => ErrorKind::Type,
+                "IoError" => ErrorKind::Io,
+                "RuntimeError" => ErrorKind::Runtime,
+                _ if is_error(&inst.class) => ErrorKind::User,
+                _ => ErrorKind::Runtime,
+            },
+            _ => ErrorKind::Runtime,
         };
+        let mut le = LangError::new(
+            kind,
+            msg.clone(),
+            span.line,
+            span.col,
+            span.line_text.clone(),
+        );
         if let Some(mid) = &self.current_module {
             if le.file.is_none() {
                 le.file = Some(mid.clone());
             }
         }
-        self.pending_throw = Some(le.clone());
+        self.pending_throw = Some(Thrown {
+            value: ev,
+            error: le,
+        });
         Err(err(msg))
     }
 
@@ -16535,22 +16526,13 @@ impl Interpreter {
             Ok(v) => Ok(v),
             Err(e) => {
                 let catch_env = push_env(&mut self.envs, Some(env));
-                // If a structured LangError was thrown, prefer that and
-                // bind it as a Value::Error so user code can inspect
-                // filename/line/col/snippet. Otherwise fall back to the
-                // legacy string-binding behavior.
-                if let Some(le) = self.pending_throw.take() {
-                    self.define_at(catch_env, err_name.clone(), Value::Error(le), None);
-                } else {
-                    match e {
-                        RunErr::Lang(le) => {
-                            self.define_at(catch_env, err_name.clone(), Value::Error(le), None)
-                        }
-                        RunErr::Msg(s) => {
-                            self.define_at(catch_env, err_name.clone(), Value::Str(s), None)
-                        }
-                    }
-                }
+                // An error of the runtime is a text, as in compiled programs.
+                let caught = match (self.pending_throw.take(), e) {
+                    (Some(thrown), _) => thrown.value,
+                    (None, RunErr::Lang(error)) => Value::Str(error.message),
+                    (None, RunErr::Msg(message)) => Value::Str(message_without_location(&message)),
+                };
+                self.define_at(catch_env, err_name.clone(), caught, None);
                 self.exec_stmt(catch_block, catch_env, loader, module_id)
             }
         }
@@ -23472,27 +23454,6 @@ impl Interpreter {
         self.current_class_context = context;
     }
 
-    /// Checks if a throw is pending
-    #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn has_pending_throw(&self) -> bool {
-        self.pending_throw.is_some()
-    }
-
-    /// Takes the pending throw error
-    #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn take_pending_throw(&mut self) -> Option<LangError> {
-        self.pending_throw.take()
-    }
-
-    /// Sets a pending throw error
-    #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn set_pending_throw(&mut self, error: LangError) {
-        self.pending_throw = Some(error);
-    }
-
     /// Checks if in pre-registration phase (decorator system)
     #[inline]
     #[allow(dead_code)]
@@ -24087,9 +24048,9 @@ print(sum);
     }
 
     #[test]
-    fn throw_catch_binds_structured_error() {
+    fn throw_catch_binds_the_thrown_value() {
         let h = std::thread::Builder::new()
-            .name("adesh_test_throw_catch_binds_structured_error".into())
+            .name("adesh_test_throw_catch_binds_the_thrown_value".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
                 let src = r#"
@@ -24112,14 +24073,8 @@ try { throw "boom"; } catch (e) { got = e; }
                 }
                 let g = found.expect("got should exist");
                 match g {
-                    Value::Error(le) => {
-                        assert!(le.file.is_some());
-                        assert!(le.message.contains("boom"));
-                        assert!(le.line >= 1);
-                        assert!(le.col >= 1);
-                        assert!(le.line_text.contains("boom") || le.line_text.contains("throw"));
-                    }
-                    _ => panic!("expected Value::Error"),
+                    Value::Str(text) => assert_eq!(text, "boom"),
+                    other => panic!("expected the thrown text, got {other:?}"),
                 }
             })
             .unwrap();

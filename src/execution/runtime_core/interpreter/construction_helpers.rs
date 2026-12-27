@@ -39,6 +39,30 @@ pub(in crate::execution::runtime_core) fn err_with_span<T: Into<String>>(
     }
 }
 
+/// The message of an error of the runtime, without the place in the source that
+/// [`err_with_span`] added for the case that nobody catches it.
+pub(in crate::execution::runtime_core) fn message_without_location(text: &str) -> String {
+    let Some(end) = text.find("  --> ") else {
+        return text.to_string();
+    };
+    // The place starts on a line of its own, maybe with a color.
+    let header = text[..end]
+        .rsplit_once('\n')
+        .map_or("", |(header, _)| header);
+    let mut parts = header.split('\x1b');
+    let mut message = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        // `[1;31m`, and what is printed in that style.
+        message.push_str(part.split_once('m').map_or("", |(_, styled)| styled));
+    }
+    match message.split_once(": ") {
+        Some((kind, rest)) if crate::parsing::error_classes::find(kind).is_some() => {
+            rest.to_string()
+        }
+        _ => message,
+    }
+}
+
 /// Create a runtime error with location, file, and optional help message.
 #[allow(dead_code)]
 pub(in crate::execution::runtime_core) fn err_with_span_file_help<

@@ -193,12 +193,6 @@ impl Interpreter {
             }
         }
 
-        if !args.is_empty()
-            && inst.class_name.ends_with("Error")
-            && inst.get_field("name").is_none()
-        {
-            let _ = inst.set_field("name", args[0].clone());
-        }
         inst.lifetime.mark_construction_complete();
         if inst.layout.is_none() {
             self.auto_initialize_instance_layout(&mut inst);

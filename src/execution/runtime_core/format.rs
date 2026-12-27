@@ -1,4 +1,4 @@
-use crate::parsing::ast::Value;
+use crate::parsing::ast::{UserClass, UserInstance, Value};
 
 /// Format a value with a depth limit to prevent stack overflow on deeply nested structures.
 /// When max_depth is reached, nested values are abbreviated as <...>
@@ -108,14 +108,7 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
             }
         }
         Value::Instance(i) => {
-            if i.class_name.ends_with("Error") || i.class_name == "Error" {
-                match i.get_field("name") {
-                    Some(Value::Str(s)) => s,
-                    _ => i.class_name.clone(),
-                }
-            } else {
-                format!("<{} instance>", i.class_name)
-            }
+            error_message(i).unwrap_or_else(|| format!("<{} instance>", i.class_name))
         }
         Value::LazyRange(s, e, step) => format!("range({}, {}, {})", s, e, step),
         Value::U8(n) => n.to_string(),
@@ -223,6 +216,23 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
     }
 }
 
+/// Whether instances of `class` are errors.
+pub(crate) fn is_error(class: &UserClass) -> bool {
+    let mut classes = std::iter::successors(Some(class), |class| class.parent.as_deref());
+    classes.any(|class| class.name == "Error")
+}
+
+/// The message of an error, which is also its text.
+pub(crate) fn error_message(instance: &UserInstance) -> Option<String> {
+    if !is_error(&instance.class) {
+        return None;
+    }
+    match instance.get_field("message") {
+        Some(Value::Str(message)) => Some(message),
+        _ => None,
+    }
+}
+
 pub fn fmt(v: &Value) -> String {
     match v {
         Value::Ref(inner, _) => fmt(inner),
@@ -252,16 +262,7 @@ pub fn fmt(v: &Value) -> String {
             }
         }
         Value::Null => "null".to_string(),
-        Value::Instance(i) => {
-            if i.class_name.ends_with("Error") || i.class_name == "Error" {
-                match i.get_field("name") {
-                    Some(Value::Str(s)) => s,
-                    _ => i.class_name.clone(),
-                }
-            } else {
-                format!("{:?}", v)
-            }
-        }
+        Value::Instance(i) => error_message(i).unwrap_or_else(|| format!("{:?}", v)),
         Value::U8(n) => n.to_string(),
         Value::U16(n) => n.to_string(),
         Value::U32(n) => n.to_string(),

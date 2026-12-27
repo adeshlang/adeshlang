@@ -906,14 +906,7 @@ pub unsafe extern "C" fn __adesh_win64_personality(
 }
 
 fn format_exception_value(val: &RuntimeValue) -> String {
-    match val {
-        RuntimeValue::String(s) => s.clone(),
-        RuntimeValue::Int(i) => i.to_string(),
-        RuntimeValue::Float(f) => crate::float_text(*f),
-        RuntimeValue::Bool(b) => b.to_string(),
-        RuntimeValue::Null => "null".to_string(),
-        other => format!("{other:?}"),
-    }
+    val.as_string()
 }
 
 /// Terminate the process non-zero when a cooperative-mode `throw` is still pending.

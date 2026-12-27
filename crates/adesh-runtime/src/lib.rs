@@ -512,6 +512,17 @@ pub fn float_text<T: std::fmt::Display + Copy + Into<f64>>(value: T) -> String {
     ShownFloat(value).to_string()
 }
 
+/// The message of an error, whose fields are given. It is also its text.
+fn error_message(fields: &RuntimeValue) -> Option<&str> {
+    let RuntimeValue::Object(fields) = fields else {
+        return None;
+    };
+    match fields.get("message") {
+        Some(RuntimeValue::String(message)) => Some(message),
+        _ => None,
+    }
+}
+
 impl RuntimeValue {
     /// The text that names this value as the key of an object or a map. A whole
     /// float is the same key as the integer, so `m[3.0]` is `m[3]`.
@@ -589,13 +600,24 @@ impl RuntimeValue {
                 out.push('}');
                 out
             }
-            RuntimeValue::Instance(instance) => format!("<{} instance>", instance.class_name()),
+            RuntimeValue::Instance(instance) => {
+                let class = instance.class_name();
+                let message = native_abi::is_error_class(class).then(|| instance.fields());
+                match message.as_ref().and_then(error_message) {
+                    Some(message) => message.to_string(),
+                    None => format!("<{class} instance>"),
+                }
+            }
             RuntimeValue::Enum(value) => value.to_string(),
             RuntimeValue::Object(obj) => {
-                if let Some(RuntimeValue::String(class_name)) = obj.get(CLASS_TAG_KEY)
-                    && class_name != "Error"
-                {
-                    return format!("<{class_name} instance>");
+                if let Some(RuntimeValue::String(class_name)) = obj.get(CLASS_TAG_KEY) {
+                    let message = native_abi::is_error_class(class_name)
+                        .then(|| error_message(self))
+                        .flatten();
+                    return match message {
+                        Some(message) => message.to_string(),
+                        None => format!("<{class_name} instance>"),
+                    };
                 }
                 let mut out = String::from("{");
                 for (i, (k, v)) in obj
@@ -1328,18 +1350,21 @@ pub fn aot_value_exists(handle: u64) -> bool {
     instance_slots::exists(handle) || with_value(handle, |_| ()).is_some()
 }
 
-/// Format a stored runtime value without cloning the `RuntimeValue` itself.
+/// Run `f` on the text of the value of `handle`. Only a string is read where it
+/// is: the text of an error is in an entry of its own, so the table cannot stay
+/// locked while other values are written.
+pub(crate) fn with_text<R>(handle: u64, f: impl FnOnce(&str) -> R) -> Option<R> {
+    let mut f = Some(f);
+    let done = with_value(handle, |value| match value {
+        RuntimeValue::String(text) => f.take().map(|f| f(text)).ok_or(RuntimeValue::Null),
+        other => Err(other.clone()),
+    })?;
+    done.map_or_else(|value| f.map(|f| f(&value.as_string())), Some)
+}
+
+/// The text of a stored runtime value.
 pub fn aot_value_as_string(handle: u64) -> Option<String> {
-    with_value(handle, |value| match value {
-        RuntimeValue::String(text) => {
-            let mut copy = String::with_capacity(text.len());
-            copy.push_str(text);
-            copy
-        }
-        RuntimeValue::Float(number) | RuntimeValue::F64(number) => float_text(*number),
-        RuntimeValue::F32(number) => float_text(*number),
-        other => other.as_string(),
-    })
+    with_text(handle, str::to_string)
 }
 
 /// Add an owner to a live handle. Each owner releases it once. False if the
@@ -3200,10 +3225,7 @@ pub(crate) fn runtime_handle_to_bytes(handle: u64) -> Vec<u8> {
         return Vec::new();
     }
     if handle >= HANDLE_TAG {
-        let bytes = with_value(handle, |val| match val {
-            RuntimeValue::String(s) => s.as_bytes().to_vec(),
-            other => other.as_string().into_bytes(),
-        });
+        let bytes = with_text(handle, |text| text.as_bytes().to_vec());
         if let Some(bytes) = bytes {
             return bytes;
         }
@@ -3564,12 +3586,9 @@ pub unsafe extern "C" fn aot_print_with_options(
 pub extern "C" fn aot_print_string(value: u64, newline: i64) -> u64 {
     ffi_guard(|| {
         if value >= HANDLE_TAG {
-            let c_text = with_value(value, |stored_value| {
+            let c_text = with_text(value, |text| {
                 let mut bytes = Vec::new();
-                match stored_value {
-                    RuntimeValue::String(text) => append_c_string_bytes(&mut bytes, text),
-                    other => append_c_string_bytes(&mut bytes, &other.as_string()),
-                }
+                append_c_string_bytes(&mut bytes, text);
                 bytes.push(0);
                 bytes
             });
@@ -5736,8 +5755,24 @@ pub extern "C" fn aot_throw_exception(val_handle: u64) -> i64 {
     0
 }
 
+/// `name` as a text that lives for ever. Each name is stored once.
+fn type_name_text(name: &str) -> *const c_char {
+    static NAMES: RuntimeMutex<BTreeMap<String, &'static CStr>> =
+        RuntimeMutex::new(BTreeMap::new());
+    let mut names = NAMES.lock();
+    if let Some(text) = names.get(name) {
+        return text.as_ptr();
+    }
+    let text: &'static CStr = Box::leak(CString::new(name).unwrap_or_default().into_boxed_c_str());
+    names.insert(name.to_string(), text);
+    text.as_ptr()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
+    if let Some(class) = instance_slots::class_of(handle) {
+        return type_name_text(class);
+    }
     let val = unpack_aot_arg(handle);
     if let RuntimeValue::Array(items) = &val {
         // Nobody releases the text.
@@ -5759,10 +5794,10 @@ pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
         return name.as_ptr();
     }
     if let RuntimeValue::Object(map) = &val
-        && let Some(RuntimeValue::String(ty)) = map.get("__type__")
+        && let Some(RuntimeValue::String(name)) =
+            map.get("__type__").or_else(|| map.get(CLASS_TAG_KEY))
     {
-        let c_str = CString::new(ty.as_str()).unwrap_or_default();
-        return c_str.into_raw();
+        return type_name_text(name);
     }
     match val.type_name() {
         "u8" => c"u8".as_ptr(),
@@ -5777,7 +5812,7 @@ pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
         "i128" => c"i128".as_ptr(),
         "f32" => c"f32".as_ptr(),
         "f64" => c"f64".as_ptr(),
-        "bool" => c"bool".as_ptr(),
+        "bool" => c"boolean".as_ptr(),
         "char" => c"char".as_ptr(),
         "string" => c"string".as_ptr(),
         "array" => c"array".as_ptr(),

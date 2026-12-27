@@ -242,7 +242,7 @@ pub fn try_run_adesh_jit_from_disk_cache(
 /// Run a loaded program's entry point. An exception that nothing caught is
 /// returned as an error.
 fn run_loaded_program(loaded: &adesh_codegen::jit::LoadedJitModule) -> Result<i64, String> {
-    use crate::backends::common::builtins::{CURRENT_EXCEPTION, RuntimeValue};
+    use crate::backends::common::builtins::CURRENT_EXCEPTION;
     CURRENT_EXCEPTION.with(|exc| *exc.borrow_mut() = None);
     // SAFETY: the compiler emits `main` and `entry` with this signature, and
     // `loaded` keeps their code mapped during the call.
@@ -254,8 +254,7 @@ fn run_loaded_program(loaded: &adesh_codegen::jit::LoadedJitModule) -> Result<i6
         entry()
     };
     match CURRENT_EXCEPTION.with(|exc| exc.borrow_mut().take()) {
-        Some(RuntimeValue::String(message)) => Err(message),
-        Some(other) => Err(format!("{other:?}")),
+        Some(error) => Err(error.as_string()),
         None => Ok(result),
     }
 }
@@ -428,11 +427,7 @@ pub fn native_jit_run_with_stats_with_opt_level(
                 let pending = crate::backends::common::builtins::CURRENT_EXCEPTION
                     .with(|exc| exc.borrow_mut().take());
                 if let Some(err) = pending {
-                    let msg = match err {
-                        crate::backends::common::builtins::RuntimeValue::String(s) => s,
-                        other => format!("{:?}", other),
-                    };
-                    return Err(format!("unhandled runtime exception: {}", msg));
+                    return Err(format!("unhandled runtime exception: {}", err.as_string()));
                 }
                 return Ok(NativeJitProfileStats {
                     compile_time,
@@ -668,11 +663,7 @@ fn native_jit_run_ast_with_stats_with_opt_level_timed(
     let pending =
         crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| exc.borrow_mut().take());
     if let Some(err) = pending {
-        let msg = match err {
-            crate::backends::common::builtins::RuntimeValue::String(s) => s,
-            other => format!("{:?}", other),
-        };
-        return Err(format!("unhandled runtime exception: {}", msg));
+        return Err(format!("unhandled runtime exception: {}", err.as_string()));
     }
 
     Ok(NativeJitProfileStats {

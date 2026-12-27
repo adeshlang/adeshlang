@@ -5,6 +5,7 @@
 //! as well as membership testing and type checking operations.
 
 use super::RuntimeValue;
+use super::parent_class;
 
 /// The order of two texts, each a string or a character.
 pub(crate) fn text_order(left: &RuntimeValue, right: &RuntimeValue) -> Option<std::cmp::Ordering> {
@@ -328,7 +329,7 @@ fn implements_interface(type_name: &str, iface_name: &str) -> bool {
 /// - Class instances (via __class__ property)
 /// - Primitive type names (number, string, boolean, etc.)
 /// - Constructor functions
-/// - Special inheritance (UserError instanceof Error)
+/// - Classes that the class of the instance extends
 pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(false);
@@ -357,27 +358,37 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
                 _ => None,
             };
             if let Some(class_name) = class_name {
+                let extends = |target: &str| {
+                    let RuntimeValue::Object(class) = class_value else {
+                        return false;
+                    };
+                    let parents = std::iter::successors(parent_class(class), |c| parent_class(c));
+                    parents.take(256).any(|class| {
+                        matches!(class.get("name"), Some(RuntimeValue::String(name)) if name == target)
+                    })
+                };
                 if let RuntimeValue::Object(type_obj) = type_check {
                     if let Some(RuntimeValue::String(type_name)) = type_obj.get("name") {
                         return RuntimeValue::Bool(
-                            class_name == type_name || implements_interface(class_name, type_name),
+                            class_name == type_name
+                                || implements_interface(class_name, type_name)
+                                || extends(type_name),
                         );
                     }
                 }
                 if let RuntimeValue::Function(func_info) = type_check {
-                    if func_info.name == "Error" && class_name == "UserError" {
-                        return RuntimeValue::Bool(true);
-                    }
                     return RuntimeValue::Bool(
                         func_info.name == class_name
-                            || implements_interface(class_name, &func_info.name),
+                            || implements_interface(class_name, &func_info.name)
+                            || extends(&func_info.name),
                     );
                 }
                 // Matches the interpreter: `obj instanceof "ClassName"` compares by name.
                 if let RuntimeValue::String(type_name) = type_check {
                     return RuntimeValue::Bool(
                         class_name == type_name.as_str()
-                            || implements_interface(class_name, type_name.as_str()),
+                            || implements_interface(class_name, type_name.as_str())
+                            || extends(type_name.as_str()),
                     );
                 }
             }
