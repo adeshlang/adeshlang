@@ -290,6 +290,13 @@ impl Interpreter {
         if retained_ids().contains(&id) {
             return true;
         }
+        if let Some(thrown) = self.thrown_value() {
+            let mut ids = HashSet::new();
+            collect_instance_ids(thrown, &mut ids, &mut HashSet::new(), exclude_instances);
+            if ids.contains(&id) {
+                return true;
+            }
+        }
         for (env_idx, env) in self.envs.iter().enumerate() {
             for (name, value) in &env.values {
                 if let Some((skip_env, skip_name)) = skip_binding {

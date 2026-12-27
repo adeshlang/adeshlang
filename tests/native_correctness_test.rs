@@ -6405,3 +6405,59 @@ fn texts_are_passed_on_to_untyped_parameters() {
         "abc abc!\n !",
     );
 }
+
+/// What is thrown belongs to the `catch`, together with a variable that still
+/// holds it: its destructor runs once, after the last use.
+#[test]
+fn a_thrown_instance_is_destroyed_once() {
+    let class =
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }"#;
+    let cases = [
+        // A variable of a function that ends.
+        (
+            r#"fn f() { let a = new D(1); let d = new D(2); throw d; }
+            fn g() { try { f(); } catch (e) { print("in", e.n); } print("g"); } g();"#,
+            "drop 1\nin 2\ndrop 2\ng",
+        ),
+        // A variable that is used after the `catch`, also when thrown again.
+        (
+            r#"fn g() { let d = new D(3); try { try { throw d; } catch (e) { throw e; } }
+            catch (e) { e.n = 4; } print("g", d.n); } g();"#,
+            "g 4\ndrop 4",
+        ),
+        // Each way out of a `catch`.
+        (
+            r#"fn g() { for (i in 0..3) { try { throw new D(i); }
+            catch (e) { if (e.n == 1) { continue; } print("in", e.n); } } } g();"#,
+            "in 0\ndrop 0\ndrop 1\nin 2\ndrop 2",
+        ),
+        // One `catch` variable hides another variable.
+        (
+            r#"fn g() { let e = new D(6); try { throw new D(7); } catch (e) { print("in", e.n); }
+            print("a", e.n); } g();"#,
+            "in 7\ndrop 7\na 6\ndrop 6",
+        ),
+    ];
+    for (body, expected) in cases {
+        assert_prints(&format!("{class} {body}"), expected);
+    }
+}
+
+/// A value that leaves its `catch` stays usable. When its destructor runs is
+/// not the same on every engine.
+#[test]
+fn a_caught_instance_can_be_kept() {
+    let class = r#"class D { n; constructor(n) { this.n = n; } fn drop() { this.n = 0; } }
+        class H { f; constructor() { this.f = null; } } fn id(x) { return x; }"#;
+    let bodies = [
+        "let x = null; try { throw new D(5); } catch (e) { x = e; } print(x.n);",
+        "let x = null; try { throw new D(5); } catch (e) { let y = e; x = y; } print(x.n);",
+        "let x = null; try { throw new D(5); } catch (e) { x = id(e); } print(x.n);",
+        "let h = new H(); try { throw new D(5); } catch (e) { h.f = e; } print(h.f.n);",
+        "let l = []; try { throw new D(5); } catch (e) { l.push(e); } print(l[0].n);",
+        "let k = null; try { throw new D(5); } catch (e) { k = fn() { return e.n; }; } print(k());",
+    ];
+    for body in bodies {
+        assert_prints(&format!("{class} fn g() {{ {body} }} g();"), "5");
+    }
+}

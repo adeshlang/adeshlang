@@ -343,6 +343,9 @@ pub(super) enum DropLoweringKind {
     /// Heap-backed language values (arrays/objects/strings) that need a
     /// runtime drop helper when the lowering plan ends their lifetime.
     Owned,
+    /// What a `catch` got. It has no static type: an instance is given up, any
+    /// other value is left alone.
+    Caught,
     Unknown,
 }
 

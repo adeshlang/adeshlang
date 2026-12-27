@@ -12702,6 +12702,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 let mut guards = Vec::new();
                 self.guard_temporary(expr, handle, &mut guards);
                 self.guard_boxed(expr, handle, &mut guards);
+                // In the JIT the exception takes an owner over.
+                if self.uses_jit_values() && !instance_readers::gives_owner(expr) {
+                    self.emit_call_with_args("aot_retain_instance", &[handle]);
+                }
                 self.emit_throw(handle, self.in_catch_depth > 0);
                 self.forget_guards(guards);
             }

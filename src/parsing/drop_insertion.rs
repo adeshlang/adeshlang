@@ -445,7 +445,7 @@ impl DropPlanner {
             HirStmt::TryCatch {
                 try_block,
                 catch_block,
-                ..
+                error_name,
             } => {
                 // Handle try block
                 let entry = scopes.clone();
@@ -458,8 +458,18 @@ impl DropPlanner {
                     }
                 }
                 *scopes = entry.clone();
-                // Handle catch block
-                scopes.drops_by_scope.push(Vec::new());
+                // Handle catch block, which owns what was thrown. Drops go by
+                // name, so one that hides another variable is left alive.
+                let is_hiding = scopes
+                    .drops_by_scope
+                    .iter()
+                    .flatten()
+                    .any(|v| v == error_name);
+                scopes.drops_by_scope.push(if is_hiding {
+                    Vec::new()
+                } else {
+                    vec![error_name.clone()]
+                });
                 self.plan_stmt(
                     format!("{loc}.catch"),
                     catch_block,

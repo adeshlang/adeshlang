@@ -4877,18 +4877,19 @@ pub extern "C" fn jit_get_exception() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_clear_exception() -> i64 {
-    crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {
-        *exc.borrow_mut() = None;
-    });
+    // Dropping it can run a destructor.
+    let _before =
+        crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| exc.borrow_mut().take());
     0
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_throw(val_handle: u64) -> i64 {
-    let val = unpack_jit_arg(val_handle);
-    crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {
-        *exc.borrow_mut() = Some(val);
-    });
+    let val = element_word(val_handle);
+    // The caller gave its owner of an instance away.
+    jit_release_instance(val_handle);
+    let _before = crate::backends::common::builtins::CURRENT_EXCEPTION
+        .with(|exc| exc.borrow_mut().replace(val));
     0
 }
 

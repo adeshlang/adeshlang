@@ -1596,9 +1596,8 @@ pub extern "C" fn aot_get_exception() -> u64 {
 }
 
 pub extern "C" fn aot_clear_exception() -> i64 {
-    crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {
-        *exc.borrow_mut() = None;
-    });
+    let _before =
+        crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| exc.borrow_mut().take());
     0
 }
 
@@ -1618,10 +1617,12 @@ pub extern "C" fn aot_thread_spawn(callee: usize, arg: u64) -> u64 {
 }
 
 pub extern "C" fn aot_throw_exception(val_handle: u64) -> i64 {
-    let val = unpack_aot_arg(val_handle);
-    crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {
-        *exc.borrow_mut() = Some(val);
-    });
+    let val = element_word(val_handle);
+    // The caller gave its owner of an instance away.
+    aot_release_instance(val_handle);
+    // Dropping the exception from before can run a destructor.
+    let _before = crate::backends::common::builtins::CURRENT_EXCEPTION
+        .with(|exc| exc.borrow_mut().replace(val));
     0
 }
 

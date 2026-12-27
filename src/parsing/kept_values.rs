@@ -100,25 +100,33 @@ impl KeptValues {
             kept: HashSet::new(),
             holds: Vec::new(),
             returned,
+            caught: HashSet::new(),
+            assigned: HashSet::new(),
         };
         for statement in statements {
             declare(statement, &mut walk.locals, &mut walk.closures);
+            caught_names(statement, &mut walk.caught);
         }
         for statement in statements {
             walk.statement(statement);
         }
+        // The scope of a `catch` ends before those of the variables around it.
+        // One inside of it that also holds the value ends with it.
+        let mut caught = std::mem::take(&mut walk.caught);
+        close_over(
+            &mut caught,
+            walk.holds.iter().map(|(holder, held)| (held, holder)),
+        );
+        let mut assigned = std::mem::take(&mut walk.assigned);
+        close_over(
+            &mut assigned,
+            walk.holds.iter().map(|(holder, held)| (holder, held)),
+        );
+        walk.kept.extend(assigned.intersection(&caught).cloned());
         // What a kept variable holds is kept too.
-        loop {
-            let before = walk.kept.len();
-            for (holder, held) in &walk.holds {
-                if walk.kept.contains(holder) {
-                    walk.kept.insert(held.clone());
-                }
-            }
-            if walk.kept.len() == before {
-                return walk.kept;
-            }
-        }
+        let holds = walk.holds.iter().map(|(holder, held)| (holder, held));
+        close_over(&mut walk.kept, holds);
+        walk.kept
     }
 }
 
@@ -158,6 +166,10 @@ struct Walk<'a> {
     holds: Vec<(String, String)>,
     /// Whether the result of the function counts as keeping.
     returned: bool,
+    /// Variables that hold what a `catch` got.
+    caught: HashSet<String>,
+    /// Variables whose value was assigned to another one after its declaration.
+    assigned: HashSet<String>,
 }
 
 impl Walk<'_> {
@@ -212,6 +224,7 @@ impl Walk<'_> {
         match target {
             HirExpr::LoadVar(name) if self.locals.contains(name) => {
                 for held in value_names(value) {
+                    self.assigned.insert(held.clone());
                     self.holds.push((name.clone(), held));
                 }
             }
@@ -382,6 +395,33 @@ fn declare(statement: &HirStmt, locals: &mut HashSet<String>, closures: &mut Has
     }
     for inner in statements_of(statement) {
         declare(inner, locals, closures);
+    }
+}
+
+/// Add the second name of each pair whose first name is in `names`.
+fn close_over<'a>(
+    names: &mut HashSet<String>,
+    pairs: impl Iterator<Item = (&'a String, &'a String)> + Clone,
+) {
+    loop {
+        let before = names.len();
+        for (from, to) in pairs.clone() {
+            if names.contains(from) {
+                names.insert(to.clone());
+            }
+        }
+        if names.len() == before {
+            return;
+        }
+    }
+}
+
+fn caught_names(statement: &HirStmt, names: &mut HashSet<String>) {
+    if let HirStmt::TryCatch { error_name, .. } = statement {
+        names.insert(error_name.clone());
+    }
+    for inner in statements_of(statement) {
+        caught_names(inner, names);
     }
 }
 

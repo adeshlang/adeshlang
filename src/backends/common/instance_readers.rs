@@ -33,6 +33,12 @@ pub fn reads_part(expr: &HirExpr) -> bool {
     matches!(expr, HirExpr::MemberAccess(..)) && is_reader(expr)
 }
 
+/// Whether an owner comes with the value of `expr`. For a call that is not
+/// known: a function may return what a variable of its caller holds.
+pub fn gives_owner(expr: &HirExpr) -> bool {
+    matches!(expr, HirExpr::NewInstance(..)) || reads_part(expr)
+}
+
 /// What the lowering of a JIT knows about a method call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Method {

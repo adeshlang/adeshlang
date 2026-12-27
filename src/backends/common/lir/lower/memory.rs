@@ -169,6 +169,24 @@ pub(super) fn emit_drops_for_location(
     emit_drops_for_location_except(func, ctx, drop_plan, loc, None);
 }
 
+/// The drops of `loc` for one variable.
+pub(super) fn emit_drops_for_location_only(
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    drop_plan: Option<&DropPlan>,
+    loc: &str,
+    var: &str,
+) {
+    let is_planned = |plan: &DropPlan| {
+        plan.events
+            .iter()
+            .any(|e| e.location == loc && e.var == var)
+    };
+    if drop_plan.is_some_and(is_planned) {
+        emit_drop_for_var_path(func, ctx, var);
+    }
+}
+
 pub(super) fn emit_drops_for_location_except(
     func: &mut LirFunction,
     ctx: &mut LowerCtx,
@@ -264,6 +282,13 @@ fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: 
                 LirInst::CallBuiltin(tmp, "aot_release_handle".to_string(), vec![val]),
             );
         }
+        DropLoweringKind::Caught => {
+            let tmp = func.alloc_value();
+            func.push_to_block(
+                ctx.current_block,
+                LirInst::CallBuiltin(tmp, "aot_release_instance".to_string(), vec![val]),
+            );
+        }
         DropLoweringKind::Unknown => {}
     }
 }
@@ -316,7 +341,7 @@ pub(super) fn emit_live_drops_until_depth(
                             LirInst::CallBuiltin(tmp, "borrow_release".to_string(), vec![val]),
                         );
                     }
-                    DropLoweringKind::Unknown => {}
+                    DropLoweringKind::Caught | DropLoweringKind::Unknown => {}
                 }
             }
         }

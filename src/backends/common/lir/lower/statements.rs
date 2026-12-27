@@ -13,7 +13,8 @@ use super::expressions::lower_expr;
 use super::functions::{insert_exception_check, lower_class_def, lower_hir_function};
 use super::memory::{
     emit_all_defers, emit_defers_of_exception, emit_defers_until_depth, emit_drops_for_location,
-    emit_drops_for_location_except, emit_scope_defers, record_var_kind,
+    emit_drops_for_location_except, emit_drops_for_location_only, emit_scope_defers,
+    record_var_kind,
 };
 use super::types::{apply_type_conversion, hir_type_to_lir, is_joined_by_add, is_untyped};
 use crate::backends::common::instance_readers;
@@ -1489,6 +1490,12 @@ fn lower_stmt_parts(
                 LirInst::StoreVar(error_name.clone(), err_val),
             );
             func.set_var(error_name.clone(), err_val);
+            let kind = if ctx.kept_locals.contains(error_name) {
+                DropLoweringKind::Unknown
+            } else {
+                DropLoweringKind::Caught
+            };
+            let hidden_kind = ctx.drop_kinds.insert(error_name.clone(), kind);
             // Clear exception
             let clear_val = func.alloc_value();
             func.push_to_block(
@@ -1499,18 +1506,31 @@ fn lower_stmt_parts(
             let catch_loc = format!("{loc}.catch");
             lower_stmt(lir, func, ctx, catch_block, &catch_loc, drop_plan)?;
             if !is_block_terminated(func, ctx.current_block) {
+                emit_drops_for_location_only(func, ctx, drop_plan, loc, error_name);
                 func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
             }
+            match hidden_kind {
+                Some(kind) => ctx.drop_kinds.insert(error_name.clone(), kind),
+                None => ctx.drop_kinds.remove(error_name),
+            };
 
             // Continue after try-catch
             ctx.current_block = after_block;
-            emit_drops_for_location(func, ctx, drop_plan, loc);
+            emit_drops_for_location_except(func, ctx, drop_plan, loc, Some(error_name));
             Ok(())
         }
 
         // Handle throw - store exception value and jump to catch block
         HirStmt::Throw(expr) => {
             let exc_val = lower_expr(lir, func, ctx, expr)?;
+            // The exception takes an owner over.
+            if !instance_readers::gives_owner(expr) {
+                let unused = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(unused, "aot_retain_instance".to_string(), vec![exc_val]),
+                );
+            }
             let throw_result = func.alloc_value();
             func.push_to_block(
                 ctx.current_block,

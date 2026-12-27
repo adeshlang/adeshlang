@@ -2383,6 +2383,11 @@ impl Interpreter {
         statement_helpers::acquire_scope(&mut self.envs, &mut self.free_envs, enclosing)
     }
 
+    /// The value that is on its way to a `catch`.
+    pub(crate) fn thrown_value(&self) -> Option<&Value> {
+        self.pending_throw.as_ref().map(|thrown| &thrown.value)
+    }
+
     /// Release a scope back to the free list for recycling
     /// This ensures memory is properly reclaimed and prevents leaks
     #[inline]
@@ -16525,7 +16530,7 @@ impl Interpreter {
         match try_result {
             Ok(v) => Ok(v),
             Err(e) => {
-                let catch_env = push_env(&mut self.envs, Some(env));
+                let catch_env = self.acquire_scope(Some(env));
                 // An error of the runtime is a text, as in compiled programs.
                 let caught = match (self.pending_throw.take(), e) {
                     (Some(thrown), _) => thrown.value,
@@ -16533,7 +16538,9 @@ impl Interpreter {
                     (None, RunErr::Msg(message)) => Value::Str(message_without_location(&message)),
                 };
                 self.define_at(catch_env, err_name.clone(), caught, None);
-                self.exec_stmt(catch_block, catch_env, loader, module_id)
+                // The scope owns what was thrown, and destroys it at its end.
+                let body = std::slice::from_ref(&**catch_block);
+                self.exec_in_scope(body, catch_env, loader, module_id)
             }
         }
     }
