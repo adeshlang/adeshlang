@@ -12,12 +12,12 @@ pub mod x86_64;
 
 use crate::backend::CodegenBackend;
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{MachineFunction, MachineInstruction, NativeModule};
 use adesh_object::{
     AdobObject, AdobRelocation, AdobSection, AdobSymbol, Architecture, OperatingSystem,
     RelocationKind, SectionKind, SymbolBinding, SymbolKind, TargetDescriptor, section_flags,
 };
-use std::collections::HashMap;
 
 /// Descriptor symbol name for a Mach-O TLV accessor of `tls_var`.
 pub(crate) fn macho_tlv_descriptor_name(tls_var: &str) -> String {
@@ -228,7 +228,7 @@ pub(crate) fn emit_module_data_sections(obj: &mut AdobObject, module: &NativeMod
     if !module.string_pool.is_empty() {
         let rodata_index = obj.sections.len() as u32;
         let mut rodata = Vec::new();
-        let mut offsets: HashMap<&str, u64> = HashMap::new();
+        let mut offsets: HashMap<&str, u64> = HashMap::default();
         for (idx, s) in module.string_pool.iter().enumerate() {
             let off = *offsets.entry(s.as_str()).or_insert_with(|| {
                 let cur = rodata.len() as u64;

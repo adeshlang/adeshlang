@@ -6,6 +6,7 @@
 use crate::backend::CodegenBackend;
 use crate::calling_convention::ParallelMoveResolver;
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     NativeModule, PhysicalRegister, RegisterClass,
@@ -16,7 +17,6 @@ use adesh_object::{
     SymbolBinding, SymbolKind, SymbolVisibility, TargetCapabilities, TargetDescriptor,
     section_flags,
 };
-use std::collections::{HashMap, HashSet};
 
 /// AArch64 Register File (X0-X30, SP/XZR, V0-V31).
 pub struct AArch64RegisterFile;
@@ -599,13 +599,13 @@ impl CodegenBackend for AArch64Backend {
         }
 
         let mut code = Vec::new();
-        let mut label_offsets: HashMap<String, usize> = HashMap::new();
+        let mut label_offsets: HashMap<String, usize> = HashMap::default();
         let mut fixups: Vec<(usize, String, bool, ConditionCode)> = Vec::new();
         let mut relocations: Vec<AdobRelocation> = Vec::new();
 
         // Analyze used callee-saved registers in func
         let mut used_callee_saved: Vec<PhysicalRegister> = Vec::new();
-        let mut seen_regs = HashSet::new();
+        let mut seen_regs = HashSet::default();
 
         for block in &func.blocks {
             for inst in &block.instructions {
@@ -1835,7 +1835,7 @@ impl CodegenBackend for AArch64Backend {
                 undefined.push(reloc.symbol_name.clone());
             }
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::fast_hash::HashSet::default();
         for name in undefined {
             if name.is_empty()
                 || name.starts_with("__str_")

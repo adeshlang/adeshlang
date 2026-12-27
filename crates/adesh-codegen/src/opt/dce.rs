@@ -3,11 +3,11 @@
 //! Eliminates unreachable basic blocks and dead assignments to virtual registers
 //! that have no downstream uses.
 
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, MoveLocation,
     VirtualRegister,
 };
-use std::collections::{HashMap, HashSet};
 
 pub struct DeadCodeElimination;
 
@@ -60,7 +60,7 @@ impl DeadCodeElimination {
         }
 
         // label -> successor labels, following real control flow.
-        let mut successors: HashMap<String, Vec<String>> = HashMap::new();
+        let mut successors: HashMap<String, Vec<String>> = HashMap::default();
         for (idx, block) in func.blocks.iter().enumerate() {
             let mut succ = Vec::new();
             let mut unconditional = false;
@@ -97,7 +97,7 @@ impl DeadCodeElimination {
             successors.insert(block.label.clone(), succ);
         }
 
-        let mut reachable_labels = HashSet::new();
+        let mut reachable_labels = HashSet::default();
         reachable_labels.insert(func.blocks[0].label.clone());
 
         let mut worklist = vec![func.blocks[0].label.clone()];
@@ -124,7 +124,7 @@ impl DeadCodeElimination {
 
     /// Eliminate pure assignments to virtual registers whose results are never read.
     fn eliminate_unused_vregs(&self, func: &mut MachineFunction) -> usize {
-        let mut used_vregs = HashSet::new();
+        let mut used_vregs = HashSet::default();
 
         // 1. Gather all used virtual registers
         for block in &func.blocks {

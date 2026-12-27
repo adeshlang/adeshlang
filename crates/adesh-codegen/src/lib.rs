@@ -29,6 +29,7 @@ pub mod debug_info;
 pub mod driver;
 pub mod error;
 pub mod escape_analysis;
+pub mod fast_hash;
 pub mod ffi;
 pub mod generics;
 pub mod generics_v2;

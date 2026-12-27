@@ -4,13 +4,13 @@
 //! into the loop pre-header block when safe and side-effect free.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
 use crate::opt::dominance::DominatorTree;
 use crate::opt::loop_analysis::LoopInfo;
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
 
 pub struct LICMPass;
 
@@ -48,7 +48,7 @@ impl MachinePass for LICMPass {
         // could be live into the loop (read before the constant is assigned) or
         // live out of it (when the assignment is conditional), and hoisting
         // would overwrite that value.
-        let mut def_counts: HashMap<VirtualRegister, usize> = HashMap::new();
+        let mut def_counts: HashMap<VirtualRegister, usize> = HashMap::default();
         for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
             for v in inst.clobbered_vregs() {
                 *def_counts.entry(v).or_insert(0) += 1;

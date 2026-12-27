@@ -5,13 +5,13 @@
 //! implicit left operand) and source, rather than virtual-register numbers.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
 use crate::opt::dominance::DominatorTree;
 use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
-use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GlobalExprKey {
@@ -273,8 +273,8 @@ impl MachinePass for GVNPass {
             return Ok(false);
         }
         let dom = DominatorTree::compute(func);
-        let mut defined = HashSet::new();
-        let mut redefined = HashSet::new();
+        let mut defined = HashSet::default();
+        let mut redefined = HashSet::default();
         for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
             for v in inst.clobbered_vregs() {
                 if !defined.insert(v) {

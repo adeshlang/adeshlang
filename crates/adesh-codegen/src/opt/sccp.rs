@@ -10,12 +10,13 @@
 //! register missing from a reached block's map is `Bottom`.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     RegisterClass, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 type Constants = HashMap<VirtualRegister, i64>;
 
@@ -201,8 +202,8 @@ fn evaluate_at_width(cc: ConditionCode, flags: KnownFlags, width: u8) -> Option<
 /// Registers referenced from more than one block. Only these can carry a fact
 /// across a block boundary, which keeps the per-block maps small.
 fn cross_block_vregs(func: &MachineFunction) -> HashSet<VirtualRegister> {
-    let mut home: HashMap<VirtualRegister, usize> = HashMap::new();
-    let mut crossing = HashSet::new();
+    let mut home: HashMap<VirtualRegister, usize> = HashMap::default();
+    let mut crossing = HashSet::default();
     for (b, block) in func.blocks.iter().enumerate() {
         for inst in &block.instructions {
             for reg in inst.uses().into_iter().chain(inst.defs()) {
@@ -239,7 +240,7 @@ impl MachinePass for SCCPPass {
         let crossing = cross_block_vregs(func);
 
         let mut entry: Vec<Option<Constants>> = vec![None; func.blocks.len()];
-        entry[0] = Some(Constants::new());
+        entry[0] = Some(Constants::default());
         let mut worklist = VecDeque::from([0usize]);
 
         while let Some(b) = worklist.pop_front() {
@@ -259,7 +260,7 @@ impl MachinePass for SCCPPass {
 
             if let Some(pad) = &block.eh_landing_pad {
                 // Any call in the block can unwind, so nothing is known there.
-                edges.push((target_of(pad)?, Constants::new()));
+                edges.push((target_of(pad)?, Constants::default()));
             }
             for inst in &block.instructions {
                 match inst {

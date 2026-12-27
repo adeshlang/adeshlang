@@ -22,6 +22,7 @@
 use crate::backend::CodegenBackend;
 use crate::calling_convention::ParallelMoveResolver;
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::legalize::{PairLegalizeProfile, legalize_32bit_with_profile};
 use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
@@ -34,7 +35,6 @@ use adesh_object::{
     RelocationKind, SectionKind, SymbolBinding, SymbolKind, SymbolVisibility, TargetCapabilities,
     TargetDescriptor, section_flags,
 };
-use std::collections::HashMap;
 
 // Physical register IDs matching `Dsp56000Abi` & `Dsp56000CallingConvention`:
 const PHYS_A1: u8 = 0;
@@ -507,7 +507,7 @@ impl Dsp56000Backend {
                             }
                         }
                         let mut seq = Vec::new();
-                        let live: std::collections::HashSet<PhysicalRegister> = liveness
+                        let live: crate::fast_hash::HashSet<PhysicalRegister> = liveness
                             .live_after_inst(inst_index)
                             .into_iter()
                             .flatten()
@@ -649,7 +649,7 @@ impl Dsp56000Backend {
             emit_adjust_r7(&mut out, frame_words as i64);
         }
 
-        let mut label_word_offsets: HashMap<String, usize> = HashMap::new();
+        let mut label_word_offsets: HashMap<String, usize> = HashMap::default();
         struct PendingBranch {
             ext_byte_off: usize,
             label: String,
@@ -1408,7 +1408,7 @@ impl CodegenBackend for Dsp56000Backend {
         if !module.string_pool.is_empty() {
             let rodata_idx = obj.sections.len() as u32;
             let mut rodata = Vec::new();
-            let mut offsets: HashMap<&str, u64> = HashMap::new();
+            let mut offsets: HashMap<&str, u64> = HashMap::default();
             for (idx, s) in module.string_pool.iter().enumerate() {
                 let off = *offsets.entry(s.as_str()).or_insert_with(|| {
                     let cur = rodata.len() as u64;
@@ -1480,7 +1480,7 @@ impl CodegenBackend for Dsp56000Backend {
             ));
         }
 
-        let mut known: std::collections::HashSet<String> =
+        let mut known: crate::fast_hash::HashSet<String> =
             obj.symbols.iter().map(|s| s.name.clone()).collect();
         let missing: Vec<String> = obj.sections[0]
             .relocations

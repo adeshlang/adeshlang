@@ -1118,15 +1118,15 @@ pub struct MachineFunction {
     pub is_exported: bool,
     pub callee_pops_ret_bytes: u16,
     pub vreg_count: u32,
-    pub vreg_classes: std::collections::HashMap<VirtualRegister, RegisterClass>,
-    pub vreg_widths: std::collections::HashMap<VirtualRegister, u8>,
+    pub vreg_classes: crate::fast_hash::HashMap<VirtualRegister, RegisterClass>,
+    pub vreg_widths: crate::fast_hash::HashMap<VirtualRegister, u8>,
     /// Optional first-class vector type metadata for virtual registers.
     /// Scalar lowering may omit this metadata; vector-producing lowering must
     /// use it so legality checks can distinguish a 128-bit value from a scalar
     /// floating-point value in the same register class.
-    pub vreg_vector_types: std::collections::HashMap<VirtualRegister, crate::opt::VectorType>,
+    pub vreg_vector_types: crate::fast_hash::HashMap<VirtualRegister, crate::opt::VectorType>,
     /// Landing-pad block label -> EH kind (`Catch` or `Cleanup`).
-    pub eh_landing_pads: std::collections::HashMap<String, MachineEhKind>,
+    pub eh_landing_pads: crate::fast_hash::HashMap<String, MachineEhKind>,
     /// Virtual registers proven to hold exclusive/non-aliasing base pointers
     /// (e.g. from fresh local allocations or Adesh exclusive `&mut` borrows).
     pub noalias_vregs: std::collections::BTreeSet<VirtualRegister>,
@@ -1148,10 +1148,10 @@ impl MachineFunction {
             is_exported: false,
             callee_pops_ret_bytes: 0,
             vreg_count: 0,
-            vreg_classes: std::collections::HashMap::new(),
-            vreg_widths: std::collections::HashMap::new(),
-            vreg_vector_types: std::collections::HashMap::new(),
-            eh_landing_pads: std::collections::HashMap::new(),
+            vreg_classes: crate::fast_hash::HashMap::default(),
+            vreg_widths: crate::fast_hash::HashMap::default(),
+            vreg_vector_types: crate::fast_hash::HashMap::default(),
+            eh_landing_pads: crate::fast_hash::HashMap::default(),
             noalias_vregs: std::collections::BTreeSet::new(),
             frame_address_taken: false,
             scalar_slots: std::collections::BTreeSet::new(),
@@ -1240,7 +1240,7 @@ impl MachineFunction {
         if !self.blocks.iter().any(has_side_exit) {
             return;
         }
-        let mut labels: std::collections::HashSet<String> =
+        let mut labels: crate::fast_hash::HashSet<String> =
             self.blocks.iter().map(|b| b.label.clone()).collect();
         let mut pending: Vec<MachineBlock> = std::mem::take(&mut self.blocks);
         pending.reverse();
@@ -1282,7 +1282,7 @@ impl MachineFunction {
     /// Evaluates actual block terminators (Branch, BranchCc, Return, fallthrough) and maintains
     /// deterministic, deduplicated predecessor/successor lists.
     pub fn rebuild_cfg(&mut self) {
-        let label_to_id: std::collections::HashMap<String, u32> = self
+        let label_to_id: crate::fast_hash::HashMap<String, u32> = self
             .blocks
             .iter()
             .map(|b| (b.label.clone(), b.id))
@@ -1356,7 +1356,8 @@ impl MachineFunction {
             }
         }
 
-        let mut position = std::collections::HashMap::with_capacity(num_blocks);
+        let mut position =
+            crate::fast_hash::HashMap::with_capacity_and_hasher(num_blocks, Default::default());
         for (i, block) in self.blocks.iter().enumerate() {
             position.entry(block.id).or_insert(i);
         }
@@ -1381,7 +1382,7 @@ impl MachineFunction {
     /// where this is false. Control flow is taken from the instructions, so the
     /// result does not depend on `rebuild_cfg` having been called.
     pub fn flags_live_after(&self) -> Vec<Vec<bool>> {
-        let position: std::collections::HashMap<&str, usize> = self
+        let position: crate::fast_hash::HashMap<&str, usize> = self
             .blocks
             .iter()
             .enumerate()

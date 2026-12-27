@@ -4,13 +4,13 @@
 //! and optimizations to eliminate redundant memory operations.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, RegisterClass,
     VirtualRegister,
 };
 use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AliasResult {
@@ -253,7 +253,7 @@ impl MachinePass for LoadStoreForwardingPass {
 
         for block in &mut blocks {
             // Slot -> (size, value) for the latest store to exactly that slot.
-            let mut store_map: HashMap<i32, (u8, MachineOperand)> = HashMap::new();
+            let mut store_map: HashMap<i32, (u8, MachineOperand)> = HashMap::default();
 
             for inst in &mut block.instructions {
                 if let MachineInstruction::Load {

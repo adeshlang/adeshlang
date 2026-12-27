@@ -5,13 +5,13 @@
 //! and reduce register pressure before allocation.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
 use crate::opt::lto::operands_mut;
 use crate::opt::pass::MachinePass;
 use crate::register_alloc::LivenessAnalysis;
-use std::collections::{HashMap, HashSet};
 
 pub struct MoveCoalescingPass;
 
@@ -120,9 +120,9 @@ impl MachinePass for MoveCoalescingPass {
         // Each merged class keeps the union of its members' live ranges.
         // Checking only the immediate copy operands misses a source that was
         // already coalesced with a value that is still live.
-        let mut parent: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+        let mut parent: HashMap<VirtualRegister, VirtualRegister> = HashMap::default();
         let mut class_ranges: HashMap<VirtualRegister, crate::register_alloc::LiveRange> =
-            HashMap::new();
+            HashMap::default();
         for interval in &intervals {
             parent.insert(interval.vreg, interval.vreg);
             class_ranges.insert(interval.vreg, interval.clone());
@@ -140,7 +140,7 @@ impl MachinePass for MoveCoalescingPass {
                     dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
                     src: MachineOperand::Register(MachineRegister::Virtual(src)),
                 } if func.is_full_copy(*dst, *src) => {
-                    Some((*liveness.inst_index_map.get(&place)?, (*dst, *src)))
+                    Some((liveness.instruction_index(place.0, place.1)?, (*dst, *src)))
                 }
                 _ => None,
             })
@@ -196,7 +196,7 @@ impl MachinePass for MoveCoalescingPass {
             }
         }
 
-        let mut merge_map: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+        let mut merge_map: HashMap<VirtualRegister, VirtualRegister> = HashMap::default();
         let roots: Vec<VirtualRegister> = parent.keys().copied().collect();
         for vreg in roots {
             let root = Self::find_root(&parent, vreg);

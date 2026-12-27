@@ -4,13 +4,14 @@
 //! reducing register pressure and eliminating useless copy instructions.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, MoveLocation,
     VirtualRegister,
 };
 use crate::opt::lto::operands_mut;
 use crate::opt::pass::MachinePass;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
 pub struct CopyPropagationPass;
 
@@ -191,10 +192,10 @@ impl GlobalCopyPropagationPass {
     /// block.
     fn available(&self, func: &MachineFunction) -> Option<(Copies, Vec<CopySet>)> {
         let mut copies = Copies {
-            numbers: HashMap::new(),
+            numbers: HashMap::default(),
             list: Vec::new(),
-            of_register: HashMap::new(),
-            of_slot: HashMap::new(),
+            of_register: HashMap::default(),
+            of_slot: HashMap::default(),
         };
         for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
             if let Some(copy) = self.copy(func, inst) {
@@ -292,7 +293,7 @@ impl GlobalCopyPropagationPass {
         reads: &HashMap<VirtualRegister, bool>,
         copies: &Copies,
     ) -> HashMap<VirtualRegister, i32> {
-        let mut loads: HashMap<VirtualRegister, Option<i32>> = HashMap::new();
+        let mut loads: HashMap<VirtualRegister, Option<i32>> = HashMap::default();
         for block in &func.blocks {
             for reg in block.instructions.iter().flat_map(|i| i.clobbered_vregs()) {
                 let of = copies.of_register.get(&reg).into_iter().flatten();
@@ -363,7 +364,7 @@ impl MachinePass for GlobalCopyPropagationPass {
         let mut changed = false;
         let mut blocks = std::mem::take(&mut func.blocks);
         // Whether all reads of a register are in cold code, from its slot.
-        let mut reads: HashMap<VirtualRegister, bool> = HashMap::new();
+        let mut reads: HashMap<VirtualRegister, bool> = HashMap::default();
         for (block, start) in blocks.iter_mut().zip(&at_start) {
             let mut now = start.clone();
             for inst in &mut block.instructions {
@@ -395,7 +396,7 @@ impl MachinePass for GlobalCopyPropagationPass {
         for block in &mut blocks {
             let mut insts = Vec::with_capacity(block.instructions.len());
             for mut inst in block.instructions.drain(..) {
-                let mut fresh: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+                let mut fresh: HashMap<VirtualRegister, VirtualRegister> = HashMap::default();
                 for reg in read_registers(&mut inst) {
                     let Some(slot) = loads.get(reg) else { continue };
                     let class = func.vreg_class(*reg);
@@ -429,7 +430,7 @@ impl MachinePass for CopyPropagationPass {
         let mut blocks = std::mem::take(&mut func.blocks);
 
         for block in &mut blocks {
-            let mut copies: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+            let mut copies: HashMap<VirtualRegister, VirtualRegister> = HashMap::default();
             let mut rewritten = Vec::with_capacity(block.instructions.len());
 
             for mut inst in block.instructions.drain(..) {

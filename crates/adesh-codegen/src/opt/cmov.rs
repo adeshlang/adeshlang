@@ -5,11 +5,11 @@
 //! conditional moves (`CMov`), eliminating branch-misprediction stalls.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, RegisterClass,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::{HashMap, HashSet};
 
 pub struct ConditionalMovePass;
 
@@ -87,7 +87,7 @@ impl MachinePass for ConditionalMovePass {
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         let mut changed = false;
         // Blocks emptied here have no predecessors left.
-        let mut emptied: HashSet<u32> = HashSet::new();
+        let mut emptied: HashSet<u32> = HashSet::default();
 
         loop {
             func.rebuild_cfg();

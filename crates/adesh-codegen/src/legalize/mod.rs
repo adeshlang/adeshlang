@@ -10,11 +10,11 @@
 
 use crate::calling_convention::{MoveLocation, MoveOperation};
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, PhysicalRegister,
     RegisterClass, VirtualRegister,
 };
-use std::collections::HashMap;
 
 /// Target-specific ABI/storage parameters for splitting 32-bit values into two 16-bit halves.
 #[derive(Debug, Clone, Copy)]
@@ -136,7 +136,8 @@ pub fn legalize_32bit_with_profile(
         return Ok(());
     }
 
-    let mut pairs: HashMap<VirtualRegister, (VirtualRegister, VirtualRegister)> = HashMap::new();
+    let mut pairs: HashMap<VirtualRegister, (VirtualRegister, VirtualRegister)> =
+        HashMap::default();
     for v in wide_vregs {
         let lo = func.alloc_vreg_with_class(RegisterClass::Gpr);
         let hi = func.alloc_vreg_with_class(RegisterClass::Gpr);

@@ -4,11 +4,11 @@
 //! shift, and comparison operations at compile time, eliminating redundant runtime computations.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KnownValue {
@@ -105,7 +105,7 @@ impl MachinePass for ConstantFoldingPass {
         let flags_live = func.flags_live_after();
 
         for (block_index, block) in func.blocks.iter_mut().enumerate() {
-            let mut const_map: HashMap<VirtualRegister, KnownValue> = HashMap::new();
+            let mut const_map: HashMap<VirtualRegister, KnownValue> = HashMap::default();
             let mut rewritten = Vec::with_capacity(block.instructions.len());
 
             for (inst_index, inst) in block.instructions.drain(..).enumerate() {

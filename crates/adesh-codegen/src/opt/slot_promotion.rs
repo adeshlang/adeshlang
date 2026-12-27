@@ -16,12 +16,13 @@
 //!   memory and callee-saved registers only.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, PhysicalRegister,
     RegisterClass, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
 const WORD: i32 = 8;
 
@@ -38,7 +39,7 @@ impl SlotPromotionPass {
 
     /// The slots that only loads and stores of the whole word touch.
     pub fn private_slots(&self, func: &MachineFunction) -> BTreeSet<i32> {
-        let slots = self.candidates(func, &HashSet::new());
+        let slots = self.candidates(func, &HashSet::default());
         slots.into_keys().collect()
     }
 
@@ -51,7 +52,7 @@ impl SlotPromotionPass {
         after_unwinding: &HashSet<u32>,
     ) -> HashMap<i32, RegisterClass> {
         let Some(frame_pointer) = self.frame_pointer else {
-            return HashMap::new();
+            return HashMap::default();
         };
         let mut slots: HashMap<i32, Option<RegisterClass>> =
             func.scalar_slots.iter().map(|slot| (*slot, None)).collect();
@@ -100,14 +101,14 @@ impl SlotPromotionPass {
                                     index == MachineRegister::Physical(frame_pointer)
                                 }) =>
                         {
-                            return HashMap::new();
+                            return HashMap::default();
                         }
                         MachineOperand::Register(MachineRegister::Physical(reg))
                             if reg == frame_pointer =>
                         {
                             match address_taken(inst, block.instructions.get(index + 1)) {
                                 Some(offset) => drop_at(&mut slots, offset),
-                                None => return HashMap::new(),
+                                None => return HashMap::default(),
                             }
                         }
                         _ => {}
@@ -213,7 +214,7 @@ fn blocks_after_unwinding(func: &MachineFunction) -> HashSet<u32> {
         .iter()
         .map(|block| (block.id, block.successors.as_slice()))
         .collect();
-    let mut reached = HashSet::new();
+    let mut reached = HashSet::default();
     while let Some(id) = pending.pop() {
         if reached.insert(id) {
             pending.extend(successors.get(&id).into_iter().copied().flatten());
@@ -227,7 +228,7 @@ fn read_before_written(
     func: &MachineFunction,
     registers: &HashSet<VirtualRegister>,
 ) -> Vec<VirtualRegister> {
-    let mut live: HashMap<u32, HashSet<VirtualRegister>> = HashMap::new();
+    let mut live: HashMap<u32, HashSet<VirtualRegister>> = HashMap::default();
     loop {
         let mut changed = false;
         for block in func.blocks.iter().rev() {
@@ -283,7 +284,7 @@ impl MachinePass for SlotPromotionPass {
             return Ok(false);
         }
         slots.sort_unstable_by_key(|(slot, _)| *slot);
-        let mut registers = HashMap::new();
+        let mut registers = HashMap::default();
         for (slot, class) in slots {
             let reg = if class == RegisterClass::Float {
                 func.alloc_fp_vreg()

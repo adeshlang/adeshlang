@@ -4,11 +4,11 @@
 //! and applies priority-list scheduling using an architecture-aware latency table to reduce pipeline stalls.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashSet;
 use crate::machine_ir::{
     MachineBlock, MachineFunction, MachineInstruction, MachineRegister, PhysicalRegister,
 };
 use crate::opt::memory_effects::MemoryEffect;
-use std::collections::HashSet;
 
 /// Latency model for machine instructions.
 #[derive(Debug, Clone, Copy)]

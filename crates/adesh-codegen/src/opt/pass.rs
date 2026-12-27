@@ -1,8 +1,8 @@
 //! Machine Optimization Pass Abstractions and Pass Manager.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{MachineFunction, NativeModule};
-use std::collections::HashMap;
 
 /// Result of running an optimization pass.
 #[derive(Debug, Clone, Default)]

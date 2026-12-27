@@ -476,7 +476,7 @@ impl OptimizationPipeline {
         let mut accumulated_vec = VectorizationStats::default();
         let frame_pointer = self.config.frame_pointer.filter(|_| budget != 0);
         if let Some(frame_pointer) = frame_pointer {
-            let mut candidates = std::collections::HashMap::new();
+            let mut candidates = crate::fast_hash::HashMap::default();
             for index in inline::bottom_up_order(module) {
                 let func = &mut module.functions[index];
                 if bisect_allows("inline", func) {
@@ -595,7 +595,7 @@ impl OptimizationPipeline {
         let Some(frame_pointer) = self.config.frame_pointer else {
             return Ok(0);
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::fast_hash::HashSet::default();
         let has_loop = func.blocks.iter().any(|block| {
             seen.insert(block.label.as_str());
             block.instructions.iter().any(|inst| match inst {

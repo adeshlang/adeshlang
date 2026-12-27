@@ -4,13 +4,13 @@
 //! dependent address computations into incremental pointer updates.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
 use crate::opt::dominance::DominatorTree;
 use crate::opt::loop_analysis::LoopInfo;
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
 
 /// Linear Induction Variable: `v = base + i * step`.
 #[derive(Debug, Clone)]
@@ -25,10 +25,10 @@ pub struct InductionVariable {
 pub fn analyze_induction_variables(func: &MachineFunction) -> Vec<InductionVariable> {
     let dom = DominatorTree::compute(func);
     let loop_info = LoopInfo::analyze(func, &dom);
-    let mut induction_vars = HashMap::<VirtualRegister, InductionVariable>::new();
+    let mut induction_vars = HashMap::<VirtualRegister, InductionVariable>::default();
 
     for nat_loop in loop_info.loops.values() {
-        let mut def_counts = HashMap::<VirtualRegister, usize>::new();
+        let mut def_counts = HashMap::<VirtualRegister, usize>::default();
         for block in func
             .blocks
             .iter()

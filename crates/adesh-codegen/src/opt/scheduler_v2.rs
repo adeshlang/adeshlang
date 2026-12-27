@@ -7,12 +7,13 @@
 //! - Register pressure estimation and spill prevention
 //! - Critical-path priority weighting with deterministic tie-breaking
 
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     ConditionCode, MachineBlock, MachineFunction, MachineInstruction, MachineOperand,
     MachineRegister, VirtualRegister,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Machine Scheduling v2 Configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

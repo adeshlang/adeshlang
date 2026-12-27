@@ -3,11 +3,11 @@
 //! Performs local instruction rewrites, algebraic simplifications, strength reductions,
 //! redundant move/store elimination, and branch folding to produce compact, high-speed machine code.
 
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineBlock, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     RegisterClass, VirtualRegister,
 };
-use std::collections::HashMap;
 
 pub struct PeepholeOptimizer {
     pub level: u8,

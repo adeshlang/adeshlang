@@ -20,6 +20,7 @@
 //! and stores to a field can change it, not stores to elements.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     PhysicalRegister, RegisterClass, VirtualRegister,
@@ -28,7 +29,7 @@ use crate::opt::accumulators;
 use crate::opt::dominance::DominatorTree;
 use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
 type Inst = MachineInstruction;
 type Op = MachineOperand;
@@ -803,7 +804,7 @@ fn headers(func: &MachineFunction, frame_pointer: PhysicalRegister) -> HashSet<R
     let (frame, result) = (physical(frame_pointer), physical(RESULT));
     let is_source = |inst: &Inst| matches!(inst, Inst::Call { target: Op::Symbol(name), .. } if HEADER_SOURCES.contains(&name.as_str()));
     // `None` if there is any other kind of source.
-    let mut sources: HashMap<Reg, Option<Vec<Source>>> = HashMap::new();
+    let mut sources: HashMap<Reg, Option<Vec<Source>>> = HashMap::default();
     for block in &func.blocks {
         let insts = &block.instructions;
         for (at, inst) in insts.iter().enumerate() {
@@ -854,7 +855,7 @@ fn headers(func: &MachineFunction, frame_pointer: PhysicalRegister) -> HashSet<R
     }
     // Other variables in the frame also have addresses. A header variable is
     // one that the runtime sets, too.
-    let mut found: HashSet<Reg> = HashSet::new();
+    let mut found: HashSet<Reg> = HashSet::default();
     loop {
         let before = found.len();
         for (reg, sources) in &possible {

@@ -5,12 +5,12 @@
 //! through a whole loop, or be spilled there, disappears.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, MoveLocation,
     RegisterClass, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
 
 /// Only for targets whose integer instructions all work on whole 64-bit
 /// registers and extend the sign of 32-bit constants.
@@ -20,7 +20,7 @@ pub struct ImmediateOperandPass;
 impl ImmediateOperandPass {
     /// The registers that hold one constant in the whole function.
     fn constants(func: &MachineFunction) -> HashMap<VirtualRegister, i64> {
-        let mut values: HashMap<VirtualRegister, Option<i64>> = HashMap::new();
+        let mut values: HashMap<VirtualRegister, Option<i64>> = HashMap::default();
         for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
             let constant = match inst {
                 MachineInstruction::Move {

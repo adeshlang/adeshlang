@@ -1,11 +1,11 @@
 //! Production Linear Scan Register Allocation, Exact Liveness, Spill/Reload Rewriting,
 //! ABI Call-Clobber Safety, and Machine IR Verification.
 
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, MoveLocation,
     PhysicalRegister, RegisterClass, RegisterConstraint, VirtualRegister,
 };
-use std::collections::{HashMap, HashSet};
 
 /// Value operands that need explicit reload/writeback rather than stack operands.
 fn vector_operands_mut(
@@ -50,7 +50,7 @@ fn vector_operands_mut(
 }
 
 fn spill_widths(func: &MachineFunction) -> Result<HashMap<VirtualRegister, u8>, VerificationError> {
-    let mut widths = HashMap::<VirtualRegister, u8>::new();
+    let mut widths = HashMap::<VirtualRegister, u8>::default();
     for (&vreg, &bytes) in &func.vreg_widths {
         if bytes > 0 {
             widths
@@ -308,133 +308,156 @@ impl LiveRange {
 
 pub type LiveInterval = LiveRange;
 
+/// Registers in ascending order. The sets of live registers are small, and
+/// there are two of them for every block and one for every instruction.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegisterSet(Vec<MachineRegister>);
+
+impl RegisterSet {
+    pub fn contains(&self, reg: &MachineRegister) -> bool {
+        self.0.binary_search(reg).is_ok()
+    }
+
+    pub fn insert(&mut self, reg: MachineRegister) -> bool {
+        let place = self.0.binary_search(&reg);
+        if let Err(place) = place {
+            self.0.insert(place, reg);
+        }
+        place.is_err()
+    }
+
+    pub fn remove(&mut self, reg: &MachineRegister) -> bool {
+        let place = self.0.binary_search(reg);
+        if let Ok(place) = place {
+            self.0.remove(place);
+        }
+        place.is_ok()
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, MachineRegister> {
+        self.0.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Add what is in `other` but not in `except`. Returns whether that was
+    /// anything new.
+    fn add_all(&mut self, other: &Self, except: &Self) -> bool {
+        let before = self.0.len();
+        let mut merged = Vec::with_capacity(before + other.0.len());
+        let mut own = self.0.iter().copied().peekable();
+        for &reg in &other.0 {
+            while let Some(smaller) = own.next_if(|next| *next < reg) {
+                merged.push(smaller);
+            }
+            if own.next_if_eq(&reg).is_some() || !except.contains(&reg) {
+                merged.push(reg);
+            }
+        }
+        merged.extend(own);
+        self.0 = merged;
+        self.0.len() != before
+    }
+}
+
+impl<'a> IntoIterator for &'a RegisterSet {
+    type Item = &'a MachineRegister;
+    type IntoIter = std::slice::Iter<'a, MachineRegister>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// Exact instruction-level and block-level liveness analysis.
 pub struct LivenessAnalysis {
-    pub block_uses: HashMap<u32, HashSet<MachineRegister>>,
-    pub block_defs: HashMap<u32, HashSet<MachineRegister>>,
-    pub live_in: HashMap<u32, HashSet<MachineRegister>>,
-    pub live_out: HashMap<u32, HashSet<MachineRegister>>,
-    pub inst_index_map: HashMap<(u32, usize), usize>,
+    pub block_uses: HashMap<u32, RegisterSet>,
+    pub block_defs: HashMap<u32, RegisterSet>,
+    pub live_in: HashMap<u32, RegisterSet>,
+    pub live_out: HashMap<u32, RegisterSet>,
     pub block_ranges: HashMap<u32, (usize, usize)>,
-    pub live_before: Vec<HashSet<MachineRegister>>,
-    pub live_after: Vec<HashSet<MachineRegister>>,
+    pub live_after: Vec<RegisterSet>,
     pub total_instructions: usize,
 }
 
 impl LivenessAnalysis {
-    /// Computes CFG, block-level fixed-point liveness, and exact instruction-level
-    /// `live_before(I)` / `live_after(I)` for every machine instruction.
+    /// Computes CFG, block-level fixed-point liveness, and the registers that
+    /// are live after every machine instruction.
     pub fn compute(func: &mut MachineFunction) -> Self {
         func.rebuild_cfg();
 
-        let mut block_uses = HashMap::new();
-        let mut block_defs = HashMap::new();
-        let mut inst_index_map = HashMap::new();
-        let mut block_ranges = HashMap::new();
-
-        let mut global_inst_idx = 0;
+        let mut block_uses = HashMap::default();
+        let mut block_defs = HashMap::default();
+        let mut block_ranges = HashMap::default();
+        let mut total_instructions = 0;
 
         for block in &func.blocks {
-            let mut uses = HashSet::new();
-            let mut defs = HashSet::new();
-            let block_start = global_inst_idx;
-
-            for (local_idx, inst) in block.instructions.iter().enumerate() {
-                inst_index_map.insert((block.id, local_idx), global_inst_idx);
-
-                for u in inst.uses() {
-                    if !defs.contains(&u) {
-                        uses.insert(u);
+            let mut uses = RegisterSet::default();
+            let mut defs = RegisterSet::default();
+            for inst in &block.instructions {
+                for reg in inst.uses() {
+                    if !defs.contains(&reg) {
+                        uses.insert(reg);
                     }
                 }
-                for d in inst.defs() {
-                    defs.insert(d);
+                for reg in inst.defs() {
+                    defs.insert(reg);
                 }
-
-                global_inst_idx += 1;
             }
-
-            let block_end = global_inst_idx;
-            block_ranges.insert(block.id, (block_start, block_end));
+            let start = total_instructions;
+            total_instructions += block.instructions.len();
+            block_ranges.insert(block.id, (start, total_instructions));
             block_uses.insert(block.id, uses);
             block_defs.insert(block.id, defs);
         }
 
-        let total_instructions = global_inst_idx;
-
-        // Block-level fixed point iteration
-        let mut live_in: HashMap<u32, HashSet<MachineRegister>> = HashMap::new();
-        let mut live_out: HashMap<u32, HashSet<MachineRegister>> = HashMap::new();
-
-        for block in &func.blocks {
-            live_in.insert(block.id, HashSet::new());
-            live_out.insert(block.id, HashSet::new());
-        }
-
+        // Block-level fixed point iteration. The sets only grow, so a block
+        // needs another look only when more is live after it.
+        let mut live_in = block_uses.clone();
+        let mut live_out: HashMap<u32, RegisterSet> = func
+            .blocks
+            .iter()
+            .map(|block| (block.id, RegisterSet::default()))
+            .collect();
+        let none = RegisterSet::default();
         let mut changed = true;
         while changed {
             changed = false;
-
             for block in func.blocks.iter().rev() {
-                let id = block.id;
-
-                let mut new_live_out = HashSet::new();
-                for &succ_id in &block.successors {
-                    if let Some(succ_in) = live_in.get(&succ_id) {
-                        new_live_out.extend(succ_in.iter().copied());
+                let out = live_out.get_mut(&block.id).unwrap();
+                let mut grown = false;
+                for successor in &block.successors {
+                    if let Some(needed) = live_in.get(successor) {
+                        grown |= out.add_all(needed, &none);
                     }
                 }
-
-                if new_live_out != *live_out.get(&id).unwrap() {
-                    live_out.insert(id, new_live_out.clone());
-                    changed = true;
-                }
-
-                let b_use = block_uses.get(&id).unwrap();
-                let b_def = block_defs.get(&id).unwrap();
-
-                let mut new_live_in = b_use.clone();
-                for reg in &new_live_out {
-                    if !b_def.contains(reg) {
-                        new_live_in.insert(*reg);
-                    }
-                }
-
-                if new_live_in != *live_in.get(&id).unwrap() {
-                    live_in.insert(id, new_live_in);
-                    changed = true;
+                if grown {
+                    let before = live_in.get_mut(&block.id).unwrap();
+                    changed |= before.add_all(out, &block_defs[&block.id]);
                 }
             }
         }
 
-        // Exact instruction-level transfer function computation:
-        // live_after(I) = live_before(I+1) (or live_out for block terminator)
-        // live_before(I) = uses(I) ∪ (live_after(I) - defs(I))
-        let mut live_before = vec![HashSet::new(); total_instructions];
-        let mut live_after = vec![HashSet::new(); total_instructions];
-
+        // live_after(I) = what I+1 uses, and what is live after it unless I+1
+        // defines it.
+        let mut live_after = vec![RegisterSet::default(); total_instructions];
         for block in &func.blocks {
-            let &(b_start, b_end) = block_ranges.get(&block.id).unwrap();
-            if b_start == b_end {
-                continue;
-            }
-
-            let mut current_live = live_out.get(&block.id).cloned().unwrap_or_default();
-
-            for local_idx in (0..block.instructions.len()).rev() {
-                let inst_idx = *inst_index_map.get(&(block.id, local_idx)).unwrap();
-                let inst = &block.instructions[local_idx];
-
-                live_after[inst_idx] = current_live.clone();
-
-                for d in inst.defs() {
-                    current_live.remove(&d);
+            let (start, _) = block_ranges[&block.id];
+            let mut live = live_out[&block.id].clone();
+            for (local, inst) in block.instructions.iter().enumerate().rev() {
+                live_after[start + local].clone_from(&live);
+                for reg in inst.defs() {
+                    live.remove(&reg);
                 }
-                for u in inst.uses() {
-                    current_live.insert(u);
+                for reg in inst.uses() {
+                    live.insert(reg);
                 }
-
-                live_before[inst_idx] = current_live.clone();
             }
         }
 
@@ -443,33 +466,36 @@ impl LivenessAnalysis {
             block_defs,
             live_in,
             live_out,
-            inst_index_map,
             block_ranges,
-            live_before,
             live_after,
             total_instructions,
         }
     }
 
+    /// The number that instruction `local` of a block has in the function.
+    pub fn instruction_index(&self, block: u32, local: usize) -> Option<usize> {
+        let (start, end) = *self.block_ranges.get(&block)?;
+        Some(start + local).filter(|index| *index < end)
+    }
+
     /// Builds precise discontinuous `LiveRange`s for all virtual registers.
     pub fn build_live_ranges(&self, func: &MachineFunction) -> Vec<LiveRange> {
-        let mut range_map: HashMap<VirtualRegister, LiveRange> = HashMap::new();
+        let mut range_map: HashMap<VirtualRegister, LiveRange> = HashMap::default();
 
         for block in &func.blocks {
             let &(b_start, b_end) = self.block_ranges.get(&block.id).unwrap();
-            let block_live_out = self.live_out.get(&block.id).cloned().unwrap_or_default();
 
             // Track the active live interval end point for each virtual register in this block
-            let mut active_end: HashMap<VirtualRegister, usize> = HashMap::new();
+            let mut active_end: HashMap<VirtualRegister, usize> = HashMap::default();
 
-            for &reg in &block_live_out {
+            for &reg in &self.live_out[&block.id] {
                 if let MachineRegister::Virtual(v) = reg {
                     active_end.insert(v, b_end);
                 }
             }
 
             for local_idx in (0..block.instructions.len()).rev() {
-                let inst_idx = *self.inst_index_map.get(&(block.id, local_idx)).unwrap();
+                let inst_idx = b_start + local_idx;
                 let inst = &block.instructions[local_idx];
 
                 for d in inst.defs() {
@@ -534,11 +560,7 @@ impl LivenessAnalysis {
             .is_some_and(|live| live.contains(&MachineRegister::Virtual(vreg)))
     }
 
-    pub fn live_before_inst(&self, inst_idx: usize) -> Option<&HashSet<MachineRegister>> {
-        self.live_before.get(inst_idx)
-    }
-
-    pub fn live_after_inst(&self, inst_idx: usize) -> Option<&HashSet<MachineRegister>> {
+    pub fn live_after_inst(&self, inst_idx: usize) -> Option<&RegisterSet> {
         self.live_after.get(inst_idx)
     }
 }
@@ -764,7 +786,7 @@ impl std::fmt::Display for VerificationError {
 
 /// The registers that each virtual register is copied from or to.
 fn copy_partners(func: &MachineFunction) -> HashMap<VirtualRegister, Vec<MachineRegister>> {
-    let mut partners: HashMap<VirtualRegister, Vec<MachineRegister>> = HashMap::new();
+    let mut partners: HashMap<VirtualRegister, Vec<MachineRegister>> = HashMap::default();
     for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
         if let MachineInstruction::Move {
             dst: MachineOperand::Register(dst),
@@ -805,7 +827,7 @@ fn explicit_register_conflicts(
         MachineRegister::Virtual(v) => Some(*v),
         MachineRegister::Physical(_) => None,
     };
-    let mut conflicts: HashMap<VirtualRegister, HashSet<PhysicalRegister>> = HashMap::new();
+    let mut conflicts: HashMap<VirtualRegister, HashSet<PhysicalRegister>> = HashMap::default();
     for block in &func.blocks {
         let (start, _) = liveness.block_ranges[&block.id];
         for (local, inst) in block.instructions.iter().enumerate() {
@@ -999,7 +1021,7 @@ impl<'a> SpillRewriter<'a> {
             vreg_map,
             spill_map,
             spill_size_map,
-            vreg_classes: HashMap::new(),
+            vreg_classes: HashMap::default(),
             frame_pointer: reg_file.frame_pointer(),
             scalar_slot_size: reg_file.scalar_slot_size().min(u8::MAX as u32) as u8,
             flags_in_use: std::cell::Cell::new(false),
@@ -2264,7 +2286,7 @@ impl<'a> LinearScanAllocator<'a> {
             Self::save_unread_results_directly(func);
             constraints
         } else {
-            HashMap::new()
+            HashMap::default()
         };
         let liveness = LivenessAnalysis::compute(func);
         let mut intervals = liveness.build_live_ranges(func);
@@ -2278,11 +2300,11 @@ impl<'a> LinearScanAllocator<'a> {
         // those decisions, not the unassigned originals.
         let mut assigned_intervals: Vec<LiveInterval> = Vec::with_capacity(intervals.len());
 
-        let mut vreg_map = HashMap::new();
-        let mut spill_map = HashMap::new();
-        let mut spill_size_map = HashMap::new();
+        let mut vreg_map = HashMap::default();
+        let mut spill_map = HashMap::default();
+        let mut spill_size_map = HashMap::default();
         let widths = spill_widths(func)?;
-        let mut used_callee_saved = HashSet::new();
+        let mut used_callee_saved = HashSet::default();
         let mut active: Vec<LiveInterval> = Vec::new();
 
         let scalar_slot_size = self.reg_file.scalar_slot_size() as i32;
@@ -2295,11 +2317,11 @@ impl<'a> LinearScanAllocator<'a> {
         let mut call_indices = Vec::new();
         let mut call_sites = Vec::new();
         let mut inst_idx = 0;
-        for block in &func.blocks {
+        for (position, block) in func.blocks.iter().enumerate() {
             for (local_idx, inst) in block.instructions.iter().enumerate() {
                 if matches!(inst, MachineInstruction::Call { .. }) {
                     call_indices.push(inst_idx);
-                    call_sites.push((inst_idx, block.id, local_idx));
+                    call_sites.push((position, local_idx));
                 }
                 inst_idx += 1;
             }
@@ -2307,8 +2329,8 @@ impl<'a> LinearScanAllocator<'a> {
 
         let copies = copy_partners(func);
         let explicit_conflicts = explicit_register_conflicts(func, &liveness, self.reg_file);
-        let mut preserved_calls: HashSet<(VirtualRegister, usize)> = HashSet::new();
-        let mut preservation_slots: HashMap<VirtualRegister, i32> = HashMap::new();
+        let mut preserved_calls: HashSet<(VirtualRegister, usize)> = HashSet::default();
+        let mut preservation_slots: HashMap<VirtualRegister, i32> = HashMap::default();
 
         for mut current in intervals.clone() {
             let class = current.class;
@@ -2332,8 +2354,8 @@ impl<'a> LinearScanAllocator<'a> {
             // A range can span a branch where it is entirely dead. Reserve a
             // register only for actual segment intersections, including future
             // segments. Evicting one occupant must free the whole register.
-            let mut used_phys = HashSet::new();
-            let mut shared = HashSet::new();
+            let mut used_phys = HashSet::default();
+            let mut shared = HashSet::default();
             for live in &active {
                 if let Some(reg) = live.assigned_reg
                     && current.overlaps(live)
@@ -2345,38 +2367,31 @@ impl<'a> LinearScanAllocator<'a> {
 
             // Exact instruction-level liveness distinguishes arguments that
             // die at the call from values that must survive its clobbers.
-            let crossed_calls: Vec<usize> = call_indices
-                .iter()
-                .copied()
-                .filter(|&call_idx| {
-                    liveness
-                        .live_after_inst(call_idx)
-                        .is_some_and(|live| live.contains(&MachineRegister::Virtual(current.vreg)))
+            let first = call_indices.partition_point(|call| *call < current.start());
+            let end = call_indices.partition_point(|call| *call < current.end());
+            let crossed: Vec<usize> = (first..end)
+                .filter(|site| {
+                    liveness.live_after[call_indices[*site]]
+                        .contains(&MachineRegister::Virtual(current.vreg))
                 })
                 .collect();
+            let crossed_calls: Vec<usize> =
+                crossed.iter().map(|site| call_indices[*site]).collect();
             let crosses_call = !crossed_calls.is_empty();
 
-            let call_result_registers: HashSet<PhysicalRegister> = call_sites
+            let call_result_registers: HashSet<PhysicalRegister> = crossed
                 .iter()
-                .filter(|(call_idx, _, _)| crossed_calls.contains(call_idx))
-                .flat_map(|(_, block_id, local_idx)| {
-                    func.blocks
-                        .iter()
-                        .find(|block| block.id == *block_id)
-                        .and_then(|block| block.instructions.get(*local_idx))
-                        .into_iter()
-                        .flat_map(|inst| inst.defs())
-                        .filter_map(|reg| match reg {
-                            MachineRegister::Physical(p) => Some(p),
-                            MachineRegister::Virtual(_) => None,
-                        })
+                .map(|site| call_sites[*site])
+                .flat_map(|(block, local)| func.blocks[block].instructions[local].defs())
+                .filter_map(|reg| match reg {
+                    MachineRegister::Physical(p) => Some(p),
+                    MachineRegister::Virtual(_) => None,
                 })
                 .collect();
-            let live_on_unwind = call_sites
-                .iter()
-                .filter(|(call_idx, _, _)| crossed_calls.contains(call_idx))
-                .filter_map(|(_, id, _)| func.blocks.iter().find(|block| block.id == *id))
-                .any(|block| liveness.is_live_on_unwind(func, block, current.vreg));
+            let live_on_unwind = crossed.iter().any(|site| {
+                let block = &func.blocks[call_sites[*site].0];
+                liveness.is_live_on_unwind(func, block, current.vreg)
+            });
             let is_word = class == RegisterClass::Gpr
                 || widths
                     .get(&current.vreg)
@@ -2764,7 +2779,7 @@ impl<'a> LinearScanAllocator<'a> {
 
     /// [`Self::save_results_directly`] for values that are only saved.
     fn save_unread_results_directly(func: &mut MachineFunction) {
-        let mut mentions: HashMap<VirtualRegister, u32> = HashMap::new();
+        let mut mentions: HashMap<VirtualRegister, u32> = HashMap::default();
         for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
             for reg in inst.uses() {
                 if let MachineRegister::Virtual(reg) = reg {
@@ -2835,7 +2850,7 @@ impl<'a> LinearScanAllocator<'a> {
         let weight = |position: usize| -> u64 {
             position_weights.get(position).copied().unwrap_or(1).into()
         };
-        let mut at_calls: HashMap<VirtualRegister, HashSet<u32>> = HashMap::new();
+        let mut at_calls: HashMap<VirtualRegister, HashSet<u32>> = HashMap::default();
         for (vreg, call) in preserved_calls {
             let block = func.blocks.iter().find(|block| {
                 let (start, end) = liveness.block_ranges[&block.id];
@@ -2899,8 +2914,8 @@ impl<'a> LinearScanAllocator<'a> {
             vreg: VirtualRegister,
         ) -> Vec<(u32, usize)> {
             let mut worklist = vec![(block_id, instruction_index)];
-            let mut visited = HashSet::new();
-            let mut definitions = HashSet::new();
+            let mut visited = HashSet::default();
+            let mut definitions = HashSet::default();
 
             while let Some((current_block_id, before_index)) = worklist.pop() {
                 if !visited.insert((current_block_id, before_index)) {
@@ -2936,9 +2951,10 @@ impl<'a> LinearScanAllocator<'a> {
 
         let locals_end = (func.stack_size as i32 + 7) & !7;
         let mut slot_manager = SpillSlotManager::new();
-        let mut events: HashMap<(u32, usize), Vec<SplitEvent>> = HashMap::new();
-        let mut save_events: HashMap<(u32, usize), Vec<(VirtualRegister, i32)>> = HashMap::new();
-        let mut constraints = HashMap::new();
+        let mut events: HashMap<(u32, usize), Vec<SplitEvent>> = HashMap::default();
+        let mut save_events: HashMap<(u32, usize), Vec<(VirtualRegister, i32)>> =
+            HashMap::default();
+        let mut constraints = HashMap::default();
         let mut candidates = Vec::new();
         let dominators = crate::opt::DominatorTree::compute(func);
         let live_segments_by_vreg: HashMap<VirtualRegister, Vec<LiveSegment>> = liveness
@@ -2946,7 +2962,7 @@ impl<'a> LinearScanAllocator<'a> {
             .into_iter()
             .map(|range| (range.vreg, range.segments))
             .collect();
-        let mut use_sites_by_vreg: HashMap<VirtualRegister, Vec<(u32, usize)>> = HashMap::new();
+        let mut use_sites_by_vreg: HashMap<VirtualRegister, Vec<(u32, usize)>> = HashMap::default();
         for block in &func.blocks {
             for (local_idx, inst) in block.instructions.iter().enumerate() {
                 for register in inst.uses() {
@@ -2972,7 +2988,7 @@ impl<'a> LinearScanAllocator<'a> {
                 let MachineInstruction::Call { .. } = inst else {
                     continue;
                 };
-                let call_idx = liveness.inst_index_map[&(block.id, local_idx)];
+                let call_idx = liveness.block_ranges[&block.id].0 + local_idx;
                 let Some(live_after) = liveness.live_after_inst(call_idx) else {
                     continue;
                 };
@@ -3022,7 +3038,7 @@ impl<'a> LinearScanAllocator<'a> {
             }
         }
 
-        let mut candidate_counts = HashMap::new();
+        let mut candidate_counts = HashMap::default();
         for (_, _, vreg, _) in &candidates {
             *candidate_counts.entry(*vreg).or_insert(0usize) += 1;
         }
@@ -3110,7 +3126,7 @@ impl<'a> LinearScanAllocator<'a> {
         func.stack_size += ((-deepest_slot) - locals_end).max(0) as u64;
 
         for block in &mut func.blocks {
-            let mut pieces: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+            let mut pieces: HashMap<VirtualRegister, VirtualRegister> = HashMap::default();
             for ((split_block, _), split_events) in &events {
                 if *split_block != block.id && dominators.dominates(*split_block, block.id) {
                     for event in split_events {
@@ -3286,14 +3302,14 @@ impl<'a> LinearScanAllocator<'a> {
     /// loops receive higher weights, capped to keep calculations bounded.
     fn instruction_loop_weights(func: &MachineFunction, liveness: &LivenessAnalysis) -> Vec<u32> {
         let dominators = crate::opt::DominatorTree::compute(func);
-        let mut loop_depth: HashMap<u32, u32> = HashMap::new();
+        let mut loop_depth: HashMap<u32, u32> = HashMap::default();
 
         for latch in &func.blocks {
             for &header in &latch.successors {
                 if !dominators.dominates(header, latch.id) {
                     continue;
                 }
-                let mut loop_blocks = HashSet::from([header, latch.id]);
+                let mut loop_blocks = HashSet::from_iter([header, latch.id]);
                 let mut worklist = vec![latch.id];
                 while let Some(block_id) = worklist.pop() {
                     if let Some(block) = func.blocks.iter().find(|block| block.id == block_id) {
@@ -3613,16 +3629,16 @@ mod tests {
         r1.add_segment(2, 6);
         r1.assigned_reg = Some(p);
 
-        let vreg_map = HashMap::from([(v0, p), (v1, p)]);
+        let vreg_map = HashMap::from_iter([(v0, p), (v1, p)]);
         let err = AllocationVerifier::verify(
             &func,
             &vreg_map,
-            &HashMap::new(),
-            &HashSet::new(),
+            &HashMap::default(),
+            &HashSet::default(),
             &[r0, r1],
             &[],
-            &HashSet::new(),
-            &HashMap::new(),
+            &HashSet::default(),
+            &HashMap::default(),
             &reg_file,
         )
         .expect_err("two overlapping ranges in one register must be rejected");

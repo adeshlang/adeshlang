@@ -5,12 +5,12 @@
 //! and ABI invariants before and after optimization/allocation passes.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashSet;
 use crate::machine_ir::{
     MachineBlock, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     MoveLocation, RegisterClass,
 };
 use crate::opt::VectorType;
-use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub struct MachineIRVerifier;
@@ -106,8 +106,8 @@ impl MachineIRVerifier {
             return Ok(());
         }
 
-        let mut block_ids = HashSet::new();
-        let mut block_labels = HashSet::new();
+        let mut block_ids = HashSet::default();
+        let mut block_labels = HashSet::default();
 
         // 1. Verify block IDs and labels uniqueness
         for block in &func.blocks {

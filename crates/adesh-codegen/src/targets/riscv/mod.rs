@@ -8,6 +8,7 @@
 use crate::backend::CodegenBackend;
 use crate::calling_convention::ParallelMoveResolver;
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     NativeModule, PhysicalRegister, RegisterClass,
@@ -18,7 +19,6 @@ use adesh_object::{
     AdobObject, AdobSection, AdobSymbol, SectionKind, SymbolBinding, SymbolKind, SymbolVisibility,
     TargetCapabilities, TargetDescriptor, section_flags,
 };
-use std::collections::HashMap;
 
 /// RISC-V Register File (x0-x31, f0-f31).
 pub struct RiscVRegisterFile;
@@ -854,7 +854,7 @@ impl RiscVBackend {
         }
 
         let mut code = Vec::new();
-        let mut label_offsets: HashMap<String, usize> = HashMap::new();
+        let mut label_offsets: HashMap<String, usize> = HashMap::default();
         let mut branch_fixups: Vec<(usize, String, bool, ConditionCode, u32, u32)> = Vec::new();
         let mut relocs: Vec<AdobRelocation> = Vec::new();
 

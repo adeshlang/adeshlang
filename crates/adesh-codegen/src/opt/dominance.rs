@@ -3,8 +3,8 @@
 //! Provides immediate dominator (idom) computation using the Lengauer-Tarjan / Cooper algorithm,
 //! dominance queries `dominates(a, b)`, and dominance frontier calculation for SSA/Global optimizations.
 
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::MachineFunction;
-use std::collections::{HashMap, HashSet};
 
 /// Dominator Tree data structure.
 #[derive(Debug, Clone)]
@@ -26,11 +26,11 @@ impl DominatorTree {
     pub fn compute(func: &MachineFunction) -> Self {
         if func.blocks.is_empty() {
             return Self {
-                idom: HashMap::new(),
-                dom_tree_children: HashMap::new(),
-                dominance_frontiers: HashMap::new(),
+                idom: HashMap::default(),
+                dom_tree_children: HashMap::default(),
+                dominance_frontiers: HashMap::default(),
                 entry_id: 0,
-                ranges: HashMap::new(),
+                ranges: HashMap::default(),
             };
         }
 
@@ -116,8 +116,9 @@ impl DominatorTree {
         }
 
         let id = |at: usize| func.blocks[order[at]].id;
-        let mut idom: HashMap<u32, u32> = HashMap::with_capacity(order.len());
-        let mut dom_tree_children: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut idom: HashMap<u32, u32> =
+            HashMap::with_capacity_and_hasher(order.len(), Default::default());
+        let mut dom_tree_children: HashMap<u32, Vec<u32>> = HashMap::default();
         idom.insert(entry_id, entry_id);
         for (at, &parent) in parents.iter().enumerate().skip(1) {
             idom.insert(id(at), id(parent));
@@ -146,7 +147,7 @@ impl DominatorTree {
             .collect();
 
         // Compute dominance frontiers
-        let mut dominance_frontiers: HashMap<u32, HashSet<u32>> = HashMap::new();
+        let mut dominance_frontiers: HashMap<u32, HashSet<u32>> = HashMap::default();
         for block in &func.blocks {
             if block.predecessors.len() >= 2 {
                 for &pred_id in &block.predecessors {
@@ -224,7 +225,7 @@ mod tests {
                 func.blocks[to as usize].predecessors.push(from);
             }
             let reach = |without: Option<u32>| {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 let mut open = vec![0];
                 while let Some(id) = open.pop() {
                     if Some(id) != without && seen.insert(id) {

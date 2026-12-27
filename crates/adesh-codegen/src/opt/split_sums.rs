@@ -7,12 +7,13 @@
 //! way: at their flags, for a check for overflow, or at the register.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashSet;
 use crate::machine_ir::{
     MachineBlock, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     RegisterClass, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 type Inst = MachineInstruction;
 type Op = MachineOperand;
@@ -35,7 +36,7 @@ fn sums(func: &MachineFunction, index: usize) -> BTreeMap<VirtualRegister, Vec<u
     let live = &func.flags_live_after()[index];
     let insts = &func.blocks[index].instructions;
     let mut found: BTreeMap<VirtualRegister, Vec<usize>> = BTreeMap::new();
-    let mut others = HashSet::new();
+    let mut others = HashSet::default();
     for (at, inst) in insts.iter().enumerate() {
         if let Inst::Add {
             dst: Op::Register(MachineRegister::Virtual(reg)),

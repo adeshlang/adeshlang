@@ -7,12 +7,12 @@
 //! - Devirtualization of monomorphic calls
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, NativeModule,
     VirtualRegister,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 
 /// LTO execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -74,7 +74,7 @@ pub struct ModuleSummary {
 
 impl ModuleSummary {
     pub fn analyze(module: &NativeModule) -> Self {
-        let mut functions = HashMap::new();
+        let mut functions = HashMap::default();
         for func in &module.functions {
             let mut calls = Vec::new();
             let mut count = 0;
@@ -198,7 +198,7 @@ impl LtoEngine {
     /// Merge multiple NativeModules from distinct compilation units into a single unified module.
     pub fn merge_modules(modules: &[NativeModule]) -> NativeModule {
         let mut unified = NativeModule::new("lto_unified_module");
-        let mut seen_strings = HashSet::new();
+        let mut seen_strings = HashSet::default();
 
         for m in modules {
             // Merge functions
@@ -255,7 +255,7 @@ impl LtoEngine {
 
     /// Eliminate functions that are neither exported nor called anywhere in the whole program.
     fn eliminate_dead_functions(module: &mut NativeModule) {
-        let mut called_functions = HashSet::new();
+        let mut called_functions = HashSet::default();
 
         // 1. Collect all target symbols from instructions (calls, tail jumps, address-taken)
         for func in &module.functions {
@@ -481,7 +481,7 @@ fn specialize_body(
     u32,
     HashMap<VirtualRegister, VirtualRegister>,
 ) {
-    let mut renames: HashMap<VirtualRegister, VirtualRegister> = HashMap::new();
+    let mut renames: HashMap<VirtualRegister, VirtualRegister> = HashMap::default();
     let mut fresh = 0u32;
     let mut body = Vec::with_capacity(callee.blocks[0].instructions.len());
 

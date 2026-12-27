@@ -19,6 +19,7 @@ use crate::calling_convention::{
     WindowsX64CallingConvention,
 };
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     NativeModule, PhysicalRegister, RegisterClass,
@@ -32,7 +33,6 @@ use adesh_object::{
     OperatingSystem, RelocationKind, SectionKind, SymbolBinding, SymbolKind, SymbolVisibility,
     TargetCapabilities, TargetDescriptor, section_flags,
 };
-use std::collections::HashMap;
 
 /// Encoder scratch register for stack-slot arithmetic sequences (R10).
 const SCRATCH: u8 = 10;
@@ -559,7 +559,7 @@ fn collect_instruction_registers(inst: &MachineInstruction, out: &mut Vec<u8>) {
 
 /// Every physical register touched by `func`, in a single pass over the
 /// instruction stream.
-fn collect_function_registers(func: &MachineFunction) -> std::collections::HashSet<u8> {
+fn collect_function_registers(func: &MachineFunction) -> crate::fast_hash::HashSet<u8> {
     let mut touched = Vec::new();
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -601,7 +601,7 @@ pub fn compute_frame_layout(func: &MachineFunction, conv: &dyn CallingConvention
 
     let locals_size = (func.stack_size as i32 + 7) & !7;
     let mut cur_offset = locals_size;
-    let mut callee_slots = HashMap::new();
+    let mut callee_slots = HashMap::default();
     for &r in &used_callee_saved {
         if r >= 16 {
             cur_offset = (cur_offset + 15) & !15;
@@ -844,8 +844,8 @@ fn rewrite_win64_frame_operands(func: &mut MachineFunction, pushed_gpr_bytes: i3
         // Track registers/spill-slots holding raw RBP (`Move dst, rbp`) so
         // stack-buffer address arithmetic (`sub dst, imm`) is shifted by
         // `xmm_area` in lockstep with `[rbp - offset]` memory operands.
-        let mut rbp_reg_aliases = std::collections::HashSet::<u8>::new();
-        let mut rbp_slot_aliases = std::collections::HashSet::<i32>::new();
+        let mut rbp_reg_aliases = crate::fast_hash::HashSet::<u8>::default();
+        let mut rbp_slot_aliases = crate::fast_hash::HashSet::<i32>::default();
         for inst in &mut block.instructions {
             if xmm_area != 0 {
                 match inst {
@@ -1120,7 +1120,7 @@ impl FunctionEncoding {
             relocations: Vec::new(),
             branch_fixups: Vec::new(),
             pgo_counters: Vec::new(),
-            block_offsets: HashMap::new(),
+            block_offsets: HashMap::default(),
             used_callee_saved: layout.used_callee_saved,
             callee_slots: layout.callee_slots,
             _locals_size: layout.locals_size,
@@ -4230,7 +4230,7 @@ impl CodegenBackend for X86_64Backend {
         let mut rodata_symbols: Vec<AdobSymbol> = Vec::new();
         if !lowered.string_pool.is_empty() {
             let mut rodata = Vec::new();
-            let mut string_offsets: HashMap<&str, u64> = HashMap::new();
+            let mut string_offsets: HashMap<&str, u64> = HashMap::default();
             for (idx, s) in lowered.string_pool.iter().enumerate() {
                 let off = if let Some(&existing_off) = string_offsets.get(s.as_str()) {
                     existing_off
@@ -4334,7 +4334,7 @@ impl CodegenBackend for X86_64Backend {
         if !pgo_counters.is_empty() {
             // Dedupe (a counter symbol may be referenced once per block while
             // being defined once), preserving first-seen order.
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = crate::fast_hash::HashSet::default();
             let counters: Vec<String> = pgo_counters
                 .iter()
                 .filter(|c| seen.insert((*c).clone()))

@@ -21,6 +21,7 @@
 use crate::backend::CodegenBackend;
 use crate::calling_convention::ParallelMoveResolver;
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::legalize::legalize_32bit_to_16bit_pairs;
 use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
@@ -33,7 +34,6 @@ use adesh_object::{
     RelocationKind, SectionKind, SymbolBinding, SymbolKind, SymbolVisibility, TargetCapabilities,
     TargetDescriptor, section_flags,
 };
-use std::collections::HashMap;
 
 const SREG_IO: u8 = 0x3F;
 const SPL_IO: u8 = 0x3D;
@@ -819,7 +819,7 @@ impl AvrBackend {
             for inst in std::mem::take(&mut block.instructions) {
                 match inst {
                     MachineInstruction::ParallelMove { moves } => {
-                        let live = liveness
+                        let live: Vec<PhysicalRegister> = liveness
                             .live_after_inst(inst_index)
                             .into_iter()
                             .flatten()
@@ -921,7 +921,7 @@ impl AvrBackend {
         // 6. Emit Prologue + Blocks + Epilogue.
         let mut out = Vec::new();
         let mut relocations = Vec::new();
-        let mut label_offsets: HashMap<String, usize> = HashMap::new();
+        let mut label_offsets: HashMap<String, usize> = HashMap::default();
         let mut patches: Vec<BranchPatchKind> = Vec::new();
 
         // Prologue:
@@ -1876,7 +1876,7 @@ impl CodegenBackend for AvrBackend {
                 }
             }
         }
-        let mut referenced = std::collections::HashSet::new();
+        let mut referenced = crate::fast_hash::HashSet::default();
         for func in &lowered.functions {
             for block in &func.blocks {
                 for inst in &block.instructions {
@@ -1978,7 +1978,7 @@ impl CodegenBackend for AvrBackend {
         if !module.string_pool.is_empty() {
             let rodata_index = obj.sections.len() as u32;
             let mut rodata = Vec::new();
-            let mut offsets: HashMap<&str, u64> = HashMap::new();
+            let mut offsets: HashMap<&str, u64> = HashMap::default();
             for (idx, s) in module.string_pool.iter().enumerate() {
                 let off = *offsets.entry(s.as_str()).or_insert_with(|| {
                     let cur = rodata.len() as u64;

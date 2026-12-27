@@ -3,9 +3,9 @@
 //! Identifies loop headers, latches, back-edges, loop exits, and nesting depth
 //! to guide loop-invariant code motion (LICM), induction variable optimization, and bounds check elimination.
 
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::MachineFunction;
 use crate::opt::dominance::DominatorTree;
-use std::collections::{HashMap, HashSet};
 
 /// Natural Loop Representation.
 #[derive(Debug, Clone)]
@@ -29,8 +29,8 @@ pub struct LoopInfo {
 impl LoopInfo {
     /// Analyze all natural loops in the given function using its dominator tree.
     pub fn analyze(func: &MachineFunction, dom: &DominatorTree) -> Self {
-        let mut loops: HashMap<u32, NaturalLoop> = HashMap::new();
-        let mut block_to_loop_header: HashMap<u32, u32> = HashMap::new();
+        let mut loops: HashMap<u32, NaturalLoop> = HashMap::default();
+        let mut block_to_loop_header: HashMap<u32, u32> = HashMap::default();
 
         // 1. Find all back-edges: edge (latch -> header) where header dominates latch.
         for block in &func.blocks {
@@ -40,7 +40,7 @@ impl LoopInfo {
                     let header_id = succ_id;
                     let latch_id = block.id;
 
-                    let mut loop_blocks = HashSet::new();
+                    let mut loop_blocks = HashSet::default();
                     loop_blocks.insert(header_id);
                     loop_blocks.insert(latch_id);
 
@@ -63,7 +63,7 @@ impl LoopInfo {
                     let entry = loops.entry(header_id).or_insert_with(|| NaturalLoop {
                         header_id,
                         latch_ids: Vec::new(),
-                        block_ids: HashSet::new(),
+                        block_ids: HashSet::default(),
                         exit_ids: Vec::new(),
                         nesting_depth: 1,
                         parent_header: None,

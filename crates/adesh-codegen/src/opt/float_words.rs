@@ -5,12 +5,12 @@
 //! stay on the float side.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, MoveLocation,
     RegisterClass, VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::{HashMap, HashSet};
 
 /// Only for targets that load, store and move doubles in either kind of
 /// register.
@@ -40,7 +40,7 @@ impl FloatWordPass {
             MachineOperand::Register(MachineRegister::Physical(reg)) => Some(reg.class()),
             _ => None,
         };
-        let mut uses: HashMap<VirtualRegister, Uses> = HashMap::new();
+        let mut uses: HashMap<VirtualRegister, Uses> = HashMap::default();
         for block in &func.blocks {
             let weight = i32::from(!block.is_cold);
             for inst in &block.instructions {

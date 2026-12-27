@@ -3,12 +3,12 @@
 //! Eliminates redundant evaluations of identical expressions within basic blocks.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
 use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ExpressionKey {
@@ -64,7 +64,7 @@ impl MachinePass for LocalCSEPass {
         let mut blocks = std::mem::take(&mut func.blocks);
 
         for block in &mut blocks {
-            let mut available: HashMap<ExpressionKey, VirtualRegister> = HashMap::new();
+            let mut available: HashMap<ExpressionKey, VirtualRegister> = HashMap::default();
 
             for inst in &mut block.instructions {
                 let loaded = match &*inst {

@@ -11,12 +11,12 @@
 //! edge in virtual registers: nothing here keeps a physical register alive
 //! between blocks.
 
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineBlock, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
     MoveLocation, NativeModule, PhysicalRegister, RegisterClass, VirtualRegister,
 };
 use crate::opt::lto::operands_mut;
-use std::collections::{HashMap, HashSet};
 
 /// Inlining stops once a function got this many instructions.
 const MAX_GROWTH: usize = 1500;
@@ -225,7 +225,7 @@ fn flags_are_read(insts: &[Inst]) -> bool {
 /// before anything there writes them.
 fn physical_reads(insts: &[Inst], frame_pointer: PhysicalRegister) -> Vec<PhysicalRegister> {
     let mut reads = Vec::new();
-    let mut written = HashSet::new();
+    let mut written = HashSet::default();
     for inst in insts {
         for reg in inst.uses() {
             if let MachineRegister::Physical(reg) = reg
@@ -409,7 +409,7 @@ impl Splicer {
             .iter()
             .map(|b| (b.label.as_str(), self.label(&b.label)))
             .collect();
-        let mut renames = HashMap::new();
+        let mut renames = HashMap::default();
         let mut falls_into_next = true;
         for (index, source) in callee.blocks.iter().enumerate() {
             let mut body = Vec::with_capacity(source.instructions.len() + results.len());
@@ -577,7 +577,7 @@ fn connect_arguments(func: &MachineFunction, before: &mut Vec<Inst>, body: &mut 
     let Some(Inst::ParallelMove { moves }) = before.last() else {
         return;
     };
-    let mut arguments = HashMap::new();
+    let mut arguments = HashMap::default();
     for m in moves {
         let MoveLocation::PhysicalRegister(reg) = m.dst else {
             return;
@@ -595,7 +595,7 @@ fn connect_arguments(func: &MachineFunction, before: &mut Vec<Inst>, body: &mut 
         };
         arguments.insert(reg, source);
     }
-    let mut written = HashSet::new();
+    let mut written = HashSet::default();
     let mut moved = Vec::new();
     for (at, inst) in body.iter().enumerate() {
         for reg in inst.uses() {

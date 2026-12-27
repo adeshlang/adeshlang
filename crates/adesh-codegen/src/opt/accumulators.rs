@@ -10,11 +10,11 @@
 //! its counter: a register that only grows, by a constant at least once in each
 //! round, has another value each time, all of them in its range.
 
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{MachineFunction, MachineInstruction, VirtualRegister};
 use crate::opt::dominance::DominatorTree;
 use crate::opt::loop_analysis::{LoopInfo, NaturalLoop};
 use crate::opt::ranges::{self, Facts, State};
-use std::collections::{HashMap, HashSet};
 
 /// The place of an instruction: the index of its block and its own.
 pub(super) type Place = (usize, usize);
@@ -34,14 +34,14 @@ pub(super) fn that_fit(
     facts: &Facts,
     starts: &[Option<State>],
 ) -> HashSet<Place> {
-    let mut found = HashSet::new();
+    let mut found = HashSet::default();
     let dom = DominatorTree::compute(func);
     let loops = LoopInfo::analyze(func, &dom);
     if loops.loops.is_empty() || !ranges::is_reducible(func, &dom) {
         return found;
     }
 
-    let mut growth: HashMap<VirtualRegister, Vec<Growth>> = HashMap::new();
+    let mut growth: HashMap<VirtualRegister, Vec<Growth>> = HashMap::default();
     ranges::walk(func, facts, starts, |block, at, state| {
         let inst = &func.blocks[block].instructions[at];
         if let Some((reg, before, by)) = state.growth(inst, facts) {
@@ -54,7 +54,7 @@ pub(super) fn that_fit(
         }
     });
     // The blocks in which each register changes, once for each change.
-    let mut changes: HashMap<VirtualRegister, Vec<u32>> = HashMap::new();
+    let mut changes: HashMap<VirtualRegister, Vec<u32>> = HashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
             for reg in inst.clobbered_vregs() {
@@ -80,7 +80,7 @@ pub(super) fn that_fit(
     };
 
     // The rounds each time control enters the loop.
-    let mut rounds: HashMap<u32, i128> = HashMap::new();
+    let mut rounds: HashMap<u32, i128> = HashMap::default();
     // Whether the register goes by a constant in the direction of `by`.
     let goes = |step: &Growth, by: i128| {
         let (low, high) = step.before;
@@ -110,7 +110,7 @@ pub(super) fn that_fit(
 
     let entries = entries(func, facts, starts, &nested);
     for (reg, all) in &growth {
-        let mut tried = HashSet::new();
+        let mut tried = HashSet::default();
         for start in all {
             for l in around(id(start.at)) {
                 let inside: Vec<&Growth> = all
@@ -160,8 +160,8 @@ fn entries(
     let pads: HashSet<&str> = (func.blocks.iter())
         .filter_map(|block| block.eh_landing_pad.as_deref())
         .collect();
-    let mut found: HashMap<u32, Vec<State>> = HashMap::new();
-    let mut headers: HashMap<usize, &NaturalLoop> = HashMap::new();
+    let mut found: HashMap<u32, Vec<State>> = HashMap::default();
+    let mut headers: HashMap<usize, &NaturalLoop> = HashMap::default();
     let by_header: HashMap<u32, &NaturalLoop> = loops.iter().map(|l| (l.header_id, *l)).collect();
     for (index, block) in func.blocks.iter().enumerate().skip(1) {
         if let Some(l) = by_header.get(&block.id)

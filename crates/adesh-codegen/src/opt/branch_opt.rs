@@ -4,9 +4,9 @@
 //! and fallthrough layout optimization.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{ConditionCode, MachineFunction, MachineInstruction};
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
 
 pub struct BranchOptimizationPass;
 
@@ -53,7 +53,7 @@ impl MachinePass for BranchOptimizationPass {
 
         // 1. Thread jumps to jumps
         // Map: label -> target if block contains only `Branch { target }`
-        let mut jump_targets: HashMap<String, String> = HashMap::new();
+        let mut jump_targets: HashMap<String, String> = HashMap::default();
         for block in &func.blocks {
             if block.instructions.len() == 1
                 && let MachineInstruction::Branch { target } = &block.instructions[0]

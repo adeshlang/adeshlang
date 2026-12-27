@@ -1,12 +1,12 @@
 //! Removal of instructions whose results nothing reads.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, PhysicalRegister,
     VirtualRegister,
 };
 use crate::opt::pass::MachinePass;
-use std::collections::HashMap;
 
 type Inst = MachineInstruction;
 

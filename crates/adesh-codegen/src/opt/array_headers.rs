@@ -21,6 +21,7 @@
 //! kept in a register along with it.
 
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     ConditionCode, MachineBlock, MachineFunction, MachineInstruction, MachineOperand,
     MachineRegister, MoveLocation, MoveOperation, PhysicalRegister, VirtualRegister,
@@ -28,7 +29,7 @@ use crate::machine_ir::{
 use crate::opt::dominance::DominatorTree;
 use crate::opt::loop_analysis::LoopInfo;
 use crate::opt::pass::MachinePass;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 type Inst = MachineInstruction;
 type Op = MachineOperand;
@@ -129,8 +130,8 @@ struct Definitions {
 
 impl Definitions {
     fn new(func: &MachineFunction) -> Self {
-        let mut registers: HashMap<_, Vec<_>> = HashMap::new();
-        let mut slots: HashMap<_, Vec<_>> = HashMap::new();
+        let mut registers: HashMap<_, Vec<_>> = HashMap::default();
+        let mut slots: HashMap<_, Vec<_>> = HashMap::default();
         for (index, block) in func.blocks.iter().enumerate() {
             for (at, inst) in block.instructions.iter().enumerate() {
                 for reg in inst.clobbered_vregs() {
@@ -238,7 +239,7 @@ impl ArrayHeaderPass {
         if !matches!(call, Inst::Call { target: Op::Symbol(name), .. } if name == VIEW) {
             return None;
         }
-        let mut constants = HashMap::new();
+        let mut constants = HashMap::default();
         let mut arguments = None;
         for inst in start {
             match inst {
@@ -760,7 +761,7 @@ impl MachinePass for ArrayHeaderPass {
         }
         Self::end_blocks(func);
         let mut changed = false;
-        let mut done = HashSet::new();
+        let mut done = HashSet::default();
         while let Some(improved) = self.improve(func, &mut done) {
             changed |= improved;
         }

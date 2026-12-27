@@ -17,6 +17,7 @@
 use super::array_headers::{ArrayHeaderPass, may_call};
 use super::ranges::{Facts, RangePass, Root, State, analyze, walk};
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     ConditionCode, MachineBlock, MachineFunction, MachineInstruction, MachineOperand,
     MachineRegister, PhysicalRegister, VirtualRegister,
@@ -25,7 +26,7 @@ use crate::opt::branch_opt::BranchOptimizationPass;
 use crate::opt::dominance::DominatorTree;
 use crate::opt::loop_analysis::LoopInfo;
 use crate::opt::pass::MachinePass;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
 type Inst = MachineInstruction;
 type Op = MachineOperand;
@@ -171,8 +172,8 @@ fn evaluate(func: &mut MachineFunction, inst: Inst, names: &mut HashMap<Reg, Op>
 
 impl Counter {
     fn find(func: &MachineFunction, dom: &DominatorTree, this: &Innermost) -> Option<Self> {
-        let mut changes: HashMap<Reg, Vec<(usize, usize)>> = HashMap::new();
-        let mut ready = HashSet::new();
+        let mut changes: HashMap<Reg, Vec<(usize, usize)>> = HashMap::default();
+        let mut ready = HashSet::default();
         let start = &func.blocks[this.header];
         for (index, block) in func.blocks.iter().enumerate() {
             for (at, inst) in block.instructions.iter().enumerate() {
@@ -265,7 +266,7 @@ impl Counter {
         }
 
         // Go back from the check to where everything it needs is known.
-        let mut needed = HashSet::from([reg]);
+        let mut needed = HashSet::from_iter([reg]);
         let mut steps = Vec::new();
         let (mut from, mut end) = (block, at);
         loop {
@@ -303,7 +304,7 @@ impl Counter {
 
         // How the parts grow: `Some(0)` if they do not, `None` if by an amount
         // that is not a constant.
-        let mut growths: HashMap<Reg, Option<i64>> = HashMap::from([(self.reg, Some(1))]);
+        let mut growths: HashMap<Reg, Option<i64>> = HashMap::from_iter([(self.reg, Some(1))]);
         let mut multiplies = false;
         for (block, at) in &steps {
             let inst = &func.blocks[*block].instructions[*at];
@@ -405,8 +406,8 @@ impl LoopVersionPass {
         let Some(starts) = analyze(func, &facts) else {
             return Vec::new();
         };
-        let mut changed: HashSet<Reg> = HashSet::new();
-        let mut defined: HashMap<Reg, Vec<usize>> = HashMap::new();
+        let mut changed: HashSet<Reg> = HashSet::default();
+        let mut defined: HashMap<Reg, Vec<usize>> = HashMap::default();
         for (index, block) in func.blocks.iter().enumerate() {
             for reg in block.instructions.iter().flat_map(Inst::clobbered_vregs) {
                 defined.entry(reg).or_default().push(index);
@@ -711,7 +712,7 @@ impl LoopVersionPass {
         for index in &found {
             let mut ends = Vec::new();
             for end in [register(counter.reg), last.clone()] {
-                let mut names = HashMap::from([(counter.reg, end)]);
+                let mut names = HashMap::from_iter([(counter.reg, end)]);
                 for inst in index.calculation(func) {
                     let (inst, may_overflow) = evaluate(func, inst, &mut names);
                     insts.push(inst);
@@ -843,7 +844,7 @@ impl MachinePass for LoopVersionPass {
         }
         ArrayHeaderPass::end_blocks(func);
         func.rebuild_cfg();
-        let mut done = HashSet::new();
+        let mut done = HashSet::default();
         let mut changed = false;
         loop {
             let size: usize = func.blocks.iter().map(|b| b.instructions.len()).sum();
@@ -1070,7 +1071,7 @@ mod tests {
     type Outcome = (String, i64, BTreeMap<i64, i64>);
 
     fn run(func: &MachineFunction, inputs: &[(u32, i64)], length: i64) -> Option<(Outcome, usize)> {
-        let mut regs: HashMap<MachineRegister, i64> = HashMap::new();
+        let mut regs: HashMap<MachineRegister, i64> = HashMap::default();
         for (reg, value) in inputs {
             regs.insert(MachineRegister::Virtual(VirtualRegister(*reg)), *value);
         }
