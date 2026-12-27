@@ -18,13 +18,13 @@ pub struct DeadValuePass;
 
 /// One bit for each virtual register.
 #[derive(Clone, PartialEq)]
-struct Set(Vec<u64>);
+pub(super) struct Set(Vec<u64>);
 
 impl Set {
     fn new(registers: usize) -> Self {
         Self(vec![0; registers.div_ceil(64)])
     }
-    fn has(&self, reg: VirtualRegister) -> bool {
+    pub(super) fn has(&self, reg: VirtualRegister) -> bool {
         self.0[reg.0 as usize / 64] >> (reg.0 % 64) & 1 != 0
     }
     fn add(&mut self, reg: VirtualRegister) {
@@ -264,6 +264,38 @@ pub(super) fn join_blocks(func: &mut MachineFunction, kept: &[&str]) -> bool {
     changed
 }
 
+/// What is read after each block. The control flow graph must be up to date.
+pub(super) fn live_after(func: &MachineFunction) -> Vec<Set> {
+    let blocks = func.blocks.iter().enumerate();
+    let positions: HashMap<u32, usize> = blocks.map(|(i, block)| (block.id, i)).collect();
+    let empty = Set::new(func.vreg_count as usize);
+    let mut starts = vec![empty.clone(); func.blocks.len()];
+    let end = |starts: &[Set], index: usize| {
+        let mut live = empty.clone();
+        for id in &func.blocks[index].successors {
+            live.add_all(&starts[positions[id]]);
+        }
+        live
+    };
+    loop {
+        let mut changed = false;
+        for index in (0..func.blocks.len()).rev() {
+            let mut live = end(&starts, index);
+            for inst in func.blocks[index].instructions.iter().rev() {
+                step(inst, &mut live);
+            }
+            if live != starts[index] {
+                starts[index] = live;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    (0..func.blocks.len()).map(|i| end(&starts, i)).collect()
+}
+
 impl MachinePass for DeadValuePass {
     fn name(&self) -> &'static str {
         "DeadValues"
@@ -271,41 +303,14 @@ impl MachinePass for DeadValuePass {
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
         func.rebuild_cfg();
-        let blocks = func.blocks.iter().enumerate();
-        let positions: HashMap<u32, usize> = blocks.map(|(i, block)| (block.id, i)).collect();
-        let empty = Set::new(func.vreg_count as usize);
-        let mut starts = vec![empty.clone(); func.blocks.len()];
-        let end = |starts: &[Set], index: usize, func: &MachineFunction| {
-            let mut live = empty.clone();
-            for id in &func.blocks[index].successors {
-                live.add_all(&starts[positions[id]]);
-            }
-            live
-        };
-        loop {
-            let mut changed = false;
-            for index in (0..func.blocks.len()).rev() {
-                let mut live = end(&starts, index, func);
-                for inst in func.blocks[index].instructions.iter().rev() {
-                    step(inst, &mut live);
-                }
-                if live != starts[index] {
-                    starts[index] = live;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        let ends = live_after(func);
         let mut changed = false;
-        for index in 0..func.blocks.len() {
-            let live = end(&starts, index, func);
-            changed |= rename_copies(func, index, live);
+        for (index, live) in ends.iter().enumerate() {
+            changed |= rename_copies(func, index, live.clone());
         }
         let flags = func.flags_live_after();
         for (index, flags) in flags.iter().enumerate() {
-            let mut live = end(&starts, index, func);
+            let mut live = ends[index].clone();
             let insts = std::mem::take(&mut func.blocks[index].instructions);
             let mut kept = Vec::with_capacity(insts.len());
             for (inst, flags) in insts.into_iter().zip(flags).rev() {
