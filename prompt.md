@@ -91,11 +91,17 @@ Plan, not started:
 - `examples/perf/native_core/calls.adesh` must stay inside its limit.
 - Test main thread, spawned thread, mutual recursion, methods and closures.
 
-A2. **When destructors run.** For a local that is thrown, executables are right
-(`in`, `drop`, `end`); the interpreter and `--njit` drop it before the `catch`, and
-`--adesh-njit` drops it twice:
-`class D { fn drop() { print("drop"); } } fn f() { let d = new D(); throw d; } try { f(); } catch (e) { print("in"); } print("end");`
-A destructor that runs twice is a memory safety problem, so fix that one first.
+A2. **Destructors that do not run.** No engine runs one early or twice for a thrown
+instance any more (`a_thrown_instance_is_destroyed_once`). What is left are values
+that an engine never gives up, so their destructor does not run:
+- the interpreter: elements of arrays and objects, and an untyped `let x = e` in a
+  `catch`;
+- `--njit` and `--adesh-njit`: an instance that a function made and that is thrown at
+  once (`throw make()`), and one that a closure captured or an object literal holds;
+- `--njit`: an instance that leaves its `catch`, and variables of the module;
+- `--adesh-njit`: the untyped result of a function that returned what it caught.
+The rules are in `src/parsing/kept_values.rs`. When in doubt it keeps a value: never
+trade that for a use after release.
 
 A3. **Order of dictionaries**: `docs/OBJECT_KEY_ORDER_PLAN.md`.
 
