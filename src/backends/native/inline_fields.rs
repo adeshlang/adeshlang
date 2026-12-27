@@ -154,6 +154,13 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// The address of the slot of `handle`.
     fn slot_of(&mut self, handle: VirtualRegister, slow: &str) -> VirtualRegister {
+        if let Some((object, slot)) = self.fresh_slot
+            && object == handle
+        {
+            let none = MachineOperand::Immediate(0);
+            self.leave_if(reg(slot), ConditionCode::Equal, none, slow);
+            return slot;
+        }
         let table = self.runtime_address(layout::TABLE);
         // The low half of the handle is the number of the slot.
         let slot = self.copy(handle);
@@ -376,16 +383,23 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// A new instance or struct without fields. `runtime` makes it in general,
-    /// from its name and how many fields it will have.
+    /// from its name and how many fields it will have. Also gives the address
+    /// of its slot, or 0 if that is not known.
     pub(super) fn new_in_slot(
         &mut self,
         runtime: &str,
         name: VirtualRegister,
         fields: usize,
-    ) -> VirtualRegister {
+    ) -> (VirtualRegister, VirtualRegister) {
         let fields = self.emit_imm_vreg(fields as i64);
+        let address = self.func.alloc_vreg();
         if !self.can_reach_slots() {
-            return self.call_for_word(runtime, &[name, fields]);
+            let object = self.call_for_word(runtime, &[name, fields]);
+            self.emit(MachineInstruction::Move {
+                dst: reg(address),
+                src: MachineOperand::Immediate(0),
+            });
+            return (object, address);
         }
         let (slow, done) = (self.fresh_label("new_slow"), self.fresh_label("new_done"));
         let symbol = self.site_memory("new", vec![0; layout::NEW_BYTES]);
@@ -446,6 +460,10 @@ impl<'a> FunctionLoweringContext<'a> {
         store(self, at(slot, layout::SHAPE), start, 8);
         let state = self.load(at(cache, layout::NEW_STATE), 4);
         store(self, at(slot, layout::WRITTEN), state, 4);
+        self.emit(MachineInstruction::Move {
+            dst: reg(address),
+            src: reg(slot),
+        });
         self.emit(MachineInstruction::Branch {
             target: done.clone(),
         });
@@ -456,8 +474,12 @@ impl<'a> FunctionLoweringContext<'a> {
             dst: reg(out),
             src: reg(object),
         });
+        self.emit(MachineInstruction::Move {
+            dst: reg(address),
+            src: MachineOperand::Immediate(0),
+        });
         self.finish_slow(first, &done);
-        out
+        (out, address)
     }
 
     /// Whether [`Self::store_fields`] can write a word of this kind.

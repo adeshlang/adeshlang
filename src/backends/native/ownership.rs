@@ -872,13 +872,15 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         let declared = self.scope.struct_fields.get(name).cloned();
         let clean_name = self.literal_address(clean_name);
-        let object = self.new_in_slot("aot_new_struct", clean_name, fields.len());
+        let (object, slot) = self.new_in_slot("aot_new_struct", clean_name, fields.len());
         // An exception in the value of a field releases the struct.
         let mut guards = Vec::new();
         self.push_guard(object, &mut guards);
         let mut unchecked = Vec::new();
         let mut run = Vec::new();
         let is_run = self.can_reach_slots() && fields.iter().all(|(_, value)| self.is_ready(value));
+        // Nothing but the helpers of the runtime is called for these values.
+        self.fresh_slot = is_run.then_some((object, slot));
         for (field, value) in fields {
             let ty = declared.as_ref().and_then(|declared| declared.get(field));
             let (word, word_kind) = self.lower_operand(value, ty);
@@ -892,6 +894,7 @@ impl<'a> FunctionLoweringContext<'a> {
             }
         }
         self.store_run(object, 0, &run);
+        self.fresh_slot = None;
         // The caller becomes the owner.
         self.forget_guards(guards);
         self.declare_fields(name, &unchecked, object);
@@ -1352,7 +1355,7 @@ impl<'a> FunctionLoweringContext<'a> {
             words.push((word, word_kind));
         }
         let name = self.literal_address(class);
-        let object = self.new_in_slot("aot_new_instance", name, fields.len());
+        let (object, slot) = self.new_in_slot("aot_new_instance", name, fields.len());
         // From here on the instance owns them.
         for guard in guards {
             if let Some((slot, _)) = self.undeclare_local(&guard.name) {
@@ -1362,6 +1365,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
             }
         }
+        self.fresh_slot = Some((object, slot));
         let mut run = Vec::with_capacity(fields.len());
         for (field, default) in &defaults {
             if let Some(default) = default {
@@ -1375,6 +1379,7 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         self.store_run(object, 0, &run);
         self.finish_instance(object, "aot_finish_class_object");
+        self.fresh_slot = None;
         Some(object)
     }
 

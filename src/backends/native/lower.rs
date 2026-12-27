@@ -403,6 +403,9 @@ pub struct FunctionLoweringContext<'a> {
     pub cold_error_labels: HashMap<(String, Option<String>), String>,
     /// Blocks to move behind the function's normal code.
     pub cold_blocks: HashSet<u32>,
+    /// An instance that was made just before, and the address of its slot, which
+    /// is 0 after a call: that could have moved it.
+    pub(super) fresh_slot: Option<(VirtualRegister, VirtualRegister)>,
     /// Variables a promoted loop keeps in registers: a handler reads the slot,
     /// so errors raised inside the loop store them back first.
     pub promoted_slots: Vec<(i32, VirtualRegister)>,
@@ -2911,6 +2914,7 @@ impl<'a> FunctionLoweringContext<'a> {
             eh_landing_pad_jobs: Vec::new(),
             cold_error_labels: HashMap::new(),
             cold_blocks: HashSet::new(),
+            fresh_slot: None,
             promoted_slots: Vec::new(),
             promoted_types: HashMap::new(),
             eh_pad_cache: HashMap::new(),
@@ -3011,6 +3015,7 @@ impl<'a> FunctionLoweringContext<'a> {
             eh_landing_pad_jobs: Vec::new(),
             cold_error_labels: HashMap::new(),
             cold_blocks: HashSet::new(),
+            fresh_slot: None,
             promoted_slots: Vec::new(),
             promoted_types: HashMap::new(),
             eh_pad_cache: HashMap::new(),
@@ -8359,6 +8364,12 @@ impl<'a> FunctionLoweringContext<'a> {
         args: &[(VirtualRegister, RegisterClass)],
         callee_pops_bytes: i32,
     ) {
+        if let Some((_, slot)) = self.fresh_slot {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(slot)),
+                src: MachineOperand::Immediate(0),
+            });
+        }
         if !self.check_runtime_capability_for_call(symbol) {
             return;
         }
@@ -19028,7 +19039,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 if self.counts_owners() {
                     let fields = self.scope.class_fields.get(cls_name);
                     let count = fields.map_or(0, Vec::len);
-                    let object = self.new_in_slot("aot_new_instance", cls_reg, count);
+                    let (object, _) = self.new_in_slot("aot_new_instance", cls_reg, count);
                     self.emit(MachineInstruction::Move {
                         dst: MachineOperand::Register(MachineRegister::Virtual(obj_handle)),
                         src: MachineOperand::Register(MachineRegister::Virtual(object)),
