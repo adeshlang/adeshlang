@@ -112,7 +112,7 @@ impl Parser {
             final_is_unsafe = true;
         }
         self.consume(TokenKind::LeftBrace, "Expect '{'")?;
-        let body = self.block()?;
+        let body = self.function_body(None)?;
         // allow optional semicolon after a function declaration (top-level or inside blocks)
         let _ = self.matchk(&[TokenKind::Semicolon]);
         let mut func = Function::new(
@@ -187,7 +187,7 @@ impl Parser {
                     let _param = self.consume_ident("Expect parameter name")?;
                     self.consume(TokenKind::RightParen, "Expect ')' after parameter")?;
                     self.consume(TokenKind::LeftBrace, "Expect '{' for compile block")?;
-                    let body = self.block()?;
+                    let body = self.function_body(None)?;
                     phases.push(DecoratorPhase::Compile(std::sync::Arc::new(body)));
                 } else if self.matchk(&[TokenKind::Runtime]) {
                     // runtime(call) { ... }
@@ -195,7 +195,7 @@ impl Parser {
                     let _param = self.consume_ident("Expect parameter name")?;
                     self.consume(TokenKind::RightParen, "Expect ')' after parameter")?;
                     self.consume(TokenKind::LeftBrace, "Expect '{' for runtime block")?;
-                    let body = self.block()?;
+                    let body = self.function_body(None)?;
                     phases.push(DecoratorPhase::Runtime(std::sync::Arc::new(body)));
                 } else if self.matchk(&[TokenKind::Typecheck]) {
                     // typecheck(fn) { ... }
@@ -203,7 +203,7 @@ impl Parser {
                     let _param = self.consume_ident("Expect parameter name")?;
                     self.consume(TokenKind::RightParen, "Expect ')' after parameter")?;
                     self.consume(TokenKind::LeftBrace, "Expect '{' for typecheck block")?;
-                    let body = self.block()?;
+                    let body = self.function_body(None)?;
                     phases.push(DecoratorPhase::Typecheck(std::sync::Arc::new(body)));
                 } else if self.matchk(&[TokenKind::Emit]) {
                     // emit(ir) { ... }
@@ -211,7 +211,7 @@ impl Parser {
                     let _param = self.consume_ident("Expect parameter name")?;
                     self.consume(TokenKind::RightParen, "Expect ')' after parameter")?;
                     self.consume(TokenKind::LeftBrace, "Expect '{' for emit block")?;
-                    let body = self.block()?;
+                    let body = self.function_body(None)?;
                     phases.push(DecoratorPhase::Emit(std::sync::Arc::new(body)));
                 } else {
                     let span = self.previous_span();
@@ -249,7 +249,7 @@ impl Parser {
         } else {
             // OLD SYNTAX: decorator name(target, meta) { body }
             // Parse as a function body and convert to runtime phase for backward compatibility
-            let body = self.block()?;
+            let body = self.function_body(None)?;
 
             // Create a runtime phase with the body
             phases.push(DecoratorPhase::Runtime(std::sync::Arc::new(body)));

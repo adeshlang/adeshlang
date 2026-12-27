@@ -36,9 +36,13 @@ impl Parser {
             None
         };
         self.consume(TokenKind::Semicolon, "Expect ';' after return")?;
-        Ok(Stmt {
-            kind: StmtKind::Return(v),
-            span: self.previous_span(),
+        let span = self.previous_span();
+        Ok(match v {
+            Some(value) => Self::return_as(value, self.literal_return_type.as_deref(), span),
+            None => Stmt {
+                kind: StmtKind::Return(None),
+                span,
+            },
         })
     }
 

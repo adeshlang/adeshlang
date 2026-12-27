@@ -990,6 +990,18 @@ pub(crate) fn infer_expr_type(
                                 });
                             }
                         }
+                        StmtKind::Block(bs)
+                            if let [first, _] = bs.as_slice()
+                                && let StmtKind::Let(name, _, Some(ty), ..) = &first.kind
+                                && name == crate::parsing::ast::RETURNED_VALUE =>
+                        {
+                            let t = resolve_type_name(ty, aliases, generic_aliases, type_params)
+                                .unwrap_or(Ty::Any);
+                            *acc = Some(match acc.take() {
+                                Some(other) => union_merge(other, t),
+                                None => t,
+                            });
+                        }
                         StmtKind::Block(bs) => {
                             collect_return_types(
                                 bs,

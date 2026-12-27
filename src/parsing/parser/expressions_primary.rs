@@ -227,7 +227,7 @@ impl Parser {
                 }
             } else if self.matchk(&[TokenKind::LeftBrace]) {
                 let start_span = self.previous_span();
-                let body = self.block()?;
+                let body = self.function_body(None)?;
                 let span = self.previous_span();
                 let fn_expr = Expr {
                     kind: ExprKind::Fn(
@@ -254,7 +254,7 @@ impl Parser {
         if self.matchk(&[TokenKind::Async]) {
             if self.matchk(&[TokenKind::LeftBrace]) {
                 let start_span = self.previous_span();
-                let body = self.block()?;
+                let body = self.function_body(None)?;
                 let span = self.previous_span();
                 let fn_expr = Expr {
                     kind: ExprKind::Fn(vec![], std::sync::Arc::new(body), true),
@@ -299,6 +299,57 @@ impl Parser {
         })
     }
 
+    /// The body of a function, after its `{`. Only function literals pass the
+    /// type they return.
+    pub(super) fn function_body(&mut self, return_type: Option<String>) -> PResult<Vec<Stmt>> {
+        let outer = std::mem::replace(&mut self.literal_return_type, return_type);
+        let body = self.block();
+        self.literal_return_type = outer;
+        body
+    }
+
+    /// `return value`, where `value` must have the type `ty` if there is one.
+    /// Function literals have no place for the type that they return, so it
+    /// becomes the type of a variable: the same values are accepted, and
+    /// converted in the same way.
+    pub(super) fn return_as(
+        value: Expr,
+        ty: Option<&str>,
+        span: crate::parsing::ast::Span,
+    ) -> Stmt {
+        use crate::parsing::ast::RETURNED_VALUE as RESULT;
+        let is_value_type = |ty: &&str| {
+            !ty.starts_with('&') && !matches!(*ty, "void" | "null" | "any" | "never" | "Self")
+        };
+        let Some(ty) = ty.filter(is_value_type) else {
+            return Stmt {
+                kind: StmtKind::Return(Some(value)),
+                span,
+            };
+        };
+        let result = Expr {
+            kind: ExprKind::Variable(RESULT.to_string()),
+            span: value.span.clone(),
+        };
+        let declare = StmtKind::Let(
+            RESULT.to_string(),
+            Some(value),
+            Some(ty.to_string()),
+            false,
+            true,
+            false,
+        );
+        let statement = |kind| Stmt {
+            kind,
+            span: span.clone(),
+        };
+        let both = vec![
+            statement(declare),
+            statement(StmtKind::Return(Some(result))),
+        ];
+        statement(StmtKind::Block(both))
+    }
+
     #[inline(never)]
     fn primary_fn_literal(&mut self, is_async: bool, mut is_unsafe_lambda: bool) -> PResult<Expr> {
         use crate::parsing::ast::TokenKind::*;
@@ -332,18 +383,19 @@ impl Parser {
             }
         }
         self.consume(RightParen, "Expect ')' after params")?;
+        let mut return_type = None;
         if self.matchk(&[TokenKind::Colon]) {
-            let _ = self.parse_type_name("Expect return type after ':'")?;
+            return_type = Some(self.parse_type_name("Expect return type after ':'")?);
         } else if (self.matchk(&[TokenKind::Minus]) && self.matchk(&[TokenKind::Greater]))
             || self.matchk(&[TokenKind::Arrow])
         {
-            let _ = self.parse_type_name("Expect return type after '->'")?;
+            return_type = Some(self.parse_type_name("Expect return type after '->'")?);
         }
         if self.matchk(&[TokenKind::Unsafe]) {
             is_unsafe_lambda = true;
         }
         if self.matchk(&[TokenKind::LeftBrace]) {
-            let body = self.block()?;
+            let body = self.function_body(return_type)?;
             let span = self.previous_span();
             let final_body = if is_unsafe_lambda {
                 vec![Stmt {
@@ -362,11 +414,8 @@ impl Parser {
             })
         } else if self.matchk(&[TokenKind::Arrow]) {
             let e = self.expr()?;
-            let mut body = vec![Stmt {
-                kind: StmtKind::Return(Some(e)),
-                span: self.previous_span(),
-            }];
             let span = self.previous_span();
+            let mut body = vec![Self::return_as(e, return_type.as_deref(), span.clone())];
             if is_unsafe_lambda {
                 body = vec![Stmt {
                     kind: StmtKind::UnsafeBlock(Box::new(Stmt {
@@ -744,7 +793,7 @@ impl Parser {
             && self.matchk(&[TokenKind::Arrow])
         {
             if self.matchk(&[TokenKind::LeftBrace]) {
-                let body = self.block()?;
+                let body = self.function_body(None)?;
                 self.allow_struct_literal = old_allow_struct;
                 return Ok(Some(Expr {
                     kind: ExprKind::Fn(params, std::sync::Arc::new(body), is_async),
@@ -920,7 +969,7 @@ impl Parser {
                 | TokenKind::Unsafe
                 | TokenKind::Defer
         ) {
-            let body = self.block()?;
+            let body = self.function_body(None)?;
             let span = self.previous_span();
             let fn_expr = Expr {
                 kind: ExprKind::Fn(vec![], std::sync::Arc::new(body), false),

@@ -580,6 +580,11 @@ pub(crate) fn check_stmt_types_collecting(
                                     }
                                 }
                                 let err_msg = field_range_err.unwrap_or_else(|| {
+                                    if name == crate::parsing::ast::RETURNED_VALUE {
+                                        return format!(
+                                            "return type mismatch: expected {d}, found {inferred}"
+                                        );
+                                    }
                                     format!(
                                         "type mismatch for '{}': declared {}, found {}",
                                         name, d, inferred

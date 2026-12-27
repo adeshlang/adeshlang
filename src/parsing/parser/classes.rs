@@ -313,7 +313,7 @@ impl Parser {
                 std::sync::Arc::new(Vec::new())
             } else {
                 self.consume(TokenKind::LeftBrace, "Expect '{' for method body")?;
-                std::sync::Arc::new(self.block()?)
+                std::sync::Arc::new(self.function_body(None)?)
             };
 
             let mut func = Function::new(

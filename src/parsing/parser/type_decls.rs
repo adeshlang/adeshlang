@@ -124,7 +124,7 @@ impl Parser {
                 is_unsafe = true;
             }
             self.consume(TokenKind::LeftBrace, "Expect '{' for method body")?;
-            let body = self.block()?;
+            let body = self.function_body(None)?;
             let mut func = Function::new(
                 mname,
                 method_type_params,

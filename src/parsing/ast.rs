@@ -789,6 +789,10 @@ pub struct DecoratorPipeline {
     pub pipeline_hash: u64,
 }
 
+/// The variable that a function literal with a return type puts the value of a
+/// `return` in, see `Parser::return_as`.
+pub const RETURNED_VALUE: &str = "__result";
+
 #[derive(Clone, Debug)]
 pub struct Function {
     pub name: String,

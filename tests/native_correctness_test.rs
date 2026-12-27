@@ -4907,3 +4907,79 @@ main();
         "654321 633192 1785678\n76848 2 25578486",
     );
 }
+
+#[test]
+fn function_literals_return_what_they_declare() {
+    assert_prints(
+        r#"class P { constructor(n: i64) { this.n = n; } }
+fn apply(f: fn(): i64): i64 { return f(); }
+fn each(f: fn(i64): f64, n: i64): f64 { let t: f64 = 0.0; for (i in 0..n) { t = t + f(i); } return t; }
+fn main() {
+    print(apply(fn(): i64 { return 7; }));
+    let base = 5;
+    let pick = fn(x: i64): string {
+        if (x > 3) { return "big"; }
+        for (i in 0..5) { if (i == x) { return `found ${i + base}`; } }
+        return "small";
+    };
+    print(pick(9), pick(2), pick(0 - 1));
+    let half = fn(x: i64): f64 { return x / 2.0; };
+    print(half(3), half(4), each(half, 5));
+    let whole = fn(x: i64): f64 { return 3; };
+    print(whole(3), whole(4) / 8);
+    let outer = fn(n: i64): i64 {
+        let inner = fn(s: string): string { return s + "!"; };
+        let plain = fn(a, b) { return a + b; };
+        print(inner("in"), plain("x", "y"));
+        return n * 2;
+    };
+    print(outer(4));
+    let make = fn(n: i64): P { let p = new P(n); return p; };
+    print(make(6).n);
+    let list = fn(n: i64): [i64] { return [n, n + 1]; };
+    print(list(3), list(8)[1]);
+    let nothing = fn(a: i64): void { print("void", a); return; };
+    nothing(1);
+}
+main();
+"#,
+        "7\nbig found 7 small\n1.5 2.0 5.0\n3.0 0.375\nin! xy\n8\n6\n[3, 4] 9\nvoid 1",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(
+        &program,
+        "let f = fn(): i64 { return \"x\"; };\nprint(f());\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_adesh"))
+        .arg("check")
+        .arg(&program)
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("return type mismatch: expected i64"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_declared_float_starts_as_one() {
+    assert_prints(
+        r#"fn a() { let r: f64 = 3; return r; }
+fn b(): f64 { let r: f64 = 3; return r; }
+fn main() {
+    print(a(), a() / 2, b());
+    let v = fn() { let r: f64 = 3; return r; };
+    print(v(), v() / 2);
+    let y = fn() { let r: f64 = 3; print(r); };
+    y();
+}
+main();
+"#,
+        "3.0 1.5 3.0\n3.0 1.5\n3.0",
+    );
+}

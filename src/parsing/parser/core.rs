@@ -16,6 +16,8 @@ pub struct Parser {
     pub(super) module: Option<String>,
     pub(super) pending_gt: usize,
     pub(super) allow_struct_literal: bool,
+    /// The return type of the function literal whose body is parsed.
+    pub(super) literal_return_type: Option<String>,
     pub(super) recursion_depth: usize,
     pub(super) max_recursion_depth: usize,
     pub errors: Vec<LangError>,
@@ -30,6 +32,7 @@ impl Parser {
             module,
             pending_gt: 0,
             allow_struct_literal: true,
+            literal_return_type: None,
             recursion_depth: 0,
             max_recursion_depth: 64,
             errors: Vec::new(),
