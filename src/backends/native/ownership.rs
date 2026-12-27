@@ -1954,6 +1954,82 @@ impl<'a> FunctionLoweringContext<'a> {
         words
     }
 
+    /// `value == text` for a text that has a word of its own. Only a value in
+    /// the table needs the runtime.
+    fn lower_equals_short_text(&mut self, value: &HirExpr, text: &str) -> Option<VirtualRegister> {
+        let wanted = adesh_runtime::immediate::encode_str(text)?;
+        if !matches!(self.infer_expr_type(value), Some(HirType::String)) {
+            return None;
+        }
+        let reg = |reg| MachineOperand::Register(MachineRegister::Virtual(reg));
+        let (word, word_kind) = self.lower_operand(value, None);
+        let literal = self.literal_address(text);
+        if !matches!(word_kind, kind::BORROWED | kind::OWNED) {
+            let word_kind = self.emit_imm_vreg(word_kind as i64);
+            let literal_kind = self.emit_imm_vreg(kind::LITERAL as i64);
+            let args = [word, word_kind, literal, literal_kind];
+            return Some(self.call_for_word("aot_words_equal", &args));
+        }
+        let out = self.emit_imm_vreg(1);
+        let next = self.fresh_label("text_differs");
+        let call = self.fresh_label("text_in_table");
+        let done = self.fresh_label("text_done");
+        let wanted = self.emit_imm_vreg(wanted as i64);
+        self.emit(MachineInstruction::Compare {
+            lhs: reg(word),
+            rhs: reg(wanted),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::Equal,
+            target: done.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: next.clone(),
+        });
+        self.current_block_id = self.func.create_block(&next);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: MachineOperand::Immediate(0),
+        });
+        let (mask, value) = adesh_runtime::immediate::TEST;
+        // Both fit in what is left above the zeros of the mask.
+        let shift = mask.trailing_zeros();
+        let tag = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: reg(tag),
+            src: reg(word),
+        });
+        self.emit(MachineInstruction::Shr {
+            dst: reg(tag),
+            src: MachineOperand::Immediate(shift.into()),
+        });
+        self.emit(MachineInstruction::Compare {
+            lhs: reg(tag),
+            rhs: MachineOperand::Immediate((value >> shift) as i64),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::Equal,
+            target: done.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: call.clone(),
+        });
+        self.current_block_id = self.func.create_block(&call);
+        let word_kind = self.emit_imm_vreg(word_kind as i64);
+        let literal_kind = self.emit_imm_vreg(kind::LITERAL as i64);
+        let args = [word, word_kind, literal, literal_kind];
+        let equal = self.call_for_word("aot_words_equal", &args);
+        self.emit(MachineInstruction::Move {
+            dst: reg(out),
+            src: reg(equal),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        self.current_block_id = self.func.create_block(&done);
+        Some(out)
+    }
+
     /// `lhs == rhs` or `lhs != rhs` where one side is a string or container.
     pub(super) fn try_lower_equality(
         &mut self,
@@ -1977,7 +2053,15 @@ impl<'a> FunctionLoweringContext<'a> {
         if !has_words(self.infer_expr_type(lhs)) && !has_words(self.infer_expr_type(rhs)) {
             return None;
         }
-        let equal = self.call_binary_words("aot_words_equal", lhs, rhs);
+        let equal = match (lhs, rhs) {
+            (HirExpr::Literal(_), HirExpr::Literal(_)) => None,
+            (value, HirExpr::Literal(HirLiteral::String(text)))
+            | (HirExpr::Literal(HirLiteral::String(text)), value) => {
+                self.lower_equals_short_text(value, text)
+            }
+            _ => None,
+        };
+        let equal = equal.unwrap_or_else(|| self.call_binary_words("aot_words_equal", lhs, rhs));
         if matches!(op, BinOp::Ne) {
             self.emit(MachineInstruction::Xor {
                 dst: MachineOperand::Register(MachineRegister::Virtual(equal)),

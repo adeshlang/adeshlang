@@ -4028,13 +4028,21 @@ pub(crate) fn quick_element(container: u64, index: i64) -> Option<QuickElement> 
     // Negative positions count from the end.
     let index = usize::try_from(index).ok()?;
     let mut shard = lock_shard(container);
+    let shard = &mut *shard;
     let entry = shard.values.get_mut(&container)?;
     if let Some(typed) = &mut entry.typed {
         return typed.get(index).map(QuickElement::Value);
     }
     let element = match &entry.value {
         RuntimeValue::Array(items) => items.get(index)?,
-        RuntimeValue::String(_) => {
+        RuntimeValue::String(text) => {
+            // Known from the last read, without looking for the text again.
+            if shard.text.handle == container
+                && index < shard.text.ascii
+                && let Some(byte @ 1..=127) = text.as_bytes().get(index)
+            {
+                return Some(QuickElement::Word(immediate::ascii_string(*byte)));
+            }
             let found = shard.char_at(container, index)?;
             return Some(match u8::try_from(found) {
                 Ok(byte @ 1..=127) => QuickElement::Word(immediate::ascii_string(byte)),

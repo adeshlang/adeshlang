@@ -19,6 +19,10 @@
 use crate::enum_value::EnumValue;
 use crate::{HANDLE_TAG, RuntimeValue};
 
+/// The bits of a word that tell a value from a reference, and what they are for
+/// a value.
+pub const TEST: (u64, u64) = (DOMAIN_MASK, DOMAIN);
+
 const DOMAIN: u64 = HANDLE_TAG | 0x3E2B_9000_0000_0000;
 const DOMAIN_MASK: u64 = 0xFFFF_F000_0000_0000;
 const KIND_SHIFT: u32 = 40;
