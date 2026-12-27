@@ -1040,6 +1040,8 @@ impl NativeJitCompiler {
             // Types changed for some variables, so compile the body again.
         }
 
+        super::loop_opt::optimize(&mut self.ctx.func);
+
         // Define the function in the JIT module
         let define_result = self.module.define_function(func_id, &mut self.ctx);
 

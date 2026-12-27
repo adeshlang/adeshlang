@@ -833,9 +833,10 @@ fn lower_stmt_parts(
                                             };
 
                                             // With a negative start the running sum can
-                                            // leave the type although the total fits.
-                                            let monotonic =
-                                                extract_hir_int(start).is_some_and(|n| n >= 0);
+                                            // leave the type although the total fits. With
+                                            // a large one, twice the start does not fit.
+                                            let monotonic = extract_hir_int(start)
+                                                .is_some_and(|n| (0..=1 << 61).contains(&n));
                                             if is_var_term && monotonic {
                                                 // Formula for sum of range: N * (2*start + N - 1) / 2
                                                 let raw_start = lower_expr(lir, func, ctx, start)?;
