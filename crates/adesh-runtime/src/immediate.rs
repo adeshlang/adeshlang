@@ -394,7 +394,24 @@ pub fn text(word: u64, bytes: &mut [u8; 8]) -> Option<&str> {
     }
     *bytes = (word & PAYLOAD).to_le_bytes();
     let len = bytes.iter().position(|&byte| byte == 0)?;
+    if (word & PAYLOAD) & NOT_ASCII == 0 {
+        // SAFETY: every byte is ASCII.
+        return Some(unsafe { std::str::from_utf8_unchecked(&bytes[..len]) });
+    }
     std::str::from_utf8(&bytes[..len]).ok()
+}
+
+const NOT_ASCII: u64 = 0x8080_8080_8080_8080;
+
+/// How many characters the text of `word` has, if it is a short string.
+#[inline]
+pub fn text_length(word: u64) -> Option<usize> {
+    if word >> KIND_SHIFT == SHORT_TEXT && word & PAYLOAD & NOT_ASCII == 0 {
+        // One character for each byte that is not zero.
+        let payload = word & PAYLOAD;
+        return Some((8 - payload.leading_zeros() as usize / 8).min(MAX_STR));
+    }
+    Some(text(word, &mut [0; 8])?.chars().count())
 }
 
 /// The number that `word` is, for all types of integers. Text is common and

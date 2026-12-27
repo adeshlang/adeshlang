@@ -6193,3 +6193,24 @@ main();
          [6, 2, 4] [0.5, \"s\", null, true]\ncaught no",
     );
 }
+
+/// The length of short and long texts, with and without other characters than
+/// ASCII, and the methods that look for a text in another.
+#[test]
+fn texts_are_measured_and_searched() {
+    assert_prints(
+        r#"
+fn find(s, p) {
+    print(s.includes(p), s.startsWith(p), s.endsWith(p), s.indexOf(p), s.lastIndexOf(p));
+}
+fn main() {
+    for (w in ["", "a", "é", "日本", "abcde", "abcdef", "né"]) { print(w.length); }
+    find("hello world", "o"); find("hello world", "longer than the text");
+    find("abc", ""); find("", ""); find("né日", "日"); find("hello world", "world");
+}
+main();
+"#,
+        "0\n1\n1\n2\n5\n6\n2\ntrue false false 4 7\nfalse false false -1 -1\n\
+         true true true 0 3\ntrue true true 0 0\ntrue false true 3 3\ntrue false true 6 6",
+    );
+}

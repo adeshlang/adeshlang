@@ -79,6 +79,8 @@ pub extern "C" fn aot_own_closure(address: u64, owned: u64) -> u64 {
 #[derive(Clone)]
 pub struct Callable {
     address: usize,
+    /// Whether `address` is that of a closure and not of code.
+    is_closure: bool,
     /// Only keeps the closure.
     _closure: Option<ClosureRef>,
 }
@@ -89,12 +91,18 @@ impl Callable {
         match value {
             RuntimeValue::Closure(closure) => Some(Self {
                 address: closure.address(),
+                is_closure: true,
                 _closure: Some(closure.clone()),
             }),
-            _ => value.as_fn_ptr().map(|address| Self {
-                address,
-                _closure: None,
-            }),
+            _ => value.as_fn_ptr().map(Self::at),
+        }
+    }
+
+    fn at(address: usize) -> Self {
+        Self {
+            address,
+            is_closure: native_abi::is_native_closure(address as u64),
+            _closure: None,
         }
     }
 
@@ -107,20 +115,16 @@ impl Callable {
         });
         // Nothing is mapped at the lowest addresses.
         let is_address = callee >= 0x10000 && !is_handle_tagged(callee);
-        known.unwrap_or_else(|| {
-            is_address.then_some(Self {
-                address: callee as usize,
-                _closure: None,
-            })
-        })
+        known.unwrap_or_else(|| is_address.then(|| Self::at(callee as usize)))
     }
 
     pub fn call(&self, args: &[i64]) -> u64 {
-        native_abi::call_callable(self.address, args)
+        native_abi::call_known(self.address, self.is_closure, args)
     }
 
     /// [`Self::call`], or `None` if the function threw.
     pub fn try_call(&self, args: &[i64]) -> Option<u64> {
-        native_abi::try_call_callable(self.address, args)
+        let result = self.call(args);
+        (crate::aot_has_exception() == 0).then_some(result)
     }
 }

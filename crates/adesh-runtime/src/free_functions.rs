@@ -115,6 +115,14 @@ pub extern "C" fn aot_extend(array: u64, other: u64) -> u64 {
 /// anything else.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_iter_items(handle: u64) -> u64 {
+    let is_other =
+        |value: &RuntimeValue| !matches!(value, RuntimeValue::Object(_) | RuntimeValue::Set(_));
+    // An array is iterated as it is, without a copy.
+    if !crate::instance_slots::may_be_in_slot(handle)
+        && crate::with_value(handle, is_other) == Some(true)
+    {
+        return handle;
+    }
     ffi_guard(|| match unpack_aot_arg(handle) {
         RuntimeValue::Object(fields) => aot_store_value(RuntimeValue::Array(
             fields

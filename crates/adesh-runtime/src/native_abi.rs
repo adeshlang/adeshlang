@@ -951,6 +951,11 @@ pub fn is_native_closure(ptr: u64) -> bool {
 /// to four integer-register arguments. If the function throws, the exception
 /// becomes the pending one and the result is `INDEX_ERROR_WORD`.
 pub fn call_callable(fp: usize, args: &[i64]) -> u64 {
+    call_known(fp, is_native_closure(fp as u64), args)
+}
+
+/// [`call_callable`] for a caller that knows whether `fp` is a closure.
+pub(crate) fn call_known(fp: usize, is_closure: bool, args: &[i64]) -> u64 {
     if let Some(ret) = crate::interp_callbacks::try_invoke(fp, args) {
         return ret;
     }
@@ -958,7 +963,7 @@ pub fn call_callable(fp: usize, args: &[i64]) -> u64 {
     for (slot, v) in a.iter_mut().zip(args) {
         *slot = *v as u64;
     }
-    if is_native_closure(fp as u64) {
+    if is_closure {
         // SAFETY: registered closures start with the address of a generated
         // function using the platform C ABI plus R10 as the closure pointer.
         return unsafe { call_native_closure(fp as u64, a) };

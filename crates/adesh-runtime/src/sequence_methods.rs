@@ -191,6 +191,18 @@ fn padding(s: &str, args: &[RuntimeValue]) -> Result<String, String> {
     Ok(fill.chars().cycle().take(missing).collect())
 }
 
+/// The methods of a string that look for `pattern` in it.
+pub(crate) fn search(s: &str, method: &str, pattern: &str) -> Option<RuntimeValue> {
+    Some(match method {
+        "includes" | "contains" => RuntimeValue::Bool(s.contains(pattern)),
+        "startsWith" => RuntimeValue::Bool(s.starts_with(pattern)),
+        "endsWith" => RuntimeValue::Bool(s.ends_with(pattern)),
+        "indexOf" => position(s.find(pattern)),
+        "lastIndexOf" => position(s.rfind(pattern)),
+        _ => return None,
+    })
+}
+
 pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Outcome {
     let argument = |at: usize| match args.get(at) {
         Some(RuntimeValue::String(text)) => Ok(Cow::Borrowed(text.as_str())),
@@ -222,11 +234,9 @@ pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Out
             "lines" => RuntimeValue::Array(s.lines().map(text).collect()),
             "split" => RuntimeValue::Array(s.split(&*argument(0)?).map(text).collect()),
             "replace" => RuntimeValue::String(s.replacen(&*argument(0)?, &argument(1)?, 1)),
-            "includes" | "contains" => RuntimeValue::Bool(s.contains(&*argument(0)?)),
-            "startsWith" => RuntimeValue::Bool(s.starts_with(&*argument(0)?)),
-            "endsWith" => RuntimeValue::Bool(s.ends_with(&*argument(0)?)),
-            "indexOf" => position(s.find(&*argument(0)?)),
-            "lastIndexOf" => position(s.rfind(&*argument(0)?)),
+            "includes" | "contains" | "startsWith" | "endsWith" | "indexOf" | "lastIndexOf" => {
+                return Ok(search(s, method, &argument(0)?));
+            }
             "isAscii" | "is_ascii" => RuntimeValue::Bool(s.is_ascii()),
             "isNumeric" | "is_numeric" => RuntimeValue::Bool(every(char::is_numeric)),
             "isAlphabetic" | "is_alphabetic" => RuntimeValue::Bool(every(char::is_alphabetic)),

@@ -1880,6 +1880,12 @@ fn with_checked_string<T>(raw: u64, project: impl FnOnce(&str) -> T) -> Option<T
 /// heuristic). Otherwise the word is returned as `Int`.
 #[inline]
 pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
+    /// Nothing is mapped at the lowest addresses, and programs of the targets
+    /// with 64 bits have none that needs more than 57.
+    fn is_no_address(word: u64) -> bool {
+        word < 0x1000 || word >> 57 != 0
+    }
+
     if is_handle_tagged(raw) {
         // Most words are handles, and no closure or `shared` handle is one.
         if let Some(value) = with_value(raw, RuntimeValue::clone) {
@@ -1898,6 +1904,9 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     }
     if raw == 0 {
         return RuntimeValue::Null;
+    }
+    if is_no_address(raw) {
+        return RuntimeValue::Int(raw as i64);
     }
     if crate::native_abi::is_native_closure(raw) {
         return RuntimeValue::Function(raw as usize);
@@ -3861,8 +3870,7 @@ pub extern "C" fn aot_live_handles() -> u64 {
 pub fn text_length(handle: u64) -> Option<i64> {
     if is_handle_tagged(handle) {
         if immediate::is_immediate(handle) {
-            let text = immediate::text(handle, &mut [0; 8])?.chars().count();
-            return Some(text as i64);
+            return immediate::text_length(handle).map(|len| len as i64);
         }
         return Some(lock_shard(handle).text_length(handle)? as i64);
     }
@@ -6749,11 +6757,24 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
     }
     let mut bytes = [0; 8];
     let short = immediate::text(target, &mut bytes);
-    if short.is_none() {
-        let shard = (!immediate::is_immediate(target)).then(|| lock_shard(target))?;
-        if !matches!(shard.values.get(&target)?.value, RuntimeValue::String(_)) {
-            return None;
-        }
+    if short.is_none() && immediate::is_immediate(target) {
+        return None;
+    }
+    let mut pattern = [0; 8];
+    let pattern = match raw_args {
+        [pattern_word] => immediate::text(*pattern_word, &mut pattern),
+        _ => None,
+    };
+    let search = |text: &str| sequence_methods::search(text, method, pattern?);
+    let found = match short {
+        Some(text) => search(text),
+        None => match &lock_shard(target).values.get(&target)?.value {
+            RuntimeValue::String(text) => search(text),
+            _ => return None,
+        },
+    };
+    if let Some(found) = found {
+        return Some(aot_store_value(found));
     }
     let mut args = [RuntimeValue::Null, RuntimeValue::Null];
     for (arg, &raw) in args.iter_mut().zip(raw_args) {
