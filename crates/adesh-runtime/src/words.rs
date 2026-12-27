@@ -100,6 +100,11 @@ pub(crate) fn take_owned(handle: u64) -> RuntimeValue {
     if handle == 0 {
         return RuntimeValue::Int(0);
     }
+    if immediate::is_immediate(handle)
+        && let Some(value) = immediate::decode(handle)
+    {
+        return value;
+    }
     if let Some(value) = crate::take_if_last_owner(handle) {
         return value;
     }
@@ -634,8 +639,30 @@ pub unsafe extern "C" fn aot_place_push(
 /// As for [`aot_place_store`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_array_push(root: u64, word: u64, kind: u64) -> u64 {
+    if crate::is_adesh_runtime_handle(root) && !crate::instance_slots::may_be_in_slot(root) {
+        // SAFETY: guaranteed by the caller.
+        let value = unsafe { take(word, kind) };
+        let Err(value) = push_to_array(root, value) else {
+            return 0;
+        };
+        // The word's owner has given it up, so the value goes on by a new one.
+        let word = aot_store_value(value);
+        // SAFETY: an empty path needs no steps, and the word is owned.
+        return unsafe { aot_place_push(root, std::ptr::null(), 0, word, kind::OWNED) };
+    }
     // SAFETY: an empty path needs no steps.
     unsafe { aot_place_push(root, std::ptr::null(), 0, word, kind) }
+}
+
+/// Append `value` if `root` is an array of any values, else give it back.
+fn push_to_array(root: u64, value: RuntimeValue) -> Result<(), RuntimeValue> {
+    match crate::lock_shard(root).get_mut(&root) {
+        Some(RuntimeValue::Array(items)) => {
+            items.push(value);
+            Ok(())
+        }
+        _ => Err(value),
+    }
 }
 
 /// A new array, if all elements are numbers of one type. Most arrays are used
