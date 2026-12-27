@@ -52,6 +52,8 @@ A fix is done when all of these agree:
 
 What all compiled engines share is in `src/parsing/hir_lower.rs` (`ast_to_hir`)
 and the passes it calls. Fix a difference there if possible: once, not per engine.
+`--codegen=wasm-standalone` (`src/backends/wasm/standalone.rs`) reads the same HIR: after a
+change to it, run `cargo test --test wasm_standalone_source_test` too.
 
 ## Build and test
 

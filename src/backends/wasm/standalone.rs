@@ -1,6 +1,7 @@
 //! Checked, opt-in scalar HIR lowering. The historical emitter is unchanged.
 #![forbid(unsafe_code)]
 
+use crate::backends::common::stack_checks::CHECK_STACK;
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirModule, HirStmt, HirType, UnaryOp};
 use adesh_codegen::machine_ir::{
     ConditionCode as C, MachineInstruction as I, MachineOperand as O, MachineRegister as R,
@@ -476,6 +477,9 @@ impl<'a> Lower<'a> {
             } => {
                 self.assign(name, value)?;
             }
+            // The engine that runs the module watches its own stack.
+            HirStmt::Expr(HirExpr::Call(callee, ..)) if matches!(&**callee, HirExpr::LoadVar(name) if name == CHECK_STACK) =>
+                {}
             HirStmt::Expr(HirExpr::Call(callee, args, types)) if types.is_empty() => {
                 self.call(callee, args)?;
             }
