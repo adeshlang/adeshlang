@@ -6778,15 +6778,30 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
     }
     let mut args = [RuntimeValue::Null, RuntimeValue::Null];
     for (arg, &raw) in args.iter_mut().zip(raw_args) {
-        *arg = stored_value(raw);
+        *arg = match immediate::integer(raw) {
+            Some(number) => RuntimeValue::Int(number),
+            None => stored_value(raw),
+        };
     }
     let args = &args[..raw_args.len()];
-    let outcome = match short {
-        Some(text) => sequence_methods::string_method(text, method, args),
-        None => match &lock_shard(target).values.get(&target)?.value {
-            RuntimeValue::String(text) => sequence_methods::string_method(text, method, args),
-            _ => None,
+    let run = |text: &str| match sequence_methods::part(text, method, args) {
+        Ok(Some(part)) => match immediate::encode_str(part) {
+            Some(word) => Ok(word),
+            None => Err(Some(Ok(RuntimeValue::String(part.to_string())))),
         },
+        _ => Err(sequence_methods::string_method(text, method, args)),
+    };
+    // Nothing can be stored while the shard is locked.
+    let outcome = match short {
+        Some(text) => run(text),
+        None => match &lock_shard(target).values.get(&target)?.value {
+            RuntimeValue::String(text) => run(text),
+            _ => return None,
+        },
+    };
+    let outcome = match outcome {
+        Ok(word) => return Some(word),
+        Err(outcome) => outcome,
     };
     Some(match outcome? {
         Ok(value) => aot_store_value(value),

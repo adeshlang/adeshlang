@@ -203,6 +203,44 @@ pub(crate) fn search(s: &str, method: &str, pattern: &str) -> Option<RuntimeValu
     })
 }
 
+/// Where character number `at` starts, or the end.
+fn start_of_char(s: &str, at: usize) -> usize {
+    match s.as_bytes().get(..at) {
+        // Characters of one byte each, so another one starts there.
+        Some(before) if before.is_ascii() => at,
+        _ => s.char_indices().nth(at).map_or(s.len(), |(at, _)| at),
+    }
+}
+
+/// The methods of a string that give a part of it.
+pub(crate) fn part<'a>(
+    s: &'a str,
+    method: &str,
+    args: &[RuntimeValue],
+) -> Result<Option<&'a str>, &'static str> {
+    let range = match method {
+        "trim" => return Ok(Some(s.trim())),
+        "trimStart" => return Ok(Some(s.trim_start())),
+        "trimEnd" => return Ok(Some(s.trim_end())),
+        "slice" => slice_range(args, s.chars().count()),
+        "substring" | "substr" => {
+            let at = |v: &RuntimeValue| usize::try_from(v.as_i64().unwrap_or(0)).unwrap_or(0);
+            let start = args.first().map_or(0, at);
+            start..args.get(1).map_or(usize::MAX, at).max(start)
+        }
+        "charAt" => {
+            let index = args.first().and_then(RuntimeValue::as_i64);
+            let index = index.ok_or("charAt index must be number")?;
+            // A negative index is no position, as in the interpreter.
+            let index = usize::try_from(index).unwrap_or(0);
+            index..index.saturating_add(1)
+        }
+        _ => return Ok(None),
+    };
+    let rest = &s[start_of_char(s, range.start)..];
+    Ok(Some(&rest[..start_of_char(rest, range.len())]))
+}
+
 pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Outcome {
     let argument = |at: usize| match args.get(at) {
         Some(RuntimeValue::String(text)) => Ok(Cow::Borrowed(text.as_str())),
@@ -211,10 +249,10 @@ pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Out
         None => Err(format!("{method} requires an argument")),
     };
     let every = |test: fn(char) -> bool| !s.is_empty() && s.chars().all(test);
-    let chars = |range: std::ops::Range<usize>| {
-        RuntimeValue::String(s.chars().skip(range.start).take(range.len()).collect())
-    };
     let run = || -> Result<Option<RuntimeValue>, String> {
+        if let Some(part) = part(s, method, args)? {
+            return Ok(Some(text(part)));
+        }
         Ok(Some(match method {
             "len" | "length" => RuntimeValue::Int(s.chars().count() as i64),
             "isEmpty" | "is_empty" => RuntimeValue::Bool(s.is_empty()),
@@ -225,9 +263,6 @@ pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Out
                 let first = rest.next().map(|c| c.to_uppercase().collect::<String>());
                 RuntimeValue::String(first.unwrap_or_default() + rest.as_str())
             }
-            "trim" => text(s.trim()),
-            "trimStart" => text(s.trim_start()),
-            "trimEnd" => text(s.trim_end()),
             "reverse" => RuntimeValue::String(s.chars().rev().collect()),
             "toString" => text(s),
             "chars" => RuntimeValue::Array(s.chars().map(RuntimeValue::Char).collect()),
@@ -242,22 +277,6 @@ pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Out
             "isAlphabetic" | "is_alphabetic" => RuntimeValue::Bool(every(char::is_alphabetic)),
             "isAlphanumeric" | "is_alphanumeric" => {
                 RuntimeValue::Bool(every(char::is_alphanumeric))
-            }
-            "slice" => chars(slice_range(args, s.chars().count())),
-            "substring" | "substr" => {
-                let at = |v: &RuntimeValue| usize::try_from(v.as_i64().unwrap_or(0)).unwrap_or(0);
-                let start = args.first().map_or(0, at);
-                let end = args.get(1).map_or(usize::MAX, at);
-                chars(start..end.max(start))
-            }
-            "charAt" => {
-                let index = args
-                    .first()
-                    .and_then(RuntimeValue::as_i64)
-                    .ok_or("charAt index must be number")?;
-                // A negative index is no position, as in the interpreter.
-                let index = usize::try_from(index).unwrap_or(0);
-                chars(index..index.saturating_add(1))
             }
             "repeat" => {
                 let count = args
