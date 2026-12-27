@@ -96,8 +96,11 @@ trade that for a use after release.
 
 A3. **Order of dictionaries**: `docs/OBJECT_KEY_ORDER_PLAN.md`.
 
-A4. **An exception that leaves a `defer`** is printed and dropped by the
-interpreter; compiled code passes it to the next `catch`.
+A4. **A second error during cleanup.** When a `defer` throws while another error is on
+its way, the interpreter and the JITs go on with the newer error; executables stop with
+"double exception during unwind cleanup". Tests expect that stop
+(`phase19_5_elf_unwind_double_exception_in_cleanup_aborts`), so ask the user before
+changing it.
 
 A5. **Overloads** of functions, methods and constructors are a compile error in
 compiled code. Choose one by its arguments at compile time in `ast_to_hir`.

@@ -62,64 +62,28 @@ impl Exec {
         &mut self,
         stmts: &Vec<Stmt>,
     ) -> Result<ExecFlow, String> {
+        let mut flow = Ok(ExecFlow::Next);
         for s in stmts {
-            match self.exec_stmt(s)? {
-                ExecFlow::Next => {}
-                ExecFlow::Return(v) => {
-                    // Execute defers before returning
-                    self.exec_defers()?;
-                    return Ok(ExecFlow::Return(v));
-                }
-                ExecFlow::Break => {
-                    // Execute defers before breaking
-                    self.exec_defers()?;
-                    return Ok(ExecFlow::Break);
-                }
-                ExecFlow::Continue => {
-                    // Execute defers before continuing
-                    self.exec_defers()?;
-                    return Ok(ExecFlow::Continue);
-                }
-                ExecFlow::Jump(n) => {
-                    // Execute defers before jumping
-                    self.exec_defers()?;
-                    return Ok(ExecFlow::Jump(n));
-                }
+            flow = self.exec_stmt(s);
+            if !matches!(flow, Ok(ExecFlow::Next)) {
+                break;
             }
         }
-        // Normal scope exit - execute defers
+        // An error of a deferred block replaces any other way to leave.
         self.exec_defers()?;
-        Ok(ExecFlow::Next)
+        flow
     }
 
-    /// Execute all deferred blocks in LIFO order for the current scope
-    /// Errors in defer blocks are collected but don't prevent other defers from executing
-    /// This follows Go's defer behavior where panics in defers are reported but don't stop cleanup
-    ///
-    /// Note: Currently does not propagate errors to maintain backward compatibility.
-    /// Future enhancement: add configuration option to fail-fast or collect all errors.
+    /// Runs the deferred blocks of the scope, the last one first. All of them
+    /// run. If one lets an error out, that is the result, the last one if there
+    /// are more.
     pub(in crate::execution::runtime_core) fn exec_defers(&mut self) -> Result<(), String> {
-        let mut defer_errors = Vec::new();
-
-        // Pop defers in reverse order (LIFO)
-        while let Some(defer_block) = self.envs[self.current].defers.pop() {
-            // Execute the defer block, catching any errors
-            // Continue executing remaining defers even if one fails (panic-safe behavior)
-            if let Err(e) = self.exec_stmt(&defer_block) {
-                // Collect error with consistent formatting
-                defer_errors.push(format!("Defer error: {}", e));
+        let mut result = Ok(());
+        while let Some(block) = self.envs[self.current].defers.pop() {
+            if let Err(error) = self.exec_stmt(&block) {
+                result = Err(error);
             }
         }
-
-        // Report any collected errors (in debug builds only for visibility)
-        #[cfg(debug_assertions)]
-        for error in &defer_errors {
-            eprintln!("{}", error);
-        }
-
-        // Currently always succeeds to maintain compatibility with all exit paths
-        // Defers should not prevent function return/break/continue
-        // This matches Go's behavior where defer panics are logged but don't fail the function
-        Ok(())
+        result
     }
 }

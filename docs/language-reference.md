@@ -718,6 +718,24 @@ let result = maybe_value
 
 ---
 
+### Errors in `defer`
+
+A `defer` block runs when its scope ends, also when an error ends it. The block
+registered last runs first, and all of them run. An error that a block lets out goes
+on to the next `catch`, in place of a `return` or `break`:
+
+```adesh
+fn save(): int {
+    defer { throw "could not close"; }
+    return 1;
+}
+
+try { print(save()); } catch (e) { print(e); }  // could not close
+```
+
+If another error is on its way already, the interpreter and the JITs go on with the
+newer one. Executables stop with "double exception during unwind cleanup".
+
 ## Concurrency Semantics
 
 ### Data Race Freedom

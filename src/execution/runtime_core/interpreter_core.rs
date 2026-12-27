@@ -6139,7 +6139,7 @@ impl Interpreter {
                         Ok(val) => {
                             if let Value::Promise(pid) = val {
                                 if let Err(e) = self.wait_promise_blocking(pid) {
-                                    self.exec_defers(env);
+                                    self.exec_defers(env)?;
                                     self.destroy_scope_instances(self.global);
                                     return Err(RunErr::Msg(e));
                                 }
@@ -6147,7 +6147,7 @@ impl Interpreter {
                         }
                         Err(e) => {
                             // Execute defers before returning error
-                            self.exec_defers(env);
+                            self.exec_defers(env)?;
                             self.destroy_scope_instances(self.global);
                             return Err(RunErr::Msg(e));
                         }
@@ -6162,16 +6162,16 @@ impl Interpreter {
                     Ok(Flow::Return(v)) => {
                         let _ = v;
                         // Execute defers before returning
-                        self.exec_defers(env);
+                        self.exec_defers(env)?;
                         return Ok(());
                     }
                     Ok(Flow::TailCall(_)) => {
-                        self.exec_defers(env);
+                        self.exec_defers(env)?;
                         return Ok(());
                     }
                     Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
                         // Execute defers before breaking/continuing
-                        self.exec_defers(env);
+                        self.exec_defers(env)?;
                         return Err(RunErr::Msg(format!(
                             "control flow outside loop\n[at {}]",
                             module_id
@@ -6179,7 +6179,7 @@ impl Interpreter {
                     }
                     Err(e) => {
                         // Execute defers before returning error
-                        self.exec_defers(env);
+                        self.exec_defers(env)?;
                         return Err(match e {
                             RunErr::Lang(mut le) => {
                                 if le.file.is_none() {
@@ -6201,7 +6201,7 @@ impl Interpreter {
         }
 
         // Execute defers on normal scope exit
-        self.exec_defers(env);
+        self.exec_defers(env)?;
         if env == self.global && !self.skip_main_on_module_load {
             self.destroy_scope_instances(self.global);
         }
@@ -12277,48 +12277,25 @@ impl Interpreter {
         loader: &mut ModuleLoader,
         module_id: &str,
     ) -> Result<Flow, RunErr> {
+        let mut flow = Ok(Flow::Next);
         for s in b {
-            match self.exec_stmt(s, be, loader, module_id) {
-                Ok(Flow::Next) => {}
-                Ok(Flow::Return(v)) => {
-                    self.exec_defers(be);
-                    if let Some(value) = &v {
-                        crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(value);
-                    }
-                    self.release_scope(be);
-                    return Ok(Flow::Return(v));
-                }
-                Ok(Flow::TailCall(args)) => {
-                    self.exec_defers(be);
-                    self.release_scope(be);
-                    return Ok(Flow::TailCall(args));
-                }
-                Ok(Flow::Break) => {
-                    self.exec_defers(be);
-                    self.release_scope(be);
-                    return Ok(Flow::Break);
-                }
-                Ok(Flow::Continue) => {
-                    self.exec_defers(be);
-                    self.release_scope(be);
-                    return Ok(Flow::Continue);
-                }
-                Ok(Flow::Jump(n)) => {
-                    self.exec_defers(be);
-                    self.release_scope(be);
-                    return Ok(Flow::Jump(n));
-                }
-                Err(e) => {
-                    self.exec_defers(be);
-                    self.release_scope(be);
-                    return Err(e);
-                }
+            flow = self.exec_stmt(s, be, loader, module_id);
+            if !matches!(flow, Ok(Flow::Next)) {
+                break;
             }
         }
-        // Execute defers on normal block exit
-        self.exec_defers(be);
+        // An error that a deferred block lets out takes the place of any other
+        // way to leave the scope.
+        if let Err(error) = self.exec_defers(be) {
+            flow = Err(error);
+        }
+        if let Ok(Flow::Return(Some(value))) = &flow {
+            crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(
+                value,
+            );
+        }
         self.release_scope(be);
-        Ok(Flow::Next)
+        flow
     }
 
     /// Executes [`StmtKind::If`].
@@ -13123,37 +13100,49 @@ impl Interpreter {
                                     {
                                         Ok(Flow::Return(Some(v))) => {
                                             result = v;
-                                            interp2.exec_defers(run_env);
+                                            interp2
+                                                .exec_defers(run_env)
+                                                .map_err(|e| e.to_string())?;
                                             break;
                                         }
                                         Ok(Flow::Return(None)) => {
                                             result = Value::Null;
-                                            interp2.exec_defers(run_env);
+                                            interp2
+                                                .exec_defers(run_env)
+                                                .map_err(|e| e.to_string())?;
                                             break;
                                         }
                                         Ok(Flow::Next) => {}
                                         Ok(Flow::TailCall(_)) => {
-                                            interp2.exec_defers(run_env);
+                                            interp2
+                                                .exec_defers(run_env)
+                                                .map_err(|e| e.to_string())?;
                                             return Err("Tail calls not supported in decorators"
                                                 .to_string());
                                         }
                                         Ok(Flow::Break) | Ok(Flow::Continue)
                                         | Ok(Flow::Jump(_)) => {
-                                            interp2.exec_defers(run_env);
+                                            interp2
+                                                .exec_defers(run_env)
+                                                .map_err(|e| e.to_string())?;
                                             return Err("control flow outside loop in decorator"
                                                 .to_string());
                                         }
                                         Err(RunErr::Msg(e)) => {
-                                            interp2.exec_defers(run_env);
+                                            interp2
+                                                .exec_defers(run_env)
+                                                .map_err(|e| e.to_string())?;
                                             return Err(e);
                                         }
                                         Err(RunErr::Lang(le)) => {
-                                            interp2.exec_defers(run_env);
+                                            interp2
+                                                .exec_defers(run_env)
+                                                .map_err(|e| e.to_string())?;
                                             return Err(le.message);
                                         }
                                     }
                                 }
-                                interp2.exec_defers(run_env);
+                                interp2.exec_defers(run_env).map_err(|e| e.to_string())?;
                                 Ok(result)
                             },
                         ))))
@@ -13295,17 +13284,23 @@ impl Interpreter {
                                             ) {
                                                 Ok(Flow::Return(Some(v))) => {
                                                     result = v;
-                                                    interp3.exec_defers(run_env);
+                                                    interp3
+                                                        .exec_defers(run_env)
+                                                        .map_err(|e| e.to_string())?;
                                                     break;
                                                 }
                                                 Ok(Flow::Return(None)) => {
                                                     result = Value::Null;
-                                                    interp3.exec_defers(run_env);
+                                                    interp3
+                                                        .exec_defers(run_env)
+                                                        .map_err(|e| e.to_string())?;
                                                     break;
                                                 }
                                                 Ok(Flow::Next) => {}
                                                 Ok(Flow::TailCall(_)) => {
-                                                    interp3.exec_defers(run_env);
+                                                    interp3
+                                                        .exec_defers(run_env)
+                                                        .map_err(|e| e.to_string())?;
                                                     return Err(
                                                         "Tail calls not supported in decorators"
                                                             .to_string(),
@@ -13313,23 +13308,29 @@ impl Interpreter {
                                                 }
                                                 Ok(Flow::Break) | Ok(Flow::Continue)
                                                 | Ok(Flow::Jump(_)) => {
-                                                    interp3.exec_defers(run_env);
+                                                    interp3
+                                                        .exec_defers(run_env)
+                                                        .map_err(|e| e.to_string())?;
                                                     return Err(
                                                         "control flow outside loop in decorator"
                                                             .to_string(),
                                                     );
                                                 }
                                                 Err(RunErr::Msg(e)) => {
-                                                    interp3.exec_defers(run_env);
+                                                    interp3
+                                                        .exec_defers(run_env)
+                                                        .map_err(|e| e.to_string())?;
                                                     return Err(e);
                                                 }
                                                 Err(RunErr::Lang(le)) => {
-                                                    interp3.exec_defers(run_env);
+                                                    interp3
+                                                        .exec_defers(run_env)
+                                                        .map_err(|e| e.to_string())?;
                                                     return Err(le.message);
                                                 }
                                             }
                                         }
-                                        interp3.exec_defers(run_env);
+                                        interp3.exec_defers(run_env).map_err(|e| e.to_string())?;
                                         Ok(result)
                                     },
                                 ))))
@@ -18150,7 +18151,7 @@ impl Interpreter {
                     match interp.eval_expr(dexpr, fn_env, &mut loader) {
                         Ok(v) => v,
                         Err(e) => {
-                            interp.finish_async_scope(fn_env, None);
+                            let _ = interp.finish_async_scope(fn_env, None);
                             interp.settle_promise_reject(pid, Value::Str(e));
                             return;
                         }
@@ -18171,7 +18172,7 @@ impl Interpreter {
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            interp.finish_async_scope(fn_env, None);
+                            let _ = interp.finish_async_scope(fn_env, None);
                             interp.settle_promise_reject(
                                 pid,
                                 Value::Str(err(format!(
@@ -18186,7 +18187,7 @@ impl Interpreter {
                     }
                 }
                 if typ.is_some() && !ann_matches_value(typ, &val) {
-                    interp.finish_async_scope(fn_env, None);
+                    let _ = interp.finish_async_scope(fn_env, None);
                     interp.settle_promise_reject(
                         pid,
                         Value::Str(err(format!(
@@ -18223,7 +18224,7 @@ impl Interpreter {
                         break;
                     }
                     Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
-                        interp.finish_async_scope(fn_env, None);
+                        let _ = interp.finish_async_scope(fn_env, None);
                         interp.settle_promise_reject(
                             pid,
                             Value::Str(err("control flow outside loop")),
@@ -18235,7 +18236,10 @@ impl Interpreter {
                             RunErr::Lang(le) => le.to_string(),
                             RunErr::Msg(s) => s,
                         };
-                        interp.finish_async_scope(fn_env, None);
+                        let msg = match interp.finish_async_scope(fn_env, None) {
+                            Ok(()) => msg,
+                            Err(newer) => newer,
+                        };
                         interp.settle_promise_reject(pid, Value::Str(msg));
                         return;
                     }
@@ -18245,7 +18249,7 @@ impl Interpreter {
             // return-type check
             if let Some(rt_ann) = &fun.ret_type {
                 if !ann_matches_value(&Some(rt_ann.clone()), &result) {
-                    interp.finish_async_scope(fn_env, None);
+                    let _ = interp.finish_async_scope(fn_env, None);
                     interp.settle_promise_reject(
                         pid,
                         Value::Str(err(format!(
@@ -18257,8 +18261,10 @@ impl Interpreter {
                     return;
                 }
             }
-            interp.finish_async_scope(fn_env, Some(&result));
-            interp.settle_promise_fulfill(pid, result);
+            match interp.finish_async_scope(fn_env, Some(&result)) {
+                Ok(()) => interp.settle_promise_fulfill(pid, result),
+                Err(e) => interp.settle_promise_reject(pid, Value::Str(e)),
+            }
             // Drain any side effects created during execution
             interp.drain_native_side_effects();
         });
@@ -18266,56 +18272,45 @@ impl Interpreter {
     }
 
     /// Run defers and destroy owned instances when an async call finishes.
-    fn finish_async_scope(&mut self, fn_env: usize, returned: Option<&Value>) {
-        self.exec_defers(fn_env);
+    /// Fails with the error that a deferred block let out.
+    fn finish_async_scope(
+        &mut self,
+        fn_env: usize,
+        returned: Option<&Value>,
+    ) -> Result<(), String> {
+        let left = self.exec_defers(fn_env);
         if let Some(value) = returned {
             crate::execution::runtime_core::interpreter::object_lifecycle::retain_returned_instance(
                 value,
             );
         }
         self.release_scope(fn_env);
+        left.map_err(|error| error.to_string())
     }
 
-    /// Execute all deferred blocks in LIFO order for the given environment
-    /// Errors in defer blocks are collected and logged but don't prevent other defers from executing
-    /// This follows Go's defer behavior where panics in defers are reported but don't stop cleanup
-    fn exec_defers(&mut self, env: usize) {
-        // Collect errors to report after all defers have executed
-        let mut defer_errors = Vec::new();
-
-        // Pop defers in reverse order (LIFO)
-        while let Some(defer_block) = self.envs[env].defers.pop() {
-            // Execute the defer block, catching any errors
-            // Continue executing remaining defers even if one fails (panic-safe behavior)
+    /// Runs the deferred blocks of the scope, the last one first. All of them
+    /// run. If one lets an error out, that is the result, the last one if there
+    /// are more; it replaces an error that is on its way already.
+    fn exec_defers(&mut self, env: usize) -> Result<(), RunErr> {
+        if self.envs[env].defers.is_empty() {
+            return Ok(());
+        }
+        // Set aside: a deferred block may handle errors of its own.
+        let mut on_its_way = self.pending_throw.take();
+        let mut result = Ok(());
+        while let Some(block) = self.envs[env].defers.pop() {
             let mut loader = ModuleLoader::new(std::path::Path::new("."));
             let module_id = self
                 .current_module
                 .clone()
                 .unwrap_or_else(|| "<module>".to_string());
-
-            if let Err(e) = self.exec_stmt(&defer_block, env, &mut loader, &module_id) {
-                // Collect error with user-friendly formatting
-                let error_msg = match e {
-                    RunErr::Msg(s) => format!("Defer error: {}", s),
-                    RunErr::Lang(le) => format!(
-                        "Defer error at {}:{}: {}",
-                        le.file.unwrap_or_else(|| module_id.clone()),
-                        le.line,
-                        le.message
-                    ),
-                };
-                defer_errors.push(error_msg);
+            if let Err(error) = self.exec_stmt(&block, env, &mut loader, &module_id) {
+                on_its_way = self.pending_throw.take();
+                result = Err(error);
             }
         }
-
-        // Report any errors that occurred during defer execution
-        // In debug builds, print to stderr for visibility
-        // In production, errors are silently collected (following Go's behavior)
-        // Future enhancement: integrate with proper error reporting system
-        #[cfg(debug_assertions)]
-        for error in defer_errors {
-            eprintln!("{}", error);
-        }
+        self.pending_throw = on_its_way;
+        result
     }
 
     /// Call a user function in the current interpreter context without creating a new Exec.
@@ -18622,7 +18617,9 @@ impl Interpreter {
             for stmt in u.body.iter() {
                 match self.exec_stmt(stmt, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Return(Some(v))) => {
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         result = match coerce_returned_number(v, &u.ret_type) {
                             Ok(v) => v,
                             Err(e) => break 'tco Err(e),
@@ -18632,7 +18629,9 @@ impl Interpreter {
                     }
                     Ok(Flow::Return(None)) => {
                         result = Value::Null;
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         had_flow = true;
                         break;
                     }
@@ -18641,7 +18640,9 @@ impl Interpreter {
                         // A tail call to a different function returns to the
                         // trampoline so the native stack does not grow.
                         shared = std::mem::take(&mut self.tail_shared_args);
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         if let Some(next) = self.tail_callee.take() {
                             pending_tail = Some((next, new_args, std::mem::take(&mut shared)));
                             had_flow = true;
@@ -18652,15 +18653,21 @@ impl Interpreter {
                     }
                     Ok(Flow::Next) => {}
                     Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         break 'tco Err(err("control flow outside loop"));
                     }
                     Err(RunErr::Msg(e)) => {
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         break 'tco Err(e);
                     }
                     Err(RunErr::Lang(le)) => {
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         break 'tco Err(le.to_string());
                     }
                 }
@@ -18668,7 +18675,9 @@ impl Interpreter {
 
             // Execute defers on normal function exit
             if !had_flow {
-                self.exec_defers(fn_env);
+                if let Err(e) = self.exec_defers(fn_env) {
+                    break 'tco Err(e.to_string());
+                }
             }
 
             break Ok(result);
@@ -18944,7 +18953,9 @@ impl Interpreter {
             for stmt in u.body.iter() {
                 match self.exec_stmt(stmt, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Return(Some(v))) => {
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         result = match coerce_returned_number(v, &u.ret_type) {
                             Ok(v) => v,
                             Err(e) => break 'tco Err(e),
@@ -18954,34 +18965,46 @@ impl Interpreter {
                     }
                     Ok(Flow::Return(None)) => {
                         result = Value::Null;
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         had_flow = true;
                         break;
                     }
                     Ok(Flow::TailCall(new_args)) => {
                         shared = std::mem::take(&mut self.tail_shared_args);
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         current_args = new_args;
                         continue 'tco;
                     }
                     Ok(Flow::Next) => {}
                     Ok(Flow::Break) | Ok(Flow::Continue) | Ok(Flow::Jump(_)) => {
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         break 'tco Err(err("control flow outside loop"));
                     }
                     Err(RunErr::Msg(e)) => {
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         break 'tco Err(e);
                     }
                     Err(RunErr::Lang(le)) => {
-                        self.exec_defers(fn_env);
+                        if let Err(e) = self.exec_defers(fn_env) {
+                            break 'tco Err(e.to_string());
+                        }
                         break 'tco Err(le.to_string());
                     }
                 }
             }
 
             if !had_flow {
-                self.exec_defers(fn_env);
+                if let Err(e) = self.exec_defers(fn_env) {
+                    break 'tco Err(e.to_string());
+                }
             }
 
             break Ok(result);

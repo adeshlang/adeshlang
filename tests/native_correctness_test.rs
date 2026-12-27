@@ -6512,3 +6512,33 @@ fn endless_recursion_can_be_caught() {
         );
     }
 }
+
+#[test]
+fn an_error_of_a_deferred_block_reaches_the_next_catch() {
+    let programs = [
+        (
+            r#"fn f(): int { defer { print("first"); } defer { throw "d"; } return 1; }
+            try { print(f()); } catch (e) { print("caught", e); }"#,
+            "first\ncaught d",
+        ),
+        (
+            r#"fn f() { for (i in 0..3) { defer { if (i == 1) { throw "d"; } } print(i); } }
+            try { f(); } catch (e) { print("caught", e); }"#,
+            "0\n1\ncaught d",
+        ),
+        // One that the block handles itself does not replace the first error.
+        (
+            r#"fn f() { defer { try { throw "in"; } catch (e) { print(e); } } throw "out"; }
+            try { f(); } catch (e) { print("caught", e); }"#,
+            "in\ncaught out",
+        ),
+        (
+            r#"async fn f() { defer { throw "d"; } return 1; }
+            async fn main() { try { print(await f()); } catch (e) { print("caught", e); } }"#,
+            "caught d",
+        ),
+    ];
+    for (source, expected) in programs {
+        assert_prints(source, expected);
+    }
+}
