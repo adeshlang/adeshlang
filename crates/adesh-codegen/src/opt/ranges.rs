@@ -28,7 +28,7 @@ use crate::opt::accumulators;
 use crate::opt::dominance::DominatorTree;
 use crate::opt::memory_effects::MemoryEffect;
 use crate::opt::pass::MachinePass;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Inst = MachineInstruction;
 type Op = MachineOperand;
@@ -101,13 +101,73 @@ enum Flags {
     },
 }
 
+/// A small map in one piece of memory: the facts are copied for every way out
+/// of a block, and changed much less often.
+#[derive(Clone, PartialEq, Debug)]
+struct Sorted<K, V>(Vec<(K, V)>);
+
+impl<K, V> Default for Sorted<K, V> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: Ord + Copy, V: Copy> Sorted<K, V> {
+    fn find(&self, key: &K) -> Result<usize, usize> {
+        self.0.binary_search_by(|(known, _)| known.cmp(key))
+    }
+    fn get(&self, key: &K) -> Option<&V> {
+        self.find(key).ok().map(|at| &self.0[at].1)
+    }
+    fn insert(&mut self, key: K, value: V) {
+        match self.find(&key) {
+            Ok(at) => self.0[at].1 = value,
+            Err(at) => self.0.insert(at, (key, value)),
+        }
+    }
+    fn remove(&mut self, key: &K) {
+        if let Ok(at) = self.find(key) {
+            self.0.remove(at);
+        }
+    }
+    fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        self.0.retain_mut(|(key, value)| keep(key, value));
+    }
+    fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.0.iter().map(|(key, value)| (key, value))
+    }
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Registers, one bit each.
+#[derive(Clone, PartialEq, Default)]
+struct RegSet(Vec<u64>);
+
+impl RegSet {
+    fn with_room(registers: usize) -> Self {
+        Self(vec![0; registers.div_ceil(64)])
+    }
+    fn contains(&self, reg: Reg) -> bool {
+        let word = self.0.get(reg.0 as usize / 64);
+        word.is_some_and(|word| word >> (reg.0 % 64) & 1 != 0)
+    }
+    fn insert(&mut self, reg: Reg) {
+        self.0[reg.0 as usize / 64] |= 1 << (reg.0 % 64);
+    }
+    fn remove(&mut self, reg: Reg) {
+        self.0[reg.0 as usize / 64] &= !(1 << (reg.0 % 64));
+    }
+}
+
 /// The facts at one point.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub(super) struct State {
-    ranges: BTreeMap<Reg, Range>,
-    sums: BTreeMap<Reg, Sum>,
+    ranges: Sorted<Reg, Range>,
+    sums: Sorted<Reg, Sum>,
     /// `(root, header) -> k`: `root + k` is at most the length.
-    lengths: BTreeMap<(Root, Reg), i64>,
+    lengths: Sorted<(Root, Reg), i64>,
     flags: Option<Flags>,
 }
 
@@ -123,7 +183,7 @@ fn narrow(range: (i128, i128)) -> Option<Range> {
 }
 
 impl State {
-    fn range(&self, reg: Reg) -> Range {
+    pub(super) fn range(&self, reg: Reg) -> Range {
         self.ranges.get(&reg).copied().unwrap_or(ANY)
     }
 
@@ -320,7 +380,7 @@ impl State {
             bounds.push((header, 0));
         }
         for (root, k) in b.sums() {
-            for (&(known, header), &most) in &self.lengths {
+            for (&(known, header), &most) in self.lengths.iter() {
                 if known == root
                     && let Some(slack) = most.checked_sub(k)
                 {
@@ -332,8 +392,9 @@ impl State {
             for &(header, slack) in &bounds {
                 let most = k.checked_add(gap).and_then(|k| k.checked_add(slack));
                 if let Some(most) = most {
-                    let entry = self.lengths.entry((root, header)).or_insert(most);
-                    *entry = most.max(*entry);
+                    let old = self.lengths.get(&(root, header));
+                    let best = old.map_or(most, |old| most.max(*old));
+                    self.lengths.insert((root, header), best);
                 }
             }
         }
@@ -575,11 +636,11 @@ impl State {
 /// What holds everywhere in the function.
 pub(super) struct Facts {
     /// Registers that have only part of a word, or no integer.
-    others: HashSet<Reg>,
+    others: RegSet,
     /// Registers that always have the address of an array header.
     pub(super) headers: HashSet<Reg>,
     /// Registers that occur in only one block.
-    local: HashSet<Reg>,
+    local: RegSet,
 }
 
 impl Facts {
@@ -592,30 +653,86 @@ impl Facts {
         let others = not_integers.map(|(reg, _)| reg);
         let others = others.chain(parts.map(|(reg, _)| reg)).chain(vectors);
 
-        let mut blocks: HashMap<Reg, usize> = HashMap::new();
-        let mut shared = HashSet::new();
+        let mut room = 0;
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                let all = virtual_uses(inst).chain(inst.clobbered_vregs());
+                room = all.fold(room, |room, reg| room.max(reg.0 as usize + 1));
+            }
+        }
+        // The block that each register was seen in, plus one.
+        let mut blocks: Vec<usize> = vec![0; room];
+        let mut local = RegSet::with_room(room);
         for (index, block) in func.blocks.iter().enumerate() {
             for inst in &block.instructions {
-                let used = inst.uses().into_iter().filter_map(|reg| match reg {
-                    MachineRegister::Virtual(reg) => Some(reg),
-                    MachineRegister::Physical(_) => None,
-                });
-                for reg in used.chain(inst.clobbered_vregs()) {
-                    if *blocks.entry(reg).or_insert(index) != index {
-                        shared.insert(reg);
+                for reg in virtual_uses(inst).chain(inst.clobbered_vregs()) {
+                    let seen = &mut blocks[reg.0 as usize];
+                    if *seen == 0 {
+                        *seen = index + 1;
+                        local.insert(reg);
+                    } else if *seen != index + 1 {
+                        local.remove(reg);
                     }
                 }
             }
         }
+        let mut not_words = RegSet::with_room(room);
+        for reg in others.filter(|reg| (reg.0 as usize) < room) {
+            not_words.insert(*reg);
+        }
         Self {
-            others: others.copied().collect(),
+            others: not_words,
             headers: headers(func, frame_pointer),
-            local: blocks.into_keys().filter(|r| !shared.contains(r)).collect(),
+            local,
         }
     }
 
+    /// The registers that something may still read, for the start of every
+    /// block.
+    fn live(&self, func: &MachineFunction, next: &[Vec<usize>], order: &[usize]) -> Vec<RegSet> {
+        let words = self.local.0.len();
+        // What a block reads before it sets it, and what it sets.
+        let blocks: Vec<(RegSet, RegSet)> = (func.blocks.iter())
+            .map(|block| {
+                let mut reads = RegSet(vec![0; words]);
+                let mut sets = RegSet(vec![0; words]);
+                for inst in &block.instructions {
+                    for reg in virtual_uses(inst).filter(|reg| !sets.contains(*reg)) {
+                        reads.insert(reg);
+                    }
+                    for reg in inst.defs() {
+                        if let MachineRegister::Virtual(reg) = reg
+                            && (reg.0 as usize) < words * 64
+                        {
+                            sets.insert(reg);
+                        }
+                    }
+                }
+                (reads, sets)
+            })
+            .collect();
+        let mut live: Vec<RegSet> = blocks.iter().map(|(reads, _)| reads.clone()).collect();
+        let mut last_first: Vec<usize> = (0..func.blocks.len()).collect();
+        last_first.sort_by_key(|index| std::cmp::Reverse(order[*index]));
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &index in &last_first {
+                for word in 0..words {
+                    let after = next[index]
+                        .iter()
+                        .fold(0, |all, to| all | live[*to].0[word]);
+                    let new = live[index].0[word] | after & !blocks[index].1.0[word];
+                    changed |= new != live[index].0[word];
+                    live[index].0[word] = new;
+                }
+            }
+        }
+        live
+    }
+
     fn is_word(&self, reg: Reg) -> bool {
-        !self.others.contains(&reg)
+        !self.others.contains(reg)
     }
 
     /// The header that `op` is the length of.
@@ -648,15 +765,25 @@ impl Facts {
     }
 
     /// Forget what no other block can ask for.
-    fn leave_block(&self, state: &mut State) {
-        let is_local = |root: &Root| matches!(root, Root::Register(r) if self.local.contains(r));
-        state.ranges.retain(|reg, _| !self.local.contains(reg));
-        let sums = &mut state.sums;
-        sums.retain(|reg, (root, _)| !self.local.contains(reg) && !is_local(root));
-        let lengths = &mut state.lengths;
-        lengths.retain(|(root, header), _| !is_local(root) && !self.local.contains(header));
+    fn leave_block(&self, state: &mut State, live: &RegSet) {
+        let is_local = |root: &Root| matches!(root, Root::Register(r) if self.local.contains(*r));
+        state.ranges.retain(|reg, _| live.contains(*reg));
+        // A register that nothing reads may still have the value of a sum that
+        // is needed later.
+        (state.sums).retain(|reg, (root, _)| !self.local.contains(*reg) && !is_local(root));
+        // A register that is still read may be a copy of `header`.
+        (state.lengths)
+            .retain(|(root, header), _| !is_local(root) && !self.local.contains(*header));
         state.flags = None;
     }
+}
+
+/// The virtual registers that an instruction reads.
+fn virtual_uses(inst: &Inst) -> impl Iterator<Item = Reg> + use<> {
+    inst.uses().into_iter().filter_map(|reg| match reg {
+        MachineRegister::Virtual(reg) => Some(reg),
+        MachineRegister::Physical(_) => None,
+    })
 }
 
 /// Where a register gets its value from.
@@ -780,6 +907,12 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
     let mut visits = vec![0usize; func.blocks.len()];
     let order = order(func, &labels);
     let limits = limits(func);
+    let next: Vec<Vec<usize>> = (0..func.blocks.len())
+        .map(|index| successors(func, &labels, index))
+        .collect();
+    let live = facts.live(func, &next, &order);
+    // Blocks whose facts may have been made weaker than they have to be.
+    let mut weak = vec![false; func.blocks.len()];
     // The blocks to visit, by their place in the order.
     let mut queue = BTreeSet::from([(order[0], 0)]);
     starts[0] = Some(State::default());
@@ -792,12 +925,13 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
     while let Some((_, index)) = queue.pop_first() {
         let state = starts[index].clone()?;
         for (target, mut state) in edges(func, &labels, facts, index, state) {
-            facts.leave_block(&mut state);
+            facts.leave_block(&mut state, &live[target]);
             let changed = match &mut starts[target] {
                 Some(known) => {
                     // Every way around a loop goes back in the order once.
                     let is_back = order[target] <= order[index];
                     let widen = is_back && visits[target] > EXACT_VISITS;
+                    weak[target] |= widen;
                     known.join(&state, widen.then_some(&limits))
                 }
                 empty => {
@@ -815,8 +949,8 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
     // What is known where control can come from holds where it goes, so one
     // more look at the ways into every block only finds more.
     let mut sources: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); func.blocks.len()];
-    for index in 0..func.blocks.len() {
-        for target in successors(func, &labels, index) {
+    for (index, targets) in next.iter().enumerate() {
+        for &target in targets {
             sources[target].insert(index);
         }
     }
@@ -826,7 +960,11 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
         for &index in &sorted {
             let block = &func.blocks[index];
             let is_entry = index == 0 || block.is_landing_pad;
-            if is_entry || pads.contains(block.label.as_str()) || starts[index].is_none() {
+            if !std::mem::take(&mut weak[index])
+                || is_entry
+                || pads.contains(block.label.as_str())
+                || starts[index].is_none()
+            {
                 continue;
             }
             let mut better: Option<State> = None;
@@ -838,7 +976,7 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
                     if target != index {
                         continue;
                     }
-                    facts.leave_block(&mut state);
+                    facts.leave_block(&mut state, &live[index]);
                     match &mut better {
                         Some(known) => {
                             known.join(&state, None);
@@ -847,7 +985,12 @@ pub(super) fn analyze(func: &MachineFunction, facts: &Facts) -> Option<Vec<Optio
                     }
                 }
             }
-            starts[index] = better;
+            if starts[index] != better {
+                starts[index] = better;
+                for &target in &next[index] {
+                    weak[target] = true;
+                }
+            }
         }
     }
     Some(starts)
@@ -919,18 +1062,21 @@ pub(super) fn is_reducible(func: &MachineFunction, dom: &DominatorTree) -> bool 
     })
 }
 
-/// The range of `reg` on every way from the block `from` to the block `to`.
-pub(super) fn ranges_into(
+/// Calls `each` with the facts on every way from one block to another.
+pub(super) fn ways(
     func: &MachineFunction,
     facts: &Facts,
-    from: usize,
-    state: State,
-    to: usize,
-    reg: Reg,
-) -> Vec<Range> {
-    let found = edges(func, &labels(func), facts, from, state).into_iter();
-    let found = found.filter(|(target, _)| *target == to);
-    found.map(|(_, state)| state.range(reg)).collect()
+    starts: &[Option<State>],
+    mut each: impl FnMut(usize, usize, State),
+) {
+    let labels = labels(func);
+    for (from, state) in starts.iter().enumerate() {
+        if let Some(state) = state {
+            for (to, state) in edges(func, &labels, facts, from, state.clone()) {
+                each(from, to, state);
+            }
+        }
+    }
 }
 
 /// Where control goes from a block, with the facts there.

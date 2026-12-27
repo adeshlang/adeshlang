@@ -561,8 +561,12 @@ impl OptimizationPipeline {
         }
 
         total += self.scalar_rounds(func, max_passes, &mut global_copy_prop)?;
-        if self.opt_level.is_aggressive() && self.config.frame_pointer.is_some() {
-            total += self.optimize_loops(func, max_passes, &mut global_copy_prop)?;
+        if self.config.frame_pointer.is_some() {
+            if self.opt_level.is_aggressive() {
+                total += self.optimize_loops(func, max_passes, &mut global_copy_prop)?;
+            } else {
+                total += self.shorten_loops(func)?;
+            }
         }
 
         if self.should_verify() {
@@ -573,6 +577,49 @@ impl OptimizationPipeline {
             .iter()
             .map(|block| block.instructions.len())
             .sum();
+        Ok(total)
+    }
+
+    /// The passes of [`Self::optimize_loops`] that pay for themselves when the
+    /// code has to run soon, once each, for functions with loops.
+    fn shorten_loops(&mut self, func: &mut MachineFunction) -> Result<usize, CodegenError> {
+        let Some(frame_pointer) = self.config.frame_pointer else {
+            return Ok(0);
+        };
+        let mut seen = std::collections::HashSet::new();
+        let has_loop = func.blocks.iter().any(|block| {
+            seen.insert(block.label.as_str());
+            block.instructions.iter().any(|inst| match inst {
+                crate::MachineInstruction::Branch { target }
+                | crate::MachineInstruction::BranchCc { target, .. } => {
+                    seen.contains(target.as_str())
+                }
+                _ => false,
+            })
+        });
+        if !has_loop {
+            return Ok(0);
+        }
+        let verify = self.should_verify();
+        let mut total = 0;
+        if self.config.is_enabled(OptimizationPassKind::Ranges) && bisect_allows("ranges", func) {
+            total += usize::from(run_tracked_pass(
+                &mut ranges::RangePass::new(frame_pointer),
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
+        if self.config.is_enabled(OptimizationPassKind::LoopRotation)
+            && bisect_allows("loop_rotation", func)
+        {
+            total += usize::from(run_tracked_pass(
+                &mut loop_versions::LoopRotationPass,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
         Ok(total)
     }
 

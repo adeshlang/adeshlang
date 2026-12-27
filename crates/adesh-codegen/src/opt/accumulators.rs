@@ -108,6 +108,7 @@ pub(super) fn that_fit(
         }
     }
 
+    let entries = entries(func, facts, starts, &nested);
     for (reg, all) in &growth {
         let mut tried = HashSet::new();
         for start in all {
@@ -123,7 +124,7 @@ pub(super) fn that_fit(
                 if !tried.insert(l.header_id) {
                     continue;
                 }
-                let Some((mut low, mut high)) = before_loop(func, facts, starts, l, *reg) else {
+                let Some((mut low, mut high)) = before_loop(&entries, l, *reg) else {
                     continue;
                 };
                 for step in &inside {
@@ -147,37 +148,51 @@ pub(super) fn that_fit(
     found
 }
 
-/// The range of `reg` where control enters the loop.
-fn before_loop(
+/// What is known on each way into the loops, by the block they start with.
+/// Loops that control also enters from nowhere, at the start or for an
+/// exception, are left out.
+fn entries(
     func: &MachineFunction,
     facts: &Facts,
     starts: &[Option<State>],
+    loops: &[&NaturalLoop],
+) -> HashMap<u32, Vec<State>> {
+    let pads: HashSet<&str> = (func.blocks.iter())
+        .filter_map(|block| block.eh_landing_pad.as_deref())
+        .collect();
+    let mut found: HashMap<u32, Vec<State>> = HashMap::new();
+    let mut headers: HashMap<usize, &NaturalLoop> = HashMap::new();
+    let by_header: HashMap<u32, &NaturalLoop> = loops.iter().map(|l| (l.header_id, *l)).collect();
+    for (index, block) in func.blocks.iter().enumerate().skip(1) {
+        if let Some(l) = by_header.get(&block.id)
+            && !block.is_landing_pad
+            && !pads.contains(block.label.as_str())
+        {
+            headers.insert(index, l);
+            found.insert(block.id, Vec::new());
+        }
+    }
+    ranges::ways(func, facts, starts, |from, to, state| {
+        if let Some(l) = headers.get(&to)
+            && !l.block_ids.contains(&func.blocks[from].id)
+        {
+            found.entry(l.header_id).or_default().push(state);
+        }
+    });
+    found
+}
+
+/// The range of `reg` where control enters the loop.
+fn before_loop(
+    entries: &HashMap<u32, Vec<State>>,
     l: &NaturalLoop,
     reg: VirtualRegister,
 ) -> Option<(i128, i128)> {
-    let header = func.blocks.iter().position(|b| b.id == l.header_id)?;
-    // Control also comes from nowhere: from the start, or an exception.
-    if header == 0 || func.blocks[header].is_landing_pad {
-        return None;
-    }
-    let mut found: Option<(i128, i128)> = None;
-    for (index, block) in func.blocks.iter().enumerate() {
-        if l.block_ids.contains(&block.id) {
-            continue;
-        }
-        if block.eh_landing_pad.as_deref() == Some(func.blocks[header].label.as_str()) {
-            return None;
-        }
-        let Some(state) = starts[index].clone() else {
-            continue;
-        };
-        for (low, high) in ranges::ranges_into(func, facts, index, state, header, reg) {
-            let (low, high) = (i128::from(low), i128::from(high));
-            found = Some(match found {
-                Some((from, to)) => (from.min(low), to.max(high)),
-                None => (low, high),
-            });
-        }
-    }
-    found
+    let ranges = entries
+        .get(&l.header_id)?
+        .iter()
+        .map(|state| state.range(reg));
+    ranges
+        .map(|(low, high)| (i128::from(low), i128::from(high)))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
