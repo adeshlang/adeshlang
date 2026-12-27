@@ -382,7 +382,8 @@ pub(crate) fn runtime_add(args: &[RuntimeValue]) -> RuntimeValue {
                 | RuntimeValue::Tuple(_)
         )
     };
-    if is_arrayish(left) || is_arrayish(right) {
+    // With a text, an array is joined as its text; with a number, it is an error.
+    if is_arrayish(left) && is_arrayish(right) {
         return super::arrays::runtime_array_concat(args);
     }
 

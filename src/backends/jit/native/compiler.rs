@@ -4577,6 +4577,37 @@ impl NativeJitCompiler {
                                 .cloned()
                                 .unwrap_or(AotValueType::Int);
 
+                            // A word without a known type may be null, and the
+                            // two sides may be of different types.
+                            if matches!(left_type, AotValueType::Int | AotValueType::Handle) {
+                                let left = Self::box_mixed(
+                                    builder,
+                                    module,
+                                    left_val,
+                                    value_types.get(&left_id),
+                                )?;
+                                let is_null =
+                                    Self::call_runtime_fn_1(builder, module, "jit_is_null", left)?;
+                                let right = if MixedValues::kind(
+                                    value_types.get(&right_id),
+                                    const_nulls.contains(&right_id),
+                                ) == MixedValues::OTHER
+                                {
+                                    Self::to_i64_unsigned(builder, right_val)
+                                } else {
+                                    Self::box_mixed(
+                                        builder,
+                                        module,
+                                        right_val,
+                                        value_types.get(&right_id),
+                                    )?
+                                };
+                                let result = builder.ins().select(is_null, right, left);
+                                value_map.insert(*dst, result);
+                                value_types.insert(*dst, AotValueType::Handle);
+                                return Ok(());
+                            }
+
                             let is_null = match left_type {
                                 AotValueType::Ptr => {
                                     // Ptr type: value 0 means null
