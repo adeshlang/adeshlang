@@ -546,6 +546,33 @@ impl<'a> FunctionLoweringContext<'a> {
         self.current_block_id = self.func.create_block(&done);
     }
 
+    /// `array[rows].push(word)`; `general` also makes room for more.
+    pub(super) fn push_to_row(
+        &mut self,
+        variable: TypedVariable,
+        array: VirtualRegister,
+        rows: &[VirtualRegister],
+        word: VirtualRegister,
+        general: impl FnOnce(&mut Self),
+    ) {
+        let (slow, done) = (
+            self.fresh_label("typed_slow"),
+            self.fresh_label("typed_done"),
+        );
+        let header = self.row_header(variable, array, rows, &slow);
+        let len = self.load_word(field(header, LEN));
+        self.compare(reg(len), field(header, CAP));
+        self.unless(ConditionCode::AboveOrEqual, &slow);
+        self.append(variable, header, len, word);
+        self.go_to(&done);
+        self.start_cold_block(&slow);
+        let first = self.func.blocks.len();
+        general(self);
+        self.mark_cold_from(first);
+        self.go_to(&done);
+        self.current_block_id = self.func.create_block(&done);
+    }
+
     fn append(
         &mut self,
         variable: TypedVariable,

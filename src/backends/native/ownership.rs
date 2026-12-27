@@ -2579,8 +2579,32 @@ impl<'a> FunctionLoweringContext<'a> {
             .is_empty()
             .then(|| self.typed_variable(root))
             .flatten();
+        let row = (typed.is_none() && is_pure(value))
+            .then(|| self.typed_place(container))
+            .flatten();
         let mut guards = Vec::new();
         let root = self.lower_root(root, &[value], &mut guards);
+        if let Some(place) = row {
+            let rows: Vec<_> = place
+                .rows
+                .iter()
+                .map(|row| self.lower_expression(row))
+                .collect();
+            let (word, word_kind) = self.lower_operand(value, element.as_ref());
+            let general = |ctx: &mut Self| {
+                let [path, len] = ctx.lower_steps(&steps);
+                let word_kind = ctx.emit_imm_vreg(word_kind as i64);
+                ctx.emit_call_with_args("aot_place_push", &[root, path, len, word, word_kind]);
+                ctx.emit_index_error_check();
+            };
+            if place.variable.takes(value, word_kind) {
+                self.push_to_row(place.variable, root, &rows, word, general);
+            } else {
+                general(self);
+            }
+            self.end_guards(guards);
+            return true;
+        }
         let path = (!steps.is_empty()).then(|| self.lower_steps(&steps));
         let (word, word_kind) = self.lower_operand(value, element.as_ref());
         if let Some(variable) = typed
@@ -2785,12 +2809,7 @@ pub(super) fn number_kind(ty: &HirType) -> Option<u64> {
 
 /// Whether evaluating `expr` twice, or later than written, cannot be observed.
 pub(super) fn is_pure(expr: &HirExpr) -> bool {
-    match expr {
-        HirExpr::Literal(_) | HirExpr::LoadVar(_) | HirExpr::This => true,
-        HirExpr::BinaryOp(a, _, b) | HirExpr::Index(a, b) => is_pure(a) && is_pure(b),
-        HirExpr::UnaryOp(_, a) | HirExpr::MemberAccess(a, _) => is_pure(a),
-        _ => false,
-    }
+    expr.is_repeatable()
 }
 
 /// Whether evaluating `expr` can raise an exception.
