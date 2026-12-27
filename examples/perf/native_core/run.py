@@ -3,6 +3,7 @@
 
 Times the produced executables, never the compiler. Usage:
     run.py --adesh PATH [--opt O2] [--runs 10] [--parity] [program[:n] ...]
+    run.py --adesh PATH --gate      # pass or fail; see docs/NATIVE_QUALITY_GUIDE.md
 """
 import argparse, os, re, statistics, subprocess, sys, tempfile, time
 
@@ -18,6 +19,22 @@ DEFAULT = {
     "string_scan": [500],
     "calls": [22],
 }
+
+# program -> problem size, millions of instructions at -O2, and the most times
+# `rustc -O` that it may take. Counted on x86-64 Linux with glibc and the
+# runtime of the dev profile. Lower the count when a change improves it.
+GATE = {
+    "array_fill_sum": (1000000, 27.59, 1.8),
+    "bubble_sort": (2000, 18.53, 1.4),
+    "matmul": (100, 9.54, 1.4),
+    "nbody": (20000, 15.40, 1.8),
+    "string_scan": (20000, 1.26, 1.5),
+    "struct_update": (2000000, 20.44, 1.4),
+    "calls": (32, 74.62, 1.5),
+    "binary_trees": (14, 41.31, 1.7),
+}
+# How far above its count a program may be: a warning, and a failure.
+WARN, FAIL = 1.01, 1.03
 
 
 def with_n(text, n):
@@ -51,6 +68,28 @@ def instructions(exe):
     return int(m.group(1)) if m else None
 
 
+def gate(row, name, exe, slowdown, retime):
+    """Compare one program with its limits. Returns whether it passes."""
+    _, expected, most = GATE[name]
+    count = instructions(exe)
+    if count is None:
+        row.append("GATE=FAIL (callgrind gave no count)")
+        return False
+    share = count / 1e6 / expected
+    row.append(f"instr={count / 1e6:.2f}M ({share - 1:+.1%})")
+    if slowdown > most:
+        # Another process can disturb one measurement, but hardly three.
+        slowdown = min(slowdown, retime(), retime())
+        row.append(f"again: x{slowdown:.2f}")
+    if share > FAIL or slowdown > most:
+        row.append(f"GATE=FAIL (at most {FAIL - 1:+.0%} and x{most})")
+        return False
+    row.append("GATE=warn" if share > WARN else "GATE=ok")
+    if share < 2 - WARN:
+        row.append("lower the count in GATE")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--adesh", required=True)
@@ -58,6 +97,7 @@ def main():
     ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--parity", action="store_true")
     ap.add_argument("--count", action="store_true", help="count instructions with callgrind")
+    ap.add_argument("--gate", action="store_true", help="fail if a program exceeds its limits")
     ap.add_argument("programs", nargs="*")
     a = ap.parse_args()
     todo = {}
@@ -65,6 +105,12 @@ def main():
         name, _, n = p.partition(":")
         todo.setdefault(name, []).extend([int(n)] if n else DEFAULT[name])
     todo = todo or DEFAULT
+    if a.gate:
+        a.opt, a.runs = "O2", max(a.runs, 25)
+        unknown = [name for name in a.programs if name not in GATE]
+        if unknown:
+            ap.error(f"--gate takes program names without sizes, not {unknown}")
+        todo = {name: [GATE[name][0]] for name in a.programs or GATE}
     bad = 0
     tmp = tempfile.mkdtemp(prefix="native_core_")
     for name, sizes in todo.items():
@@ -101,10 +147,15 @@ def main():
             row.append(f"aot={'ok' if ok else f'FAIL({code}: {(out or err)[-160:]!r} want {want!r})'}")
             if a.runs:
                 t, r = median_ms([exe], a.runs), median_ms([ref], a.runs)
-                row.append(f"adesh={t:.2f}ms rustc={r:.2f}ms x{t / r:.1f}")
-            if a.count:
+                row.append(f"adesh={t:.2f}ms rustc={r:.2f}ms x{t / r:.2f}")
+            if a.gate:
+                again = lambda: median_ms([exe], a.runs) / median_ms([ref], a.runs)
+                bad += not gate(row, name, exe, t / r, again)
+            elif a.count:
                 row.append(f"instr={instructions(exe):,} ref={instructions(ref):,}")
             print("  ".join(row), flush=True)
+    if a.gate:
+        print("GATE FAILED" if bad else "GATE PASSED")
     return 1 if bad else 0
 
 
