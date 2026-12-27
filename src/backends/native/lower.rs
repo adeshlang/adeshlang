@@ -487,6 +487,8 @@ pub struct FunctionLoweringContext<'a> {
     pub boxed_vars: HashSet<String>,
     /// True only while lowering the top-level initializer of a non-escaping `let`.
     pub current_let_non_escaping: bool,
+    /// While the case is lowered in which a place holds no text.
+    is_no_text: bool,
     /// Slots that own their value although their static type is not known.
     pub owned_slots: HashSet<i32>,
     /// Instances that the expressions being compiled own only while they run, in
@@ -2953,6 +2955,7 @@ impl<'a> FunctionLoweringContext<'a> {
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
+            is_no_text: false,
             owned_slots: HashSet::new(),
             readers: Default::default(),
             arm_names: RefCell::default(),
@@ -3052,6 +3055,7 @@ impl<'a> FunctionLoweringContext<'a> {
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
+            is_no_text: false,
             owned_slots: HashSet::new(),
             readers: Default::default(),
             arm_names: RefCell::default(),
@@ -4669,6 +4673,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let target_reg = self.lower_expression(target);
         let mut guards = Vec::new();
         self.guard_temporary(target, target_reg, &mut guards);
+        let copies = guards.len();
         let values = self.lower_arguments(args, &mut guards);
         if let Some(owner) = self.static_method_owner(target, owners) {
             let symbol = format!("{}_{}", owner, method_name);
@@ -4735,17 +4740,37 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.counts_owners() {
             let mut boxed = Vec::new();
             let words = self.coerce_arguments("", args, &values, &mut boxed);
-            let result = self.call_method_by_name(target_reg, method_name, &words, common.as_ref());
+            let in_place = self.call_container_in_place(
+                target,
+                method_name,
+                &words,
+                common.as_ref(),
+                &guards[..copies],
+            );
+            let is_in_place = in_place.is_some();
+            let result = in_place.unwrap_or_else(|| {
+                self.call_method_by_name(target_reg, method_name, &words, common.as_ref())
+            });
             self.end_guards(boxed);
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                 src: MachineOperand::Register(MachineRegister::Virtual(result)),
             });
+            // What was changed where it is needs no store.
+            let stored_lbl = self.fresh_label("method_stored");
             self.emit(MachineInstruction::Branch {
-                target: end_lbl.clone(),
+                target: if is_in_place {
+                    stored_lbl.clone()
+                } else {
+                    end_lbl.clone()
+                },
             });
             self.current_block_id = self.func.create_block(&end_lbl);
             self.write_back_receiver(target, target_reg);
+            self.emit(MachineInstruction::Branch {
+                target: stored_lbl.clone(),
+            });
+            self.current_block_id = self.func.create_block(&stored_lbl);
             self.end_guards(guards);
             return out_reg;
         }
@@ -9027,6 +9052,7 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         match expr {
             HirExpr::LoadVar(name) => self.var_type(name),
+            HirExpr::NewInstance(name, _) if self.is_builtin_map(name) => Some(HirType::Object),
             HirExpr::NewInstance(name, _) => {
                 Some(HirType::Instance(self.resolve_instance_class_name(name)))
             }
@@ -9464,8 +9490,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 | Some(HirType::BorrowMut(inner)) => match *inner {
                     HirType::Array(elem, _) => Some(*elem),
                     HirType::Tuple(elems) => tuple_elem_type_at(&elems, index),
+                    HirType::Object | HirType::Dict(..) => Some(HirType::Any),
                     other => Some(other),
                 },
+                // An entry is not what holds it.
+                Some(HirType::Object | HirType::Dict(..)) => Some(HirType::Any),
                 other => other.or_else(|| infer_hir_expr_type(expr)),
             },
             other => infer_hir_expr_type(other),
@@ -11292,6 +11321,9 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     fn lower_statement_inner(&mut self, stmt: &HirStmt) {
+        if !self.is_no_text && self.try_lower_append_to_place(stmt) {
+            return;
+        }
         match stmt {
             HirStmt::Assign {
                 target: HirExpr::LoadVar(name),
@@ -14349,6 +14381,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         let read_sym = match elem_ty {
                             Some(HirType::Float | HirType::F64) => "aot_get_index_f64_bits",
                             Some(HirType::F32) => "aot_get_index_f32_bits",
+                            Some(ref ty) if is_word_int_type(ty) => "aot_get_index_int",
                             _ => "aot_get_index_i64_unboxed",
                         };
                         self.emit_call_with_args(read_sym, &[target_reg, idx_reg]);
@@ -21268,6 +21301,21 @@ fn extend_method_function(target: &str, m: &HirFunction) -> HirFunction {
     func
 }
 
+/// What is certain about a field declared as an array. An element may be a type
+/// parameter of the class, which looks like the name of a class.
+fn known_array(ty: &HirType) -> Option<HirType> {
+    let HirType::Array(element, len) = ty else {
+        return None;
+    };
+    let element = match &**element {
+        array @ HirType::Array(..) => known_array(array)?,
+        number if is_word_int_type(number) || is_float_type(Some(number)) => number.clone(),
+        plain @ (HirType::Bool | HirType::Char | HirType::String) => plain.clone(),
+        _ => HirType::Any,
+    };
+    Some(HirType::Array(Box::new(element), len.clone()))
+}
+
 /// The fields of `class` that are declared as floats, inherited ones included.
 fn float_fields_of(
     classes: &[crate::parsing::hir::HirClass],
@@ -23076,6 +23124,11 @@ fn lower_hir_module_internal(
         let mut fields = float_fields_of(&hir.classes, class);
         for field in undeclared.remove(&class.name).into_iter().flatten() {
             fields.entry(field).or_insert(HirType::F64);
+        }
+        for (field, ty) in &class.field_types {
+            if let Some(ty) = known_array(ty) {
+                fields.entry(field.clone()).or_insert(ty);
+            }
         }
         if !fields.is_empty() {
             struct_fields.entry(class.name.clone()).or_insert(fields);

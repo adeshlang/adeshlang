@@ -257,6 +257,28 @@ fn field_container_handle(obj_handle: u64, field_name: &str, value: RuntimeValue
     })
 }
 
+/// Let the handle that [`field_container_handle`] gave out for `field` follow
+/// a write that did not go through it.
+fn refresh_field_handle(owner: u64, field: &str, value: RuntimeValue) {
+    let key = (owner, field.to_string());
+    let Some(handle) = with_aot_field_handles(|handles| handles.get(&key).copied()) else {
+        return;
+    };
+    if is_container_runtime_value(&value) {
+        if let RuntimeValue::Object(fields) = &value {
+            for (inner, value) in fields.iter() {
+                if is_container_runtime_value(value) {
+                    refresh_field_handle(handle, inner, value.clone());
+                }
+            }
+        }
+        aot_with_value_mut(handle, |slot| *slot = value);
+    } else {
+        with_aot_field_handles(|handles| handles.remove(&key));
+        with_aot_handle_field_owners(|owners| owners.remove(&handle));
+    }
+}
+
 fn aot_update_value_raw(handle: u64, value: RuntimeValue) -> bool {
     if !adesh_runtime::is_handle_tagged(handle) {
         return false;
@@ -2348,7 +2370,12 @@ pub unsafe extern "C" fn aot_set_index(
 fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValue) -> u64 {
     use crate::backends::common::builtins::arrays::try_set_index;
     match aot_with_value_mut(container_handle, |c| try_set_index(c, index, val.clone())) {
-        Some(Ok(())) => container_handle,
+        Some(Ok(())) => {
+            if let RuntimeValue::String(field) = index {
+                refresh_field_handle(container_handle, field, val);
+            }
+            container_handle
+        }
         Some(Err(message)) => raise_index_error(&message),
         None => {
             let mut container = unpack_aot_arg(container_handle);
@@ -2413,6 +2440,32 @@ pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i
     // value table is borrowed.
     match get_index_value(container_handle, &RuntimeValue::Int(idx)) {
         Ok(element) => unbox_or_store(element),
+        Err(word) => word,
+    }
+}
+
+/// Element read for elements that are declared as integers; see the runtime
+/// crate.
+pub extern "C" fn aot_get_index_int(container_handle: u64, idx: i64) -> u64 {
+    if adesh_runtime::is_adesh_runtime_handle(container_handle) {
+        return adopt_runtime_index_error(adesh_runtime::words::aot_get_index_int(
+            container_handle,
+            idx,
+        ));
+    }
+    match get_index_value(container_handle, &RuntimeValue::Int(idx)) {
+        Ok(
+            element @ (RuntimeValue::Int(_)
+            | RuntimeValue::I64(_)
+            | RuntimeValue::I32(_)
+            | RuntimeValue::I16(_)
+            | RuntimeValue::I8(_)
+            | RuntimeValue::U64(_)
+            | RuntimeValue::U32(_)
+            | RuntimeValue::U16(_)
+            | RuntimeValue::U8(_)),
+        ) => unbox_or_store(element),
+        Ok(_) => raise_index_error("expected an integer element"),
         Err(word) => word,
     }
 }

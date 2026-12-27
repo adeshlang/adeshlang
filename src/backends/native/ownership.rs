@@ -37,6 +37,8 @@ pub(super) enum Ownership {
 enum PlaceStep<'e> {
     Element(&'e HirExpr),
     Field(&'e str),
+    /// A variable that holds a text or anything else.
+    Key(&'e HirExpr),
 }
 
 /// An owned value in a stack slot for the duration of a call.
@@ -280,7 +282,11 @@ impl<'a> FunctionLoweringContext<'a> {
             | HirExpr::StructLiteral(..)
             | HirExpr::Lambda(..)
             | HirExpr::Format(..) => Owned,
-            HirExpr::NewInstance(name, _) if self.scope.class_fields.contains_key(name) => Owned,
+            HirExpr::NewInstance(name, _)
+                if self.scope.class_fields.contains_key(name) || self.is_builtin_map(name) =>
+            {
+                Owned
+            }
             HirExpr::BinaryOp(_, BinOp::Add, _)
                 if matches!(self.infer_expr_type(expr), Some(HirType::String)) =>
             {
@@ -1499,7 +1505,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     | HirType::Tuple(_)
             )
         );
-        let is_untyped = self.is_untyped_container(target, method);
+        let is_untyped = self.is_untyped_container(target, method)
+            || changes_receiver(method)
+                && (self.inner_place(target))
+                    .is_some_and(|(_, steps)| self.is_open_inside(target, method, &steps));
         if !self.counts_owners()
             || !(is_container || is_untyped)
             || self.is_raw_pointer_expr(target)
@@ -1513,14 +1522,14 @@ impl<'a> FunctionLoweringContext<'a> {
             return Some(len);
         }
         // Methods that call back must see the container in its place.
-        let runs_no_code = args.iter().all(|arg| {
-            self.infer_expr_type(arg)
-                .is_some_and(|ty| !matches!(ty, HirType::Function(..) | HirType::Any))
-        });
+        let runs_no_code = method != "sort"
+            || args.iter().all(|arg| {
+                self.infer_expr_type(arg)
+                    .is_some_and(|ty| !matches!(ty, HirType::Function(..) | HirType::Any))
+            });
         let place = (changes_receiver(method) && runs_no_code)
-            .then(|| self.place(target))
-            .flatten()
-            .filter(|(_, steps)| !steps.is_empty());
+            .then(|| self.inner_place(target))
+            .flatten();
         let mut held = Held::default();
         let (receiver, path) = match place {
             Some((root, steps)) => {
@@ -1604,6 +1613,49 @@ impl<'a> FunctionLoweringContext<'a> {
         word
     }
 
+    /// [`Self::call_method_by_name`] for a container inside `target`, changed
+    /// where it is. The copy that was made of the container, which `copies`
+    /// hold, is released before: it would make the runtime copy the elements.
+    pub(super) fn call_container_in_place(
+        &mut self,
+        target: &HirExpr,
+        method: &str,
+        args: &[VirtualRegister],
+        ty: Option<&HirType>,
+        copies: &[Guard],
+    ) -> Option<VirtualRegister> {
+        // `sort` may call back.
+        if !changes_receiver(method) || method == "sort" || is_float_type(ty) {
+            return None;
+        }
+        let (root, steps) = self.inner_place(target)?;
+        for copy in copies {
+            let slot = self.local_vars.get(&copy.name)?.0;
+            let value = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(value)),
+                src: MachineOperand::StackSlot(slot),
+            });
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(slot),
+                src: MachineOperand::Immediate(0),
+            });
+            self.release_field_value(value);
+        }
+        let mut held = Vec::new();
+        let root = self.lower_root(root, &[], &mut held);
+        let [path, len] = self.lower_steps(&steps);
+        let [words, count] = self.store_words(args);
+        let name = self.literal_address(method);
+        let args = [root, path, len, name, words, count];
+        let boxed = self.call_for_word("aot_place_call", &args);
+        self.end_guards(held);
+        self.emit_index_error_check_of(boxed);
+        let word = self.call_for_word(unbox_symbol(ty), &[boxed]);
+        self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
+        Some(word)
+    }
+
     /// Whether `target.method()` goes to the class of `target` at run time.
     /// Every function that it can reach makes the caller an owner.
     fn finds_method_by_class(&self, target: &HirExpr, method: &str) -> bool {
@@ -1652,6 +1704,11 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Whether `expr` is an object without a class, or an untyped part of one.
+    /// Whether `new name()` makes an object without a class of the program.
+    pub(super) fn is_builtin_map(&self, name: &str) -> bool {
+        self.counts_owners() && name == "Map" && !self.scope.class_fields.contains_key(name)
+    }
+
     fn is_object(&self, expr: &HirExpr) -> bool {
         match self.infer_expr_type(expr) {
             Some(HirType::Object) => true,
@@ -2397,6 +2454,117 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// The variable and the steps to a container inside another value, in order
+    /// to change it there. Unlike [`Self::place`], the way may lead through
+    /// dictionaries, structs and values without a static type: the runtime
+    /// checks what it finds. A container that was loaded, changed and stored
+    /// again would be copied each time.
+    fn inner_place<'e>(&self, expr: &'e HirExpr) -> Option<(&'e HirExpr, Vec<PlaceStep<'e>>)> {
+        self.place(expr)
+            .or_else(|| self.checked_place(expr))
+            .filter(|(_, steps)| !steps.is_empty())
+    }
+
+    fn checked_place<'e>(&self, expr: &'e HirExpr) -> Option<(&'e HirExpr, Vec<PlaceStep<'e>>)> {
+        if !self.counts_owners() || self.is_raw_pointer_expr(expr) {
+            return None;
+        }
+        let (parent, step) = match expr {
+            HirExpr::This => return Some((expr, Vec::new())),
+            HirExpr::LoadVar(name) => {
+                let is_known = self.is_variable(name)
+                    && !self.param_names.contains(name)
+                    && !self.boxed_vars.contains(name)
+                    && !self.thread_handles.contains(name);
+                return is_known.then(|| (expr, Vec::new()));
+            }
+            HirExpr::Index(parent, index) => {
+                let step = match &**index {
+                    HirExpr::Literal(HirLiteral::String(key)) => PlaceStep::Field(key),
+                    index if self.is_int_word(index) && is_pure(index) => PlaceStep::Element(index),
+                    variable @ HirExpr::LoadVar(name) => {
+                        let ty = self.infer_expr_type(variable);
+                        let is_value = matches!(ty, None | Some(HirType::Any | HirType::String));
+                        if !is_value
+                            || !self.is_variable(name)
+                            || self.param_names.contains(name)
+                            || self.is_bigint_expr(variable)
+                        {
+                            return None;
+                        }
+                        PlaceStep::Key(variable)
+                    }
+                    _ => return None,
+                };
+                (parent, step)
+            }
+            HirExpr::MemberAccess(parent, field) => (parent, PlaceStep::Field(field)),
+            _ => return None,
+        };
+        let is_open = match self.referent_type(parent) {
+            None | Some(HirType::Any | HirType::Object | HirType::Dict(..)) => true,
+            Some(HirType::Array(..)) => matches!(step, PlaceStep::Element(_) | PlaceStep::Key(_)),
+            Some(HirType::Class(name) | HirType::Instance(name)) => {
+                matches!(step, PlaceStep::Field(_))
+                    && !self.pod_layouts.contains_key(&name)
+                    && (self.scope.class_fields.contains_key(&name)
+                        || self.scope.struct_fields.contains_key(&name))
+            }
+            _ => false,
+        };
+        let (root, mut steps) = is_open.then(|| self.checked_place(parent)).flatten()?;
+        steps.push(step);
+        Some((root, steps))
+    }
+
+    /// Whether `method` of `expr`, which is at `steps`, is one of a container
+    /// unless it fails.
+    fn is_open_inside(&self, expr: &HirExpr, method: &str, steps: &[PlaceStep]) -> bool {
+        !steps.is_empty() && self.is_open(expr) && !self.scope.method_owners.contains_key(method)
+    }
+
+    /// Whether the runtime finds out what `expr` is.
+    fn is_open(&self, expr: &HirExpr) -> bool {
+        matches!(self.infer_expr_type(expr), None | Some(HirType::Any))
+    }
+
+    /// `container[key] = value` for a key that is no integer word.
+    fn try_lower_keyed_store(
+        &mut self,
+        container: &HirExpr,
+        key: &HirExpr,
+        value: &HirExpr,
+    ) -> bool {
+        let is_keyed = self.is_open(container)
+            || matches!(
+                self.infer_expr_type(container),
+                Some(HirType::Dict(..) | HirType::Object)
+            );
+        if !is_keyed || self.is_bigint_expr(key) {
+            return false;
+        }
+        let Some((root, steps)) = self.inner_place(container) else {
+            return false;
+        };
+        let mut guards = Vec::new();
+        let root = self.lower_root(root, &[key, value], &mut guards);
+        let [path, len] = self.lower_steps(&steps);
+        let (key_word, mut key_kind) = self.lower_operand(key, None);
+        if key_kind == kind::OWNED && may_throw(value) {
+            self.guard_temporary(key, key_word, &mut guards);
+            key_kind = kind::BORROWED;
+        }
+        let (word, word_kind) = self.lower_operand(value, None);
+        let kinds = self.emit_imm_vreg((key_kind | word_kind << 8) as i64);
+        self.emit_call_with_args(
+            "aot_place_store_key",
+            &[root, path, len, key_word, word, kinds],
+        );
+        self.end_guards(guards);
+        self.emit_index_error_check();
+        true
+    }
+
     /// Write `steps` to the stack as the runtime's `Step`s, and return their
     /// address and number.
     fn lower_steps(&mut self, steps: &[PlaceStep]) -> [VirtualRegister; 2] {
@@ -2405,6 +2573,7 @@ impl<'a> FunctionLoweringContext<'a> {
             .map(|step| match step {
                 PlaceStep::Element(index) => (self.lower_expression(index), kind::INT),
                 PlaceStep::Field(name) => (self.literal_address(name), kind::LITERAL),
+                PlaceStep::Key(variable) => (self.lower_expression(variable), kind::BORROWED),
             })
             .collect();
         self.store_operands(&words)
@@ -2470,17 +2639,22 @@ impl<'a> FunctionLoweringContext<'a> {
         index: &HirExpr,
         value: &HirExpr,
     ) -> bool {
-        if !self.counts_owners() || !self.is_int_word(index) {
+        if !self.counts_owners() {
             return false;
         }
-        let Some((root, steps)) = self.place(container) else {
+        if !self.is_int_word(index) {
+            return self.try_lower_keyed_store(container, index, value);
+        }
+        let known = self.place(container);
+        let Some((root, steps)) = known.or_else(|| self.inner_place(container)) else {
             return false;
         };
         let element = self.array_elem_type(container);
         // The runtime checks what a field without a type holds.
         let is_untyped_field = matches!(container, HirExpr::MemberAccess(..))
             && matches!(self.infer_expr_type(container), None | Some(HirType::Any));
-        if element.is_none() && !is_untyped_field {
+        if element.is_none() && !is_untyped_field && (steps.is_empty() || !self.is_open(container))
+        {
             return false;
         }
         if let Some(place) = self.typed_place(container) {
@@ -2568,11 +2742,15 @@ impl<'a> FunctionLoweringContext<'a> {
         if !self.counts_owners() {
             return false;
         }
-        let Some((root, steps)) = self.place(container) else {
+        let known = self.place(container);
+        let Some((root, steps)) = known.or_else(|| self.inner_place(container)) else {
             return false;
         };
         let element = self.array_elem_type(container);
-        if element.is_none() && !self.is_untyped_container(container, method) {
+        if element.is_none()
+            && !self.is_untyped_container(container, method)
+            && !self.is_open_inside(container, method, &steps)
+        {
             return false;
         }
         let typed = steps
@@ -2626,6 +2804,80 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         self.end_guards(guards);
         self.emit_index_error_check();
+        true
+    }
+
+    /// `place = place + value`, where the place may hold a text.
+    pub(super) fn try_lower_append_to_place(&mut self, statement: &HirStmt) -> bool {
+        let member;
+        let (target, value) = match statement {
+            HirStmt::Assign {
+                target: target @ (HirExpr::MemberAccess(..) | HirExpr::Index(..)),
+                value,
+                ..
+            } => (target, value),
+            HirStmt::Expr(HirExpr::SetMember(object, field, value))
+                if matches!(&**value, HirExpr::BinaryOp(_, BinOp::Add, _)) =>
+            {
+                member = HirExpr::MemberAccess(object.clone(), field.clone());
+                (&member, &**value)
+            }
+            _ => return false,
+        };
+        let HirExpr::BinaryOp(old, BinOp::Add, added) = value else {
+            return false;
+        };
+        let may_be_text = match self.infer_expr_type(target) {
+            Some(HirType::String) => true,
+            None | Some(HirType::Any) => matches!(
+                self.infer_expr_type(added),
+                None | Some(HirType::Any | HirType::String | HirType::Char)
+            ),
+            _ => false,
+        };
+        // If there is no text, the operand is evaluated again.
+        if !self.counts_owners()
+            || !may_be_text
+            || !is_pure(added)
+            || self.is_bigint_expr(added)
+            || !same_place(target, old)
+        {
+            return false;
+        }
+        let Some((root, steps)) = self.inner_place(target) else {
+            return false;
+        };
+        let mut guards = Vec::new();
+        let root = self.lower_root(root, &[added], &mut guards);
+        let [path, len] = self.lower_steps(&steps);
+        let (word, word_kind) = self.lower_operand(added, None);
+        let given = self.emit_imm_vreg(word_kind as i64);
+        let is_done = self.call_for_word("aot_place_append", &[root, path, len, word, given]);
+        if word_kind == kind::OWNED {
+            self.emit_call_with_args("aot_release_handle", &[word]);
+        }
+        self.end_guards(guards);
+        let general = self.fresh_label("append_no_text");
+        let done = self.fresh_label("append_done");
+        self.emit(MachineInstruction::Compare {
+            lhs: MachineOperand::Register(MachineRegister::Virtual(is_done)),
+            rhs: MachineOperand::Immediate(0),
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::NotEqual,
+            target: done.clone(),
+        });
+        self.emit(MachineInstruction::Branch {
+            target: general.clone(),
+        });
+        self.current_block_id = self.func.create_block(&general);
+        self.is_no_text = true;
+        self.lower_statement(statement);
+        self.is_no_text = false;
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        self.current_block_id = self.func.create_block(&done);
         true
     }
 
@@ -2714,7 +2966,7 @@ impl<'a> FunctionLoweringContext<'a> {
             Some(HirType::Float | HirType::F64) => form::F64_BITS,
             Some(HirType::F32) => form::F32_BITS,
             Some(HirType::Bool | HirType::Char | HirType::String) => form::WORD,
-            Some(ref ty) if is_word_int_type(ty) => form::WORD,
+            Some(ref ty) if is_word_int_type(ty) => form::INT,
             _ => form::HANDLE,
         };
         if let Some(place) = self.typed_place(target) {
@@ -2810,6 +3062,30 @@ pub(super) fn number_kind(ty: &HirType) -> Option<u64> {
 /// Whether evaluating `expr` twice, or later than written, cannot be observed.
 pub(super) fn is_pure(expr: &HirExpr) -> bool {
     expr.is_repeatable()
+}
+
+/// Whether two expressions, which are repeatable, are written the same.
+fn same_place(a: &HirExpr, b: &HirExpr) -> bool {
+    match (a, b) {
+        (HirExpr::This, HirExpr::This) => true,
+        (HirExpr::LoadVar(a), HirExpr::LoadVar(b)) => a == b,
+        (HirExpr::MemberAccess(a, x), HirExpr::MemberAccess(b, y)) => x == y && same_place(a, b),
+        (HirExpr::Index(a, x), HirExpr::Index(b, y)) => {
+            let same_key = match (&**x, &**y) {
+                (
+                    HirExpr::Literal(HirLiteral::String(x)),
+                    HirExpr::Literal(HirLiteral::String(y)),
+                ) => x == y,
+                (HirExpr::Literal(HirLiteral::Int(x)), HirExpr::Literal(HirLiteral::Int(y))) => {
+                    x == y
+                }
+                (HirExpr::LoadVar(x), HirExpr::LoadVar(y)) => x == y,
+                _ => false,
+            };
+            same_key && same_place(a, b)
+        }
+        _ => false,
+    }
 }
 
 /// Whether evaluating `expr` can raise an exception.

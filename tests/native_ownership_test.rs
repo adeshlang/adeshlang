@@ -1231,3 +1231,18 @@ fn res(i: i64): Result<f64, string> {
         ],
     );
 }
+
+#[test]
+fn changes_inside_other_values_release_what_they_replace() {
+    assert_flat_with(
+        r#"
+class Box1 { items; d; s; constructor() { this.items = []; this.d = {}; this.s = ""; } fn push(x) { this.items.push(x); } fn put(k, v) { this.d[k] = v; } }
+"#,
+        &[
+            r#"let m = new Map(); m.set(i, [i]); m.set(i, "x" + i); let r = m.get(i); m.has(i);"#,
+            r#"let o = { a: { b: [] }, t: "" }; o.a.b.push([i]); o.t += "ab" + i; o.a["k" + i] = [i]; o.a["k" + i] = "new"; let c = o.a; c.b.push(1);"#,
+            r#"let s = new Box1(); s.push([i]); s.put("k", [i]); s.put("k", "v" + i); s.s += "text" + i; let c = s.items; s.push(new Box1()); s.items[1].push("in" + i);"#,
+            r#"let o = { a: 5 }; try { o.a.push([i]); } catch (e) { } let d = {}; let k = "k" + i; d[k] = []; d[k].push("e" + i); d[k][0] += "more";"#,
+        ],
+    );
+}

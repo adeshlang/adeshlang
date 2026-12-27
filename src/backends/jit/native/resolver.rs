@@ -281,6 +281,7 @@ impl StandardHostSymbolResolver {
             aot_get_index,
             aot_get_index_i64_unboxed,
             aot_get_index_f64_bits,
+            aot_get_index_int,
             aot_get_index_f32_bits,
             aot_unbox_f32_bits,
             aot_set_index,

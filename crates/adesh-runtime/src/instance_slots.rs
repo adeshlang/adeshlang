@@ -897,6 +897,59 @@ pub(crate) fn complete(handle: u64, whole: bool) -> bool {
     }
 }
 
+/// What [`with_field`] found.
+pub(crate) enum Inside<R> {
+    Done(R),
+    Instance(InstanceRef),
+}
+
+/// Run `f` on what the field `name` holds, without copying it.
+/// `None` if the general code has to do it. `f` must not run compiled code.
+///
+/// The field is empty meanwhile, so that `f` may lock the slots: copying an
+/// array of instances does. Nobody can notice while there is one thread.
+pub(crate) fn with_field<R>(
+    handle: u64,
+    name: &str,
+    f: impl FnOnce(&mut RuntimeValue) -> R,
+) -> Option<Inside<R>> {
+    if !may_be_in_slot(handle) || !crate::typed_array::is_single_threaded() {
+        return None;
+    }
+    let mut slots = SLOTS.lock();
+    let index = slots.index(handle)?;
+    let slot = &slots.slots[index];
+    let written = usize::from(slot.written);
+    let shape = &slots.shapes[slot.shape as usize];
+    if matches!(shape.kind, Kind::Variant(..)) {
+        return None;
+    }
+    let names = &shape.fields;
+    let at = names[..written.min(names.len())]
+        .iter()
+        .position(|field| same(field, name))?;
+    match slots.field(index, at) {
+        Field::Absent => return None,
+        Field::Instance { shape, handle } => {
+            let (class, child) = (slots.shapes[*shape as usize].class, *handle);
+            let is_owner = slots.add_owner(child);
+            return is_owner
+                .then(|| Inside::Instance(InstanceRef::from_owned(child, class.into())));
+        }
+        _ => {}
+    }
+    let field = std::mem::replace(slots.field_mut(index, at), Field::Null);
+    let mut value = slots.value(field);
+    drop(slots);
+    let result = f(&mut value);
+    // The caller owns the instance, so it is still there.
+    let mut slots = SLOTS.lock();
+    if let Some(index) = slots.index(handle) {
+        *slots.field_mut(index, at) = Field::new(value);
+    }
+    Some(Inside::Done(result))
+}
+
 /// The result of reading a field.
 pub(crate) enum Loaded {
     Value(RuntimeValue),

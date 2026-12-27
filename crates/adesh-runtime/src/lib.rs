@@ -2854,7 +2854,7 @@ pub extern "C" fn aot_unbox_untyped(handle: u64) -> u64 {
 }
 
 /// The machine word of an integer, boolean or character.
-fn scalar_word(value: &RuntimeValue) -> Option<u64> {
+pub fn scalar_word(value: &RuntimeValue) -> Option<u64> {
     Some(match *value {
         RuntimeValue::Int(i) | RuntimeValue::I64(i) => i as u64,
         RuntimeValue::I32(i) => i as i64 as u64,
@@ -6189,6 +6189,15 @@ enum MethodResult {
     Fail(&'static str),
 }
 
+/// Objects with one of these get their methods from the standard library.
+const LIBRARY_KEYS: [&str; 5] = [
+    "__net_kind",
+    "__net_module",
+    "__net_callable",
+    "__url_kind",
+    "__date_ts",
+];
+
 /// Run a method that only needs the receiver and its arguments, in place.
 ///
 /// Returns `None`, with nothing changed, for a method this does not cover: one
@@ -6466,6 +6475,25 @@ fn method_in_place(
                 _ => return None,
             }
             return Some(Receiver);
+        }
+        // Objects of the standard library have methods of their own.
+        RuntimeValue::Object(fields)
+            if !LIBRARY_KEYS.iter().any(|&key| fields.contains_key(key)) =>
+        {
+            match (method, args) {
+                ("set", [key, value, ..]) => {
+                    dropped.extend(fields.insert(key.as_string(), value.clone()));
+                    return Some(Receiver);
+                }
+                ("get", [key, ..]) => fields
+                    .get(&key.as_string())
+                    .cloned()
+                    .unwrap_or(RuntimeValue::Null),
+                ("has" | "hasOwnProperty" | "hasKey" | "containsKey", [key, ..]) => {
+                    RuntimeValue::Bool(fields.contains_key(&key.as_string()))
+                }
+                _ => return None,
+            }
         }
         RuntimeValue::Set(set) => match method {
             // Matches the interpreter: the receiver is updated and the updated

@@ -5574,3 +5574,130 @@ try { let h = fails(3); print(h * h); let k = fails(9); print(k * k); } catch (e
          big",
     );
 }
+
+/// A container inside another value is changed where it is, and nobody who
+/// holds a copy sees the change.
+#[test]
+fn containers_change_inside_other_values() {
+    assert_prints(
+        r#"
+let d = { a: { b: { c: [] } } };
+d.a.b.c.push(1); d["a"]["b"]["c"].push(2);
+let k = "b";
+d.a[k].c.push(3); d.a[k]["z"] = 4;
+print(d.a.b.c, d.a.b.z);
+
+let e = { a: [1] }; let copy = e.a; e.a.push(2); print(e.a, copy);
+let g = [[1], [2]];
+for (i in 0..2) { let row = g[i]; g[i].push(9); print(row, g[i]); }
+let t = [{ n: [] }, { n: [] }];
+for (x in t) { x.n.push(1); }
+t[0].n.push(2);
+print(t[0].n, t[1].n);
+
+let a = [[1, 2], [3]]; let i = 1;
+a[i].push(a[0].pop()); print(a);
+try { a[7].push(1); } catch (e) { print("index"); }
+let text = { a: "text" };
+try { text.a["k"] = 1; print("no"); } catch (e) { print("caught"); }
+let self = { a: {} }; self.a["self"] = self.a; self.a["n"] = 1;
+print(self.a.n, "n" in self.a["self"]);
+
+class Tree {
+    kids; name;
+    constructor(n) { this.name = n; this.kids = []; }
+    fn push(k) { this.kids.push(k); return this; }
+}
+let r = new Tree("r");
+r.push(new Tree("a")).push(new Tree("b"));
+r.kids[0].push(new Tree("c"));
+r.kids[0].kids[0].name += "!";
+let kids = r.kids;
+kids[0].name += "?";
+r.kids.push(5);
+print(r.kids[0].kids[0].name, r.kids[1].kids.length, r.kids[0].name, kids.length);
+
+struct P { xs: [i64], t: string }
+let p = P { xs: [1], t: "a" };
+p.xs.push(5); p.xs[0] = 3; p.t += "b"; p.t = p.t + 1;
+print(p.xs); print(p.t);
+"#,
+        "[1, 2, 3] 4\n[1, 2] [1]\n[1] [1, 9]\n[2] [2, 9]\n[2] []\n[[1], [3, 2]]\nindex\ncaught\n\
+         1 false\nc! 0 a? 2\n[3, 5]\nab1",
+    );
+}
+
+/// `place += text` where the place is a field or an entry.
+#[test]
+fn texts_grow_inside_other_values() {
+    assert_prints(
+        r#"
+class C { s; n; constructor() { this.s = "a"; this.n = 1; } }
+let c = new C();
+c.s += "b"; c.s = c.s + 5; c.s += c.s; c.n += 2; c.n = c.n + c.n;
+let before = c.s;
+c.s += "z";
+print(c.s, c.n, before);
+let d = {};
+d["s"] = "q"; d["n"] = 1; d["f"] = 1.5;
+let k = "s";
+d[k] += "r"; d["s"] += d[k]; d["n"] += 4; d["f"] += 1;
+print(d["s"], d["n"], d["f"]);
+let l = ["a", "b"]; l[0] += "c"; l[1] = l[1] + l[0]; print(l);
+"#,
+        "ab5ab5z 6 ab5ab5\nqrqr 5 2.5\n[\"ac\", \"bac\"]",
+    );
+}
+
+/// With a copy for every change this would take hours. Only for executables:
+/// the interpreter has no `Map.set`, and the JITs do copy.
+#[test]
+fn containers_inside_other_values_grow_in_place() {
+    let source = r#"
+class S {
+    items; d; s;
+    constructor() { this.items = []; this.d = {}; this.s = ""; }
+    fn push(x) { this.items.push(x); }
+    fn put(k, v) { this.d[k] = v; }
+}
+fn main() {
+    let o = { a: [], t: "" };
+    let e = {}; e["a"] = []; e["m"] = {}; e["t"] = "";
+    let s = new S();
+    let m = new Map();
+    for (i in 0..100000) {
+        o.a.push(i); o.t += "ab";
+        e["a"].push(i); e["m"]["k" + i] = i; e["t"] += "ab";
+        s.push(i); s.put("k" + i, i); s.s += "ab";
+        m.set(i, i);
+    }
+    print(o.a.length, o.t.length, e["a"].length, e["m"]["k99999"], e["t"].length);
+    print(s.items.length, s.d["k99999"], s.s.length, m.get(99999), m.has(5), m.has(-1));
+}
+main();
+"#;
+    let expected = "100000 200000 100000 99999 200000\n100000 99999 200000 99999 true false";
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for opt in ["-O0", "-O2"] {
+        let output = build_and_run(&program, dir.path(), opt);
+        assert_eq!(text(&output.stdout).trim(), expected, "{opt}");
+    }
+}
+
+/// An array declared with integers does not take anything else.
+#[test]
+fn declared_integer_arrays_refuse_other_elements() {
+    for declared in [
+        "class S { a: [i64]; constructor() { this.a = [1]; } } let s = new S();",
+        "struct S { a: [i64] } let s = S { a: [1] };",
+    ] {
+        let source = format!(
+            "fn id(x) {{ return x; }} {declared} print(s.a[0]); s.a = id([\"x\", \"y\"]); let n: i64 = s.a[0]; print(n + 1);"
+        );
+        for (engine, output) in on_every_engine(&source) {
+            assert!(!output.status.success(), "{engine} accepted {declared}");
+        }
+    }
+}
